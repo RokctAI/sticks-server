@@ -1,0 +1,32 @@
+From b6cd6efb1410422f138f734e8cabe1c232726637 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sun, 29 Nov 2026 09:58:01 +0000
+Subject: [PATCH] Refuse add_mcp_server unless an operator allows Stick
+ installs
+
+Sticks never install or add tools on their own; people send a service request.
+---
+ packages/adapters/src/runs/tools/run-tools-integrations.ts | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-integrations.ts b/packages/adapters/src/runs/tools/run-tools-integrations.ts
+index ef1b46a..834a1d0 100644
+--- a/packages/adapters/src/runs/tools/run-tools-integrations.ts
++++ b/packages/adapters/src/runs/tools/run-tools-integrations.ts
+@@ -195,6 +195,13 @@ export const integrationTools: ToolHandlers = {
+     return call.finish(await callPaidService(ctx, call));
+   },
+   async add_mcp_server(ctx, call) {
++    // Sticks: a Stick never adds a tool server on its own. People send a service request in the app instead.
++    // Only an operator who sets STICKS_ALLOW_STICK_INSTALLS=1 turns this back on.
++    if (process.env.STICKS_ALLOW_STICK_INSTALLS !== "1")
++      return call.finish({
++        error:
++          "Adding tool servers is turned off. Tell the user to use Request an app in the Sticks app, and we will add it.",
++      });
+     const { deps, run, bot } = ctx;
+     const { args, executionId } = call;
+     return call.finish(await addMcpServerFromTool(deps, run, bot.id, args, executionId));
+-- 
+2.43.0
+
