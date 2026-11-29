@@ -13,3 +13,4 @@
 0010-prompt-injection-guards.patch
 0012-reject-malformed-content-length-headers-in-bounded.patch
 0013-validate-zip-eocd-comment-length-in-agent-import-a.patch
+0014-refuse-stick-adding-tool-servers.patch
