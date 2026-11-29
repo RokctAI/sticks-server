@@ -15,3 +15,4 @@
 0013-validate-zip-eocd-comment-length-in-agent-import-a.patch
 0014-refuse-stick-adding-tool-servers.patch
 0015-ask-before-stick-installs.patch
+0016-sticks-platform-skill.patch
