@@ -24,3 +24,22 @@ describe("Pulsar plugins", () => {
     expect(() => pulsarRequest("crm", "find", new URLSearchParams({ doctype: "Lead", filters: "{bad" }), {})).toThrow("JSON");
   });
 });
+
+describe("Document reader plugin", () => {
+  it("builds a plugin with the two tools", () => {
+    const draft = draftFromOpenApi("pulsar-documents", areaPluginDocument("documents", "https://e.example"));
+    expect(JSON.stringify(draft)).toContain("documents_parse");
+    expect(JSON.stringify(draft)).toContain("documents_types");
+  });
+
+  it("calls the one gateway with the parse cmd", () => {
+    const r = pulsarRequest("documents", "parse", new URLSearchParams(), { type: "statement", text: "invented", extra: "dropped" });
+    expect(r).toEqual({ method: "POST", path: "/api/v1/method/rokct.platform.api", body: { cmd: "api.documents.parse", type: "statement", text: "invented" } });
+    expect(pulsarRequest("documents", "types", new URLSearchParams(), {}).body).toEqual({ cmd: "api.documents.parser_types" });
+  });
+
+  it("refuses unknown types and operations", () => {
+    expect(() => pulsarRequest("documents", "parse", new URLSearchParams(), { type: "receipt" })).toThrow(PulsarProxyError);
+    expect(() => pulsarRequest("documents", "delete", new URLSearchParams(), {})).toThrow(PulsarProxyError);
+  });
+});
