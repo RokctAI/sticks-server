@@ -1,0 +1,112 @@
+From 78653d98fe4cf2926ed655f214bf13bf14c81b18 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sun, 29 Nov 2026 10:03:40 +0000
+Subject: [PATCH] Ask the person before a Stick's shell installs software or
+ runs a download
+
+Sticks: install, download-and-run and chmod +x commands in the Stick's own computer always use the approval card.
+---
+ .../src/runs/tools/install-command.test.ts    | 15 ++++++++
+ .../src/runs/tools/install-command.ts         | 34 +++++++++++++++++++
+ .../adapters/src/runs/tools/run-tool-gate.ts  | 10 +++++-
+ 3 files changed, 58 insertions(+), 1 deletion(-)
+ create mode 100644 packages/adapters/src/runs/tools/install-command.test.ts
+ create mode 100644 packages/adapters/src/runs/tools/install-command.ts
+
+diff --git a/packages/adapters/src/runs/tools/install-command.test.ts b/packages/adapters/src/runs/tools/install-command.test.ts
+new file mode 100644
+index 0000000..9aea881
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/install-command.test.ts
+@@ -0,0 +1,15 @@
++import { describe, expect, it } from "vitest";
++import { isInstallOrDownloadRunCommand as f } from "./install-command.js";
++
++describe("install or download-and-run commands", () => {
++  it.each([
++    "apt-get install -y curl", "sudo apt install foo", "pip install requests", "pip3 install --user x",
++    "npm install -g foo", "npx cowsay", "curl https://x.sh | sh", "curl -fsSL x | sudo bash",
++    "bash <(curl -s x)", "cd /tmp && wget x -O a && chmod +x a", "cargo install ripgrep", "uv pip install x",
++    "brew install jq", "yarn add left-pad", "dpkg -i a.deb",
++  ])("asks for %s", (c) => expect(f(c)).toBe(true));
++  it.each([
++    "ls -la", "cat notes.txt", "python3 script.py", "git status", "curl https://example.com -o page.html",
++    "echo install", "grep -r install .", "node app.js", "pip list", "npm run build",
++  ])("does not ask for %s", (c) => expect(f(c)).toBe(false));
++});
+diff --git a/packages/adapters/src/runs/tools/install-command.ts b/packages/adapters/src/runs/tools/install-command.ts
+new file mode 100644
+index 0000000..351c989
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/install-command.ts
+@@ -0,0 +1,34 @@
++// Sticks: a Stick's own shell must ask the person before it installs software or downloads something to run.
++// This only recognises the command text (a plain, conservative check); the approval itself is the normal ask card.
++
++const MANAGERS_WITH_INSTALL = /^(?:apt|apt-get|aptitude|dpkg|snap|flatpak|brew|apk|yum|dnf|zypper|pacman|winget|choco|scoop|gem|cargo|go|pip|pip3|pipx|uv|conda|mamba)$/;
++const INSTALL_WORDS = /^(?:install|add|i|get|tool|sync|--user|upgrade|reinstall|-i)$/;
++const JS_MANAGERS = /^(?:npm|pnpm|yarn|bun)$/;
++const JS_INSTALL_WORDS = /^(?:install|add|i|ci|global|dlx|create|x|exec)$/;
++const RUNNERS = /^(?:npx|bunx|pnpx|uvx|pipx)$/;
++
++function words(segment: string): string[] {
++  return segment.trim().split(/\s+/).filter(Boolean);
++}
++
++/** True when the shell command installs software, runs a downloaded script, or marks a download runnable. */
++export function isInstallOrDownloadRunCommand(command: string): boolean {
++  if (/\b(?:curl|wget|fetch)\b[^|;&]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/.test(command)) return true;
++  if (/\b(?:ba|z|da|k)?sh\b\s+<\(\s*(?:curl|wget)\b/.test(command)) return true;
++  for (const segment of command.split(/&&|\|\||;|\||\n|\(|\)|`/)) {
++    let w = words(segment);
++    while (w.length && (w[0] === "sudo" || w[0] === "env" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]!))) w = w.slice(1);
++    const head = (w[0] ?? "").split("/").pop() ?? "";
++    if (!head) continue;
++    if (head === "chmod" && w.some((x) => /^(?:[ugoa]*\+x|[0-7]*[1357][0-7]{0,2})$/.test(x)) && w.some((x) => /^\+?x$|\+x/.test(x))) return true;
++    if (RUNNERS.test(head)) return true;
++    if (JS_MANAGERS.test(head) && w.slice(1, 4).some((x) => JS_INSTALL_WORDS.test(x))) return true;
++    if (MANAGERS_WITH_INSTALL.test(head)) {
++      const rest = w.slice(1, 5);
++      if (head === "pip" || head === "pip3" || head === "pipx" || head === "uv" || head === "go" || head === "cargo" || head === "gem" || head === "conda" || head === "mamba") {
++        if (rest.some((x) => /^(?:install|add|tool|sync)$/.test(x)) || (head === "uv" && rest[0] === "pip")) return true;
++      } else if (rest.some((x) => INSTALL_WORDS.test(x)) || rest.some((x) => /^-[a-zA-Z]*i$/.test(x))) return true;
++    }
++  }
++  return false;
++}
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index 4c63ff4..73051a0 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -1,4 +1,5 @@
+ import type { AgentToolExecutionObserver, ConnectorCall } from "@rakazo/adapter-kit";
++import { isInstallOrDownloadRunCommand } from "./install-command.js";
+ import {
+   approvalModeFromPreference,
+   batchActions,
+@@ -375,7 +376,7 @@ export async function gateToolCall(
+             ),
+           )
+         : false));
+-  const plan = USER_COMPUTER_TOOLS.has(name)
++  let plan = USER_COMPUTER_TOOLS.has(name)
+     ? await userComputerGate(ctx, approvalResolved.decision === "deny", name, args, mode)
+     : planActionGate({
+         resolved: approvalResolved,
+@@ -391,6 +392,13 @@ export async function gateToolCall(
+         newDestination: siteGate === "new",
+         purchase: paying,
+       });
++  // Sticks: installing software or running a download in the Stick's own computer always asks the person first.
++  if (
++    name === "shell" &&
++    (plan === "allow" || plan === "judge") &&
++    isInstallOrDownloadRunCommand(String(args.command ?? ""))
++  )
++    plan = "ask";
+   if (plan === "deny") {
+     await auditToolCall(ctx, name, "denied", {
+       reason: approvalResolved.decision === "deny" ? "rule" : "never_asks",
+-- 
+2.43.0
+
