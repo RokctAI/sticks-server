@@ -18,8 +18,66 @@ export function pluginName(area: string): string {
   return `pulsar-${area}`;
 }
 
+/**
+ * The document reader (Ray 11-29): one plugin over core's parser engine (pulsar.parsers), called by type.
+ * Only "statement" exists so far. It rides the one gateway (cmd api.documents.parse). Pulsar answers 403 unless the
+ * Stick's Pulsar account has a finance or lending role (Accounts User/Manager, Loan Manager), so other Sticks
+ * cannot use it even when the plugin is on. Nothing is stored: the Stick shows the fields for the person to check.
+ */
+export const DOCUMENTS_AREA = "documents";
+export const DOCUMENT_TYPES = ["statement"] as const;
+export const GATEWAY_PATH = "/api/v1/method/rokct.platform.api";
+
+export function documentsPluginDocument(engineUrl: string): unknown {
+  const base = `/internal/pulsar/${DOCUMENTS_AREA}`;
+  return {
+    openapi: "3.0.3",
+    info: { title: "Read documents", version: "1.0.0" },
+    servers: [{ url: engineUrl }],
+    paths: {
+      [`${base}/types`]: { get: { operationId: "documents_types", summary: "List the document types that can be read", responses: { "200": { description: "Types" } } } },
+      [`${base}/parse`]: {
+        post: {
+          operationId: "documents_parse",
+          summary: "Read a document (a bank statement PDF) the person uploaded and return the fields and rows found, for them to check",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["type"],
+                  properties: {
+                    type: { type: "string", enum: [...DOCUMENT_TYPES] },
+                    file_base64: { type: "string", description: "The file, base64" },
+                    kind: { type: "string", enum: ["pdf", "image"], description: "What the file is" },
+                    text: { type: "string", description: "Text already read from the document, instead of a file" },
+                    file_name: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "type, ok, error, fields, rows" } },
+        },
+      },
+    },
+  };
+}
+
+function documentsRequest(op: string, body: Record<string, unknown>): { method: string; path: string; body?: unknown } {
+  if (op === "types") return { method: "POST", path: GATEWAY_PATH, body: { cmd: "api.documents.parser_types" } };
+  if (op !== "parse") throw new PulsarProxyError("unknown operation", 404);
+  const type = String(body.type ?? "");
+  if (!(DOCUMENT_TYPES as readonly string[]).includes(type)) throw new PulsarProxyError("unknown document type", 400);
+  const payload: Record<string, unknown> = { cmd: "api.documents.parse", type };
+  for (const k of ["file_base64", "kind", "text", "file_name"]) if (body[k] !== undefined) payload[k] = body[k];
+  return { method: "POST", path: GATEWAY_PATH, body: payload };
+}
+
 /** The OpenAPI document for one area. `find` and `get` are GET (read-only); the rest are POST (ask approval). */
 export function areaPluginDocument(area: string, engineUrl: string): unknown {
+  if (area === DOCUMENTS_AREA) return documentsPluginDocument(engineUrl);
   const a = PULSAR_AREAS[area];
   if (!a) throw new Error(`unknown Pulsar area: ${area}`);
   const doctype = { name: "doctype", in: "query", required: true, schema: { type: "string", enum: [...a.doctypes] } };
@@ -71,6 +129,7 @@ export class PulsarProxyError extends Error {
 
 /** Maps one plugin call to a Pulsar /api/resource request. Refuses record types outside the area. */
 export function pulsarRequest(area: string, op: string, q: URLSearchParams, body: Record<string, unknown>): { method: string; path: string; body?: unknown } {
+  if (area === DOCUMENTS_AREA) return documentsRequest(op, body);
   const a = PULSAR_AREAS[area];
   if (!a) throw new PulsarProxyError("unknown area", 404);
   if (!(OPS as readonly string[]).includes(op)) throw new PulsarProxyError("unknown operation", 404);
