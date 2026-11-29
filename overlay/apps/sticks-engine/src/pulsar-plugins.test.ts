@@ -27,7 +27,7 @@ describe("Pulsar plugins", () => {
 
 describe("Document reader plugin", () => {
   it("builds a plugin with the two tools", () => {
-    const draft = draftFromOpenApi("pulsar-documents", areaPluginDocument("documents", "http://engine"));
+    const draft = draftFromOpenApi("pulsar-documents", areaPluginDocument("documents", "https://e.example"));
     expect(JSON.stringify(draft)).toContain("documents_parse");
     expect(JSON.stringify(draft)).toContain("documents_types");
   });
