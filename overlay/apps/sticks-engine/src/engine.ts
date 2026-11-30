@@ -19,7 +19,7 @@ import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, 
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, creditsState, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
 import { ensureOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
@@ -224,6 +224,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
     const body = (await c.req.json().catch(() => ({}))) as { scope?: string };
     const scope = body.scope === "day" || body.scope === "all" ? body.scope : "cycle";
+    await recordRenewal(sql, scope);
     const woken = await resumeAfterRenewal(sql, scope, async () => {
       throw new Error("waking a Stick needs the run hooks (v0.13.0 repin)");
     });
@@ -551,6 +552,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       if (!rows[0] || (await isGuestSession(sql, raw))) return undefined;
       return rows[0].userId;
     };
+    // Credits for the app (Ray, 2026-11-30): GET /internal/credits -> {state: "ok" | "out" | "back"} for the signed-in
+    // person, and POST /internal/credits/ack when they tap Continue after credits came back. See pulsar-credits.ts.
+    handles.app.get("/internal/credits", async (c) => {
+      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json(await creditsState(sql));
+    });
+    handles.app.post("/internal/credits/ack", async (c) => {
+      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ cleared: await acknowledgeCreditsBack(sql) });
+    });
     // Record content (customer names, totals) is for the engine secret or a non-guest member, never a guest.
     const recordReader = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }) => {
       const secret = engineSecretFrom(dir);

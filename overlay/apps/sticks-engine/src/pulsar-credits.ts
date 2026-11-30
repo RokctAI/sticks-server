@@ -242,3 +242,70 @@ export async function resumeAfterRenewal(
   }
   return woken;
 }
+
+// Where the credits stand, for the app (Ray, 2026-11-30: the nav strip and the chat card). The app reads
+// GET /internal/credits. States: "ok" (nothing paused), "out" (a Stick stopped for credits and they have not
+// renewed since), "back" (they renewed after the pause; the owner can tell the Sticks to carry on). "low" needs
+// the balance from Pulsar and is not sent yet. renews_at is Pulsar's to say and is not sent yet.
+// TODO(Pulsar window, v0.13.0 run hooks): (1) call onCreditsRefused() where a text-chat run reserves credits
+// (RunCredits.start) so a refused run records the pause and the Stick posts the friendly text in the chat;
+// (2) wake the paused Sticks in resumeAfterRenewal's callback; (3) a Pulsar balance call for "low" and renews_at.
+export const CREDIT_RENEWALS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_renewals (
+  id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  cycle_at timestamptz,
+  day_at timestamptz
+)`;
+
+export type CreditsView = { state: "ok" | "out" | "back" };
+
+/**
+ * Notes that credits renewed now (Pulsar's POST /internal/credits/renewed), before any Stick is woken. A "cycle"
+ * renewal covers tenant credits, a "day" renewal covers a Stick's daily cap, "all" covers both.
+ */
+export async function recordRenewal(query: SqlQuery, scope: "cycle" | "day" | "all", at: Date = new Date()): Promise<void> {
+  await query(CREDIT_RENEWALS_TABLE_SQL, []);
+  await query(
+    `INSERT INTO sticks_credit_renewals (id, cycle_at, day_at) VALUES (1, $1, $2)
+     ON CONFLICT (id) DO UPDATE SET cycle_at = COALESCE($1, sticks_credit_renewals.cycle_at), day_at = COALESCE($2, sticks_credit_renewals.day_at)`,
+    [scope === "day" ? null : at, scope === "cycle" ? null : at],
+  );
+}
+
+/**
+ * The state for the app, from the recorded pauses and the renewals. Every pause must have been renewed after it
+ * was recorded (its own kind of renewal) for the state to be "back"; one still waiting makes it "out".
+ */
+export async function creditsState(query: SqlQuery): Promise<CreditsView> {
+  await query(CREDIT_PAUSED_TABLE_SQL, []);
+  await query(CREDIT_RENEWALS_TABLE_SQL, []);
+  const paused = (await query(`SELECT reason, paused_at FROM sticks_credit_paused`, [])) as Array<{ reason: string; paused_at: Date | string }>;
+  if (paused.length === 0) return { state: "ok" };
+  const renewed = (await query(`SELECT cycle_at, day_at FROM sticks_credit_renewals WHERE id = 1`, [])) as Array<{ cycle_at: Date | string | null; day_at: Date | string | null }>;
+  const at = (v: Date | string | null | undefined) => (v ? new Date(v).getTime() : -Infinity);
+  const cycle = at(renewed[0]?.cycle_at);
+  const day = at(renewed[0]?.day_at);
+  const stillOut = paused.some((p) => {
+    const renewedAt = p.reason === "stick_daily_cap" ? Math.max(day, cycle) : cycle;
+    return renewedAt < new Date(p.paused_at).getTime();
+  });
+  return { state: stillOut ? "out" : "back" };
+}
+
+/**
+ * The owner told the Sticks to carry on (the app's Continue button): clears the pauses, but only once credits
+ * have renewed, so tapping early changes nothing. Returns true when it cleared.
+ */
+export async function acknowledgeCreditsBack(query: SqlQuery): Promise<boolean> {
+  if ((await creditsState(query)).state !== "back") return false;
+  await query(`DELETE FROM sticks_credit_paused`, []);
+  return true;
+}
+
+/**
+ * For the run hook: a run was refused credits. Records the pause (credit reasons only) and returns the friendly
+ * text the Stick posts in the chat. Not called yet: it waits for the v0.13.0 run hooks.
+ */
+export async function onCreditsRefused(query: SqlQuery, botId: string, e: CreditsRefused): Promise<string> {
+  await recordCreditPause(query, botId, e.reason);
+  return e.friendly;
+}
