@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CreditsRefused, microsOf, recordCreditPause, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, CreditsRefused, creditsState, microsOf, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
 
 type Row = { run_id: string; block_micros: number; used_micros: number; usage: unknown; settled_at: Date | null };
 
@@ -96,5 +96,71 @@ describe("credits from Pulsar (brief task 12)", () => {
     expect(await resumeAfterRenewal(query, "cycle", async (b) => void woke.push(b))).toEqual(["b1"]);
     expect(await resumeAfterRenewal(query, "day", async (b) => void woke.push(b))).toEqual(["b2"]);
     expect(paused.size).toBe(0);
+  });
+});
+
+describe("credits state for the app", () => {
+  type Paused = { reason: string; paused_at: Date };
+  function memory() {
+    const paused: Paused[] = [];
+    let renewals: { cycle_at: Date | null; day_at: Date | null } | undefined;
+    const query = async (sql: string, v: unknown[] = []) => {
+      if (sql.startsWith("CREATE")) return [];
+      if (sql.startsWith("SELECT reason, paused_at")) return paused.map((p) => ({ ...p }));
+      if (sql.startsWith("SELECT cycle_at")) return renewals ? [renewals] : [];
+      if (sql.startsWith("INSERT INTO sticks_credit_renewals")) {
+        renewals = { cycle_at: (v[0] as Date | null) ?? renewals?.cycle_at ?? null, day_at: (v[1] as Date | null) ?? renewals?.day_at ?? null };
+      } else if (sql.startsWith("DELETE FROM sticks_credit_paused")) paused.length = 0;
+      return [];
+    };
+    return { paused, query };
+  }
+  const at = (n: number) => new Date(2026, 10, 30, 12, n);
+
+  it("is ok with nothing paused, out after a pause, back after the renewal", async () => {
+    const { paused, query } = memory();
+    expect(await creditsState(query)).toEqual({ state: "ok" });
+    paused.push({ reason: "tenant_credits_exhausted", paused_at: at(0) });
+    expect(await creditsState(query)).toEqual({ state: "out" });
+    await recordRenewal(query, "cycle", at(5));
+    expect(await creditsState(query)).toEqual({ state: "back" });
+  });
+
+  it("a day renewal does not bring tenant credits back, a cycle renewal does", async () => {
+    const { paused, query } = memory();
+    paused.push({ reason: "tenant_credits_exhausted", paused_at: at(0) });
+    await recordRenewal(query, "day", at(5));
+    expect((await creditsState(query)).state).toBe("out");
+    await recordRenewal(query, "cycle", at(6));
+    expect((await creditsState(query)).state).toBe("back");
+  });
+
+  it("a renewal from before the pause does not count", async () => {
+    const { paused, query } = memory();
+    await recordRenewal(query, "all", at(0));
+    paused.push({ reason: "tenant_credits_exhausted", paused_at: at(9) });
+    expect((await creditsState(query)).state).toBe("out");
+  });
+
+  it("Continue clears the pauses only once credits are back", async () => {
+    const { paused, query } = memory();
+    paused.push({ reason: "tenant_credits_exhausted", paused_at: at(0) });
+    expect(await acknowledgeCreditsBack(query)).toBe(false);
+    expect(paused).toHaveLength(1);
+    await recordRenewal(query, "cycle", at(5));
+    expect(await acknowledgeCreditsBack(query)).toBe(true);
+    expect(paused).toHaveLength(0);
+    expect((await creditsState(query)).state).toBe("ok");
+  });
+
+  it("a refused run records its pause and hands back the friendly text", async () => {
+    const calls: unknown[][] = [];
+    const query = async (_sql: string, v: unknown[] = []) => {
+      calls.push(v);
+      return [];
+    };
+    const text = await onCreditsRefused(query, "b1", new CreditsRefused("tenant_credits_exhausted"));
+    expect(text).toContain("You have used all your credits");
+    expect(calls.some((v) => v[0] === "b1")).toBe(true);
   });
 });
