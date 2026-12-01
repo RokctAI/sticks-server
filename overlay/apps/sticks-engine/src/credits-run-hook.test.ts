@@ -28,7 +28,7 @@ describe("a chat run refused credits", () => {
     const seen: unknown[][] = [];
     const recording = async (_sql: string, v: unknown[] = []) => (seen.push(v), [] as unknown[]);
     const hook = creditsRunHook(refusing, recording, async () => "bot1");
-    await hook.observer({ userId: "u1", spaceId: "s1" }).beforeCall({ runId: "r1", provider: "p", modelId: "m", inputTokensEstimate: 1, maxOutputTokens: 10 }).catch(() => undefined);
+    await Promise.resolve().then(() => hook.observer({ userId: "u1", spaceId: "s1" }).beforeCall({ runId: "r1", provider: "p", modelId: "m", inputTokensEstimate: 1, maxOutputTokens: 10 })).catch(() => undefined);
     await hook.finished({ runId: "r1", spaceId: "s1", threadId: "t1", botId: "bot1" });
     expect(seen).toContainEqual(["bot1", "tenant_credits_exhausted", "r1", "t1", "s1", "u1"]);
   });
