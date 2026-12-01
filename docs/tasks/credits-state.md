@@ -30,7 +30,8 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
   with the run's chat (`run_id, thread_id, space_id, user_id`).
 - `/internal/credits/renewed` wakes each paused Stick with a follow-up run in that chat ("Credits have renewed. Carry on
   where you stopped."). A pause recorded before this change has no chat and stays until the Continue tap.
-- NOT checked: whether upstream shows the refusal's message in the chat as the Stick's reply, or only as a run error.
+- The refusal is final (patch 0018: `isTerminalModelSetupError` sees `sticksTerminal`, so no backup model) and its
+  friendly text is the run's visible summary (`sticksRunErrors` in run-error.ts), proven in credits-run-hook.test.ts.
 
 ## Was: waits for the v0.13.0 run hooks (items 1-2 now built above)
 1. Call `onCreditsRefused()` where a text-chat run reserves credits (`RunCredits.start`) and post the returned text in
