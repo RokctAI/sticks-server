@@ -19,7 +19,7 @@ import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, 
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
@@ -606,6 +606,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     handles.app.get("/internal/credits/packs", async (c) => {
       if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json({ packs: await topUpPacks(creditsTransport()) });
+    });
+    // A web purchase (PayFast through the hub): {product_id} -> {order, checkout: {url, fields}}; then top_up with
+    // purchase_token = order once PayFast sends the browser back.
+    handles.app.post("/internal/credits/checkout", async (c) => {
+      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown };
+      const r = await webCheckout(creditsTransport(), String(body.product_id ?? ""));
+      return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     handles.app.post("/internal/credits/top_up", async (c) => {
       const user = await sessionUser(c);
