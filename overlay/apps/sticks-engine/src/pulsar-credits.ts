@@ -7,6 +7,8 @@
 // Units are micro-dollars; 10,000 make one credit (1 credit = 1 US cent).
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
+// The texts live in upstream's run-error.ts (patch 0018) so the web and mobile apps show them as the summary too.
+import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
 
 export const MICROS_PER_CREDIT = 10_000;
 export const EXTEND_BELOW = 0.2;
@@ -30,17 +32,14 @@ export function friendlyCreditsMessage(reason: string): string {
   switch (reason) {
     case "tenant_credits_exhausted":
     case "credits exhausted":
-      return "You have used all your credits for now. Your work so far is saved, and your Sticks carry on by themselves when your credits renew.";
+      return STICKS_CREDITS_OUT_ERROR;
     case "stick_daily_cap":
-      return "This Stick has reached today's spending limit. Your work so far is saved, and it carries on tomorrow.";
+      return STICKS_DAILY_CAP_ERROR;
     default:
       // service_unavailable (our platform balance or a model provider is down), or anything unknown.
-      return "Sticks is not available right now. Your work so far is saved. Please try again a little later.";
+      return STICKS_UNAVAILABLE_ERROR;
   }
 }
-
-/** Every text a refusal can show, for upstream's run-error summary (patch 0018). */
-export const FRIENDLY_CREDITS_MESSAGES = ["tenant_credits_exhausted", "stick_daily_cap", "service_unavailable"].map(friendlyCreditsMessage);
 
 export class CreditsRefused extends Error {
   /** The friendly text to show the person, never the raw reason. */

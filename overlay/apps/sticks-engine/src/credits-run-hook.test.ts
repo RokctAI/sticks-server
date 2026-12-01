@@ -7,6 +7,15 @@ import { CreditsRefused, type CreditsTransport } from "./pulsar-credits.js";
 const refusing: CreditsTransport = { call: async () => ({ ok: false, reason: "tenant_credits_exhausted" }) };
 const query = async () => [] as unknown[];
 
+describe("the apps' view of a stored run error", () => {
+  it("shows each credits text as the summary with nothing registered at runtime (web and mobile call normalizeRunError)", () => {
+    for (const reason of ["tenant_credits_exhausted", "stick_daily_cap", "service_unavailable"]) {
+      const text = new CreditsRefused(reason).message;
+      expect(normalizeRunError(text).summary).toBe(text);
+    }
+  });
+});
+
 describe("a chat run refused credits", () => {
   it("shows the person the friendly text as the run's summary, and is final", async () => {
     const hook = creditsRunHook(refusing, query, async () => "bot1");

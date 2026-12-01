@@ -6,20 +6,13 @@
 //     chat (onCreditsRefused), so the renewal wakes the Stick in the same chat.
 // Calls with no run id (not part of a chat run) pass through unmetered, as before.
 import type { ModelCallObserver } from "../../../packages/adapter-kit/src/index.ts";
-import { sticksRunErrors } from "../../../packages/core/src/runs/run-error.ts";
-import { CreditsRefused, FRIENDLY_CREDITS_MESSAGES, onCreditsRefused, RunCredits, type CreditsTransport, type PausedRun } from "./pulsar-credits.js";
+import { CreditsRefused, onCreditsRefused, RunCredits, type CreditsTransport, type PausedRun } from "./pulsar-credits.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 type Scope = { userId: string; spaceId: string };
 type Finished = { runId: string; spaceId: string; threadId: string; botId: string };
 
-/** A run that stops for credits shows the friendly text as its summary, not "The model provider returned an error." */
-export function registerFriendlyRunErrors(): void {
-  for (const text of FRIENDLY_CREDITS_MESSAGES) sticksRunErrors.add(text);
-}
-
 export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (runId: string) => Promise<string | undefined>) {
-  registerFriendlyRunErrors();
   const runs = new Map<string, Promise<RunCredits>>();
   const reservations = new Map<string, RunCredits>();
   const refused = new Map<string, { userId: string; error: CreditsRefused }>();
