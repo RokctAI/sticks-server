@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acknowledgeCreditsBack, CreditsRefused, creditsState, microsOf, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
 
 type Row = { run_id: string; block_micros: number; used_micros: number; usage: unknown; settled_at: Date | null };
 
@@ -162,5 +162,49 @@ describe("credits state for the app", () => {
     const text = await onCreditsRefused(query, "b1", new CreditsRefused("tenant_credits_exhausted"));
     expect(text).toContain("You have used all your credits");
     expect(calls.some((v) => v[0] === "b1")).toBe(true);
+  });
+});
+
+describe("credits view with Pulsar's balance", () => {
+  function memoryDb() {
+    const paused: Array<{ reason: string; paused_at: Date }> = [];
+    const query = async (sql: string) => {
+      if (sql.startsWith("SELECT reason, paused_at")) return paused.map((p) => ({ ...p }));
+      return [];
+    };
+    return { paused, query };
+  }
+  const answering = (answer: Awaited<ReturnType<CreditsTransport["call"]>> | Error): CreditsTransport => ({
+    call: async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  });
+
+  it("is ok with no transport", async () => {
+    const { query } = memoryDb();
+    expect(await creditsView(query)).toEqual({ state: "ok" });
+  });
+
+  it("is low when Pulsar says so and nothing is paused, and gives renews_at", async () => {
+    const { query } = memoryDb();
+    expect(await creditsView(query, answering({ ok: true, low: true, renews_at: "2026-12-15T00:00:00Z" }))).toEqual({ state: "low", renews_at: "2026-12-15T00:00:00Z" });
+  });
+
+  it("gives renews_at but stays ok when the balance is fine", async () => {
+    const { query } = memoryDb();
+    expect(await creditsView(query, answering({ ok: true, low: false, renews_at: "2026-12-15T00:00:00Z" }))).toEqual({ state: "ok", renews_at: "2026-12-15T00:00:00Z" });
+  });
+
+  it("out wins over low", async () => {
+    const { paused, query } = memoryDb();
+    paused.push({ reason: "tenant_credits_exhausted", paused_at: new Date() });
+    expect((await creditsView(query, answering({ ok: true, low: true }))).state).toBe("out");
+  });
+
+  it("falls back to the plain state when Pulsar is unreachable or refuses", async () => {
+    const { query } = memoryDb();
+    expect(await creditsView(query, answering(new Error("socket down")))).toEqual({ state: "ok" });
+    expect(await creditsView(query, answering({ ok: false, reason: "service_unavailable" }))).toEqual({ state: "ok" });
   });
 });
