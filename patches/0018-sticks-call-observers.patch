@@ -1,7 +1,8 @@
 Sticks: let the engine meter chat runs through Pulsar credits (overlay/apps/sticks-engine/src/credits-run-hook.ts).
+A refusal is terminal (no backup model) and its friendly text is the run's visible summary.
 
 diff --git a/packages/adapters/src/runs/turn/run-model.ts b/packages/adapters/src/runs/turn/run-model.ts
-index e578192..3df589c 100644
+index e578192..3e0573b 100644
 --- a/packages/adapters/src/runs/turn/run-model.ts
 +++ b/packages/adapters/src/runs/turn/run-model.ts
 @@ -3,6 +3,7 @@ import type {
@@ -12,7 +13,16 @@ index e578192..3df589c 100644
    ModelCredentialFailedState,
    ModelCredentialRetireReason,
  } from "@rakazo/adapter-kit";
-@@ -174,6 +175,12 @@ export async function modelCreditBillingEnabled(
+@@ -83,6 +84,8 @@ export function isTerminalModelSetupError(error: unknown): boolean {
+     error instanceof UnavailableModelForAuthError ||
+     error instanceof ModelCreditConnectionUnavailableError ||
+     error instanceof HostedModelCreditsRequiredError ||
++    // Sticks (patch 0018): an observer's refusal is final; no backup model, no retry.
++    (error instanceof Error && (error as { sticksTerminal?: unknown }).sticksTerminal === true) ||
+     isRetiredModelCredentialError(error) ||
+     (error instanceof Error &&
+       (error.message === CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE ||
+@@ -174,6 +177,12 @@ export async function modelCreditBillingEnabled(
    );
  }
  
@@ -25,7 +35,7 @@ index e578192..3df589c 100644
  export async function resolveModelKey(...args: Parameters<typeof resolveModelKeyMaterial>) {
    const [deps, userId, spaceId, , provider] = args;
    const operatorFunded = args[7]?.operatorFunded === true;
-@@ -225,7 +232,8 @@ export async function resolveModelKey(...args: Parameters<typeof resolveModelKey
+@@ -225,7 +234,8 @@ export async function resolveModelKey(...args: Parameters<typeof resolveModelKey
    const apiKey = material.apiKey ?? runtimeKey;
    if (apiKey) args[6]?.([apiKey]);
    const callObserver =
@@ -35,3 +45,28 @@ index e578192..3df589c 100644
    const fundingOfferingId =
      creditOfferingId ??
      (!operatorFunded && !credential
+diff --git a/packages/core/src/runs/run-error.ts b/packages/core/src/runs/run-error.ts
+index eb68004..1d3cb30 100644
+--- a/packages/core/src/runs/run-error.ts
++++ b/packages/core/src/runs/run-error.ts
+@@ -127,6 +127,12 @@ const MODEL_CONNECTION_RUN_ERRORS = new Set([
+   MODEL_CREDITS_EXHAUSTED_ERROR,
+   MODEL_UNPRICED_FOR_CREDITS_ERROR,
+ ]);
++/**
++ * Sticks (patch 0018): messages written for the person (e.g. out of credits). A run that fails with one shows it
++ * as the summary, unchanged.
++ */
++export const sticksRunErrors = new Set<string>();
++
+ const APP_RUN_ERRORS = new Set([
+   ...MODEL_OUTPUT_RUN_ERRORS,
+   ...MODEL_CONNECTION_RUN_ERRORS,
+@@ -315,6 +321,7 @@ export function normalizeRunError(
+   }
+   if (isComputerAllowanceUsed(trimmed)) return { summary: details, details, recovery: "plan" };
+   // Preserve only known recovery advice: provider diagnostics can also be plain text.
++  if (sticksRunErrors.has(trimmed)) return { summary: trimmed, details };
+   if (APP_RUN_ERRORS.has(trimmed)) {
+     return MODEL_OUTPUT_RUN_ERRORS.has(trimmed)
+       ? { summary: details, details, kind: "output" }

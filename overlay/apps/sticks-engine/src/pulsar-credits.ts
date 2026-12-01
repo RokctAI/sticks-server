@@ -39,12 +39,18 @@ export function friendlyCreditsMessage(reason: string): string {
   }
 }
 
+/** Every text a refusal can show, for upstream's run-error summary (patch 0018). */
+export const FRIENDLY_CREDITS_MESSAGES = ["tenant_credits_exhausted", "stick_daily_cap", "service_unavailable"].map(friendlyCreditsMessage);
+
 export class CreditsRefused extends Error {
   /** The friendly text to show the person, never the raw reason. */
   readonly friendly: string;
   constructor(readonly reason: string) {
     super(friendlyCreditsMessage(reason));
     this.friendly = this.message;
+    this.name = "CreditsRefused";
+    // Patch 0018: upstream treats this as final (no backup model, no retry) and shows the message as the summary.
+    (this as { sticksTerminal?: boolean }).sticksTerminal = true;
     // The real reason stays in the backend log only; the person sees the friendly text.
     console.error(JSON.stringify({ level: "warn", event: "credits_refused", reason }));
   }
