@@ -22,6 +22,8 @@ import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-docu
 import { acknowledgeCreditsBack, type PausedRun, creditsView, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
 import { creditsRunHook } from "./credits-run-hook.js";
+import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
+import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { ensureOnboardingStick } from "./onboarding-stick.js";
@@ -152,34 +154,36 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   const pulsarSocket = env.STICKS_PULSAR_SOCKET?.trim();
   const creditsSecret = engineSecretFrom(dir);
   const deploymentModel = resolveDeploymentModel(env);
+  const endOfDayDeps = engineEndOfDayDeps({
+    ...(pulsarSocket && creditsSecret ? { engram: socketEngram(pulsarSocket, creditsSecret, env.STICKS_TENANT?.trim() ?? "") } : {}),
+    compact: (threadId) =>
+      compactHistory(
+        {
+          prisma: handles.prisma,
+          runtime: handles.runtime,
+          jobs: handles.jobs,
+          memoryProviders: handles.memoryProviders,
+          deploymentModelKey: deploymentModel.key,
+          deploymentModelConfigured: deploymentModel.configured,
+          ...(handles.executor.resolveModel ? { resolveModel: handles.executor.resolveModel } : {}),
+        },
+        threadId,
+      ),
+    activeChats: (day) =>
+      handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset), select: { id: true }, take: 500 }),
+    readThread: (threadId) =>
+      handles.prisma.thread.findUniqueOrThrow({
+        where: { id: threadId },
+        select: { nextMessageSeq: true, historyCompactedUpToSeq: true, historyCompactionSummary: true },
+      }),
+  });
   const scheduler = startBootScheduler({
     prisma: handles.prisma,
     jobs: handles.jobs,
     endOfDay: endOfDayHookFromEnv(
       env,
-      engineEndOfDayDeps({
-        ...(pulsarSocket && creditsSecret ? { engram: socketEngram(pulsarSocket, creditsSecret, env.STICKS_TENANT?.trim() ?? "") } : {}),
-        compact: (threadId) =>
-          compactHistory(
-            {
-              prisma: handles.prisma,
-              runtime: handles.runtime,
-              jobs: handles.jobs,
-              memoryProviders: handles.memoryProviders,
-              deploymentModelKey: deploymentModel.key,
-              deploymentModelConfigured: deploymentModel.configured,
-              ...(handles.executor.resolveModel ? { resolveModel: handles.executor.resolveModel } : {}),
-            },
-            threadId,
-          ),
-        activeChats: (day) =>
-          handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset), select: { id: true }, take: 500 }),
-        readThread: (threadId) =>
-          handles.prisma.thread.findUniqueOrThrow({
-            where: { id: threadId },
-            select: { nextMessageSeq: true, historyCompactedUpToSeq: true, historyCompactionSummary: true },
-          }),
-      }),
+      endOfDayDeps,
+
     ),
     onError: (error) => logger.error("boot scheduler error (boot pass or end of day)", error),
   });
@@ -241,7 +245,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       : undefined;
   if (runCredits) {
     sticksCallObservers.push(runCredits.observer);
-    runFinishedHooks.push((e) => runCredits.finished(e));
+    const lowTransport = socketTransport(pulsarSocket!, creditsSecret!);
+    runFinishedHooks.push(async (e) => {
+      await runCredits.finished(e);
+      // Credits low: summarise today's chats into Engram now, once per low event (credits-low.ts).
+      await summariseOnceWhenLow(lowTransport, sql, () =>
+        runEndOfDay(dayEndingAt(new Date(), offset), endOfDayDeps).then((r) =>
+          console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length })),
+        ),
+      );
+    });
   }
   // Set once the follow-up deps exist (below): continues a paused Stick in the chat where it stopped.
   let wakePaused: ((botId: string, where: PausedRun) => Promise<void>) | undefined;
@@ -256,6 +269,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const body = (await c.req.json().catch(() => ({}))) as { scope?: string };
     const scope = body.scope === "day" || body.scope === "all" ? body.scope : "cycle";
     await recordRenewal(sql, scope);
+    await clearLowMarker(sql);
     const woken = await resumeAfterRenewal(sql, scope, async (botId, where) => {
       if (!where || !wakePaused) throw new Error("no chat recorded for this pause, or follow-ups are not ready");
       await wakePaused(botId, where);

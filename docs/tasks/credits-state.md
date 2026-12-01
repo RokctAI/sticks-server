@@ -32,6 +32,11 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
   where you stopped."). A pause recorded before this change has no chat and stays until the Continue tap.
 - NOT checked: whether upstream shows the refusal's message in the chat as the Stick's reply, or only as a run error.
 
+## Built (2026-12-01, low trigger)
+- `credits-low.ts`: after each chat run finishes, the engine asks `/credits/balance`; when `low` and the
+  `sticks_credit_low` marker is not set, it sets it and runs today's end-of-day summary for the active chats now.
+  `/internal/credits/renewed` clears the marker.
+
 ## Was: waits for the v0.13.0 run hooks (items 1-2 now built above)
 1. Call `onCreditsRefused()` where a text-chat run reserves credits (`RunCredits.start`) and post the returned text in
    the chat as the Stick. `RunCredits` is not used by any text-chat code in this repo, so there is nothing to hook
