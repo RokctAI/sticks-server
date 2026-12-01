@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -176,7 +177,8 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     expect(await after.json()).toEqual(creditsOk);
   }, 300_000);
 
-  // Real Pulsar asks the hub for packs and the purchase check; the platform test adds the hub step separately.
+  // Google Play cannot be reached from CI, so against real Pulsar the next test buys the same pack on the web (PayFast
+  // through the hub) instead; this one runs on the stand-in only.
   it.skipIf(REAL_PULSAR)("top-up over HTTP: packs and top_up need a session, go to Pulsar over the socket with the engine secret, and a token is used once", async () => {
     const packsOut = await handles.app.request("/internal/credits/packs");
     expect(packsOut.status).toBe(401);
@@ -222,6 +224,45 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     // Balance is off on the stand-in, so the strip keeps its old state.
     const read = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
     expect(await read.json()).toEqual({ state: "ok" });
+  }, 300_000);
+
+  // Platform test only: real Pulsar and the real hub (PlatformStack platform/tests). The hub sells PACK on the web; the
+  // checkout makes a PayFast order, STICKS_E2E_MARK_PAID <order> marks it paid as PayFast's notice would, and top_up
+  // claims it. CI cannot reach PayFast, so that one step is the platform test's.
+  it.runIf(REAL_PULSAR)("web top-up over HTTP against real Pulsar and the hub: packs, checkout, paid order claimed once", async () => {
+    const { cookie } = await signUp("webtopup");
+    const headers = { "content-type": "application/json", cookie, origin: ORIGIN };
+    const packs = await handles.app.request("/internal/credits/packs", { headers: { cookie, origin: ORIGIN } });
+    expect(packs.status).toBe(200);
+    expect(await packs.json()).toEqual({ packs: [PACK] });
+
+    const checkout = await handles.app.request("/internal/credits/checkout", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ product_id: PACK.product_id }),
+    });
+    expect(checkout.status).toBe(200);
+    const order = ((await checkout.json()) as { order: string }).order;
+    expect(order).toMatch(/^pf:/);
+
+    const post = (json: unknown) =>
+      handles.app.request("/internal/credits/top_up", { method: "POST", headers, body: JSON.stringify(json) });
+    const unpaid = await post({ product_id: PACK.product_id, purchase_token: order });
+    expect(unpaid.status).toBe(402);
+
+    execFileSync("sh", ["-c", `${process.env.STICKS_E2E_MARK_PAID ?? "false"} "$1"`, "sh", order.slice(3)], { stdio: "ignore" });
+    const before = ((await (await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } })).json()) as { balance: number }).balance;
+    const bought = await post({ product_id: PACK.product_id, purchase_token: order });
+    expect(bought.status).toBe(200);
+    const got = (await bought.json()) as { ok: boolean; added: number; balance: number };
+    expect(got).toMatchObject({ ok: true, added: PACK.credits });
+    expect(got.balance).toBe(before + PACK.credits);
+
+    // The same order again adds nothing.
+    const again = await post({ product_id: PACK.product_id, purchase_token: order });
+    const after = ((await (await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } })).json()) as { balance: number }).balance;
+    expect(after).toBe(got.balance);
+    expect([200, 402]).toContain(again.status);
   }, 300_000);
 
   it("a chat keeps what was said: two messages to one Stick are both stored, in order, after two completed runs", async () => {
