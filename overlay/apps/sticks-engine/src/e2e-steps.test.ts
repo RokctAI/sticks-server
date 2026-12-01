@@ -150,5 +150,16 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     // The Stick answered each message (an assistant message after each user message).
     expect(messages.slice(at(first) + 1).some((m) => m.role === "assistant")).toBe(true);
     expect(messages.slice(at(second) + 1).some((m) => m.role === "assistant")).toBe(true);
+
+    // Patch 0008 (turn time on every reply): each Stick reply carries a steps block with the turn's duration,
+    // even a turn that used no tools. Upstream's completedRunBlocks adds it when a run is finalized.
+    const replies = messages.filter((m) => m.role === "assistant");
+    expect(replies.length).toBeGreaterThanOrEqual(2);
+    for (const reply of replies) {
+      const blocks = (Array.isArray(reply.blocks) ? reply.blocks : []) as Array<{ kind?: string; durationMs?: unknown }>;
+      const steps = blocks.filter((b) => b.kind === "steps");
+      expect(steps.length).toBeGreaterThan(0);
+      expect(typeof steps[steps.length - 1]?.durationMs).toBe("number");
+    }
   }, 600_000);
 });
