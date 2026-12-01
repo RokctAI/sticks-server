@@ -16,22 +16,24 @@ export function tzOffsetFromEnv(env: NodeJS.ProcessEnv): number {
 
 /**
  * The engine's end-of-day deps. The chat listing and cursor reads come from the engine (its typed Prisma
- * client). The summariser needs upstream's compaction runtime, which the engine does not expose yet, so it
- * fails with a clear message; the Engram write is not connected (Pulsar side).
+ * client); `compact` is upstream's compactHistory bound to the engine's handles (patch 0017 exposes the memory
+ * resolver it needs). Without `compact` the summary fails with a clear message and the chat's context is kept.
  */
 export function engineEndOfDayDeps(options: {
   activeChats: (day: string) => Promise<{ id: string }[]>;
   readThread: (threadId: string) => Promise<ThreadCursor>;
+  /** Upstream's compactHistory for one thread. */
+  compact?: (threadId: string) => Promise<void>;
   /** Pulsar's Engram write; when missing, every write fails and contexts are kept. */
   engram?: EngramTransport;
 }): EndOfDayDeps {
   return endOfDayDeps({
     activeChats: options.activeChats,
-    compact: async () => {
-      throw new Error(
-        "end of day: upstream's summariser (compactHistory) needs the agent runtime, which the engine does not expose yet",
-      );
-    },
+    compact:
+      options.compact ??
+      (async () => {
+        throw new Error("end of day: upstream's summariser (compactHistory) is not connected");
+      }),
     readThread: options.readThread,
     engram: options.engram ?? notConnectedEngram(),
   });

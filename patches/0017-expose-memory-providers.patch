@@ -1,0 +1,24 @@
+Expose the Space memory resolver on AppHandles so the Sticks engine can run upstream's compactHistory
+for the end-of-day summary (overlay/apps/sticks-engine/src/end-of-day-wiring.ts).
+
+diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
+index 4a263d7..4e5509c 100644
+--- a/apps/api/src/app.ts
++++ b/apps/api/src/app.ts
+@@ -187,6 +187,8 @@ export interface AppHandles {
+   notifications: NotificationProvider;
+   executor: ReturnType<typeof createRunExecutor>;
+   runtime: AgentRuntime;
++  /** Sticks: the Space memory resolver, so the engine can run compactHistory at end of day. */
++  memoryProviders: SpaceMemoryProviderResolver;
+   awaitIdle?: () => Promise<void>;
+   backgroundFailures?: () => Array<{ name: string; count: number }>;
+   /** Node `upgrade` listener for desktop device sockets; absent when the feature is off. */
+@@ -868,6 +870,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+     notifications,
+     executor,
+     runtime,
++    memoryProviders,
+     awaitIdle: inMemoryJobs ? () => inMemoryJobs.awaitIdle() : undefined,
+     backgroundFailures: inMemoryJobs ? () => inMemoryJobs.failureCounts() : undefined,
+     handleUpgrade: userDeviceHub?.handleUpgrade,

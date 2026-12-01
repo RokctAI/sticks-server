@@ -1,7 +1,7 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
 import { fileURLToPath } from "node:url";
-import { InMemoryRealtimeFanout } from "../../../packages/adapters/src/index.ts";
+import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
 import { createApp, type AppHandles } from "../../api/src/app.js";
 import { deployMigrations } from "../../../packages/db/src/index.ts";
 import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/src/index.ts";
@@ -21,6 +21,7 @@ import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { acknowledgeCreditsBack, creditsView, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
+import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { ensureOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
@@ -142,13 +143,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // Recover what a restart lost, before anything serves (spec 7.6, brief task 7). The one timer for
   // the nearest due item is held by the scheduler; stop() clears it before upstream shuts down.
   // The end-of-day job (brief task 18) is held in the scheduler's one timer when STICKS_END_OF_DAY is set.
-  // The chat listing and cursor reads are real; the summariser (upstream's compactHistory needs the agent
-  // runtime) and the Engram write (Pulsar side) are not connected yet, so a day fails with a clear error
-  // (logged by onError) and the next day still runs.
+  // Each active chat is summarised by upstream's compactHistory (its own model and memory deps) and the summary
+  // goes to Engram over the Pulsar socket. A chat that fails keeps its context and is tried again the next day.
   const offset = tzOffsetFromEnv(env);
   // The Pulsar unix socket (credits, Engram) and the per-tenant engine secret.
   const pulsarSocket = env.STICKS_PULSAR_SOCKET?.trim();
   const creditsSecret = engineSecretFrom(dir);
+  const deploymentModel = resolveDeploymentModel(env);
   const scheduler = startBootScheduler({
     prisma: handles.prisma,
     jobs: handles.jobs,
@@ -156,6 +157,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       env,
       engineEndOfDayDeps({
         ...(pulsarSocket && creditsSecret ? { engram: socketEngram(pulsarSocket, creditsSecret, env.STICKS_TENANT?.trim() ?? "") } : {}),
+        compact: (threadId) =>
+          compactHistory(
+            {
+              prisma: handles.prisma,
+              runtime: handles.runtime,
+              jobs: handles.jobs,
+              memoryProviders: handles.memoryProviders,
+              deploymentModelKey: deploymentModel.key,
+              deploymentModelConfigured: deploymentModel.configured,
+              ...(handles.executor.resolveModel ? { resolveModel: handles.executor.resolveModel } : {}),
+            },
+            threadId,
+          ),
         activeChats: (day) =>
           handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset), select: { id: true }, take: 500 }),
         readThread: (threadId) =>
