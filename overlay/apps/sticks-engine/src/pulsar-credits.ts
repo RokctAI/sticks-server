@@ -66,12 +66,15 @@ export type CreditsAnswer = {
   low?: boolean | undefined;
   renews_at?: string | undefined;
   added_micros?: number | undefined;
-  packs?: Array<{ product_id: string; credits: number }> | undefined;
+  packs?: Array<{ product_id: string; credits: number; web_price_zar?: string }> | undefined;
+  /** /credits/checkout: the web order ("pf:<id>", the purchase_token for top_up) and the PayFast form to post. */
+  order?: string | undefined;
+  checkout?: { url: string; fields: Record<string, string> } | undefined;
 };
 
 /** The four Pulsar calls. Each answers {ok: true, block_micros?} or {ok: false, reason}. */
 export interface CreditsTransport {
-  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance" | "/credits/packs" | "/credits/top_up", body: Record<string, unknown>): Promise<CreditsAnswer>;
+  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance" | "/credits/packs" | "/credits/checkout" | "/credits/top_up", body: Record<string, unknown>): Promise<CreditsAnswer>;
 }
 
 /** HTTP over the unix socket in STICKS_PULSAR_SOCKET, with the per-tenant engine secret. */
@@ -94,9 +97,10 @@ export function socketTransport(socketPath: string, secret: string, timeoutMs = 
             res.on("data", (c: string) => (text += c));
             res.on("end", () => {
               try {
-                const parsed = JSON.parse(text) as { ok?: boolean; block_micros?: number; reason?: string; balance_micros?: number; low?: boolean; renews_at?: string };
+                const parsed = JSON.parse(text) as Omit<CreditsAnswer, "ok"> & { ok?: boolean };
                 if (res.statusCode && res.statusCode >= 500) return reject(new Error(`pulsar answered HTTP ${res.statusCode}`));
-                resolve({ ok: parsed.ok === true, block_micros: parsed.block_micros, reason: parsed.reason, balance_micros: parsed.balance_micros, low: parsed.low, renews_at: parsed.renews_at });
+                // Every field is passed on (packs, added_micros, order, checkout were dropped before).
+                resolve({ ...parsed, ok: parsed.ok === true });
               } catch {
                 reject(new Error(`pulsar answered HTTP ${res.statusCode} without JSON`));
               }
@@ -370,7 +374,8 @@ export async function onCreditsRefused(query: SqlQuery, botId: string, e: Credit
 // Top-up packs (Ray, 2026-12-01: paid packs when out; approved sheet .rokct/evidence/sticks-topup-renders in agent).
 // Pulsar names the Google Play products and how many credits each adds; Google Play prices them in the app.
 
-export type TopUpPack = { product_id: string; credits: number };
+/** web_price_zar: also sold on the web through PayFast (absent: in the app through Google Play only). */
+export type TopUpPack = { product_id: string; credits: number; web_price_zar?: string };
 
 /** The packs on sale (Pulsar /credits/packs). No Pulsar or no answer: no packs, so the app shows none. */
 export async function topUpPacks(t?: CreditsTransport): Promise<TopUpPack[]> {
@@ -381,6 +386,24 @@ export async function topUpPacks(t?: CreditsTransport): Promise<TopUpPack[]> {
     return r.packs.filter((k) => typeof k?.product_id === "string" && k.product_id !== "" && Number.isFinite(k.credits) && k.credits > 0);
   } catch {
     return [];
+  }
+}
+
+export type WebCheckout = { ok: true; order: string; checkout: { url: string; fields: Record<string, string> } } | { ok: false; reason: string };
+
+/**
+ * A web purchase of a pack (Pulsar /credits/checkout, a once-off PayFast payment through the hub). The browser posts
+ * checkout.fields to checkout.url; after PayFast sends it back, the app calls top_up with purchase_token = order.
+ */
+export async function webCheckout(t: CreditsTransport | undefined, productId: string): Promise<WebCheckout> {
+  if (!productId) return { ok: false, reason: "bad_request" };
+  if (!t) return { ok: false, reason: "service_unavailable" };
+  try {
+    const r = await t.call("/credits/checkout", { product_id: productId });
+    if (r.ok && r.order && r.checkout?.url && r.checkout.fields) return { ok: true, order: r.order, checkout: r.checkout };
+    return { ok: false, reason: r.reason ?? "service_unavailable" };
+  } catch {
+    return { ok: false, reason: "service_unavailable" };
   }
 }
 
