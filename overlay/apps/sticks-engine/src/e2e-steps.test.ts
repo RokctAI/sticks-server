@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,11 +15,55 @@ const ORIGIN = "http://127.0.0.1:5173";
 // A fixture, not a credential. Kept apart from the header prefix so the header is built, not written out.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "0002";
 
+// A stand-in for Pulsar on the real unix socket (STICKS_PULSAR_SOCKET), so the engine's own socketTransport, HTTP
+// routes and session checks run end to end. Runs are let through (reserve/extend/settle ok); balance is "off"
+// (service_unavailable), so the other steps see the state they saw before. Packs and top_up answer like core.
+const PACK = { product_id: "credits_500", credits: 500, web_price_zar: "49.00" };
+const pulsarCalls: Array<{ path: string; auth: string | undefined; body: Record<string, unknown> }> = [];
+const toppedUp = new Set<string>();
+function startPulsarStandIn(socketPath: string): Promise<Server> {
+  const server = createServer((req, res) => {
+    let text = "";
+    req.on("data", (c: Buffer) => (text += c.toString("utf8")));
+    req.on("end", () => {
+      const body = (text ? JSON.parse(text) : {}) as Record<string, unknown>;
+      const path = req.url ?? "";
+      pulsarCalls.push({ path, auth: req.headers.authorization, body });
+      const send = (answer: unknown) => {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(answer));
+      };
+      if (req.headers.authorization !== `Bearer ${ENGINE_SECRET}`) return send({ ok: false, reason: "unauthorized" });
+      switch (path) {
+        case "/credits/reserve":
+        case "/credits/extend":
+          return send({ ok: true, block_micros: 500_000 });
+        case "/credits/settle":
+          return send({ ok: true });
+        case "/credits/packs":
+          return send({ ok: true, packs: [PACK, { product_id: "", credits: 10 }, { product_id: "credits_zero", credits: 0 }] });
+        case "/credits/top_up": {
+          if (body.product_id !== PACK.product_id) return send({ ok: false, reason: "unknown_product" });
+          const token = String(body.purchase_token);
+          // Idempotent on the purchase token, like core's credits_wallet.top_up.
+          if (toppedUp.has(token)) return send({ ok: false, reason: "already_used" });
+          toppedUp.add(token);
+          return send({ ok: true, added_micros: PACK.credits * 10_000, balance_micros: 1_200 * 10_000 });
+        }
+        default:
+          return send({ ok: false, reason: "service_unavailable" });
+      }
+    });
+  });
+  return new Promise((resolve) => server.listen(socketPath, () => resolve(server)));
+}
+
 describe("end-to-end steps on one engine (shared Postgres, scripted model)", () => {
   let pg: DisposablePostgres;
   let secrets: string;
   let dataDir: string;
   let handles: AppHandles;
+  let pulsar: Server;
 
   beforeAll(async () => {
     pg = await startPostgres();
@@ -31,8 +76,10 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     await writeFile(join(secrets, "engine_secret"), ENGINE_SECRET);
     dataDir = await mkdtemp(join(tmpdir(), "sticks-e2e-data-"));
     await mkdir(join(dataDir, "home"), { recursive: true });
+    const pulsarSocket = join(secrets, "pulsar.sock");
+    pulsar = await startPulsarStandIn(pulsarSocket);
     handles = await startEngine({
-      env: { STICKS_DATABASE_URL: uri.toString() },
+      env: { STICKS_DATABASE_URL: uri.toString(), STICKS_PULSAR_SOCKET: pulsarSocket },
       secretsDir: secrets,
       overrides: {
         dataDir,
@@ -47,6 +94,7 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
 
   afterAll(async () => {
     await handles?.stop();
+    await new Promise((resolve) => (pulsar ? pulsar.close(resolve) : resolve(undefined)));
     await pg?.stop();
     await rm(secrets, { recursive: true, force: true });
     await rm(dataDir, { recursive: true, force: true });
@@ -118,6 +166,53 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     expect(((await renewed.json()) as { woken: string[] }).woken).toEqual([]);
     const after = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
     expect(await after.json()).toEqual({ state: "ok" });
+  }, 300_000);
+
+  it("top-up over HTTP: packs and top_up need a session, go to Pulsar over the socket with the engine secret, and a token is used once", async () => {
+    const packsOut = await handles.app.request("/internal/credits/packs");
+    expect(packsOut.status).toBe(401);
+    const topUpOut = await handles.app.request("/internal/credits/top_up", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ product_id: PACK.product_id, purchase_token: "gp:signed-out" }),
+    });
+    expect(topUpOut.status).toBe(401);
+    expect(pulsarCalls.filter((c) => c.path === "/credits/packs" || c.path === "/credits/top_up")).toEqual([]);
+
+    const { cookie } = await signUp("topup");
+    const packs = await handles.app.request("/internal/credits/packs", { headers: { cookie, origin: ORIGIN } });
+    expect(packs.status).toBe(200);
+    // Packs without a product id or with no credits are dropped.
+    expect(await packs.json()).toEqual({ packs: [PACK] });
+
+    const post = (json: unknown) =>
+      handles.app.request("/internal/credits/top_up", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie, origin: ORIGIN },
+        body: JSON.stringify(json),
+      });
+    const missing = await post({ product_id: PACK.product_id });
+    expect(missing.status).toBe(400);
+
+    const bought = await post({ product_id: PACK.product_id, purchase_token: "gp:token-1" });
+    expect(bought.status).toBe(200);
+    expect(await bought.json()).toEqual({ ok: true, added: 500, balance: 1_200 });
+    const call = pulsarCalls.find((c) => c.path === "/credits/top_up");
+    expect(call?.auth).toBe(`Bearer ${ENGINE_SECRET}`);
+    expect(call?.body).toMatchObject({ product_id: PACK.product_id, purchase_token: "gp:token-1" });
+    expect(typeof call?.body.user).toBe("string");
+    expect(call?.body.user).not.toBe("");
+
+    const again = await post({ product_id: PACK.product_id, purchase_token: "gp:token-1" });
+    expect(again.status).toBe(402);
+    expect(await again.json()).toEqual({ ok: false, reason: "already_used" });
+    const unknown = await post({ product_id: "nope", purchase_token: "gp:token-2" });
+    expect(unknown.status).toBe(402);
+    expect(await unknown.json()).toEqual({ ok: false, reason: "unknown_product" });
+
+    // Balance is off on the stand-in, so the strip keeps its old state.
+    const read = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
+    expect(await read.json()).toEqual({ state: "ok" });
   }, 300_000);
 
   it("a chat keeps what was said: two messages to one Stick are both stored, in order, after two completed runs", async () => {
