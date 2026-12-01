@@ -161,6 +161,8 @@ def main() -> int:
                     help="leave out this patch (one copied from an upstream PR the tag already holds); repeatable")
     ap.add_argument("--no-tests", action="store_true",
                     help="skip the overlay tests (the image build: some tests need Docker, and CI's engine job runs them)")
+    ap.add_argument("--only", action="append",
+                    help="run only overlay test files whose path contains this text (platformstack's platform test); repeatable")
     args = ap.parse_args()
 
     pin = up.read_pin(ROOT / "upstream.pin")
@@ -252,6 +254,8 @@ def main() -> int:
             print("tsc reports errors only inside upstream packages our code imports; upstream's check covers them")
 
     tests = overlay_test_files(overlay_list)
+    if args.only:
+        tests = [t for t in tests if any(o in str(t) for o in args.only)]
     if args.no_tests:
         step("overlay tests: skipped (--no-tests)")
         return EXIT_OK

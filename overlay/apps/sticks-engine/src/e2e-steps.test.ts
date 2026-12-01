@@ -9,11 +9,17 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import type { AppHandles } from "../../api/src/app.js";
 import { startEngine } from "./engine.js";
 
+// Two layers (README "Testing: two layers"): this file runs here against a Pulsar stand-in, and PlatformStack reruns it
+// against real Pulsar. A new or changed step must pass both ways; update PlatformStack's platform test with it.
 // End-to-end steps on one real engine over HTTP: what one step does is what the next step sees.
 // Scripted model (no provider key); the Groq version is listed in docs/tasks/groq-e2e.md.
 const ORIGIN = "http://127.0.0.1:5173";
 // A fixture, not a credential. Kept apart from the header prefix so the header is built, not written out.
-const ENGINE_SECRET = "engine-secret-for-tests-" + "0002";
+// Platform test (platformstack platform/tests): STICKS_E2E_PULSAR_SOCKET names a real Pulsar's engine socket and
+// STICKS_E2E_ENGINE_SECRET its secret; the stand-in below is then not started and the same steps run against Pulsar.
+const REAL_PULSAR_SOCKET = process.env.STICKS_E2E_PULSAR_SOCKET ?? "";
+const REAL_PULSAR = REAL_PULSAR_SOCKET !== "";
+const ENGINE_SECRET = REAL_PULSAR ? (process.env.STICKS_E2E_ENGINE_SECRET ?? "") : "engine-secret-for-tests-" + "0002";
 
 // A stand-in for Pulsar on the real unix socket (STICKS_PULSAR_SOCKET), so the engine's own socketTransport, HTTP
 // routes and session checks run end to end. Runs are let through (reserve/extend/settle ok); balance is "off"
@@ -76,8 +82,8 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     await writeFile(join(secrets, "engine_secret"), ENGINE_SECRET);
     dataDir = await mkdtemp(join(tmpdir(), "sticks-e2e-data-"));
     await mkdir(join(dataDir, "home"), { recursive: true });
-    const pulsarSocket = join(secrets, "pulsar.sock");
-    pulsar = await startPulsarStandIn(pulsarSocket);
+    const pulsarSocket = REAL_PULSAR ? REAL_PULSAR_SOCKET : join(secrets, "pulsar.sock");
+    if (!REAL_PULSAR) pulsar = await startPulsarStandIn(pulsarSocket);
     handles = await startEngine({
       env: { STICKS_DATABASE_URL: uri.toString(), STICKS_PULSAR_SOCKET: pulsarSocket },
       secretsDir: secrets,
@@ -130,13 +136,15 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
   };
 
   it("credits over HTTP: signed-out is refused, a signed-in owner sees ok, Continue clears nothing, renewal needs the engine secret", async () => {
+    // Real Pulsar has the wallet on, so the strip also shows the balance (credits); the stand-in has it off.
+    const creditsOk = REAL_PULSAR ? { state: "ok", balance: expect.any(Number) } : { state: "ok" };
     const refused = await handles.app.request("/internal/credits");
     expect(refused.status).toBe(401);
 
     const { cookie } = await signUp("credits");
     const read = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
     expect(read.status).toBe(200);
-    expect(await read.json()).toEqual({ state: "ok" });
+    expect(await read.json()).toEqual(creditsOk);
 
     // Nothing ran out, so Continue has nothing to clear (acknowledgeCreditsBack is false unless state is "back").
     const ack = await handles.app.request("/internal/credits/ack", { method: "POST", headers: { cookie, origin: ORIGIN } });
@@ -165,10 +173,11 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     expect(renewed.status).toBe(200);
     expect(((await renewed.json()) as { woken: string[] }).woken).toEqual([]);
     const after = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
-    expect(await after.json()).toEqual({ state: "ok" });
+    expect(await after.json()).toEqual(creditsOk);
   }, 300_000);
 
-  it("top-up over HTTP: packs and top_up need a session, go to Pulsar over the socket with the engine secret, and a token is used once", async () => {
+  // Real Pulsar asks the hub for packs and the purchase check; the platform test adds the hub step separately.
+  it.skipIf(REAL_PULSAR)("top-up over HTTP: packs and top_up need a session, go to Pulsar over the socket with the engine secret, and a token is used once", async () => {
     const packsOut = await handles.app.request("/internal/credits/packs");
     expect(packsOut.status).toBe(401);
     const topUpOut = await handles.app.request("/internal/credits/top_up", {
