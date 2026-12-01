@@ -136,13 +136,15 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
   };
 
   it("credits over HTTP: signed-out is refused, a signed-in owner sees ok, Continue clears nothing, renewal needs the engine secret", async () => {
+    // Real Pulsar has the wallet on, so the strip also shows the balance (credits); the stand-in has it off.
+    const creditsOk = REAL_PULSAR ? { state: "ok", balance: expect.any(Number) } : { state: "ok" };
     const refused = await handles.app.request("/internal/credits");
     expect(refused.status).toBe(401);
 
     const { cookie } = await signUp("credits");
     const read = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
     expect(read.status).toBe(200);
-    expect(await read.json()).toEqual({ state: "ok" });
+    expect(await read.json()).toEqual(creditsOk);
 
     // Nothing ran out, so Continue has nothing to clear (acknowledgeCreditsBack is false unless state is "back").
     const ack = await handles.app.request("/internal/credits/ack", { method: "POST", headers: { cookie, origin: ORIGIN } });
@@ -171,7 +173,7 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     expect(renewed.status).toBe(200);
     expect(((await renewed.json()) as { woken: string[] }).woken).toEqual([]);
     const after = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
-    expect(await after.json()).toEqual({ state: "ok" });
+    expect(await after.json()).toEqual(creditsOk);
   }, 300_000);
 
   // Real Pulsar asks the hub for packs and the purchase check; the platform test adds the hub step separately.
