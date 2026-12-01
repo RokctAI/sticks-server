@@ -29,3 +29,26 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
    working yet: the summary step always throws (end-of-day-wiring.ts:29-33) and core has no `/engram/remember`
    (end-of-day-adapters.ts:67-82). Order: core `/engram/remember`, then connect the summary step, then the low trigger
    (a `sticks_credit_low` marker row so it fires once per low event, cleared on renewal).
+
+## Design proposal: where credits live (for Ray; NOT built, 2026-12-01)
+
+Today core has no Sticks credits at all: no balance, no low threshold, no plan credits, no renewal date. It has token
+usage and limits (`core/pulsar/pulsar/tenant_lifecycle_v16.py:194-232`, `hub_quota.py:105-140`) and the hub's
+`next_billing_date` (`hub_status.py:89`, access control). Pulsar's socket (`engine_socket.py`) now answers
+`/credits/balance` with `service_unavailable` until this is decided, and the engine keeps its own state meanwhile.
+
+Proposal:
+1. **Where credits live: the hub (control plane) holds the account, Pulsar holds the tenant's running balance.** A
+   plan grants `credits_micros` per cycle (Hub Status already carries plan fields; add `credits_micros_per_cycle`). Pulsar
+   keeps one `Credit Balance` row per tenant (`balance_micros`, `cycle_start`, `renews_at`) and a `Credit Block` row per
+   run (reserve, extend, settle are rows, idempotent on `run`), so a restart loses nothing.
+2. **Low threshold: 20 percent of the cycle grant left** (the same figure the engine already uses to extend a block,
+   `EXTEND_BELOW = 0.2`, `pulsar-credits.ts:12`), configurable per plan. `low` is true while 0 < balance <= threshold.
+3. **renews_at source: the hub's `next_billing_date`** (`hub_status.py:89`), which `last_known` already stores
+   (trial: `trial_ends_on`). On renewal the hub reply moves `cycle_start`, resets `balance_micros` to the grant, and
+   Pulsar posts `/internal/credits/renewed` to the engine (the route exists, `engine.ts:221`).
+4. **Routes to build in Pulsar once agreed:** `/credits/reserve`, `/extend`, `/settle`, `/balance` per
+   `docs/pulsar-engine-interface.md:99-112`; `balance` answers `{ok: true, balance_micros, low, renews_at}`.
+5. **Per-Stick daily cap** (`stick_daily_cap`): a `Credit Day` row per Stick per day, checked in `reserve`.
+Open for Ray: the plan grants (how many credits per plan), whether unused credits roll over, and whether `low` should
+also depend on the day's burn rate.
