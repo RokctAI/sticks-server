@@ -44,6 +44,13 @@ No upstream source lives here. Upstream is read straight from https://github.com
 Run it by hand: `python scripts/sync_upstream.py --report report.md` (add `--write-pin` to update the
 pin file when the result is `10`). Tests: `python -m unittest discover -s tests -t .`
 
+## Testing: two layers
+
+1. **Here, with stand-ins.** Overlay tests (vitest) and `tests/` (Python) run in this repo's CI. Services outside the engine, such as Pulsar's engine socket, are faked (`e2e-steps.test.ts` starts a Pulsar stand-in).
+2. **In PlatformStack, with the real services.** PlatformStack's `platform/tests/run_platform_test.sh` (run by `pulsar-images-check.yml`) brings up the built images (its Postgres, the Pulsar hub and tenant) and reruns this repo's own tests with the stand-ins dropped. Today that is `e2e-steps.test.ts`, pointed at the tenant's real socket with `STICKS_E2E_PULSAR_SOCKET` and `STICKS_E2E_ENGINE_SECRET`.
+
+**When you patch:** if you add or change a test that uses a stand-in for a real service, make it also run against the real one (an env switch like `STICKS_E2E_PULSAR_SOCKET`; skip a step only where CI can't reach the service, such as Google Play), and update PlatformStack's platform test to run it (`--only <file>` in `run_platform_test.sh`, and its pinned `STICKS_E2E_REF`). Say in the PR which platform test covers it.
+
 ## Status
 Seeded 2026-11-09 on upstream `v0.8.0`. Pin moved to `v0.11.0` (commit `ef5c3dd9`, image index digests
 from `docker buildx imagetools inspect`) on 2026-11-15. On that pin, `scripts/sync_upstream.py` reported

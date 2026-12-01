@@ -9,6 +9,8 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import type { AppHandles } from "../../api/src/app.js";
 import { startEngine } from "./engine.js";
 
+// Two layers (README "Testing: two layers"): this file runs here against a Pulsar stand-in, and PlatformStack reruns it
+// against real Pulsar. A new or changed step must pass both ways; update PlatformStack's platform test with it.
 // End-to-end steps on one real engine over HTTP: what one step does is what the next step sees.
 // Scripted model (no provider key); the Groq version is listed in docs/tasks/groq-e2e.md.
 const ORIGIN = "http://127.0.0.1:5173";
