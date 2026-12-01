@@ -19,8 +19,10 @@ import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, 
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { acknowledgeCreditsBack, creditsView, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, type PausedRun, creditsView, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
+import { creditsRunHook } from "./credits-run-hook.js";
+import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { ensureOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
@@ -229,6 +231,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       .catch((error) => logger.error("credits boot settle failed; will retry next boot", error));
   }
 
+  // Chat runs are metered through Pulsar (patch 0018): the first model call reserves, the finish settles, and a
+  // refusal records the pause with its chat. Off when there is no socket or secret (runs are unmetered, as before).
+  const runCredits =
+    pulsarSocket && creditsSecret
+      ? creditsRunHook(socketTransport(pulsarSocket, creditsSecret), sql, async (runId) =>
+          (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
+        )
+      : undefined;
+  if (runCredits) {
+    sticksCallObservers.push(runCredits.observer);
+    runFinishedHooks.push((e) => runCredits.finished(e));
+  }
+  // Set once the follow-up deps exist (below): continues a paused Stick in the chat where it stopped.
+  let wakePaused: ((botId: string, where: PausedRun) => Promise<void>) | undefined;
+
   // Credits renewed (a new cycle, a new day for a Stick's daily cap, or a top-up): Pulsar posts
   // {scope: "cycle" | "day" | "all"} with the engine secret, and every Stick stopped for credits carries on.
   // Waking a Stick needs the run hooks (with the v0.13.0 repin); until then it fails and the record stays.
@@ -239,8 +256,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const body = (await c.req.json().catch(() => ({}))) as { scope?: string };
     const scope = body.scope === "day" || body.scope === "all" ? body.scope : "cycle";
     await recordRenewal(sql, scope);
-    const woken = await resumeAfterRenewal(sql, scope, async () => {
-      throw new Error("waking a Stick needs the run hooks (v0.13.0 repin)");
+    const woken = await resumeAfterRenewal(sql, scope, async (botId, where) => {
+      if (!where || !wakePaused) throw new Error("no chat recorded for this pause, or follow-ups are not ready");
+      await wakePaused(botId, where);
     });
     return c.json({ woken });
   });
@@ -480,6 +498,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     };
     const queueFollowUp = async (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => {
       await queueFollowUpDurable(followUps, e, userId, prompt, delaySeconds);
+    };
+    wakePaused = async (botId, where) => {
+      const e = { runId: where.runId, outcome: "credits_renewed", spaceId: where.spaceId, threadId: where.threadId, botId };
+      await learnOrg(e.spaceId);
+      const queued = await queueFollowUpDurable(followUps, e, where.userId, "Credits have renewed. Carry on where you stopped.", 0);
+      if (!queued) throw new Error("tenant is draining; the pause stays for the next renewal");
     };
     runFinishedHooks.push(async (e) => {
       await learnOrg(e.spaceId);

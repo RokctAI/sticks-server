@@ -1,0 +1,37 @@
+Sticks: let the engine meter chat runs through Pulsar credits (overlay/apps/sticks-engine/src/credits-run-hook.ts).
+
+diff --git a/packages/adapters/src/runs/turn/run-model.ts b/packages/adapters/src/runs/turn/run-model.ts
+index e578192..3df589c 100644
+--- a/packages/adapters/src/runs/turn/run-model.ts
++++ b/packages/adapters/src/runs/turn/run-model.ts
+@@ -3,6 +3,7 @@ import type {
+   AgentRunRequest,
+   AgentRuntime,
+   ModelBilling,
++  ModelCallObserver,
+   ModelCredentialFailedState,
+   ModelCredentialRetireReason,
+ } from "@rakazo/adapter-kit";
+@@ -174,6 +175,12 @@ export async function modelCreditBillingEnabled(
+   );
+ }
+ 
++/**
++ * Sticks (patch 0018): when the deployment's own credit billing gives no observer, the first observer returned
++ * here meters the run's model calls (the engine's Pulsar credits). Empty means upstream behaviour.
++ */
++export const sticksCallObservers: Array<(scope: { userId: string; spaceId: string }) => ModelCallObserver | undefined> = [];
++
+ export async function resolveModelKey(...args: Parameters<typeof resolveModelKeyMaterial>) {
+   const [deps, userId, spaceId, , provider] = args;
+   const operatorFunded = args[7]?.operatorFunded === true;
+@@ -225,7 +232,8 @@ export async function resolveModelKey(...args: Parameters<typeof resolveModelKey
+   const apiKey = material.apiKey ?? runtimeKey;
+   if (apiKey) args[6]?.([apiKey]);
+   const callObserver =
+-    !credential && billingEnabled ? await hostedModelCreditObserver(deps.prisma, scope) : undefined;
++    (!credential && billingEnabled ? await hostedModelCreditObserver(deps.prisma, scope) : undefined) ??
++    sticksCallObservers[0]?.(scope);
+   const fundingOfferingId =
+     creditOfferingId ??
+     (!operatorFunded && !credential

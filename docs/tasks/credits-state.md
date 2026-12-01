@@ -23,7 +23,16 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
   `engineEndOfDayDeps({compact})`, and core `/engram/remember` exists (core#1803), so the daily summary now runs end to end.
   The low trigger (item 3 below) is still to do.
 
-## NOT built: waits for the v0.13.0 run hooks (upstream code is not in this repo)
+## Built (2026-12-01, run hooks)
+- Patch 0018 adds `sticksCallObservers` in upstream run-model.ts; `credits-run-hook.ts` answers with an observer that
+  reserves on a chat run's first model call, extends and records usage per call, and settles in `runFinishedHooks`.
+- A refusal throws `CreditsRefused` (its message is the friendly text). When that run finishes, the pause is recorded
+  with the run's chat (`run_id, thread_id, space_id, user_id`).
+- `/internal/credits/renewed` wakes each paused Stick with a follow-up run in that chat ("Credits have renewed. Carry on
+  where you stopped."). A pause recorded before this change has no chat and stays until the Continue tap.
+- NOT checked: whether upstream shows the refusal's message in the chat as the Stick's reply, or only as a run error.
+
+## Was: waits for the v0.13.0 run hooks (items 1-2 now built above)
 1. Call `onCreditsRefused()` where a text-chat run reserves credits (`RunCredits.start`) and post the returned text in
    the chat as the Stick. `RunCredits` is not used by any text-chat code in this repo, so there is nothing to hook
    until the repin brings the run hooks. Until then nothing records a pause from text chat, so the state stays `ok`.
