@@ -1,0 +1,82 @@
+Sticks: let the engine meter chat runs through Pulsar credits (overlay/apps/sticks-engine/src/credits-run-hook.ts).
+A refusal is terminal (no backup model) and its friendly text is the run's visible summary.
+
+diff --git a/packages/adapters/src/runs/turn/run-model.ts b/packages/adapters/src/runs/turn/run-model.ts
+index e578192..3e0573b 100644
+--- a/packages/adapters/src/runs/turn/run-model.ts
++++ b/packages/adapters/src/runs/turn/run-model.ts
+@@ -3,6 +3,7 @@ import type {
+   AgentRunRequest,
+   AgentRuntime,
+   ModelBilling,
++  ModelCallObserver,
+   ModelCredentialFailedState,
+   ModelCredentialRetireReason,
+ } from "@rakazo/adapter-kit";
+@@ -83,6 +84,8 @@ export function isTerminalModelSetupError(error: unknown): boolean {
+     error instanceof UnavailableModelForAuthError ||
+     error instanceof ModelCreditConnectionUnavailableError ||
+     error instanceof HostedModelCreditsRequiredError ||
++    // Sticks (patch 0018): an observer's refusal is final; no backup model, no retry.
++    (error instanceof Error && (error as { sticksTerminal?: unknown }).sticksTerminal === true) ||
+     isRetiredModelCredentialError(error) ||
+     (error instanceof Error &&
+       (error.message === CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE ||
+@@ -174,6 +177,12 @@ export async function modelCreditBillingEnabled(
+   );
+ }
+ 
++/**
++ * Sticks (patch 0018): when the deployment's own credit billing gives no observer, the first observer returned
++ * here meters the run's model calls (the engine's Pulsar credits). Empty means upstream behaviour.
++ */
++export const sticksCallObservers: Array<(scope: { userId: string; spaceId: string }) => ModelCallObserver | undefined> = [];
++
+ export async function resolveModelKey(...args: Parameters<typeof resolveModelKeyMaterial>) {
+   const [deps, userId, spaceId, , provider] = args;
+   const operatorFunded = args[7]?.operatorFunded === true;
+@@ -225,7 +234,8 @@ export async function resolveModelKey(...args: Parameters<typeof resolveModelKey
+   const apiKey = material.apiKey ?? runtimeKey;
+   if (apiKey) args[6]?.([apiKey]);
+   const callObserver =
+-    !credential && billingEnabled ? await hostedModelCreditObserver(deps.prisma, scope) : undefined;
++    (!credential && billingEnabled ? await hostedModelCreditObserver(deps.prisma, scope) : undefined) ??
++    sticksCallObservers[0]?.(scope);
+   const fundingOfferingId =
+     creditOfferingId ??
+     (!operatorFunded && !credential
+diff --git a/packages/core/src/runs/run-error.ts b/packages/core/src/runs/run-error.ts
+index eb68004..19590b7 100644
+--- a/packages/core/src/runs/run-error.ts
++++ b/packages/core/src/runs/run-error.ts
+@@ -127,6 +127,22 @@ const MODEL_CONNECTION_RUN_ERRORS = new Set([
+   MODEL_CREDITS_EXHAUSTED_ERROR,
+   MODEL_UNPRICED_FOR_CREDITS_ERROR,
+ ]);
++/**
++ * Sticks (patch 0018): messages written for the person (out of credits). Fixed here so the web and mobile bundles,
++ * which call normalizeRunError on the stored run.error, show them unchanged as the summary.
++ */
++export const STICKS_CREDITS_OUT_ERROR =
++  "You have used all your credits for now. Your work so far is saved, and your Sticks carry on by themselves when your credits renew.";
++export const STICKS_DAILY_CAP_ERROR =
++  "This Stick has reached today's spending limit. Your work so far is saved, and it carries on tomorrow.";
++export const STICKS_UNAVAILABLE_ERROR =
++  "Sticks is not available right now. Your work so far is saved. Please try again a little later.";
++export const sticksRunErrors: ReadonlySet<string> = new Set([
++  STICKS_CREDITS_OUT_ERROR,
++  STICKS_DAILY_CAP_ERROR,
++  STICKS_UNAVAILABLE_ERROR,
++]);
++
+ const APP_RUN_ERRORS = new Set([
+   ...MODEL_OUTPUT_RUN_ERRORS,
+   ...MODEL_CONNECTION_RUN_ERRORS,
+@@ -315,6 +331,7 @@ export function normalizeRunError(
+   }
+   if (isComputerAllowanceUsed(trimmed)) return { summary: details, details, recovery: "plan" };
+   // Preserve only known recovery advice: provider diagnostics can also be plain text.
++  if (sticksRunErrors.has(trimmed)) return { summary: trimmed, details };
+   if (APP_RUN_ERRORS.has(trimmed)) {
+     return MODEL_OUTPUT_RUN_ERRORS.has(trimmed)
+       ? { summary: details, details, kind: "output" }

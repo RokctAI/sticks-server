@@ -7,6 +7,8 @@
 // Units are micro-dollars; 10,000 make one credit (1 credit = 1 US cent).
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
+// The texts live in upstream's run-error.ts (patch 0018) so the web and mobile apps show them as the summary too.
+import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
 
 export const MICROS_PER_CREDIT = 10_000;
 export const EXTEND_BELOW = 0.2;
@@ -30,12 +32,12 @@ export function friendlyCreditsMessage(reason: string): string {
   switch (reason) {
     case "tenant_credits_exhausted":
     case "credits exhausted":
-      return "You have used all your credits for now. Your work so far is saved, and your Sticks carry on by themselves when your credits renew.";
+      return STICKS_CREDITS_OUT_ERROR;
     case "stick_daily_cap":
-      return "This Stick has reached today's spending limit. Your work so far is saved, and it carries on tomorrow.";
+      return STICKS_DAILY_CAP_ERROR;
     default:
       // service_unavailable (our platform balance or a model provider is down), or anything unknown.
-      return "Sticks is not available right now. Your work so far is saved. Please try again a little later.";
+      return STICKS_UNAVAILABLE_ERROR;
   }
 }
 
@@ -45,6 +47,9 @@ export class CreditsRefused extends Error {
   constructor(readonly reason: string) {
     super(friendlyCreditsMessage(reason));
     this.friendly = this.message;
+    this.name = "CreditsRefused";
+    // Patch 0018: upstream treats this as final (no backup model, no retry) and shows the message as the summary.
+    (this as { sticksTerminal?: boolean }).sticksTerminal = true;
     // The real reason stays in the backend log only; the person sees the friendly text.
     console.error(JSON.stringify({ level: "warn", event: "credits_refused", reason }));
   }
@@ -216,14 +221,23 @@ export const CREDIT_PAUSED_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit
   reason text NOT NULL,
   paused_at timestamptz NOT NULL DEFAULT now()
 )`;
+/** Where the refused run was, so the wake after renewal continues in the same chat (run hook, patch 0018). */
+const CREDIT_PAUSED_WHERE_SQL = `ALTER TABLE sticks_credit_paused
+  ADD COLUMN IF NOT EXISTS run_id text, ADD COLUMN IF NOT EXISTS thread_id text,
+  ADD COLUMN IF NOT EXISTS space_id text, ADD COLUMN IF NOT EXISTS user_id text`;
+
+export type PausedRun = { runId: string; threadId: string; spaceId: string; userId: string };
 
 /** Records that a Stick stopped for credits. Only credit reasons are recorded; an outage is not. */
-export async function recordCreditPause(query: SqlQuery, botId: string, reason: string): Promise<boolean> {
+export async function recordCreditPause(query: SqlQuery, botId: string, reason: string, where?: PausedRun): Promise<boolean> {
   if (!["tenant_credits_exhausted", "credits exhausted", "stick_daily_cap"].includes(reason)) return false;
   await query(CREDIT_PAUSED_TABLE_SQL, []);
+  await query(CREDIT_PAUSED_WHERE_SQL, []);
   await query(
-    `INSERT INTO sticks_credit_paused (bot_id, reason) VALUES ($1, $2) ON CONFLICT (bot_id) DO UPDATE SET reason = EXCLUDED.reason, paused_at = now()`,
-    [botId, reason],
+    `INSERT INTO sticks_credit_paused (bot_id, reason, run_id, thread_id, space_id, user_id) VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (bot_id) DO UPDATE SET reason = EXCLUDED.reason, paused_at = now(), run_id = EXCLUDED.run_id,
+       thread_id = EXCLUDED.thread_id, space_id = EXCLUDED.space_id, user_id = EXCLUDED.user_id`,
+    [botId, reason, where?.runId ?? null, where?.threadId ?? null, where?.spaceId ?? null, where?.userId ?? null],
   );
   return true;
 }
@@ -235,17 +249,25 @@ export async function recordCreditPause(query: SqlQuery, botId: string, reason: 
 export async function resumeAfterRenewal(
   query: SqlQuery,
   scope: "cycle" | "day" | "all",
-  wake: (botId: string) => Promise<void>,
+  wake: (botId: string, where?: PausedRun) => Promise<void>,
 ): Promise<string[]> {
   await query(CREDIT_PAUSED_TABLE_SQL, []);
-  const rows = (await query(`SELECT bot_id, reason FROM sticks_credit_paused ORDER BY paused_at`, [])) as Array<{ bot_id: string; reason: string }>;
+  await query(CREDIT_PAUSED_WHERE_SQL, []);
+  const rows = (await query(
+    `SELECT bot_id, reason, run_id, thread_id, space_id, user_id FROM sticks_credit_paused ORDER BY paused_at`,
+    [],
+  )) as Array<{ bot_id: string; reason: string; run_id: string | null; thread_id: string | null; space_id: string | null; user_id: string | null }>;
   const woken: string[] = [];
   for (const row of rows) {
     const daily = row.reason === "stick_daily_cap";
     if (scope === "cycle" && daily) continue;
     if (scope === "day" && !daily) continue;
     try {
-      await wake(row.bot_id);
+      const where =
+        row.run_id && row.thread_id && row.space_id && row.user_id
+          ? { runId: row.run_id, threadId: row.thread_id, spaceId: row.space_id, userId: row.user_id }
+          : undefined;
+      await wake(row.bot_id, where);
       await query(`DELETE FROM sticks_credit_paused WHERE bot_id = $1`, [row.bot_id]);
       woken.push(row.bot_id);
     } catch {
@@ -259,9 +281,8 @@ export async function resumeAfterRenewal(
 // GET /internal/credits. States: "ok" (nothing paused), "out" (a Stick stopped for credits and they have not
 // renewed since), "back" (they renewed after the pause; the owner can tell the Sticks to carry on). "low" needs
 // the balance from Pulsar: creditsView() asks /credits/balance and adds "low" and renews_at.
-// TODO(Pulsar window, v0.13.0 run hooks): (1) call onCreditsRefused() where a text-chat run reserves credits
-// (RunCredits.start) so a refused run records the pause and the Stick posts the friendly text in the chat;
-// (2) wake the paused Sticks in resumeAfterRenewal's callback. (3) is done: creditsView().
+// The run hooks (patch 0018, credits-run-hook.ts) record a refused run's pause with its chat, and the renewal
+// wakes each paused Stick in that chat.
 export const CREDIT_RENEWALS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_renewals (
   id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   cycle_at timestamptz,
@@ -339,10 +360,10 @@ export async function acknowledgeCreditsBack(query: SqlQuery): Promise<boolean> 
 
 /**
  * For the run hook: a run was refused credits. Records the pause (credit reasons only) and returns the friendly
- * text the Stick posts in the chat. Not called yet: it waits for the v0.13.0 run hooks.
+ * text the Stick posts in the chat. Called by credits-run-hook.ts when a refused run finishes.
  */
-export async function onCreditsRefused(query: SqlQuery, botId: string, e: CreditsRefused): Promise<string> {
-  await recordCreditPause(query, botId, e.reason);
+export async function onCreditsRefused(query: SqlQuery, botId: string, e: CreditsRefused, where?: PausedRun): Promise<string> {
+  await recordCreditPause(query, botId, e.reason, where);
   return e.friendly;
 }
 
