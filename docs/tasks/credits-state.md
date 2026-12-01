@@ -30,25 +30,22 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
    (end-of-day-adapters.ts:67-82). Order: core `/engram/remember`, then connect the summary step, then the low trigger
    (a `sticks_credit_low` marker row so it fires once per low event, cleared on renewal).
 
-## Design proposal: where credits live (for Ray; NOT built, 2026-12-01)
+## Design (DECIDED 2026-12-01, Ray, event 9eae80b6-cf63-4266-8c31-9e7efb244c9b) and what is built
 
-Today core has no Sticks credits at all: no balance, no low threshold, no plan credits, no renewal date. It has token
-usage and limits (`core/pulsar/pulsar/tenant_lifecycle_v16.py:194-232`, `hub_quota.py:105-140`) and the hub's
-`next_billing_date` (`hub_status.py:89`, access control). Pulsar's socket (`engine_socket.py`) now answers
-`/credits/balance` with `service_unavailable` until this is decided, and the engine keeps its own state meanwhile.
-
-Proposal:
-1. **Where credits live: the hub (control plane) holds the account, Pulsar holds the tenant's running balance.** A
-   plan grants `credits_micros` per cycle (Hub Status already carries plan fields; add `credits_micros_per_cycle`). Pulsar
-   keeps one `Credit Balance` row per tenant (`balance_micros`, `cycle_start`, `renews_at`) and a `Credit Block` row per
-   run (reserve, extend, settle are rows, idempotent on `run`), so a restart loses nothing.
-2. **Low threshold: 20 percent of the cycle grant left** (the same figure the engine already uses to extend a block,
-   `EXTEND_BELOW = 0.2`, `pulsar-credits.ts:12`), configurable per plan. `low` is true while 0 < balance <= threshold.
-3. **renews_at source: the hub's `next_billing_date`** (`hub_status.py:89`), which `last_known` already stores
-   (trial: `trial_ends_on`). On renewal the hub reply moves `cycle_start`, resets `balance_micros` to the grant, and
-   Pulsar posts `/internal/credits/renewed` to the engine (the route exists, `engine.ts:221`).
-4. **Routes to build in Pulsar once agreed:** `/credits/reserve`, `/extend`, `/settle`, `/balance` per
-   `docs/pulsar-engine-interface.md:99-112`; `balance` answers `{ok: true, balance_micros, low, renews_at}`.
-5. **Per-Stick daily cap** (`stick_daily_cap`): a `Credit Day` row per Stick per day, checked in `reserve`.
-Open for Ray: the plan grants (how many credits per plan), whether unused credits roll over, and whether `low` should
-also depend on the day's burn rate.
+- One credit wallet per tenant, in Pulsar (core `pulsar/pulsar/credits_wallet.py`), shared by every Stick: no per-Stick
+  daily cap (Ray 2026-12-01), so `stick_daily_cap` is never answered.
+- The plan sets the per-cycle grant, as a SETTING (site config `credits_per_cycle`, or `hub_settings.limits.credits_per_cycle`;
+  no amounts are built in). With none set the wallet is off: Pulsar answers `/credits/balance` with `service_unavailable`
+  and lets runs through unmetered, so a tenant is never locked out.
+- Unused grant resets at the billing date (no rollover); the cycle ends at the hub's `next_billing_date` (`trial_ends_on`
+  while trialing), which is also `renews_at`. Warning (`low`) at 20% of the grant left (`credits_low_percent`).
+- Almost everything costs credits: AI runs at real cost (`reserve` / `extend` / `settle`, in blocks of `credits_block`
+  credits, default 50), other actions at small fixed prices (`/credits/charge {ref, micros}`, idempotent on ref).
+  Basic hands-on actions (view, edit, save own data) never call in and are free.
+- Paid top-up packs (`credits_wallet.top_up`) are a separate pool spent after the grant. ASSUMPTION to confirm with Ray:
+  they do not reset at the billing date (they were paid for), unlike the plan grant.
+- Built in core (this session): the wallet rows (`Credit Wallet`, `Credit Run`, `Credit Charge`), cycle reset, top-up
+  function, and the socket routes `/credits/balance|reserve|extend|settle|charge`. The engine side already calls
+  reserve/extend/settle (`pulsar-credits.ts:130-187`) and `creditsView` (`:276`), so nothing changes here.
+- NOT built: the paid top-up purchase flow (who calls `top_up` after a payment), the fixed prices per action (no action
+  calls `/credits/charge` yet), plan grant amounts (settings, for Ray), and the run hooks above.
