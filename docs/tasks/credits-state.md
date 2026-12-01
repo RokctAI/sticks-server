@@ -18,6 +18,11 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
   answer, the old state is sent unchanged. Pulsar's side of `/credits/balance` is the contract in
   docs/pulsar-engine-interface.md; it is NOT built in core yet (core has no `/credits/*` routes at all).
 
+## Built (2026-12-01, end-of-day summary)
+- Patch 0017 exposes `memoryProviders` on AppHandles; engine.ts binds upstream's `compactHistory` into
+  `engineEndOfDayDeps({compact})`, and core `/engram/remember` exists (core#1803), so the daily summary now runs end to end.
+  The low trigger (item 3 below) is still to do.
+
 ## NOT built: waits for the v0.13.0 run hooks (upstream code is not in this repo)
 1. Call `onCreditsRefused()` where a text-chat run reserves credits (`RunCredits.start`) and post the returned text in
    the chat as the Stick. `RunCredits` is not used by any text-chat code in this repo, so there is nothing to hook
