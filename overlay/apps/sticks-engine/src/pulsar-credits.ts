@@ -7,6 +7,8 @@
 // Units are micro-dollars; 10,000 make one credit (1 credit = 1 US cent).
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
+// The texts live in upstream's run-error.ts (patch 0018) so the web and mobile apps show them as the summary too.
+import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
 
 export const MICROS_PER_CREDIT = 10_000;
 export const EXTEND_BELOW = 0.2;
@@ -30,12 +32,12 @@ export function friendlyCreditsMessage(reason: string): string {
   switch (reason) {
     case "tenant_credits_exhausted":
     case "credits exhausted":
-      return "You have used all your credits for now. Your work so far is saved, and your Sticks carry on by themselves when your credits renew.";
+      return STICKS_CREDITS_OUT_ERROR;
     case "stick_daily_cap":
-      return "This Stick has reached today's spending limit. Your work so far is saved, and it carries on tomorrow.";
+      return STICKS_DAILY_CAP_ERROR;
     default:
       // service_unavailable (our platform balance or a model provider is down), or anything unknown.
-      return "Sticks is not available right now. Your work so far is saved. Please try again a little later.";
+      return STICKS_UNAVAILABLE_ERROR;
   }
 }
 
@@ -45,6 +47,9 @@ export class CreditsRefused extends Error {
   constructor(readonly reason: string) {
     super(friendlyCreditsMessage(reason));
     this.friendly = this.message;
+    this.name = "CreditsRefused";
+    // Patch 0018: upstream treats this as final (no backup model, no retry) and shows the message as the summary.
+    (this as { sticksTerminal?: boolean }).sticksTerminal = true;
     // The real reason stays in the backend log only; the person sees the friendly text.
     console.error(JSON.stringify({ level: "warn", event: "credits_refused", reason }));
   }
@@ -60,11 +65,13 @@ export type CreditsAnswer = {
   balance_micros?: number | undefined;
   low?: boolean | undefined;
   renews_at?: string | undefined;
+  added_micros?: number | undefined;
+  packs?: Array<{ product_id: string; credits: number }> | undefined;
 };
 
 /** The four Pulsar calls. Each answers {ok: true, block_micros?} or {ok: false, reason}. */
 export interface CreditsTransport {
-  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance", body: Record<string, unknown>): Promise<CreditsAnswer>;
+  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance" | "/credits/packs" | "/credits/top_up", body: Record<string, unknown>): Promise<CreditsAnswer>;
 }
 
 /** HTTP over the unix socket in STICKS_PULSAR_SOCKET, with the per-tenant engine secret. */
@@ -282,7 +289,10 @@ export const CREDIT_RENEWALS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_cred
   day_at timestamptz
 )`;
 
-export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: string };
+export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: string; balance?: number };
+
+/** Micro-dollars to whole credits (10,000 micros make one credit). */
+export const microsToCredits = (m: number): number => Math.floor(m / 10_000);
 
 /**
  * The state for the app with the balance from Pulsar (`/credits/balance`): "low" when nothing is paused and Pulsar
@@ -295,7 +305,11 @@ export async function creditsView(query: SqlQuery, t?: CreditsTransport): Promis
   try {
     const r = await t.call("/credits/balance", {});
     if (!r.ok) return view;
-    return { state: view.state === "ok" && r.low === true ? "low" : view.state, ...(r.renews_at ? { renews_at: r.renews_at } : {}) };
+    return {
+      state: view.state === "ok" && r.low === true ? "low" : view.state,
+      ...(r.renews_at ? { renews_at: r.renews_at } : {}),
+      ...(typeof r.balance_micros === "number" ? { balance: microsToCredits(r.balance_micros) } : {}),
+    };
   } catch {
     return view;
   }
@@ -351,4 +365,39 @@ export async function acknowledgeCreditsBack(query: SqlQuery): Promise<boolean> 
 export async function onCreditsRefused(query: SqlQuery, botId: string, e: CreditsRefused, where?: PausedRun): Promise<string> {
   await recordCreditPause(query, botId, e.reason, where);
   return e.friendly;
+}
+
+// Top-up packs (Ray, 2026-12-01: paid packs when out; approved sheet .rokct/evidence/sticks-topup-renders in agent).
+// Pulsar names the Google Play products and how many credits each adds; Google Play prices them in the app.
+
+export type TopUpPack = { product_id: string; credits: number };
+
+/** The packs on sale (Pulsar /credits/packs). No Pulsar or no answer: no packs, so the app shows none. */
+export async function topUpPacks(t?: CreditsTransport): Promise<TopUpPack[]> {
+  if (!t) return [];
+  try {
+    const r = await t.call("/credits/packs", {});
+    if (!r.ok || !Array.isArray(r.packs)) return [];
+    return r.packs.filter((k) => typeof k?.product_id === "string" && k.product_id !== "" && Number.isFinite(k.credits) && k.credits > 0);
+  } catch {
+    return [];
+  }
+}
+
+export type TopUpResult = { ok: true; added: number; balance?: number } | { ok: false; reason: string };
+
+/**
+ * Adds a bought pack (Pulsar /credits/top_up). Pulsar checks the Google Play token with Google, consumes it, and
+ * must be idempotent on the token: the app may send the same purchase again after a dropped answer.
+ */
+export async function topUp(t: CreditsTransport | undefined, productId: string, purchaseToken: string, user: string): Promise<TopUpResult> {
+  if (!t) return { ok: false, reason: "service_unavailable" };
+  if (!productId || !purchaseToken) return { ok: false, reason: "bad_request" };
+  const r = await t.call("/credits/top_up", { product_id: productId, purchase_token: purchaseToken, user });
+  if (!r.ok) return { ok: false, reason: r.reason ?? "refused" };
+  return {
+    ok: true,
+    added: microsToCredits(r.added_micros ?? 0),
+    ...(typeof r.balance_micros === "number" ? { balance: microsToCredits(r.balance_micros) } : {}),
+  };
 }

@@ -19,7 +19,7 @@ import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, 
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { acknowledgeCreditsBack, type PausedRun, creditsView, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
@@ -613,6 +613,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     handles.app.post("/internal/credits/ack", async (c) => {
       if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json({ cleared: await acknowledgeCreditsBack(sql) });
+    });
+    // Top-up packs (Ray, 2026-12-01): GET /internal/credits/packs lists them, POST /internal/credits/top_up
+    // {product_id, purchase_token} adds a pack bought through Google Play. See topUp() in pulsar-credits.ts.
+    const creditsTransport = () => (pulsarSocket && creditsSecret ? socketTransport(pulsarSocket, creditsSecret) : undefined);
+    handles.app.get("/internal/credits/packs", async (c) => {
+      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ packs: await topUpPacks(creditsTransport()) });
+    });
+    handles.app.post("/internal/credits/top_up", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; purchase_token?: unknown };
+      const r = await topUp(creditsTransport(), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
+      return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     // Record content (customer names, totals) is for the engine secret or a non-guest member, never a guest.
     const recordReader = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }) => {

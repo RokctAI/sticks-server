@@ -101,7 +101,9 @@ The engine calls Pulsar over the unix socket in `STICKS_PULSAR_SOCKET`. Each cal
 | `/credits/reserve` | `{run, stick, user}` | `{ok: true, block_micros}`, or `{ok: false, reason}`. The run does not start, and the user sees the reason. |
 | `/credits/extend` | `{run}` | `{ok: true, block_micros}` adds a block, or `{ok: false, reason}` stops the run with "credits exhausted". |
 | `/credits/settle` | `{run, used_micros, usage}` | `{ok: true}`. Idempotent on `run`: Pulsar must accept a repeat and charge once. |
-| `/credits/balance` | `{}` | `{ok: true, balance_micros, low, renews_at}` (`low`: true when the tenant is near the end of its credits; `renews_at`: ISO time of the next renewal), or `{ok: false, reason}`. The app reads it through `GET /internal/credits`; if Pulsar does not answer, the app simply gets no `low` and no `renews_at`. |
+| `/credits/balance` | `{}` | `{ok: true, balance_micros, low, renews_at}` (`low`: true when the tenant is near the end of its credits; `renews_at`: ISO time of the next renewal), or `{ok: false, reason}`. The app reads it through `GET /internal/credits`; if Pulsar does not answer, the app simply gets no `low`, no `renews_at` and no `balance`. |
+| `/credits/packs` | `{}` | `{ok: true, packs: [{product_id, credits}]}`: the top-up packs on sale, each a Google Play consumable product. Google Play prices them in the app. The app reads them through `GET /internal/credits/packs`. |
+| `/credits/top_up` | `{product_id, purchase_token, user}` | `{ok: true, added_micros, balance_micros}`, or `{ok: false, reason}`. Pulsar checks the token with Google Play, consumes it, and adds the pack to the tenant wallet. It must be idempotent on `purchase_token`, because the app retries after a dropped answer. Top-up credits do not reset at renewal. The app calls it through `POST /internal/credits/top_up`. |
 
 **Refusal reasons** (`reason`): `tenant_credits_exhausted` (the tenant's wallet is empty), `stick_daily_cap` (the Stick's
 daily cap), `service_unavailable` (our platform balance or a model provider is out; Pulsar must refuse rather than let
