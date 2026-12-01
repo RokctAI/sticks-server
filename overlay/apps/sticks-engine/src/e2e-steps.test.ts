@@ -50,10 +50,11 @@ function startPulsarStandIn(socketPath: string): Promise<Server> {
         case "/credits/packs":
           return send({ ok: true, packs: [PACK, { product_id: "", credits: 10 }, { product_id: "credits_zero", credits: 0 }] });
         case "/credits/top_up": {
-          if (body.product_id !== PACK.product_id) return send({ ok: false, reason: "unknown_product" });
+          if (body.product_id !== PACK.product_id) return send({ ok: false, reason: "unknown_pack" });
           const token = String(body.purchase_token);
-          // Idempotent on the purchase token, like core's credits_wallet.top_up.
-          if (toppedUp.has(token)) return send({ ok: false, reason: "already_used" });
+          // Idempotent on the purchase token, like core's credits_topup.top_up: a repeat (the app retrying after a
+          // dropped answer) gets the same ok answer and adds nothing.
+          if (toppedUp.has(token)) return send({ ok: true, added_micros: PACK.credits * 10_000, balance_micros: 1_200 * 10_000 });
           toppedUp.add(token);
           return send({ ok: true, added_micros: PACK.credits * 10_000, balance_micros: 1_200 * 10_000 });
         }
@@ -215,11 +216,12 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     expect(call?.body.user).not.toBe("");
 
     const again = await post({ product_id: PACK.product_id, purchase_token: "gp:token-1" });
-    expect(again.status).toBe(402);
-    expect(await again.json()).toEqual({ ok: false, reason: "already_used" });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ ok: true, added: 500, balance: 1_200 });
+    expect(pulsarCalls.filter((c) => c.path === "/credits/top_up")).toHaveLength(2);
     const unknown = await post({ product_id: "nope", purchase_token: "gp:token-2" });
     expect(unknown.status).toBe(402);
-    expect(await unknown.json()).toEqual({ ok: false, reason: "unknown_product" });
+    expect(await unknown.json()).toEqual({ ok: false, reason: "unknown_pack" });
 
     // Balance is off on the stand-in, so the strip keeps its old state.
     const read = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
@@ -258,11 +260,12 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     expect(got).toMatchObject({ ok: true, added: PACK.credits });
     expect(got.balance).toBe(before + PACK.credits);
 
-    // The same order again adds nothing.
+    // The same order again (the app retrying) gets the same ok answer and adds nothing.
     const again = await post({ product_id: PACK.product_id, purchase_token: order });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ ok: true, added: PACK.credits, balance: got.balance });
     const after = ((await (await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } })).json()) as { balance: number }).balance;
     expect(after).toBe(got.balance);
-    expect([200, 402]).toContain(again.status);
   }, 300_000);
 
   it("a chat keeps what was said: two messages to one Stick are both stored, in order, after two completed runs", async () => {
