@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, topUp, topUpPacks, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
 
 type Row = { run_id: string; block_micros: number; used_micros: number; usage: unknown; settled_at: Date | null };
 
@@ -206,5 +206,48 @@ describe("credits view with Pulsar's balance", () => {
     const { query } = memoryDb();
     expect(await creditsView(query, answering(new Error("socket down")))).toEqual({ state: "ok" });
     expect(await creditsView(query, answering({ ok: false, reason: "service_unavailable" }))).toEqual({ state: "ok" });
+  });
+});
+
+describe("top-up packs (Ray, 2026-12-01)", () => {
+  const recording = (answer: Awaited<ReturnType<CreditsTransport["call"]>> | Error) => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const t: CreditsTransport = {
+      call: async (path, body) => {
+        calls.push({ path, body });
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    };
+    return { t, calls };
+  };
+
+  it("lists Pulsar's packs and drops broken rows", async () => {
+    const { t } = recording({ ok: true, packs: [{ product_id: "credits_500", credits: 500 }, { product_id: "", credits: 5 }, { product_id: "x", credits: 0 }] });
+    expect(await topUpPacks(t)).toEqual([{ product_id: "credits_500", credits: 500 }]);
+  });
+
+  it("has no packs without Pulsar or when it fails", async () => {
+    expect(await topUpPacks()).toEqual([]);
+    expect(await topUpPacks(recording(new Error("down")).t)).toEqual([]);
+  });
+
+  it("sends the Play token to Pulsar and answers in credits", async () => {
+    const { t, calls } = recording({ ok: true, added_micros: 15_000_000, balance_micros: 16_200_000 });
+    expect(await topUp(t, "credits_1500", "tok", "u1")).toEqual({ ok: true, added: 1500, balance: 1620 });
+    expect(calls).toEqual([{ path: "/credits/top_up", body: { product_id: "credits_1500", purchase_token: "tok", user: "u1" } }]);
+  });
+
+  it("passes on a refusal and refuses a missing token without calling Pulsar", async () => {
+    expect(await topUp(recording({ ok: false, reason: "token_invalid" }).t, "p", "tok", "u")).toEqual({ ok: false, reason: "token_invalid" });
+    const r = recording({ ok: true });
+    expect(await topUp(r.t, "p", "", "u")).toEqual({ ok: false, reason: "bad_request" });
+    expect(r.calls).toEqual([]);
+    expect(await topUp(undefined, "p", "tok", "u")).toEqual({ ok: false, reason: "service_unavailable" });
+  });
+
+  it("the view carries the balance in credits", async () => {
+    const query = async () => [];
+    expect(await creditsView(query, recording({ ok: true, low: false, balance_micros: 1_205_000 }).t)).toEqual({ state: "ok", balance: 120 });
   });
 });

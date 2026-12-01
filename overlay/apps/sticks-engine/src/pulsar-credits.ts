@@ -60,11 +60,13 @@ export type CreditsAnswer = {
   balance_micros?: number | undefined;
   low?: boolean | undefined;
   renews_at?: string | undefined;
+  added_micros?: number | undefined;
+  packs?: Array<{ product_id: string; credits: number }> | undefined;
 };
 
 /** The four Pulsar calls. Each answers {ok: true, block_micros?} or {ok: false, reason}. */
 export interface CreditsTransport {
-  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance", body: Record<string, unknown>): Promise<CreditsAnswer>;
+  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance" | "/credits/packs" | "/credits/top_up", body: Record<string, unknown>): Promise<CreditsAnswer>;
 }
 
 /** HTTP over the unix socket in STICKS_PULSAR_SOCKET, with the per-tenant engine secret. */
@@ -266,7 +268,10 @@ export const CREDIT_RENEWALS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_cred
   day_at timestamptz
 )`;
 
-export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: string };
+export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: string; balance?: number };
+
+/** Micro-dollars to whole credits (10,000 micros make one credit). */
+export const microsToCredits = (m: number): number => Math.floor(m / 10_000);
 
 /**
  * The state for the app with the balance from Pulsar (`/credits/balance`): "low" when nothing is paused and Pulsar
@@ -279,7 +284,11 @@ export async function creditsView(query: SqlQuery, t?: CreditsTransport): Promis
   try {
     const r = await t.call("/credits/balance", {});
     if (!r.ok) return view;
-    return { state: view.state === "ok" && r.low === true ? "low" : view.state, ...(r.renews_at ? { renews_at: r.renews_at } : {}) };
+    return {
+      state: view.state === "ok" && r.low === true ? "low" : view.state,
+      ...(r.renews_at ? { renews_at: r.renews_at } : {}),
+      ...(typeof r.balance_micros === "number" ? { balance: microsToCredits(r.balance_micros) } : {}),
+    };
   } catch {
     return view;
   }
@@ -335,4 +344,39 @@ export async function acknowledgeCreditsBack(query: SqlQuery): Promise<boolean> 
 export async function onCreditsRefused(query: SqlQuery, botId: string, e: CreditsRefused): Promise<string> {
   await recordCreditPause(query, botId, e.reason);
   return e.friendly;
+}
+
+// Top-up packs (Ray, 2026-12-01: paid packs when out; approved sheet .rokct/evidence/sticks-topup-renders in agent).
+// Pulsar names the Google Play products and how many credits each adds; Google Play prices them in the app.
+
+export type TopUpPack = { product_id: string; credits: number };
+
+/** The packs on sale (Pulsar /credits/packs). No Pulsar or no answer: no packs, so the app shows none. */
+export async function topUpPacks(t?: CreditsTransport): Promise<TopUpPack[]> {
+  if (!t) return [];
+  try {
+    const r = await t.call("/credits/packs", {});
+    if (!r.ok || !Array.isArray(r.packs)) return [];
+    return r.packs.filter((k) => typeof k?.product_id === "string" && k.product_id !== "" && Number.isFinite(k.credits) && k.credits > 0);
+  } catch {
+    return [];
+  }
+}
+
+export type TopUpResult = { ok: true; added: number; balance?: number } | { ok: false; reason: string };
+
+/**
+ * Adds a bought pack (Pulsar /credits/top_up). Pulsar checks the Google Play token with Google, consumes it, and
+ * must be idempotent on the token: the app may send the same purchase again after a dropped answer.
+ */
+export async function topUp(t: CreditsTransport | undefined, productId: string, purchaseToken: string, user: string): Promise<TopUpResult> {
+  if (!t) return { ok: false, reason: "service_unavailable" };
+  if (!productId || !purchaseToken) return { ok: false, reason: "bad_request" };
+  const r = await t.call("/credits/top_up", { product_id: productId, purchase_token: purchaseToken, user });
+  if (!r.ok) return { ok: false, reason: r.reason ?? "refused" };
+  return {
+    ok: true,
+    added: microsToCredits(r.added_micros ?? 0),
+    ...(typeof r.balance_micros === "number" ? { balance: microsToCredits(r.balance_micros) } : {}),
+  };
 }
