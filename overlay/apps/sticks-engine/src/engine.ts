@@ -19,7 +19,7 @@ import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, 
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { acknowledgeCreditsBack, creditsState, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, creditsView, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
 import { ensureOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
@@ -556,7 +556,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     // person, and POST /internal/credits/ack when they tap Continue after credits came back. See pulsar-credits.ts.
     handles.app.get("/internal/credits", async (c) => {
       if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await creditsState(sql));
+      return c.json(await creditsView(sql, pulsarSocket && creditsSecret ? socketTransport(pulsarSocket, creditsSecret) : undefined));
     });
     handles.app.post("/internal/credits/ack", async (c) => {
       if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);

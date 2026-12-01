@@ -12,9 +12,20 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
   waking Sticks.
 - `onCreditsRefused()`: for the run hook; records the pause and returns the friendly text.
 
-## NOT built: waits for Pulsar's window (v0.13.0 run hooks)
-1. Call `onCreditsRefused()` where a text-chat run reserves credits (`RunCredits.start`), and post the returned text
-   in the chat as the Stick. Until then nothing records a pause from text chat, so the state stays `ok`.
-2. Wake the paused Sticks in the `resumeAfterRenewal` callback (engine.ts still throws).
-3. A Pulsar call for the balance (`low` state) and the renewal date (`renews_at`); the app already reads both but
-   the route does not send them yet.
+## Built (2026-12-01)
+- `creditsView()` (pulsar-credits.ts): `GET /internal/credits` now also asks Pulsar `/credits/balance` and answers
+  `{state: "ok" | "out" | "back" | "low", renews_at?}`. `low` shows only when nothing is paused. If Pulsar does not
+  answer, the old state is sent unchanged. Pulsar's side of `/credits/balance` is the contract in
+  docs/pulsar-engine-interface.md; it is NOT built in core yet (core has no `/credits/*` routes at all).
+
+## NOT built: waits for the v0.13.0 run hooks (upstream code is not in this repo)
+1. Call `onCreditsRefused()` where a text-chat run reserves credits (`RunCredits.start`) and post the returned text in
+   the chat as the Stick. `RunCredits` is not used by any text-chat code in this repo, so there is nothing to hook
+   until the repin brings the run hooks. Until then nothing records a pause from text chat, so the state stays `ok`.
+2. Wake the paused Sticks in the `resumeAfterRenewal` callback (engine.ts still throws). The pause row only keeps
+   `bot_id`; waking needs the refused run's thread, which the run hook has and this repo does not.
+3. (Ray, 2026-12-01) When credits go `low`, run the end-of-day summary into Engram early for the active chats, once per
+   low event, so nothing is lost when the limit hits. Do not build a new handoff. The end-of-day summary itself is not
+   working yet: the summary step always throws (end-of-day-wiring.ts:29-33) and core has no `/engram/remember`
+   (end-of-day-adapters.ts:67-82). Order: core `/engram/remember`, then connect the summary step, then the low trigger
+   (a `sticks_credit_low` marker row so it fires once per low event, cleared on renewal).

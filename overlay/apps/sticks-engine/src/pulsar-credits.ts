@@ -52,9 +52,19 @@ export class CreditsRefused extends Error {
 
 export type Usage = { inputTokens?: number; outputTokens?: number; costUsd?: number; [k: string]: unknown };
 
-/** The three Pulsar calls. Each answers {ok: true, block_micros?} or {ok: false, reason}. */
+/** What Pulsar answers. `balance_micros`, `low` and `renews_at` come only from /credits/balance. */
+export type CreditsAnswer = {
+  ok: boolean;
+  block_micros?: number | undefined;
+  reason?: string | undefined;
+  balance_micros?: number | undefined;
+  low?: boolean | undefined;
+  renews_at?: string | undefined;
+};
+
+/** The four Pulsar calls. Each answers {ok: true, block_micros?} or {ok: false, reason}. */
 export interface CreditsTransport {
-  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle", body: Record<string, unknown>): Promise<{ ok: boolean; block_micros?: number | undefined; reason?: string | undefined }>;
+  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance", body: Record<string, unknown>): Promise<CreditsAnswer>;
 }
 
 /** HTTP over the unix socket in STICKS_PULSAR_SOCKET, with the per-tenant engine secret. */
@@ -77,9 +87,9 @@ export function socketTransport(socketPath: string, secret: string, timeoutMs = 
             res.on("data", (c: string) => (text += c));
             res.on("end", () => {
               try {
-                const parsed = JSON.parse(text) as { ok?: boolean; block_micros?: number; reason?: string };
+                const parsed = JSON.parse(text) as { ok?: boolean; block_micros?: number; reason?: string; balance_micros?: number; low?: boolean; renews_at?: string };
                 if (res.statusCode && res.statusCode >= 500) return reject(new Error(`pulsar answered HTTP ${res.statusCode}`));
-                resolve({ ok: parsed.ok === true, block_micros: parsed.block_micros, reason: parsed.reason });
+                resolve({ ok: parsed.ok === true, block_micros: parsed.block_micros, reason: parsed.reason, balance_micros: parsed.balance_micros, low: parsed.low, renews_at: parsed.renews_at });
               } catch {
                 reject(new Error(`pulsar answered HTTP ${res.statusCode} without JSON`));
               }
@@ -246,17 +256,34 @@ export async function resumeAfterRenewal(
 // Where the credits stand, for the app (Ray, 2026-11-30: the nav strip and the chat card). The app reads
 // GET /internal/credits. States: "ok" (nothing paused), "out" (a Stick stopped for credits and they have not
 // renewed since), "back" (they renewed after the pause; the owner can tell the Sticks to carry on). "low" needs
-// the balance from Pulsar and is not sent yet. renews_at is Pulsar's to say and is not sent yet.
+// the balance from Pulsar: creditsView() asks /credits/balance and adds "low" and renews_at.
 // TODO(Pulsar window, v0.13.0 run hooks): (1) call onCreditsRefused() where a text-chat run reserves credits
 // (RunCredits.start) so a refused run records the pause and the Stick posts the friendly text in the chat;
-// (2) wake the paused Sticks in resumeAfterRenewal's callback; (3) a Pulsar balance call for "low" and renews_at.
+// (2) wake the paused Sticks in resumeAfterRenewal's callback. (3) is done: creditsView().
 export const CREDIT_RENEWALS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_renewals (
   id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
   cycle_at timestamptz,
   day_at timestamptz
 )`;
 
-export type CreditsView = { state: "ok" | "out" | "back" };
+export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: string };
+
+/**
+ * The state for the app with the balance from Pulsar (`/credits/balance`): "low" when nothing is paused and Pulsar
+ * says the balance is low, plus `renews_at` when Pulsar gives it. Pulsar being unreachable only drops those two:
+ * the paused/renewed state still answers.
+ */
+export async function creditsView(query: SqlQuery, t?: CreditsTransport): Promise<CreditsView> {
+  const view = await creditsState(query);
+  if (!t) return view;
+  try {
+    const r = await t.call("/credits/balance", {});
+    if (!r.ok) return view;
+    return { state: view.state === "ok" && r.low === true ? "low" : view.state, ...(r.renews_at ? { renews_at: r.renews_at } : {}) };
+  } catch {
+    return view;
+  }
+}
 
 /**
  * Notes that credits renewed now (Pulsar's POST /internal/credits/renewed), before any Stick is woken. A "cycle"
