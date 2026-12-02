@@ -50,6 +50,16 @@ export async function listReactions(query: SqlQuery, threadId: string, since?: s
   return rows.map((r) => ({ messageId: r.event_id, threadId, emoji: r.emoji, by: "stick" as const, at: new Date(r.created_at).toISOString() }));
 }
 
+/** When a Stick reacts, given to it as the react tool's description. */
+export const REACTION_RULES = [
+  "React to one of the owner's messages with a single emoji. Rules:",
+  "- A message that needs no words back (thanks, ok, got it, a go-ahead for something you will simply do): react instead of replying, usually 👍 or ❤️.",
+  "- A message that needs work before you can answer: react 👀 at once so the owner knows you saw it, then reply with the result when you have it.",
+  "- A question you can answer now: answer it in words. Do not react instead.",
+  "- Never let a reaction stand in for a result, a problem you hit, or a question you need answered: those always get a reply.",
+  "- At most one reaction per message, and not on every message.",
+].join("\n");
+
 /** The built-in plugin that gives every Stick the react tool. */
 export function reactionsPluginDocument(engineUrl: string): unknown {
   return {
@@ -61,6 +71,9 @@ export function reactionsPluginDocument(engineUrl: string): unknown {
         post: {
           operationId: "react_to_message",
           summary: "React to one of the owner's messages with a single emoji, instead of or as well as replying",
+          // When to react (Ray, 2026-12-02: the rules Claude follows in the project chat). Upstream reads an
+          // operation's description before its summary, so this is what the Stick sees.
+          description: REACTION_RULES,
           requestBody: {
             required: true,
             content: { "application/json": { schema: { type: "object", required: ["message_id", "emoji"], properties: { message_id: { type: "string" }, emoji: { type: "string" } } } } },
