@@ -6,6 +6,7 @@
 // search and read are GET (run free); send is POST, a write, so the owner taps Approve or Decline first.
 import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
+import { cleanOutgoing } from "./swear-filter.js";
 
 export const EMAIL_PLUGIN_NAME = "email";
 export const EMAIL_OPS = ["search", "read", "send", "folders", "senders", "unsubscribe", "move"] as const;
@@ -143,6 +144,8 @@ export function emailGatewayRequest(op: string, method: string, q: URLSearchPara
     const v = spec.method === "GET" ? q.get(f) : body[f];
     if (v !== null && v !== undefined && v !== "") payload[f] = v;
   }
+  // A sent email is the Stick's words to a customer: swear words are stripped (swear-filter.ts).
+  if (op === "send") cleanOutgoing(payload, ["subject", "body"]);
   return { cmd: `api.sticks.email.${op}`, payload };
 }
 
