@@ -34,6 +34,7 @@ import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs 
 import { liveScripts, openStreams } from "./activity.js";
 import { pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { emailGatewayRequest, EmailProxyError, GATEWAY_PATH, seedEmailPlugin } from "./email-plugin.js";
+import { seedTendersPlugin, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError, reactionsPluginDocument } from "./reactions.js";
@@ -756,11 +757,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       await seedEmailPlugin(sqlDraftRepository(sql), engineUrl);
       // Email plugin (email-plugin.ts): the Stick's own Pulsar account calls the one gateway with cmd; Pulsar picks
       // the mailbox of the person in X-Requested-By and refuses a call nobody asked for.
-      handles.app.all("/internal/email/:op", async (c) => {
+      // Tenders plugin (tenders-plugin.ts) rides the same path: reads run free, accept is a write and asks the owner.
+      await seedTendersPlugin(sqlDraftRepository(sql), engineUrl);
+      const gatewayRoutes = [
+        ["/internal/email/:op", emailGatewayRequest],
+        ["/internal/tenders/:op", tendersGatewayRequest],
+      ] as const;
+      for (const [route, mapCall] of gatewayRoutes) handles.app.all(route, async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         try {
           const body = c.req.method === "GET" ? {} : ((await c.req.json().catch(() => ({}))) as Record<string, unknown>);
-          const r = emailGatewayRequest(c.req.param("op"), c.req.method, new URL(c.req.url).searchParams, body);
+          const r = mapCall(c.req.param("op"), c.req.method, new URL(c.req.url).searchParams, body);
           const stick = c.req.header("x-sticks-stick") ?? "";
           if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
           const requestedBy = c.req.header("x-sticks-requested-by");
@@ -785,7 +792,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           });
           return new Response(await res.text(), { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
-          if (error instanceof EmailProxyError) return c.json({ error: error.message }, error.status);
+          if (error instanceof EmailProxyError || error instanceof TendersProxyError) return c.json({ error: error.message }, error.status);
           throw error;
         }
       });
