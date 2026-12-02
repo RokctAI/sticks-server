@@ -1,0 +1,105 @@
+Sticks: a built-in react tool, so a Stick can put one emoji on the person's message (newest unless message_id names one).
+Stored in the engine's sticks_reactions table, which the app reads (overlay/apps/sticks-engine/src/reactions.ts). Free to call, like message_user.
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index cf982c3..a372f29 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -277,6 +277,30 @@ export const messagingTools: ToolHandlers = {
+       }),
+     );
+   },
++  // Sticks (patch 0021): one emoji on the person's message (the newest one unless message_id names another).
++  async react(ctx, call) {
++    const emoji = String(call.args.emoji ?? "").trim();
++    const cps = [...emoji];
++    if (!cps.length || cps.length > 8 || !/\p{Extended_Pictographic}/u.test(emoji) || /[\p{L}\p{N}\s]/u.test(emoji.replace(/[\u{1F3FB}-\u{1F3FF}]/gu, ""))) {
++      return call.finish({ error: "emoji must be one emoji. Nothing was reacted to." });
++    }
++    const wanted = typeof call.args.message_id === "string" ? call.args.message_id.trim() : "";
++    const target = await ctx.deps.prisma.message.findFirst({
++      where: wanted ? { id: wanted, threadId: ctx.thread.id } : { threadId: ctx.thread.id, role: "user" },
++      orderBy: { seq: "desc" },
++      select: { id: true },
++    });
++    if (!target) return call.finish({ error: "No such message in this chat. Nothing was reacted to." });
++    await ctx.deps.prisma.$executeRawUnsafe(
++      "CREATE TABLE IF NOT EXISTS sticks_reactions (event_id text NOT NULL, emoji text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (event_id, emoji))",
++    );
++    await ctx.deps.prisma.$executeRawUnsafe(
++      "INSERT INTO sticks_reactions (event_id, emoji) VALUES ($1, $2) ON CONFLICT (event_id, emoji) DO NOTHING",
++      target.id,
++      emoji,
++    );
++    return call.finish({ ok: true, reacted: emoji, messageId: target.id });
++  },
+   async message_user(ctx, call) {
+     const { args } = call;
+     const { reply } = ctx.state;
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index d159436..f40f469 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -154,6 +154,29 @@ export const conversationTools: ConnectorTool[] = [
+       };
+     },
+   },
++  // Sticks (patch 0021): reactions, stored in the engine's sticks_reactions table and shown by the app.
++  {
++    name: "react",
++    description: [
++      "React to the person's message in this chat with a single emoji. Rules:",
++      "- A message that needs no words back (thanks, ok, got it, a go-ahead for something you will simply do): react instead of replying, usually 👍 or ❤️.",
++      "- A message that needs work before you can answer: react 👀 at once so the person knows you saw it, then reply with the result when you have it.",
++      "- A question you can answer now: answer it in words. Do not react instead.",
++      "- Never let a reaction stand in for a result, a problem you hit, or a question you need answered: those always get a reply.",
++      "- At most one reaction per message, and not on every message.",
++    ].join("\n"),
++    inputSchema: {
++      type: "object",
++      properties: {
++        emoji: { type: "string", description: "One emoji." },
++        message_id: {
++          type: "string",
++          description: "Leave out to react to the person's newest message in this chat. Only pass an id you were shown.",
++        },
++      },
++      required: ["emoji"],
++    },
++  },
+   {
+     name: "request_secret",
+     get description() {
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 43fef9e..db7cc4d 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -41,6 +41,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "ask_user",
+   "connect_app",
+   "message_user",
++  // Sticks (patch 0021): a Stick reacts to the owner's message with one emoji.
++  "react",
+   "request_secret",
+   "generate_secret",
+   "list_secrets",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index bc86429..f087f95 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -51,6 +51,7 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+   "list_fleet",
+   "list_secrets",
+   "message_user",
++  "react",
+   "purchase_status",
+   "read_email",
+   "read_file",
+@@ -302,6 +303,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "list_fleet",
+   "list_secrets",
+   "message_user",
++  "react",
+   "read_history",
+   "recall_memory",
+   "reflect_memory",
