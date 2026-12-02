@@ -1,0 +1,123 @@
+From 86c2fe2a64518d431b65b4fac2272d51fdb29212 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Wed, 2 Dec 2026 07:53:46 +0000
+Subject: [PATCH] Strip swear words from Stick-to-Stick handoffs and group
+ posts
+
+Calm replies: a Stick never repeats swearing to another Stick; the owner's text is not touched.
+---
+ packages/adapters/src/bots/group-handoff.ts   |  3 +-
+ packages/adapters/src/bots/group-post.ts      |  3 +-
+ .../adapters/src/bots/swear-filter.test.ts    | 11 ++++++
+ packages/adapters/src/bots/swear-filter.ts    | 39 +++++++++++++++++++
+ 4 files changed, 54 insertions(+), 2 deletions(-)
+ create mode 100644 packages/adapters/src/bots/swear-filter.test.ts
+ create mode 100644 packages/adapters/src/bots/swear-filter.ts
+
+diff --git a/packages/adapters/src/bots/group-handoff.ts b/packages/adapters/src/bots/group-handoff.ts
+index 020725d..cfb8ac6 100644
+--- a/packages/adapters/src/bots/group-handoff.ts
++++ b/packages/adapters/src/bots/group-handoff.ts
+@@ -21,6 +21,7 @@ import {
+ import { runLeaseFor } from "../runs/assembly/run-messages.js";
+ import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
+ import { wakeRun } from "../runs/wakeups/wake-run.js";
++import { stripSwearing } from "./swear-filter.js";
+ 
+ export async function handoffToGroupBot(
+   deps: Pick<ExecutorDeps, "prisma" | "events" | "jobs" | "runLease">,
+@@ -41,7 +42,7 @@ export async function handoffToGroupBot(
+     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
+   },
+ ) {
+-  const text = input.message.trim();
++  const text = stripSwearing(input.message).trim();
+   if (!text) {
+     return { error: `message must contain 1 to ${BOT_MESSAGE_MAX_LENGTH} characters` } as const;
+   }
+diff --git a/packages/adapters/src/bots/group-post.ts b/packages/adapters/src/bots/group-post.ts
+index 6710d80..8d794cb 100644
+--- a/packages/adapters/src/bots/group-post.ts
++++ b/packages/adapters/src/bots/group-post.ts
+@@ -13,6 +13,7 @@ import {
+ } from "@rakazo/db";
+ import { runLeaseFor } from "../runs/assembly/run-messages.js";
+ import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
++import { stripSwearing } from "./swear-filter.js";
+ 
+ type PostingRun = { id: string; spaceId: string; threadId: string; botId: string };
+ 
+@@ -71,7 +72,7 @@ export async function postToGroup(
+     files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
+   },
+ ): Promise<{ error: string } | { ok: true; group: string; messageId: string; note: string }> {
+-  const text = input.message.trim();
++  const text = stripSwearing(input.message).trim();
+   if (!text) return { error: "message is required" };
+   if (text.length > BOT_MESSAGE_MAX_LENGTH) return { error: BOT_MESSAGE_TOO_LONG };
+   const clientNonce = input.deliveryKey ? `group-post:${input.deliveryKey}` : undefined;
+diff --git a/packages/adapters/src/bots/swear-filter.test.ts b/packages/adapters/src/bots/swear-filter.test.ts
+new file mode 100644
+index 0000000..a71b4f0
+--- /dev/null
++++ b/packages/adapters/src/bots/swear-filter.test.ts
+@@ -0,0 +1,11 @@
++import { describe, expect, it } from "vitest";
++import { stripSwearing } from "./swear-filter.js";
++
++describe("Stick-to-Stick swear filter", () => {
++  it("strips swear words from a handoff or group post", () => {
++    expect(stripSwearing("The damn client wants it by 5, ffs fix the fucking invoice")).toBe("The client wants it by 5, ffs fix the invoice");
++  });
++  it("leaves clean text alone", () => {
++    expect(stripSwearing("Class list for Scunthorpe attached.")).toBe("Class list for Scunthorpe attached.");
++  });
++});
+diff --git a/packages/adapters/src/bots/swear-filter.ts b/packages/adapters/src/bots/swear-filter.ts
+new file mode 100644
+index 0000000..51b37ad
+--- /dev/null
++++ b/packages/adapters/src/bots/swear-filter.ts
+@@ -0,0 +1,39 @@
++// Sticks: a Stick's words to another Stick have swear words stripped (calm replies; sticks-server swear-filter.ts).
++const WORDS = [
++  "fuck", "fucks", "fucked", "fucker", "fuckers", "fucking", "fuckin", "motherfucker", "motherfuckers", "motherfucking",
++  "shit", "shits", "shitty", "shitting", "bullshit", "horseshit",
++  "bitch", "bitches", "bitching", "bastard", "bastards",
++  "asshole", "assholes", "arsehole", "arseholes", "dickhead", "dickheads",
++  "cunt", "cunts", "twat", "twats", "wanker", "wankers", "bollocks",
++  "crap", "crappy", "damn", "dammit", "goddamn", "goddamnit", "piss", "pissed", "prick", "pricks",
++  "wtf", "stfu", "fml",
++  // South African
++  "poes", "doos", "kak", "fokken", "fok", "naai", "moer", "jou ma se poes",
++];
++
++// Longest first so a phrase wins over its own words; letters may be masked (f*ck, sh!t).
++const PATTERN = new RegExp(
++  `(?<![\\p{L}\\p{N}])(?:${[...WORDS].sort((a, b) => b.length - a.length).map(w => w.split("").map(ch => (ch === " " ? "\\s+" : /[aeiou]/.test(ch) ? `[${ch}*!@#$1]` : ch)).join("")).join("|")})(?![\\p{L}\\p{N}])`,
++  "giu",
++);
++
++/** The text with swear words taken out and spacing tidied. Anything else is returned unchanged. */
++export function stripSwearing(text: string): string {
++  if (!PATTERN.test(text)) return text;
++  PATTERN.lastIndex = 0;
++  return text
++    .replace(PATTERN, "")
++    .replace(/[ \t]{2,}/g, " ")
++    .replace(/ +([,.!?;:])/g, "$1")
++    .replace(/([,;:])(?:\s*[,;:])+/g, "$1")
++    .replace(/^[ \t]+|[ \t]+$/gm, "");
++}
++
++/** Strips swearing from the named string fields of an outgoing payload, in place, and returns it. */
++export function cleanOutgoing<T extends Record<string, unknown>>(payload: T, fields: readonly string[]): T {
++  for (const f of fields) {
++    const v = payload[f];
++    if (typeof v === "string") (payload as Record<string, unknown>)[f] = stripSwearing(v);
++  }
++  return payload;
++}
+-- 
+2.43.0
+
