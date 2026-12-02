@@ -577,6 +577,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       return rows.length > 0;
     };
     // A Stick reacts with the built-in react tool (patch 0021); this route stays for the app.
+    const engineUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
     handles.app.post("/internal/reactions", async (c) => {
       if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as { message_id?: unknown; emoji?: unknown };
