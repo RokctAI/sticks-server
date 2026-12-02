@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addReaction, listReactions, ReactionError, validEmoji } from "./reactions.js";
+import { addReaction, listReactions, REACTION_RULES, ReactionError, reactionsPluginDocument, validEmoji } from "./reactions.js";
 
 function fakeDb() {
   const events = new Map([["m1", "t1"]]);
@@ -25,6 +25,12 @@ describe("Stick reactions", () => {
     expect(validEmoji("ok")).toBe(false);
     expect(validEmoji("👍 nice")).toBe(false);
     expect(validEmoji("")).toBe(false);
+  });
+
+  it("gives the react tool its rules as the description the Stick reads", () => {
+    const doc = reactionsPluginDocument("http://engine") as { paths: Record<string, { post: { description: string } }> };
+    expect(doc.paths["/internal/reactions"].post.description).toBe(REACTION_RULES);
+    expect(REACTION_RULES).toContain("answer it in words");
   });
 
   it("stores a reaction once and lists it for the thread", async () => {
