@@ -6,6 +6,8 @@
 // A Stick therefore cannot accept a tender by itself. Turning one down only hides that match, so `skip` is a GET
 // the Stick calls after the owner taps Decline (or says no in chat); the owner is never asked twice for one match.
 // Preferences are the owner's own screen: prefs_set is not reachable from here.
+// The Stick learns how to use these from the built-in skill "Check tenders" (patches/0020): a plugin draft keeps only
+// operation names, so the description below is for people reading this file, not for the model.
 import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 
