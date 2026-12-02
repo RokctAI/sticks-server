@@ -37,6 +37,7 @@ import { emailGatewayRequest, EmailProxyError, GATEWAY_PATH, seedEmailPlugin } f
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError, reactionsPluginDocument } from "./reactions.js";
+import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs } from "./drain.js";
@@ -591,6 +592,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const thread = c.req.query("thread");
       if (!thread) return c.json({ error: "thread is required" }, 400);
       return c.json({ reactions: await listReactions(sql, thread, c.req.query("since") || undefined) });
+    });
+
+    // "That was wrong" counts (calm replies step 2). The app posts POST /internal/wrong-marks {message_id} when the
+    // owner taps the pill, and reads GET /internal/handoff?thread=ID; offer=true means show "Try another Stick" or
+    // "Ask a person".
+    handles.app.post("/internal/wrong-marks", async (c) => {
+      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { message_id?: unknown };
+      try {
+        return c.json({ handoff: await markWrong(sql, body.message_id) });
+      } catch (error) {
+        if (error instanceof WrongMarkError) return c.json({ error: error.message }, error.status);
+        throw error;
+      }
+    });
+    handles.app.get("/internal/handoff", async (c) => {
+      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
+      const thread = c.req.query("thread");
+      if (!thread) return c.json({ error: "thread is required" }, 400);
+      return c.json({ handoff: await handoff(sql, thread) });
     });
 
     // Record cards (Ray 11-21). The Stick asks with the engine secret (built-in "record-confirm" plugin); the app
