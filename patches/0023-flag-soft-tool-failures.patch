@@ -1,0 +1,38 @@
+Sticks: a tool that returns { error } or isError without throwing is reported to the model as a failed call, not plain text (Ray, 2026-12-03: Sticks claimed work that failed).
+
+diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
+index b14f919..92e4711 100644
+--- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
++++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
+@@ -694,8 +694,9 @@ function toAgentTool(
+                 details: { error: "no executor" },
+               };
+             })();
+-            if (keepToolResultWhole(tool.name, args)) return result as AgentToolResult<unknown>;
+-            return boundAgentToolResult(result as AgentToolResult<unknown>);
++            const flagged = flagSoftFailure(result as AgentToolResult<unknown>);
++            if (keepToolResultWhole(tool.name, args)) return flagged;
++            return boundAgentToolResult(flagged);
+           } catch (error) {
+             failure = error;
+             throw error;
+@@ -783,6 +784,19 @@ export function serializeToolResult(
+   }
+ }
+ 
++/**
++ * A tool that returns `{ error }` or MCP `isError: true` failed, even though it did not throw.
++ * Mark the result as an error so the model sees a failed call, not ordinary text it may skim
++ * past and then report as done (Sticks, Ray 2026-12-03).
++ */
++function flagSoftFailure<T>(result: AgentToolResult<T>): AgentToolResult<T> {
++  if (!result || result.isError === true) return result;
++  const details = result.details as { error?: unknown; isError?: unknown } | null | undefined;
++  if (!details || typeof details !== "object") return result;
++  if (details.error == null && details.isError !== true) return result;
++  return { ...result, isError: true };
++}
++
+ function boundAgentToolResult<T>(result: AgentToolResult<T>): AgentToolResult<T> {
+   if (!result || !Array.isArray(result.content)) return result;
+   return {
