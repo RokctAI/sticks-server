@@ -13,7 +13,8 @@ import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
-import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
+import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
+import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
@@ -817,6 +818,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           throw error;
         }
       });
+      // A person's own Pulsar calls (person-gateway.ts): the app's SDKs call the one gateway here, with their token.
+      handles.app.all(PERSON_GATEWAY_PATH, (c) =>
+        personGateway(c.req.raw, {
+          query: sql,
+          pulsarUrl,
+          siteForSession: (raw) => pulsarSiteForSession(sql, raw),
+          sharedTenants: () => hasSharedTenants(sql),
+          fetchForSite,
+        }),
+      );
       handles.app.all("/internal/pulsar/:area/:op", async (c) => {
         // Only Stick runs call this (engine secret). A person's session is refused: the Stick and requester headers
         // would be forgeable, and any member could write to Pulsar as any Stick account.
