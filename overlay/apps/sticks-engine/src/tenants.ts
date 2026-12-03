@@ -140,3 +140,16 @@ export async function hasSharedTenants(query: SqlQuery): Promise<boolean> {
   await query(TENANTS_TABLE_SQL, []);
   return ((await query(`SELECT 1 FROM sticks_tenants WHERE NOT legacy LIMIT 1`, [])) as unknown[]).length > 0;
 }
+
+/** The Pulsar site of the tenant a signed-in person belongs to (their active organisation, else their membership). */
+export async function pulsarSiteForSession(query: SqlQuery, rawSessionToken: string): Promise<string | undefined> {
+  await query(TENANTS_TABLE_SQL, []);
+  const rows = (await query(
+    `SELECT t.site FROM session s
+       LEFT JOIN member m ON m."userId" = s."userId"
+       JOIN sticks_tenants t ON t.org_id = COALESCE(s."activeOrganizationId", m."organizationId")
+      WHERE s.token = $1 LIMIT 1`,
+    [rawSessionToken],
+  )) as Array<{ site: string }>;
+  return rows[0]?.site;
+}
