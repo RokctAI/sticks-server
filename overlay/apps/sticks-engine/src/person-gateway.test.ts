@@ -33,10 +33,11 @@ describe("person gateway", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ message: { ok: true } });
     expect(sent).toHaveLength(1);
-    expect(sent[0].url).toBe(`http://pulsar:8000${PERSON_GATEWAY_PATH}`);
-    expect(sent[0].site).toBe("acme.rokct.ai");
-    expect(sent[0].init.headers?.authorization).toBe("Bearer abc");
-    expect(JSON.parse(sent[0].init.body!)).toEqual({ cmd: "productivity.list_tasks", payload: { a: 1 } });
+    const [first] = sent as [Sent];
+    expect(first.url).toBe(`http://pulsar:8000${PERSON_GATEWAY_PATH}`);
+    expect(first.site).toBe("acme.rokct.ai");
+    expect(first.init.headers?.authorization).toBe("Bearer abc");
+    expect(JSON.parse(first.init.body!)).toEqual({ cmd: "productivity.list_tasks", payload: { a: 1 } });
   });
 
   it("refuses without a live session or without the person's Pulsar token", async () => {
