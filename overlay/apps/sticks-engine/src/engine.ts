@@ -37,7 +37,7 @@ import { emailGatewayRequest, EmailProxyError, GATEWAY_PATH, seedEmailPlugin } f
 import { seedTendersPlugin, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
-import { addReaction, listReactions, ReactionError, reactionsPluginDocument } from "./reactions.js";
+import { addReaction, listReactions, ReactionError } from "./reactions.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite } from "./pulsar-site-fetch.js";
@@ -576,8 +576,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const rows = (await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[];
       return rows.length > 0;
     };
+    // A Stick reacts with the built-in react tool (patch 0021); this route stays for the app.
     const engineUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
-    if (engineUrl && /^https:\/\//.test(engineUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "reactions", reactionsPluginDocument(engineUrl));
     handles.app.post("/internal/reactions", async (c) => {
       if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as { message_id?: unknown; emoji?: unknown };

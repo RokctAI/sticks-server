@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { addReaction, listReactions, REACTION_RULES, ReactionError, reactionsPluginDocument, validEmoji } from "./reactions.js";
+import { addReaction, listReactions, ReactionError, validEmoji } from "./reactions.js";
 
 function fakeDb() {
   const events = new Map([["m1", "t1"]]);
   const rx: Array<{ event_id: string; emoji: string; created_at: Date }> = [];
   const query = async (sql: string, v: unknown[] = []) => {
-    if (sql.includes("FROM events WHERE")) return events.has(v[0] as string) ? [{ threadId: events.get(v[0] as string) }] : [];
+    if (sql.includes("FROM messages WHERE")) return events.has(v[0] as string) ? [{ threadId: events.get(v[0] as string) }] : [];
     if (sql.startsWith("INSERT")) {
       let r = rx.find((x) => x.event_id === v[0] && x.emoji === v[1]);
       if (!r) rx.push((r = { event_id: v[0] as string, emoji: v[1] as string, created_at: new Date() }));
@@ -25,12 +25,6 @@ describe("Stick reactions", () => {
     expect(validEmoji("ok")).toBe(false);
     expect(validEmoji("👍 nice")).toBe(false);
     expect(validEmoji("")).toBe(false);
-  });
-
-  it("gives the react tool its rules as the description the Stick reads", () => {
-    const doc = reactionsPluginDocument("http://engine") as { paths: Record<string, { post: { description: string } }> };
-    expect(doc.paths["/internal/reactions"].post.description).toBe(REACTION_RULES);
-    expect(REACTION_RULES).toContain("answer it in words");
   });
 
   it("stores a reaction once and lists it for the thread", async () => {
