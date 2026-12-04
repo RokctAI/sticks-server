@@ -3,6 +3,7 @@
 // checks that this text still equals the template.
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { STATELESS_DISABLED_TOOLS } from "./stateless-stick.js";
 
 export const ONBOARDING_SPAWN_KEY = "sticks-onboarding";
 export const ONBOARDING_STICK_NAME = "Onboarding";
@@ -25,9 +26,9 @@ export async function ensureOnboardingStick(query: SqlQuery, userId: string, now
   if (!spaceId) return undefined;
   const id = randomUUID();
   await query(
-    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
-    [id, spaceId, userId, ONBOARDING_STICK_NAME, "Sets up your business profile", ONBOARDING_INSTRUCTIONS, ONBOARDING_COLOR, ONBOARDING_SPAWN_KEY, now],
+    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "disabledBuiltinTools", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)`,
+    [id, spaceId, userId, ONBOARDING_STICK_NAME, "Sets up your business profile", ONBOARDING_INSTRUCTIONS, ONBOARDING_COLOR, ONBOARDING_SPAWN_KEY, [...STATELESS_DISABLED_TOOLS], now],
   );
   return id;
 }
