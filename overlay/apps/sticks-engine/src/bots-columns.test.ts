@@ -9,13 +9,16 @@ import { describe, expect, it } from "vitest";
 const here = dirname(fileURLToPath(import.meta.url));
 const schemaPath = join(here, "../../../packages/db/prisma/schema.prisma");
 
+const SCALARS = new Set(["String", "Int", "BigInt", "Float", "Decimal", "Boolean", "DateTime", "Json", "Bytes"]);
+
 /** Column names of model Bot: field names, or the @map name when a field has one. Relation fields are skipped. */
 export function botColumns(schema: string): Set<string> {
   const body = schema.match(/^model Bot \{([\s\S]*?)^\}/m)?.[1] ?? "";
   const cols = new Set<string>();
   for (const line of body.split("\n")) {
     const m = line.match(/^\s+(\w+)\s+(\w+)(\[\])?\??(.*)$/);
-    if (!m || m[3] || line.includes("@relation")) continue;
+    // Skip relations: a field with @relation, or a list of another model. Scalar lists (String[]) are columns.
+    if (!m || line.includes("@relation") || (m[3] && !SCALARS.has(m[2]!))) continue;
     const mapped = m[4]!.match(/@map\("([^"]+)"\)/);
     cols.add(mapped ? mapped[1]! : m[1]!);
   }

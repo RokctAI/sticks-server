@@ -11,6 +11,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { STATELESS_DISABLED_TOOLS } from "./stateless-stick.js";
 
 export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
 export const LESSON_HOST_COLOR = "#2F80ED";
@@ -46,9 +47,9 @@ export async function createLessonHost(
   if (found[0]) return { id: found[0].id, created: false };
   const id = randomUUID();
   await query(
-    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "dailyCheckIns", "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $9, $9)`,
-    [id, input.spaceId, input.userId, `Host: ${input.lessonTitle}`.slice(0, 120), "Hosts one lesson run", LESSON_HOST_INSTRUCTIONS, LESSON_HOST_COLOR, key, now],
+    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "dailyCheckIns", "disabledBuiltinTools", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $10, $9, $9)`,
+    [id, input.spaceId, input.userId, `Host: ${input.lessonTitle}`.slice(0, 120), "Hosts one lesson run", LESSON_HOST_INSTRUCTIONS, LESSON_HOST_COLOR, key, now, [...STATELESS_DISABLED_TOOLS]],
   );
   return { id, created: true };
 }
