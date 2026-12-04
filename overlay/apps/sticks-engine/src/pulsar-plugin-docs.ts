@@ -20,12 +20,12 @@ export function pluginName(area: string): string {
 
 /**
  * The document reader (Ray 11-29): one plugin over core's parser engine (pulsar.parsers), called by type.
- * Only "statement" exists so far. It rides the one gateway (cmd api.documents.parse). Pulsar answers 403 unless the
+ * Types: "statement" (the bank's own PDF only), "receipt" and "invoice" (PDF or photo, read by our OCR service). It rides the one gateway (cmd api.documents.parse). Pulsar answers 403 unless the
  * Stick's Pulsar account has a finance or lending role (Accounts User/Manager, Loan Manager), so other Sticks
  * cannot use it even when the plugin is on. Nothing is stored: the Stick shows the fields for the person to check.
  */
 export const DOCUMENTS_AREA = "documents";
-export const DOCUMENT_TYPES = ["statement"] as const;
+export const DOCUMENT_TYPES = ["statement", "receipt", "invoice"] as const;
 export const GATEWAY_PATH = "/api/v1/method/rokct.platform.api";
 
 export function documentsPluginDocument(engineUrl: string): unknown {
@@ -39,7 +39,7 @@ export function documentsPluginDocument(engineUrl: string): unknown {
       [`${base}/parse`]: {
         post: {
           operationId: "documents_parse",
-          summary: "Read a document (a bank statement PDF) the person uploaded and return the fields and rows found, for them to check",
+          summary: "Read a document the person uploaded (a bank statement PDF, or a receipt or supplier invoice as a PDF or photo) and return the fields and rows found, for them to check",
           requestBody: {
             required: true,
             content: {
