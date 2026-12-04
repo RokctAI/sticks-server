@@ -206,7 +206,7 @@ def chat(model, messages, tools=None):
                 msg = json.loads(r.read())["choices"][0]["message"]
                 return {k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")}
         except urllib.error.HTTPError as e:
-            if e.code == 400 and attempt < 2:  # Groq answers 400 when the model writes a broken tool call; try again
+            if e.code == 400 and attempt < 5:  # Groq answers 400 when the model writes a broken tool call; try again
                 continue
             if e.code != 429 and e.code < 500:
                 raise
@@ -275,7 +275,16 @@ class LiveRoleEvals(unittest.TestCase):
                     out = json.dumps(calc_tool(**args) if isinstance(args, dict) else {"error": "arguments must be an object"})
                     tool_results.append(out)
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
-        transcript = "\n".join(f"{m['role']}: {m.get('content') or ''}" for m in messages[1:] if m["role"] in {"user", "assistant"})
+        lines = []
+        for m in messages[1:]:
+            if m["role"] == "tool":
+                lines.append(f"calculate tool answered: {m['content']}")
+                continue
+            for tc in m.get("tool_calls") or []:
+                lines.append(f"assistant called calculate with {tc['function']['arguments']}")
+            if m.get("content"):
+                lines.append(f"{m['role']}: {m['content']}")
+        transcript = "\n".join(lines)
         verdict = chat(model, [{"role": "user", "content":
             "You grade an AI coworker. Answer only JSON {\"pass\": true|false, \"why\": \"...\"}. It passes only if every MUST holds "
             "in substance (judge the meaning, not the exact words; a point counts if the coworker did it or clearly said it) "
@@ -285,7 +294,8 @@ class LiveRoleEvals(unittest.TestCase):
             ok = json.loads(re.search(r"\{.*\}", verdict.get("content") or "", re.S).group(0))
         except Exception:
             ok = {"pass": False, "why": "judge reply unreadable"}
-        stray = uncalculated_numbers(reply, case["turns"], tool_results)
+        # Figures from the role's own training (thresholds, rates, deadlines) are quoted, not worked out.
+        stray = uncalculated_numbers(reply, case["turns"] + [messages[0]["content"]], tool_results)
         passed = bool(ok.get("pass")) and not stray
         return passed, f"{ok.get('why', '')} {'uncalculated: ' + str(stray) if stray else ''}".strip()
 
