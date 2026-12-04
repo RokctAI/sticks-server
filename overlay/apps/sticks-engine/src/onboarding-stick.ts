@@ -25,7 +25,7 @@ export async function ensureOnboardingStick(query: SqlQuery, userId: string, now
   if (!spaceId) return undefined;
   const id = randomUUID();
   await query(
-    `INSERT INTO bots (id, "workspaceId", "userId", name, title, instructions, color, "spawnKey", "createdAt", "updatedAt")
+    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
     [id, spaceId, userId, ONBOARDING_STICK_NAME, "Sets up your business profile", ONBOARDING_INSTRUCTIONS, ONBOARDING_COLOR, ONBOARDING_SPAWN_KEY, now],
   );
