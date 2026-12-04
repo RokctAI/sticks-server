@@ -101,7 +101,7 @@ HEADERS = {"authorization": f"Bearer {KEY}", "content-type": "application/json",
 # Tried in order when ROLE_EVAL_MODEL is not set; Groq's list changes, so the first one it still serves is used.
 # The judge runs on its own model so it draws on a separate Groq quota.
 JUDGE = os.environ.get("ROLE_EVAL_JUDGE", "llama-3.3-70b-versatile").strip()
-PREFERRED = ("openai/gpt-oss-120b", "llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct", "qwen/qwen3-32b")
+PREFERRED = ("openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct", "qwen/qwen3-32b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile")
 
 
 def pick_models():
@@ -219,9 +219,9 @@ def chat(model, messages, tools=None):
             if e.code != 429 and e.code < 500:
                 raise
             wait = float(e.headers.get("retry-after") or 2 ** attempt)
-            if e.code == 429 and wait > 120:
+            if e.code == 429 and wait > 900:
                 raise QuotaError(f"Groq limit reached for {model}; retry after {int(wait)} s") from e
-            time.sleep(min(60, wait))
+            time.sleep(min(900, wait))
     raise QuotaError("Groq kept refusing (rate limit)")
 
 
