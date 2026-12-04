@@ -39,7 +39,7 @@ describe("Document reader plugin", () => {
   });
 
   it("refuses unknown types and operations", () => {
-    expect(() => pulsarRequest("documents", "parse", new URLSearchParams(), { type: "receipt" })).toThrow(PulsarProxyError);
+    expect(() => pulsarRequest("documents", "parse", new URLSearchParams(), { type: "payslip" })).toThrow(PulsarProxyError);
     expect(() => pulsarRequest("documents", "delete", new URLSearchParams(), {})).toThrow(PulsarProxyError);
   });
 });
