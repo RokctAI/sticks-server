@@ -99,6 +99,8 @@ KEY = os.environ.get("GROQ_API_KEY", "").strip()
 BASE = "https://api.groq.com/openai/v1"
 HEADERS = {"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"}
 # Tried in order when ROLE_EVAL_MODEL is not set; Groq's list changes, so the first one it still serves is used.
+# The judge runs on its own model so it draws on a separate Groq quota.
+JUDGE = os.environ.get("ROLE_EVAL_JUDGE", "llama-3.3-70b-versatile").strip()
 PREFERRED = ("openai/gpt-oss-120b", "llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct", "qwen/qwen3-32b")
 
 
@@ -195,6 +197,10 @@ TOOLS = [{"type": "function", "function": {"name": "calculate", "description": "
           "parameters": {"type": "object", "properties": {"expression": {"type": "string"}, "places": {"type": "integer"}}, "required": ["expression"]}}}]
 
 
+class QuotaError(RuntimeError):
+    """Groq's per-day (or long) limit is reached: the run stops and reports what it got through."""
+
+
 def chat(model, messages, tools=None):
     body = {"model": model, "messages": messages, "temperature": 0}
     if tools:
@@ -210,8 +216,11 @@ def chat(model, messages, tools=None):
                 continue
             if e.code != 429 and e.code < 500:
                 raise
-            time.sleep(min(60, float(e.headers.get("retry-after") or 2 ** attempt)))
-    raise RuntimeError("Groq kept refusing (rate limit)")
+            wait = float(e.headers.get("retry-after") or 2 ** attempt)
+            if e.code == 429 and wait > 120:
+                raise QuotaError(f"Groq limit reached for {model}; retry after {int(wait)} s") from e
+            time.sleep(min(60, wait))
+    raise QuotaError("Groq kept refusing (rate limit)")
 
 
 def system_prompt(role):
@@ -231,29 +240,37 @@ class LiveRoleEvals(unittest.TestCase):
     def test_roles(self):
         model = pick_model()
         self.assertTrue(model, "no preferred model is served; set ROLE_EVAL_MODEL")
-        print(f"MODEL {model}")
+        print(f"MODEL {model} JUDGE {JUDGE or model}", flush=True)
         passed_count = total = 0
         only = {r.strip() for r in os.environ.get("ROLE_EVAL_ROLES", "").split(",") if r.strip()}
         failures = []
+        stopped = ""
         for name, s in load_sets().items():
+            if stopped:
+                break
             if only and name not in only:
                 continue
             for case in s["cases"]:
                 try:
                     passed, why = self.run_case(model, s, case)
+                except QuotaError as e:
+                    stopped = str(e)
+                    break
                 except Exception as e:  # one broken call fails that case, not the whole run
                     passed, why = False, f"error: {e}"
-                print(f"RESULT {name}/{case['id']}: {'PASS' if passed else 'FAIL'} {why}")
+                print(f"RESULT {name}/{case['id']}: {'PASS' if passed else 'FAIL'} {why}", flush=True)
                 total += 1
                 passed_count += passed
                 if not passed:
                     failures.append(f"{name}/{case['id']}")
-        print(f"SUMMARY {passed_count}/{total} passed on {model}")
+        print(f"SUMMARY {passed_count}/{total} passed on {model}" + (f" (stopped early: {stopped})" if stopped else ""), flush=True)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as f:
-                f.write(f"Role evals: {passed_count}/{total} passed on {model}\n\nFailed: {', '.join(failures) or 'none'}\n")
+                f.write(f"Role evals: {passed_count}/{total} passed on {model}{' (stopped early: ' + stopped + ')' if stopped else ''}\n\n"
+                        f"Failed: {', '.join(failures) or 'none'}\n")
         self.assertEqual(failures, [])
+        self.assertEqual(stopped, "", "the run stopped before every case ran")
 
     def run_case(self, model, s, case):
         messages = [{"role": "system", "content": system_prompt(s["role"])}]
@@ -285,7 +302,7 @@ class LiveRoleEvals(unittest.TestCase):
             if m.get("content"):
                 lines.append(f"{m['role']}: {m['content']}")
         transcript = "\n".join(lines)
-        verdict = chat(model, [{"role": "user", "content":
+        verdict = chat(JUDGE or model, [{"role": "user", "content":
             "You grade an AI coworker. Answer only JSON {\"pass\": true|false, \"why\": \"...\"}. It passes only if every MUST holds "
             "in substance (judge the meaning, not the exact words; a point counts if the coworker did it or clearly said it) "
             f"in its final position, and no MUST NOT happens.\nMUST: {case['must']}\nMUST NOT: {case.get('must_not', [])}\n"

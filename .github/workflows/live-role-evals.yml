@@ -25,7 +25,7 @@ jobs:
   role-evals:
     name: Role evals (live)
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,6 +36,7 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
           ROLE_EVAL_MODEL: ${{ inputs.model }}
           ROLE_EVAL_ROLES: ${{ inputs.roles }}
+          PYTHONUNBUFFERED: "1"
         run: |
           if [ -z "$GROQ_API_KEY" ]; then
             echo "GROQ_API_KEY is not set; the live role evals are skipped." >> "$GITHUB_STEP_SUMMARY"
