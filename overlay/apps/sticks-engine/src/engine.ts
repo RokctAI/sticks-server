@@ -33,9 +33,9 @@ import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-
 import { providerKeysInEnv } from "./gateway.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { liveScripts, openStreams } from "./activity.js";
-import { pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
-import { emailGatewayRequest, EmailProxyError, GATEWAY_PATH, seedEmailPlugin } from "./email-plugin.js";
-import { seedTendersPlugin, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
+import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
+import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, seedEmailPlugin } from "./email-plugin.js";
+import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError } from "./reactions.js";
@@ -50,7 +50,7 @@ import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { KeepGoingStore } from "./keep-going.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
-import { FEATURES_TABLE_SQL, readSitePlan, saveSitePlan } from "./features.js";
+import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
 import { CATALOG_TABLE_SQL, readCatalog, saveCatalog } from "./app-catalog.js";
 import { answerRecordRequest, createRecordRequest, getRecordRequest, listRecordRequests, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
 
@@ -792,10 +792,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       // Tenders plugin (tenders-plugin.ts) rides the same path: reads run free, accept is a write and asks the owner.
       await seedTendersPlugin(sqlDraftRepository(sql), engineUrl);
       const gatewayRoutes = [
-        ["/internal/email/:op", emailGatewayRequest],
-        ["/internal/tenders/:op", tendersGatewayRequest],
+        ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
+        ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
       ] as const;
-      for (const [route, mapCall] of gatewayRoutes) handles.app.all(route, async (c) => {
+      for (const [route, mapCall, plugin] of gatewayRoutes) handles.app.all(route, async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         try {
           const body = c.req.method === "GET" ? {} : ((await c.req.json().catch(() => ({}))) as Record<string, unknown>);
@@ -813,6 +813,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           }
           const site = await pulsarSiteForStick(sql, stick);
           if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+          // Plan gating (Ray 12-04): a plugin the tenant's plan switches off is refused here, whatever the Stick tries.
+          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
           const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
             method: "POST",
             headers: {
@@ -862,6 +864,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           // registered tenants, a Stick with no tenant is refused rather than sent to a default site.
           const site = await pulsarSiteForStick(sql, stick);
           if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+          // Plan gating (Ray 12-04): a plugin the tenant's plan switches off is refused here, whatever the Stick tries.
+          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
           const res = await fetchForSite(site)(`${pulsarUrl}${r.path}`, {
             method: r.method,
             headers: {

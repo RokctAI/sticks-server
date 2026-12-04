@@ -93,3 +93,6 @@ export async function saveSitePlan(query: SqlQuery, site: string, incoming: unkn
 export function pluginAllowed(plan: SitePlan, plugin: string): boolean {
   return plan.allowedPlugins === null || plan.allowedPlugins.includes(plugin);
 }
+
+/** What a Stick hears when its plan leaves a plugin out, so it offers the upgrade instead of another way round. */
+export const NOT_IN_PLAN = "This is not in your plan. Tell the person it needs a plan upgrade; do not try another way to do it.";
