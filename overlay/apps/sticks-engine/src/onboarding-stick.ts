@@ -31,3 +31,21 @@ export async function ensureOnboardingStick(query: SqlQuery, userId: string, now
   );
   return id;
 }
+
+/**
+ * Removes the Onboarding Stick once the tenant finishes onboarding (Ray, 4 Dec: onboarding is a buffer while the
+ * tenant's site builds; the answers are kept by the hub, which hands them over, and the Stick is removed after).
+ * Deleting the bots row cascades its chat threads and memory documents (upstream onDelete: Cascade). Returns
+ * whether a Stick was removed.
+ */
+export async function removeOnboardingStick(query: SqlQuery): Promise<boolean> {
+  const found = (await query(`SELECT id FROM bots WHERE "spawnKey" = $1`, [ONBOARDING_SPAWN_KEY])) as Array<{ id: string }>;
+  for (const { id } of found) {
+    for (const [table, col] of [["sticks_pulsar_tokens", "stick_id"], ["sticks_keep_going", "bot_id"], ["sticks_credit_paused", "bot_id"]] as const) {
+      const exists = (await query(`SELECT to_regclass($1) IS NOT NULL AS ok`, [table])) as Array<{ ok: boolean }>;
+      if (exists[0]?.ok) await query(`DELETE FROM ${table} WHERE ${col} = $1`, [id]);
+    }
+    await query(`DELETE FROM bots WHERE id = $1`, [id]);
+  }
+  return found.length > 0;
+}
