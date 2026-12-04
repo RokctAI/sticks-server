@@ -266,10 +266,11 @@ class LiveRoleEvals(unittest.TestCase):
                         model = models.pop(0)
                         used.setdefault(model, [0, 0])
                         print(f"MODEL {model} (previous model hit its limit)", flush=True)
+                    except Exception as e:  # one broken call fails that case, not the whole run
+                        passed, why = False, f"error: {e}"
+                        break
                 if stopped:
                     break
-                except Exception as e:  # one broken call fails that case, not the whole run
-                    passed, why = False, f"error: {e}"
                 print(f"RESULT {name}/{case['id']} [{model}]: {'PASS' if passed else 'FAIL'} {why}", flush=True)
                 used[model][0] += passed
                 used[model][1] += 1
