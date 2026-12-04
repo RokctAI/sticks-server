@@ -99,9 +99,9 @@ KEY = os.environ.get("GROQ_API_KEY", "").strip()
 BASE = "https://api.groq.com/openai/v1"
 HEADERS = {"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"}
 # Tried in order when ROLE_EVAL_MODEL is not set; Groq's list changes, so the first one it still serves is used.
-# The judge runs on its own model so it draws on a separate Groq quota.
-JUDGE = os.environ.get("ROLE_EVAL_JUDGE", "llama-3.3-70b-versatile").strip()
-PREFERRED = ("openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct", "qwen/qwen3-32b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile")
+# The judge model; empty means the model that answered judges its own case.
+JUDGE = os.environ.get("ROLE_EVAL_JUDGE", "").strip()
+PREFERRED = ("openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct", "qwen/qwen3-32b", "openai/gpt-oss-20b")
 
 
 def pick_models():
@@ -214,6 +214,8 @@ def chat(model, messages, tools=None):
                 msg = json.loads(r.read())["choices"][0]["message"]
                 return {k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")}
         except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise QuotaError(f"Groq does not serve {model}") from e
             if e.code == 400 and attempt < 5:  # Groq answers 400 when the model writes a broken tool call; try again
                 continue
             if e.code != 429 and e.code < 500:
