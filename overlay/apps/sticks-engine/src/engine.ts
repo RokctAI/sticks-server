@@ -42,6 +42,7 @@ import { addReaction, listReactions, ReactionError } from "./reactions.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
 import { applyRoleTraining } from "./role-training.js";
+import { fetchLocale, LOCALE_TABLE_SQL, readLocale, saveLocale } from "./company-locale.js";
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs } from "./drain.js";
@@ -559,7 +560,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
       if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
       try {
-        return c.json(calculate(body.expression, body.places));
+        const locale = await readLocale(sql, bot.id).catch(() => undefined);
+        return c.json(calculate(body.expression, body.places, { country: locale?.country, timeZone: locale?.timeZone }));
       } catch (error) {
         if (error instanceof CalcError) return c.json({ error: error.message }, 400);
         throw error;
@@ -773,6 +775,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     if (engineUrl && /^https:\/\//.test(engineUrl) && pulsarUrl && secret) {
       await seedPulsarPlugins(sqlDraftRepository(sql), engineUrl);
       await sql(STICK_TOKENS_TABLE_SQL, []);
+      await sql(LOCALE_TABLE_SQL, []);
       // Stick account setup (core#1627): a signed-in tenant admin sends their own Pulsar token once in
       // X-Pulsar-Token; Pulsar refuses anyone without System Manager. Body {displayName, role, directors?}.
       // Hand-off from Pulsar's first start (Ray 11-22 "Agreed"): Pulsar creates the Stick's account itself and posts
@@ -801,7 +804,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           const account = await setUpStickAccount(sql, (url, init) => siteFetch(url, init as { method?: string; headers?: Record<string, string>; body?: string }), pulsarUrl, adminToken, secret, { stickId: c.req.param("stick"), displayName: body.displayName, role: body.role, directors: body.directors });
           // Role training (role-training.ts): a new account's role brings its expert pack into the Stick's instructions.
           // A rotated account keeps its role, so its training is left as it is.
-          const training = account.rotated ? undefined : await applyRoleTraining(sql, c.req.param("stick"), body.role);
+          // The company's country decides which country rule set loads (company-locale.ts); read with the admin's token.
+          let training: Awaited<ReturnType<typeof applyRoleTraining>> | undefined;
+          if (!account.rotated) {
+            const locale = await fetchLocale((url, init) => siteFetch(url, init as { method?: string; headers?: Record<string, string>; body?: string }), pulsarUrl, adminToken);
+            await saveLocale(sql, c.req.param("stick"), locale);
+            training = await applyRoleTraining(sql, c.req.param("stick"), body.role, locale);
+          }
           return c.json(training ? { ...account, training } : account);
         } catch (error) {
           if (error instanceof StickAccountError) return c.json({ error: error.message }, error.status);

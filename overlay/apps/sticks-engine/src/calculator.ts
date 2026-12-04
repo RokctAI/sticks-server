@@ -5,8 +5,8 @@
 //
 // Expression grammar: numbers with a decimal point (write 1200.50; commas only separate function arguments,
 // underscores may group thousands), + - * / ^ (whole-number powers), ( ), a postfix % (15% = 0.15), and the functions
-// round(x, places), min(a, ...), max(a, ...), abs(x), sum(...), count(...), length("text"). Dates: today(tz),
-// working_days_between(a, b), add_working_days(d, n), is_working_day(d) (weekends and SA public holidays), and days_between("2026-01-01", "2026-03-01") and
+// round(x, places), min(a, ...), max(a, ...), abs(x), sum(...), count(...), length("text"). Dates: today(tz) (the company's time zone by default),
+// working_days_between(a, b), add_working_days(d, n), is_working_day(d) (weekends and the company country's holidays), and days_between("2026-01-01", "2026-03-01") and
 // add_days("2026-01-31", 30) (calendar days, UTC).
 
 export class CalcError extends Error {}
@@ -121,15 +121,27 @@ export function saPublicHolidays(y: number): Map<string, string> {
   return out;
 }
 
-const isWorkingDay = (t: number) => {
+/** Public holiday rule sets by ISO country code. Add a country's function here (the US entity is coming). */
+export const HOLIDAYS: Record<string, (year: number) => Map<string, string>> = { ZA: saPublicHolidays };
+
+/** Where the calculation happens: the company's country and time zone (company-locale.ts). */
+export type CalcContext = { country?: string | null; timeZone?: string | null };
+
+const holidaysFor = (ctx: CalcContext) => (ctx.country ? HOLIDAYS[ctx.country] : undefined);
+
+const holidayName = (t: number, ctx: CalcContext) => {
   const d = new Date(t);
-  const wd = d.getUTCDay();
-  return wd !== 0 && wd !== 6 && !saPublicHolidays(d.getUTCFullYear()).has(d.toISOString().slice(0, 10));
+  return holidaysFor(ctx)?.(d.getUTCFullYear()).get(d.toISOString().slice(0, 10));
 };
 
-/** Today's date (YYYY-MM-DD) and time (HH:MM) in a time zone; South Africa by default. */
-export function clock(tz: unknown = "Africa/Johannesburg", at: Date = new Date()): { date: string; time: string; weekday: string; tz: string } {
-  const zone = typeof tz === "string" && tz.trim() ? tz.trim() : "Africa/Johannesburg";
+const isWorkingDay = (t: number, ctx: CalcContext) => {
+  const wd = new Date(t).getUTCDay();
+  return wd !== 0 && wd !== 6 && !holidayName(t, ctx);
+};
+
+/** Today's date (YYYY-MM-DD) and time (HH:MM) in a time zone; UTC when none is known. */
+export function clock(tz: unknown = "UTC", at: Date = new Date()): { date: string; time: string; weekday: string; tz: string } {
+  const zone = typeof tz === "string" && tz.trim() ? tz.trim() : "UTC";
   let parts: Intl.DateTimeFormatPart[];
   try {
     parts = new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "long", hourCycle: "h23" }).formatToParts(at);
@@ -202,7 +214,7 @@ const num = (v: V): R => {
   return v;
 };
 
-function call(name: string, args: V[]): V {
+function call(name: string, args: V[], ctx: CalcContext): V {
   switch (name) {
     case "round": {
       if (args.length < 1 || args.length > 2) throw new CalcError("round(x, places)");
@@ -231,16 +243,16 @@ function call(name: string, args: V[]): V {
     }
     case "today": {
       if (args.length > 1 || (args[0] !== undefined && typeof args[0] !== "string")) throw new CalcError('today() or today("Time/Zone")');
-      return clock(args[0], nowForTests?.() ?? new Date()).date;
+      return clock(args[0] ?? ctx.timeZone ?? "UTC", nowForTests?.() ?? new Date()).date;
     }
     case "working_days_between": {
-      // Working days after the first date up to and including the second (Mon-Fri, not SA public holidays).
+      // Working days after the first date up to and including the second (Mon-Fri, not public holidays of the company country).
       if (args.length !== 2 || typeof args[0] !== "string" || typeof args[1] !== "string") throw new CalcError('working_days_between("YYYY-MM-DD", "YYYY-MM-DD")');
       const a = parseDate(args[0]), b = parseDate(args[1]);
       if (Math.abs(b - a) > 3660 * DAY_MS) throw new CalcError("range too long");
       const sign = b >= a ? 1 : -1;
       let n = 0;
-      for (let t = a + sign * DAY_MS; sign > 0 ? t <= b : t >= b; t += sign * DAY_MS) if (isWorkingDay(t)) n++;
+      for (let t = a + sign * DAY_MS; sign > 0 ? t <= b : t >= b; t += sign * DAY_MS) if (isWorkingDay(t, ctx)) n++;
       return mk(BigInt(sign * n), 1n);
     }
     case "add_working_days": {
@@ -252,16 +264,15 @@ function call(name: string, args: V[]): V {
       const step = n.n < 0n ? -DAY_MS : DAY_MS;
       while (left > 0) {
         t += step;
-        if (isWorkingDay(t)) left--;
+        if (isWorkingDay(t, ctx)) left--;
       }
       return new Date(t).toISOString().slice(0, 10);
     }
     case "is_working_day": {
       if (args.length !== 1 || typeof args[0] !== "string") throw new CalcError('is_working_day("YYYY-MM-DD")');
       const t = parseDate(args[0]);
-      const d = new Date(t);
-      const holiday = saPublicHolidays(d.getUTCFullYear()).get(args[0]);
-      return isWorkingDay(t) ? "yes" : holiday ? `no: ${holiday}` : "no: weekend";
+      const holiday = holidayName(t, ctx);
+      return isWorkingDay(t, ctx) ? "yes" : holiday ? `no: ${holiday}` : "no: weekend";
     }
     case "count": {
       // Counts the arguments (e.g. invoice amounts pasted from a record) so a Stick never counts by eye.
@@ -279,7 +290,7 @@ function call(name: string, args: V[]): V {
   }
 }
 
-function parse(tokens: Tok[]): V {
+function parse(tokens: Tok[], ctx: CalcContext): V {
   let p = 0;
   const peek = () => tokens[p];
   const eat = (v: string) => {
@@ -349,7 +360,7 @@ function parse(tokens: Tok[]): V {
         }
       }
       eat(")");
-      return call(t.v, args);
+      return call(t.v, args, ctx);
     }
     throw new CalcError(`unexpected ${t.v}`);
   };
@@ -358,19 +369,31 @@ function parse(tokens: Tok[]): V {
   return v;
 }
 
-export type CalcResult = { expression: string; result: string; exact?: string };
+export type CalcResult = { expression: string; result: string; exact?: string; note?: string };
 
 /** Works out an expression. `places` fixes the decimals of the answer (2 for money); left out, up to 10 decimals. */
-export function calculate(expression: unknown, places?: unknown): CalcResult {
+export function calculate(expression: unknown, places?: unknown, ctx: CalcContext = {}): CalcResult {
   if (typeof expression !== "string" || !expression.trim()) throw new CalcError("expression is required");
   if (places !== undefined && places !== null && !(Number.isInteger(places) && (places as number) >= 0 && (places as number) <= 20)) {
     throw new CalcError("places must be a whole number from 0 to 20");
   }
-  const v = parse(tokenize(expression));
-  if (typeof v === "string") return { expression, result: v };
+  const v = parse(tokenize(expression), ctx);
+  const note = noteFor(expression, ctx);
+  if (typeof v === "string") return note ? { expression, result: v, note } : { expression, result: v };
   const result = typeof places === "number" ? toFixed(v, places) : toDecimal(v);
   const exact = toDecimal(v, 20);
-  return exact === toDecimal(parseSigned(result), 20) ? { expression, result } : { expression, result, exact };
+  const out: CalcResult = exact === toDecimal(parseSigned(result), 20) ? { expression, result } : { expression, result, exact };
+  return note ? { ...out, note } : out;
+}
+
+/** Says when a date answer rests on a guess: no company time zone, or no holiday list for the country. */
+function noteFor(expression: string, ctx: CalcContext): string | undefined {
+  const notes: string[] = [];
+  if (/\btoday\s*\(\s*\)/i.test(expression) && !ctx.timeZone) notes.push("The company's time zone is not set in Pulsar, so today is in UTC.");
+  if (/working_day/i.test(expression) && !holidaysFor(ctx)) {
+    notes.push(`Public holidays are not known for ${ctx.country ?? "this company's country"}; only weekends were skipped. Check the local holidays.`);
+  }
+  return notes.length ? notes.join(" ") : undefined;
 }
 
 export function calculatorPluginDocument(engineUrl: string): unknown {
@@ -383,7 +406,7 @@ export function calculatorPluginDocument(engineUrl: string): unknown {
         post: {
           operationId: "calculate",
           summary:
-            "Work out any number, date or count: sums, totals, VAT, discounts, percentages, payroll, averages, today's date, deadlines and working days. Always use this instead of working a number out yourself, even for simple sums, and never guess today's date. Operators + - * / ^ ( ) and a postfix % (15% = 0.15); functions round(x, places), min, max, abs, sum(a, b, ...), count(a, b, ...), length(\"text\"), today() or today(\"Time/Zone\"), days_between(\"YYYY-MM-DD\", \"YYYY-MM-DD\"), add_days(\"YYYY-MM-DD\", n), working_days_between(a, b), add_working_days(\"YYYY-MM-DD\", n), is_working_day(\"YYYY-MM-DD\") (working days skip weekends and South African public holidays). Pass places 2 for money.",
+            "Work out any number, date or count: sums, totals, VAT, discounts, percentages, payroll, averages, today's date, deadlines and working days. Always use this instead of working a number out yourself, even for simple sums, and never guess today's date. Operators + - * / ^ ( ) and a postfix % (15% = 0.15); functions round(x, places), min, max, abs, sum(a, b, ...), count(a, b, ...), length(\"text\"), today() or today(\"Time/Zone\"), days_between(\"YYYY-MM-DD\", \"YYYY-MM-DD\"), add_days(\"YYYY-MM-DD\", n), working_days_between(a, b), add_working_days(\"YYYY-MM-DD\", n), is_working_day(\"YYYY-MM-DD\") (working days skip weekends and the company country's public holidays). Pass places 2 for money.",
           requestBody: {
             required: true,
             content: {

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { afterEach } from "vitest";
 import { calculate, CalcError, calculatorPluginDocument, clock, saPublicHolidays, setNowForTests } from "./calculator.js";
 
-const r = (e: string, p?: number) => calculate(e, p).result;
+const ZA = { country: "ZA", timeZone: "Africa/Johannesburg" };
+const r = (e: string, p?: number) => calculate(e, p, ZA).result;
 
 describe("calculator", () => {
   afterEach(() => setNowForTests(undefined));
@@ -42,7 +43,18 @@ describe("calculator", () => {
     expect(r('days_between("2028-02-01", "2028-03-01")')).toBe("29");
     expect(() => calculate('add_days("2026-02-30", 1)')).toThrow(CalcError);
   });
-  it("knows today in South Africa, not the server's zone", () => {
+  it("uses the company's country: no holiday list or time zone means a clear note", () => {
+    setNowForTests(() => new Date("2026-12-04T23:30:00Z"));
+    const us = calculate('working_days_between("2026-12-14", "2026-12-18")', undefined, { country: "US", timeZone: "America/New_York" });
+    expect(us.result).toBe("4"); // 16 Dec is a South African holiday only
+    expect(us.note).toMatch(/not known for US/);
+    const none = calculate("today()");
+    expect(none.result).toBe("2026-12-04");
+    expect(none.note).toMatch(/time zone is not set/);
+    expect(calculate('is_working_day("2026-12-16")', undefined, {}).result).toBe("yes");
+    expect(calculate("today()", undefined, ZA).note).toBeUndefined();
+  });
+  it("knows today in the company's time zone, not the server's", () => {
     setNowForTests(() => new Date("2026-12-04T23:30:00Z"));
     expect(r("today()")).toBe("2026-12-05");
     expect(r('today("UTC")')).toBe("2026-12-04");

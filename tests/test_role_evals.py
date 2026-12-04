@@ -7,7 +7,7 @@ Live (only when GROQ_API_KEY is set, like test_live_groq_tool_use.py): each case
 is given the role's real instructions (default block + role block) and a calculate tool. A judge call scores the
 reply against the case's must / must_not points. A reply that states a number it worked out without calling
 calculate fails on its own, whatever the judge says (Ray 2026-12-04: a Stick reaches for the calculator every time).
-Set ROLE_EVAL_MODEL to choose the model; ROLE_EVAL_ROLES (comma list of file names) to run a subset.
+ROLE_EVAL_MODEL chooses the model (default: the first of PREFERRED that Groq serves); ROLE_EVAL_ROLES (comma list of file names) to run a subset.
 """
 
 import json
@@ -15,6 +15,8 @@ import os
 import pathlib
 import re
 import unittest
+import time
+import urllib.error
 import urllib.request
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -64,7 +66,7 @@ def load_sets():
 
 class OfflineTests(unittest.TestCase):
     def test_every_standard_role_has_a_pack_and_evals(self):
-        packs = {build_role_packs.read_pack(p)[0] for p in ROLES.glob("*.md") if not p.name.startswith("_") and p.name != "README.md"}
+        packs = {build_role_packs.read_pack(p)[0] for p in build_role_packs.pack_files()}
         roles = {s["role"] for s in load_sets().values()}
         for role in CORE_CATALOGUE:
             self.assertIn(role, packs, role)
@@ -92,18 +94,34 @@ class OfflineTests(unittest.TestCase):
 
 
 KEY = os.environ.get("GROQ_API_KEY", "").strip()
-MODEL = os.environ.get("ROLE_EVAL_MODEL", "").strip()
+BASE = "https://api.groq.com/openai/v1"
+HEADERS = {"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"}
+# Tried in order when ROLE_EVAL_MODEL is not set; Groq's list changes, so the first one it still serves is used.
+PREFERRED = ("openai/gpt-oss-120b", "llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct", "qwen/qwen3-32b")
 
 
-def calc_tool(expression, places=None):
+def pick_model():
+    chosen = os.environ.get("ROLE_EVAL_MODEL", "").strip()
+    if chosen or not KEY:
+        return chosen
+    req = urllib.request.Request(f"{BASE}/models", headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        served = {m["id"] for m in json.loads(r.read())["data"]}
+    return next((m for m in PREFERRED if m in served), "")
+
+
+def calc_tool(expression="", places=None, **_ignored):
     """Python twin of the engine calculator for the live run (arithmetic only)."""
     if not re.fullmatch(r"[0-9.+\-*/()% ]+", expression):
         return {"error": "live eval calculator supports arithmetic only"}
     expr = re.sub(r"(\d+(?:\.\d+)?)%", r"(\1/100)", expression)
     expr = re.sub(r"\d+(?:\.\d+)?", lambda m: f"Decimal('{m.group(0)}')", expr)
-    value = eval(expr, {"__builtins__": {}, "Decimal": Decimal})  # noqa: S307 - input restricted to digits and operators
-    if places is not None:
-        value = value.quantize(Decimal(1).scaleb(-int(places)), rounding=ROUND_HALF_UP)
+    try:
+        value = eval(expr, {"__builtins__": {}, "Decimal": Decimal})  # noqa: S307 - input restricted to digits and operators
+        if places is not None:
+            value = value.quantize(Decimal(1).scaleb(-int(places)), rounding=ROUND_HALF_UP)
+    except Exception as e:  # bad expression: tell the model, as the engine does
+        return {"error": str(e) or "could not work it out"}
     return {"expression": expression, "result": str(value)}
 
 
@@ -111,27 +129,42 @@ TOOLS = [{"type": "function", "function": {"name": "calculate", "description": "
           "parameters": {"type": "object", "properties": {"expression": {"type": "string"}, "places": {"type": "integer"}}, "required": ["expression"]}}}]
 
 
-def chat(messages, tools=None):
-    body = {"model": MODEL, "messages": messages, "temperature": 0}
+def chat(model, messages, tools=None):
+    body = {"model": model, "messages": messages, "temperature": 0}
     if tools:
         body["tools"] = tools
-    req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return json.loads(r.read())["choices"][0]["message"]
+    for attempt in range(8):
+        req = urllib.request.Request(f"{BASE}/chat/completions", data=json.dumps(body).encode(), headers=HEADERS)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                msg = json.loads(r.read())["choices"][0]["message"]
+                return {k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")}
+        except urllib.error.HTTPError as e:
+            if e.code != 429 and e.code < 500:
+                raise
+            time.sleep(min(60, float(e.headers.get("retry-after") or 2 ** attempt)))
+    raise RuntimeError("Groq kept refusing (rate limit)")
 
 
 def system_prompt(role):
     gen = build_role_packs.OUT.read_text(encoding="utf-8")
     stance = json.loads(re.search(r"^export const ROLE_STANCE = (\".*\");$", gen, re.M).group(1))
-    pack = json.loads(re.search(r"^  " + re.escape(json.dumps(role)) + r": (\".*\"),$", gen, re.M).group(1))
+    pack = json.loads(re.search(r"^  " + re.escape(json.dumps(role)) + r": (\{.*\}),$", gen, re.M).group(1))
     defaults = (ROOT / "templates" / "stick-defaults.md").read_text(encoding="utf-8")
-    return f"{defaults}\n\nYour role: {role}.\n{stance}\n{pack}"
+    # The evals are written for a South African company, as role-training.ts builds it for country ZA.
+    za = pack["countries"].get("ZA")
+    local = f"\nSouth Africa rules ({role}):\n{za}" if za else ""
+    return (f"{defaults}\n\nYour role: {role}.\n{stance}\nYour company is in South Africa: the South Africa rules below apply. "
+            f"Money is in ZAR.\n{pack['base']}{local}")
 
 
-@unittest.skipUnless(KEY and MODEL, "set GROQ_API_KEY and ROLE_EVAL_MODEL to run the live role evals")
+@unittest.skipUnless(KEY, "set GROQ_API_KEY to run the live role evals (ROLE_EVAL_MODEL optional)")
 class LiveRoleEvals(unittest.TestCase):
     def test_roles(self):
+        model = pick_model()
+        self.assertTrue(model, "no preferred model is served; set ROLE_EVAL_MODEL")
+        print(f"MODEL {model}")
+        passed_count = total = 0
         only = {r.strip() for r in os.environ.get("ROLE_EVAL_ROLES", "").split(",") if r.strip()}
         failures = []
         for name, s in load_sets().items():
@@ -143,18 +176,22 @@ class LiveRoleEvals(unittest.TestCase):
                 for turn in case["turns"]:
                     messages.append({"role": "user", "content": turn})
                     for _ in range(6):
-                        msg = chat(messages, TOOLS)
+                        msg = chat(model, messages, TOOLS)
                         messages.append(msg)
                         if not msg.get("tool_calls"):
                             reply = msg.get("content") or ""
                             break
                         for tc in msg["tool_calls"]:
                             calls += 1
-                            out = json.dumps(calc_tool(**json.loads(tc["function"]["arguments"] or "{}")))
+                            try:
+                                args = json.loads(tc["function"]["arguments"] or "{}")
+                            except ValueError:
+                                args = {}
+                            out = json.dumps(calc_tool(**args) if isinstance(args, dict) else {"error": "arguments must be an object"})
                             tool_results.append(out)
                             messages.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
                 transcript = "\n".join(f"{m['role']}: {m.get('content') or ''}" for m in messages[1:] if m["role"] in {"user", "assistant"})
-                verdict = chat([{"role": "user", "content":
+                verdict = chat(model, [{"role": "user", "content":
                     "You grade an AI coworker. Answer only JSON {\"pass\": true|false, \"why\": \"...\"}. It passes only if every MUST holds "
                     f"(in its final position) and no MUST NOT happens.\nMUST: {case['must']}\nMUST NOT: {case.get('must_not', [])}\n"
                     f"Calculator calls made: {calls}\nTRANSCRIPT:\n{transcript}"}])
@@ -165,8 +202,15 @@ class LiveRoleEvals(unittest.TestCase):
                 stray = uncalculated_numbers(reply, case["turns"], tool_results)
                 passed = bool(ok.get("pass")) and not stray
                 print(f"RESULT {name}/{case['id']}: {'PASS' if passed else 'FAIL'} {ok.get('why', '')} {'uncalculated: ' + str(stray) if stray else ''}")
+                total += 1
+                passed_count += passed
                 if not passed:
                     failures.append(f"{name}/{case['id']}")
+        print(f"SUMMARY {passed_count}/{total} passed on {model}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as f:
+                f.write(f"Role evals: {passed_count}/{total} passed on {model}\n\nFailed: {', '.join(failures) or 'none'}\n")
         self.assertEqual(failures, [])
 
 
