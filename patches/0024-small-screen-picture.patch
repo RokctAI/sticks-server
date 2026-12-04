@@ -1,0 +1,112 @@
+Sticks: computer/preview takes small: true and answers with a small JPEG (long edge 1024, quality 50) and its size,
+for the Live screen, which reads it every 2 seconds while a person watches. Only people see it; no model does.
+
+diff --git a/apps/api/src/routes/computer.ts b/apps/api/src/routes/computer.ts
+index 1e476e4..aa31616 100644
+--- a/apps/api/src/routes/computer.ts
++++ b/apps/api/src/routes/computer.ts
+@@ -25,6 +25,7 @@ import {
+   scheduleComputerSleep,
+   screenLeaseIdForRun,
+   sleepDeferReason,
++  smallScreenPicture,
+   toComputerRef,
+   touchRunningComputer,
+   WorkspacePathError,
+@@ -778,6 +779,15 @@ export function computerRoutes(ctx: RouterContext) {
+             return null;
+           });
+         if (!observation || !(await stillWaiting())) return { image: null };
++        if (input.small) {
++          // Sticks (patch 0024): the Live screen reads this every 2 seconds, so keep it small.
++          const small = await smallScreenPicture(observation.image);
++          return {
++            image: `data:${small.mimeType};base64,${small.data.toString("base64")}`,
++            width: small.width,
++            height: small.height,
++          };
++        }
+         const data = Buffer.from(observation.image).toString("base64");
+         return { image: `data:${observation.mimeType};base64,${data}` };
+       }),
+diff --git a/packages/adapters/src/index.ts b/packages/adapters/src/index.ts
+index 5308b5b..3ab14d4 100644
+--- a/packages/adapters/src/index.ts
++++ b/packages/adapters/src/index.ts
+@@ -101,6 +101,7 @@ export * from "./media/media-generation-provider.js";
+ export * from "./media/media-model-choices.js";
+ export * from "./media/media-usage.js";
+ export * from "./media/media-video-poll.js";
++export * from "./media/screen-picture.js";
+ export * from "./meetings/calendar/calendar-notifications.js";
+ export * from "./meetings/calendar/calendar-service.js";
+ export * from "./meetings/meeting-provider.js";
+diff --git a/packages/adapters/src/media/screen-picture.test.ts b/packages/adapters/src/media/screen-picture.test.ts
+new file mode 100644
+index 0000000..32f7fee
+--- /dev/null
++++ b/packages/adapters/src/media/screen-picture.test.ts
+@@ -0,0 +1,17 @@
++import { describe, expect, it } from "vitest";
++import { SCREEN_PICTURE_MAX_EDGE, smallScreenPicture } from "./screen-picture.js";
++
++describe("smallScreenPicture", () => {
++  it("makes a large screen into a small JPEG no wider than the limit", async () => {
++    const { default: sharp } = await import("sharp");
++    const png = await sharp({ create: { width: 1920, height: 1080, channels: 3, background: "#e0e0e0" } })
++      .png()
++      .toBuffer();
++    const out = await smallScreenPicture(png);
++    expect(out.mimeType).toBe("image/jpeg");
++    expect(out.width).toBe(SCREEN_PICTURE_MAX_EDGE);
++    expect(out.height).toBe(576);
++    expect(out.data.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
++    expect(out.data.byteLength).toBeLessThan(png.byteLength);
++  });
++});
+diff --git a/packages/adapters/src/media/screen-picture.ts b/packages/adapters/src/media/screen-picture.ts
+new file mode 100644
+index 0000000..5ca579b
+--- /dev/null
++++ b/packages/adapters/src/media/screen-picture.ts
+@@ -0,0 +1,17 @@
++// Sticks (patch 0024): a small JPEG of a computer screen for people watching on mobile data.
++// Only people see it; it is never given to a model.
++export const SCREEN_PICTURE_MAX_EDGE = 1024;
++export const SCREEN_PICTURE_QUALITY = 50;
++
++export async function smallScreenPicture(
++  bytes: Uint8Array,
++): Promise<{ data: Buffer; mimeType: "image/jpeg"; width: number; height: number }> {
++  // sharp is a native addon; load it only when a picture is made.
++  const { default: sharp } = await import("sharp");
++  const { data, info } = await sharp(bytes, { animated: false })
++    .resize(SCREEN_PICTURE_MAX_EDGE, SCREEN_PICTURE_MAX_EDGE, { fit: "inside", withoutEnlargement: true })
++    .flatten({ background: "#ffffff" })
++    .jpeg({ quality: SCREEN_PICTURE_QUALITY, mozjpeg: true })
++    .toBuffer({ resolveWithObject: true });
++  return { data, mimeType: "image/jpeg", width: info.width, height: info.height };
++}
+diff --git a/packages/contracts/src/computers/computers-rpc.ts b/packages/contracts/src/computers/computers-rpc.ts
+index 06e791a..f9bf2cd 100644
+--- a/packages/contracts/src/computers/computers-rpc.ts
++++ b/packages/contracts/src/computers/computers-rpc.ts
+@@ -110,9 +110,17 @@ export const computersRpc = {
+           botId: Id,
+           /** The run a needs-you card shows; no image once that run stops waiting. */
+           runId: Id.optional(),
++          /** Sticks (patch 0024): a small JPEG for people watching on mobile data. */
++          small: z.boolean().optional(),
+         }),
+       )
+-      .output(z.object({ image: z.string().nullable() })),
++      .output(
++        z.object({
++          image: z.string().nullable(),
++          width: z.number().optional(),
++          height: z.number().optional(),
++        }),
++      ),
+     heartbeat: oc.input(botId).output(z.object({ ok: z.literal(true) })),
+   },
+ };
