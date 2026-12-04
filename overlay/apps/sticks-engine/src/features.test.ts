@@ -29,3 +29,50 @@ describe("hub feature switches", () => {
     expect(mergeFeatures(ALL_ON, null)).toEqual(ALL_ON);
   });
 });
+
+import { parseAllowedPlugins, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
+
+function siteDb() {
+  const rows = new Map<string, { features: unknown; allowed_plugins: unknown }>();
+  return async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
+    if (sql.startsWith("CREATE")) return [];
+    if (sql.includes("sticks_site_features") && sql.trimStart().startsWith("INSERT")) {
+      rows.set(p[0] as string, { features: JSON.parse(p[1] as string), allowed_plugins: p[2] === null ? null : JSON.parse(p[2] as string) });
+      return [];
+    }
+    if (sql.includes("sticks_site_features")) { const r = rows.get(p[0] as string); return r ? [r] : []; }
+    return [];
+  };
+}
+
+describe("plan gating per site", () => {
+  it("no list means every plugin is allowed", async () => {
+    const plan = await readSitePlan(siteDb(), "a.example");
+    expect(plan.allowedPlugins).toBeNull();
+    expect(pluginAllowed(plan, "pulsar-crm")).toBe(true);
+  });
+  it("each site keeps its own list", async () => {
+    const q = siteDb();
+    await saveSitePlan(q, "a.example", { allowed_plugins: ["pulsar-projects", "email"] });
+    await saveSitePlan(q, "b.example", { allowed_plugins: ["pulsar-crm"] });
+    const a = await readSitePlan(q, "a.example");
+    expect(pluginAllowed(a, "pulsar-crm")).toBe(false);
+    expect(pluginAllowed(a, "email")).toBe(true);
+    expect(pluginAllowed(await readSitePlan(q, "b.example"), "pulsar-crm")).toBe(true);
+  });
+  it("a site with no row falls back to the default site", async () => {
+    const q = siteDb();
+    await saveSitePlan(q, "", { allowed_plugins: ["email"] });
+    expect((await readSitePlan(q, "c.example")).allowedPlugins).toEqual(["email"]);
+  });
+  it("a missing list keeps the last one; null clears it", async () => {
+    const q = siteDb();
+    await saveSitePlan(q, "a.example", { allowed_plugins: ["email"] });
+    expect((await saveSitePlan(q, "a.example", { voice_calls: false })).allowedPlugins).toEqual(["email"]);
+    expect((await saveSitePlan(q, "a.example", { allowed_plugins: null })).allowedPlugins).toBeNull();
+  });
+  it("bad names are dropped", () => {
+    expect(parseAllowedPlugins(["email", "bad name", 3, "email"])).toEqual(["email"]);
+    expect(parseAllowedPlugins("email")).toBeUndefined();
+  });
+});

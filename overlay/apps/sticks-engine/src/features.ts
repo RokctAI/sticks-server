@@ -42,3 +42,54 @@ export async function saveFeatures(query: SqlQuery, incoming: unknown): Promise<
   );
   return next;
 }
+
+// Plan gating (Ray 12-04): each Pulsar SDK comes to Sticks as its own plugin, and the engine switches off the
+// plugins the tenant's plan does not allow. One docker can serve many tenants, so switches and the allowed list are
+// kept per Pulsar site ("" is the one-tenant default). allowedPlugins null means the plan names no list: every
+// plugin stays on, so tenants whose hub has not sent a list keep working.
+export const SITE_FEATURES_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_site_features (
+  site text PRIMARY KEY,
+  features jsonb NOT NULL,
+  allowed_plugins jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+)`;
+
+export type SitePlan = { features: Features; allowedPlugins: string[] | null };
+
+const PLUGIN_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A list of plugin names, null for "no list" (all on), or undefined when the value is missing or not usable. */
+export function parseAllowedPlugins(v: unknown): string[] | null | undefined {
+  if (v === null) return null;
+  if (!Array.isArray(v)) return undefined;
+  return [...new Set(v.filter((x): x is string => typeof x === "string" && PLUGIN_NAME.test(x)))].sort();
+}
+
+/** The plan for a site: its own row, else the default site's row, else the old one-row switches. */
+export async function readSitePlan(query: SqlQuery, site = ""): Promise<SitePlan> {
+  await query(SITE_FEATURES_TABLE_SQL, []);
+  for (const s of site ? [site, ""] : [""]) {
+    const rows = (await query(`SELECT features, allowed_plugins FROM sticks_site_features WHERE site = $1`, [s])) as Array<{ features: unknown; allowed_plugins: unknown }>;
+    if (rows[0]) return { features: mergeFeatures(ALL_ON, rows[0].features), allowedPlugins: parseAllowedPlugins(rows[0].allowed_plugins) ?? null };
+  }
+  return { features: await readFeatures(query), allowedPlugins: null };
+}
+
+/** Saves a site's switches and allowed list. A missing key or list keeps its current value. */
+export async function saveSitePlan(query: SqlQuery, site: string, incoming: unknown): Promise<SitePlan> {
+  const current = await readSitePlan(query, site);
+  const raw = incoming && typeof incoming === "object" ? (incoming as Record<string, unknown>).allowed_plugins : undefined;
+  const parsed = parseAllowedPlugins(raw);
+  const next: SitePlan = { features: mergeFeatures(current.features, incoming), allowedPlugins: parsed === undefined ? current.allowedPlugins : parsed };
+  await query(
+    `INSERT INTO sticks_site_features (site, features, allowed_plugins) VALUES ($1, $2, $3)
+     ON CONFLICT (site) DO UPDATE SET features = EXCLUDED.features, allowed_plugins = EXCLUDED.allowed_plugins, updated_at = now()`,
+    [site, JSON.stringify(next.features), next.allowedPlugins === null ? null : JSON.stringify(next.allowedPlugins)],
+  );
+  return next;
+}
+
+/** True when the plan lets this plugin run. No list means every plugin is allowed. */
+export function pluginAllowed(plan: SitePlan, plugin: string): boolean {
+  return plan.allowedPlugins === null || plan.allowedPlugins.includes(plugin);
+}

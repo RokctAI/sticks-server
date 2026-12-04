@@ -50,7 +50,7 @@ import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { KeepGoingStore } from "./keep-going.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
-import { FEATURES_TABLE_SQL, readFeatures, saveFeatures } from "./features.js";
+import { FEATURES_TABLE_SQL, readSitePlan, saveSitePlan } from "./features.js";
 import { CATALOG_TABLE_SQL, readCatalog, saveCatalog } from "./app-catalog.js";
 import { answerRecordRequest, createRecordRequest, getRecordRequest, listRecordRequests, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
 
@@ -337,7 +337,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   handles.app.post("/internal/features", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    return c.json({ features: await saveFeatures(sql, await c.req.json().catch(() => ({}))) });
+    // Pulsar sends its own site with each change (plan gating, Ray 12-04); without one it is the one-tenant default.
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const site = typeof body.site === "string" ? body.site.trim().toLowerCase() : "";
+    const plan = await saveSitePlan(sql, site, body);
+    return c.json({ features: plan.features, allowed_plugins: plan.allowedPlugins });
   });
   handles.app.get("/internal/features", async (c) => {
     const secret = engineSecretFrom(dir);
@@ -345,7 +349,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const raw = sessionTokenFrom(c.req.raw.headers);
     const signed = raw ? ((await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[]).length > 0 && !(await isGuestSession(sql, raw)) : false;
     if (!bySecret && !signed) return c.json({ error: "unauthorized" }, 401);
-    return c.json({ features: await readFeatures(sql) });
+    // A person sees their own tenant's plan; the engine names the site it asks about.
+    const site = bySecret ? (c.req.query("site") ?? "").trim().toLowerCase() : ((raw && (await pulsarSiteForSession(sql, raw))) ?? "");
+    const plan = await readSitePlan(sql, site);
+    return c.json({ features: plan.features, allowed_plugins: plan.allowedPlugins });
   });
 
   // Curated app catalog (Ray 11-28): hidden until the hub pushes the apps it has listed with every need satisfied.
