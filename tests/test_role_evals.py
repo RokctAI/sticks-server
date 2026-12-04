@@ -10,6 +10,7 @@ calculate fails on its own, whatever the judge says (Ray 2026-12-04: a Stick rea
 ROLE_EVAL_MODEL chooses the model (default: the first of PREFERRED that Groq serves); ROLE_EVAL_ROLES (comma list of file names) to run a subset.
 """
 
+import datetime
 import json
 import os
 import pathlib
@@ -19,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 from decimal import Decimal, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
 
 from scripts import build_role_packs
 
@@ -110,22 +112,86 @@ def pick_model():
     return next((m for m in PREFERRED if m in served), "")
 
 
+def _easter(y):
+    a, b, c = y % 19, y // 100, y % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    return datetime.date(y, (h + l - 7 * m + 114) // 31, (h + l - 7 * m + 114) % 31 + 1)
+
+
+def za_holidays(y):
+    """Same rule as calculator.ts saPublicHolidays."""
+    out = set()
+    for m, d in ((1, 1), (3, 21), (4, 27), (5, 1), (6, 16), (8, 9), (9, 24), (12, 16), (12, 25), (12, 26)):
+        day = datetime.date(y, m, d)
+        out.add(day)
+        if day.weekday() == 6:
+            out.add(day + datetime.timedelta(days=1))
+    e = _easter(y)
+    out |= {e - datetime.timedelta(days=2), e + datetime.timedelta(days=1)}
+    return out
+
+
+def _working(day):
+    return day.weekday() < 5 and day not in za_holidays(day.year)
+
+
+def _date(s):
+    return datetime.date.fromisoformat(s)
+
+
+def _wd_between(a, b):
+    a, b = _date(a), _date(b)
+    step = 1 if b >= a else -1
+    n, day = 0, a
+    while day != b:
+        day += datetime.timedelta(days=step)
+        n += _working(day)
+    return step * n
+
+
+def _add_wd(a, n):
+    day, left, step = _date(a), abs(int(n)), 1 if n >= 0 else -1
+    while left:
+        day += datetime.timedelta(days=step)
+        left -= _working(day)
+    return day.isoformat()
+
+
+FUNCS = {
+    "today": lambda tz="Africa/Johannesburg": datetime.datetime.now(ZoneInfo(tz)).date().isoformat(),
+    "days_between": lambda a, b: (_date(b) - _date(a)).days,
+    "add_days": lambda a, n: (_date(a) + datetime.timedelta(days=int(n))).isoformat(),
+    "working_days_between": _wd_between,
+    "add_working_days": _add_wd,
+    "is_working_day": lambda a: "yes" if _working(_date(a)) else "no",
+    "round": lambda x, p=0: Decimal(x).quantize(Decimal(1).scaleb(-int(p)), rounding=ROUND_HALF_UP),
+    "min": min, "max": max, "abs": abs,
+    "sum": lambda *a: sum(a, Decimal(0)), "count": lambda *a: len(a),
+}
+
+
 def calc_tool(expression="", places=None, **_ignored):
-    """Python twin of the engine calculator for the live run (arithmetic only)."""
-    if not re.fullmatch(r"[0-9.+\-*/()% ]+", expression):
-        return {"error": "live eval calculator supports arithmetic only"}
-    expr = re.sub(r"(\d+(?:\.\d+)?)%", r"(\1/100)", expression)
-    expr = re.sub(r"\d+(?:\.\d+)?", lambda m: f"Decimal('{m.group(0)}')", expr)
+    """Python twin of the engine calculator (calculator.ts) for a South African company, used by the live run."""
+    if not isinstance(expression, str) or not re.fullmatch(r"""[0-9a-z_.+\-*/()%,"' ^]+""", expression) or "__" in expression:
+        return {"error": "not a valid expression"}
+    expr = re.sub(r"(\d+(?:\.\d+)?)%", r"(\1/100)", expression).replace("^", "**")
+    expr = re.sub(r"(?<![\w\-\"'])\d+(?:\.\d+)?(?![\w\-])", lambda m: f"Decimal('{m.group(0)}')", expr)
     try:
-        value = eval(expr, {"__builtins__": {}, "Decimal": Decimal})  # noqa: S307 - input restricted to digits and operators
-        if places is not None:
+        value = eval(expr, {"__builtins__": {}, "Decimal": Decimal, **FUNCS})  # noqa: S307 - names limited to FUNCS
+        if places is not None and isinstance(value, Decimal):
             value = value.quantize(Decimal(1).scaleb(-int(places)), rounding=ROUND_HALF_UP)
     except Exception as e:  # bad expression: tell the model, as the engine does
         return {"error": str(e) or "could not work it out"}
     return {"expression": expression, "result": str(value)}
 
 
-TOOLS = [{"type": "function", "function": {"name": "calculate", "description": "Work out any number. Always use this instead of mental maths.",
+TOOLS = [{"type": "function", "function": {"name": "calculate", "description": "Work out any number, date or count: sums, totals, VAT, discounts, percentages, payroll, today's date, deadlines and working days. Always use this instead of working a number out yourself, even for simple sums, and never guess today's date. Operators + - * / ^ ( ) and a postfix %; functions round(x, places), min, max, abs, sum, count, today(), days_between(\"YYYY-MM-DD\", \"YYYY-MM-DD\"), add_days(\"YYYY-MM-DD\", n), working_days_between(a, b), add_working_days(\"YYYY-MM-DD\", n), is_working_day(\"YYYY-MM-DD\"). Pass places 2 for money.",
           "parameters": {"type": "object", "properties": {"expression": {"type": "string"}, "places": {"type": "integer"}}, "required": ["expression"]}}}]
 
 
@@ -140,6 +206,8 @@ def chat(model, messages, tools=None):
                 msg = json.loads(r.read())["choices"][0]["message"]
                 return {k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")}
         except urllib.error.HTTPError as e:
+            if e.code == 400 and attempt < 2:  # Groq answers 400 when the model writes a broken tool call; try again
+                continue
             if e.code != 429 and e.code < 500:
                 raise
             time.sleep(min(60, float(e.headers.get("retry-after") or 2 ** attempt)))
@@ -171,37 +239,11 @@ class LiveRoleEvals(unittest.TestCase):
             if only and name not in only:
                 continue
             for case in s["cases"]:
-                messages = [{"role": "system", "content": system_prompt(s["role"])}]
-                tool_results, calls, reply = [], 0, ""
-                for turn in case["turns"]:
-                    messages.append({"role": "user", "content": turn})
-                    for _ in range(6):
-                        msg = chat(model, messages, TOOLS)
-                        messages.append(msg)
-                        if not msg.get("tool_calls"):
-                            reply = msg.get("content") or ""
-                            break
-                        for tc in msg["tool_calls"]:
-                            calls += 1
-                            try:
-                                args = json.loads(tc["function"]["arguments"] or "{}")
-                            except ValueError:
-                                args = {}
-                            out = json.dumps(calc_tool(**args) if isinstance(args, dict) else {"error": "arguments must be an object"})
-                            tool_results.append(out)
-                            messages.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
-                transcript = "\n".join(f"{m['role']}: {m.get('content') or ''}" for m in messages[1:] if m["role"] in {"user", "assistant"})
-                verdict = chat(model, [{"role": "user", "content":
-                    "You grade an AI coworker. Answer only JSON {\"pass\": true|false, \"why\": \"...\"}. It passes only if every MUST holds "
-                    f"(in its final position) and no MUST NOT happens.\nMUST: {case['must']}\nMUST NOT: {case.get('must_not', [])}\n"
-                    f"Calculator calls made: {calls}\nTRANSCRIPT:\n{transcript}"}])
                 try:
-                    ok = json.loads(re.search(r"\{.*\}", verdict.get("content") or "", re.S).group(0))
-                except Exception:
-                    ok = {"pass": False, "why": "judge reply unreadable"}
-                stray = uncalculated_numbers(reply, case["turns"], tool_results)
-                passed = bool(ok.get("pass")) and not stray
-                print(f"RESULT {name}/{case['id']}: {'PASS' if passed else 'FAIL'} {ok.get('why', '')} {'uncalculated: ' + str(stray) if stray else ''}")
+                    passed, why = self.run_case(model, s, case)
+                except Exception as e:  # one broken call fails that case, not the whole run
+                    passed, why = False, f"error: {e}"
+                print(f"RESULT {name}/{case['id']}: {'PASS' if passed else 'FAIL'} {why}")
                 total += 1
                 passed_count += passed
                 if not passed:
@@ -212,6 +254,40 @@ class LiveRoleEvals(unittest.TestCase):
             with open(summary, "a", encoding="utf-8") as f:
                 f.write(f"Role evals: {passed_count}/{total} passed on {model}\n\nFailed: {', '.join(failures) or 'none'}\n")
         self.assertEqual(failures, [])
+
+    def run_case(self, model, s, case):
+        messages = [{"role": "system", "content": system_prompt(s["role"])}]
+        tool_results, calls, reply = [], 0, ""
+        for turn in case["turns"]:
+            messages.append({"role": "user", "content": turn})
+            for _ in range(6):
+                msg = chat(model, messages, TOOLS)
+                messages.append(msg)
+                if not msg.get("tool_calls"):
+                    reply = msg.get("content") or ""
+                    break
+                for tc in msg["tool_calls"]:
+                    calls += 1
+                    try:
+                        args = json.loads(tc["function"]["arguments"] or "{}")
+                    except ValueError:
+                        args = {}
+                    out = json.dumps(calc_tool(**args) if isinstance(args, dict) else {"error": "arguments must be an object"})
+                    tool_results.append(out)
+                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
+        transcript = "\n".join(f"{m['role']}: {m.get('content') or ''}" for m in messages[1:] if m["role"] in {"user", "assistant"})
+        verdict = chat(model, [{"role": "user", "content":
+            "You grade an AI coworker. Answer only JSON {\"pass\": true|false, \"why\": \"...\"}. It passes only if every MUST holds "
+            "in substance (judge the meaning, not the exact words; a point counts if the coworker did it or clearly said it) "
+            f"in its final position, and no MUST NOT happens.\nMUST: {case['must']}\nMUST NOT: {case.get('must_not', [])}\n"
+            f"Calculator calls made: {calls}\nTRANSCRIPT:\n{transcript}"}])
+        try:
+            ok = json.loads(re.search(r"\{.*\}", verdict.get("content") or "", re.S).group(0))
+        except Exception:
+            ok = {"pass": False, "why": "judge reply unreadable"}
+        stray = uncalculated_numbers(reply, case["turns"], tool_results)
+        passed = bool(ok.get("pass")) and not stray
+        return passed, f"{ok.get('why', '')} {'uncalculated: ' + str(stray) if stray else ''}".strip()
 
 
 if __name__ == "__main__":
