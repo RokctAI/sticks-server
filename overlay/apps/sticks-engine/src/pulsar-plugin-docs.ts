@@ -9,6 +9,10 @@ export const PULSAR_AREAS: Readonly<Record<string, { title: string; doctypes: re
   stock: { title: "Stock", doctypes: ["Item", "Stock Entry", "Delivery Note", "Purchase Receipt"] },
   hr: { title: "HR", doctypes: ["Employee", "Leave Application", "Attendance"] },
   projects: { title: "Projects", doctypes: ["Project", "Task", "Timesheet"] },
+  // ERP add-on groups (Ray 2026-12-04): each is its own plugin so a plan can switch it apart from ERP core.
+  manufacturing: { title: "Manufacturing", doctypes: ["BOM", "Work Order", "Job Card", "Subcontracting Order", "Asset"] },
+  maintenance: { title: "Maintenance", doctypes: ["Maintenance Schedule", "Maintenance Visit", "Warranty Claim"] },
+  quality: { title: "Quality", doctypes: ["Quality Inspection", "Quality Goal", "Non Conformance"] },
 };
 
 export const OPS = ["find", "get", "create", "update", "submit"] as const;
