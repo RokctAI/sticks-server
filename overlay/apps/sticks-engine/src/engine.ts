@@ -27,7 +27,7 @@ import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { ensureOnboardingStick } from "./onboarding-stick.js";
+import { ensureOnboardingStick, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
 import { providerKeysInEnv } from "./gateway.js";
@@ -320,7 +320,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         if (!token) return c.json({ error: "onboarding has not started: no onboarding token yet" }, 409);
         try {
           const text = await c.req.text();
-          return c.json({ result: await callHub(onboarding.hubUrl, token, tool, text ? JSON.parse(text) : {}) });
+          const result = await callHub(onboarding.hubUrl, token, tool, text ? JSON.parse(text) : {});
+          // Onboarding is a buffer (Ray, 4 Dec): once the hub has the answers and says finished, the Stick goes.
+          if (tool === "finish") await removeOnboardingStick(sql);
+          return c.json({ result });
         } catch (error) {
           return fail(c as never, error);
         }
