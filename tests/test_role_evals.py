@@ -104,14 +104,16 @@ JUDGE = os.environ.get("ROLE_EVAL_JUDGE", "llama-3.3-70b-versatile").strip()
 PREFERRED = ("openai/gpt-oss-120b", "llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct", "qwen/qwen3-32b")
 
 
-def pick_model():
+def pick_models():
+    """Models to use in order. On Groq's free tier each model has its own daily limit, so when one runs out the run
+    moves to the next and every RESULT line names the model that answered."""
     chosen = os.environ.get("ROLE_EVAL_MODEL", "").strip()
     if chosen or not KEY:
-        return chosen
+        return [chosen] if chosen else []
     req = urllib.request.Request(f"{BASE}/models", headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as r:
         served = {m["id"] for m in json.loads(r.read())["data"]}
-    return next((m for m in PREFERRED if m in served), "")
+    return [m for m in PREFERRED if m in served and m != JUDGE] or [m for m in PREFERRED if m in served]
 
 
 def _easter(y):
@@ -238,9 +240,11 @@ def system_prompt(role):
 @unittest.skipUnless(KEY, "set GROQ_API_KEY to run the live role evals (ROLE_EVAL_MODEL optional)")
 class LiveRoleEvals(unittest.TestCase):
     def test_roles(self):
-        model = pick_model()
-        self.assertTrue(model, "no preferred model is served; set ROLE_EVAL_MODEL")
+        models = pick_models()
+        self.assertTrue(models, "no preferred model is served; set ROLE_EVAL_MODEL")
+        model = models.pop(0)
         print(f"MODEL {model} JUDGE {JUDGE or model}", flush=True)
+        used = {model: [0, 0]}
         passed_count = total = 0
         only = {r.strip() for r in os.environ.get("ROLE_EVAL_ROLES", "").split(",") if r.strip()}
         failures = []
@@ -251,23 +255,34 @@ class LiveRoleEvals(unittest.TestCase):
             if only and name not in only:
                 continue
             for case in s["cases"]:
-                try:
-                    passed, why = self.run_case(model, s, case)
-                except QuotaError as e:
-                    stopped = str(e)
+                while True:
+                    try:
+                        passed, why = self.run_case(model, s, case)
+                        break
+                    except QuotaError as e:
+                        if not models:
+                            stopped = str(e)
+                            break
+                        model = models.pop(0)
+                        used.setdefault(model, [0, 0])
+                        print(f"MODEL {model} (previous model hit its limit)", flush=True)
+                if stopped:
                     break
                 except Exception as e:  # one broken call fails that case, not the whole run
                     passed, why = False, f"error: {e}"
-                print(f"RESULT {name}/{case['id']}: {'PASS' if passed else 'FAIL'} {why}", flush=True)
+                print(f"RESULT {name}/{case['id']} [{model}]: {'PASS' if passed else 'FAIL'} {why}", flush=True)
+                used[model][0] += passed
+                used[model][1] += 1
                 total += 1
                 passed_count += passed
                 if not passed:
                     failures.append(f"{name}/{case['id']}")
-        print(f"SUMMARY {passed_count}/{total} passed on {model}" + (f" (stopped early: {stopped})" if stopped else ""), flush=True)
+        per_model = ", ".join(f"{m} {p}/{t}" for m, (p, t) in used.items() if t)
+        print(f"SUMMARY {passed_count}/{total} passed ({per_model})" + (f" (stopped early: {stopped})" if stopped else ""), flush=True)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as f:
-                f.write(f"Role evals: {passed_count}/{total} passed on {model}{' (stopped early: ' + stopped + ')' if stopped else ''}\n\n"
+                f.write(f"Role evals: {passed_count}/{total} passed ({per_model}){' (stopped early: ' + stopped + ')' if stopped else ''}\n\n"
                         f"Failed: {', '.join(failures) or 'none'}\n")
         self.assertEqual(failures, [])
         self.assertEqual(stopped, "", "the run stopped before every case ran")
