@@ -42,3 +42,18 @@ Plan: /mnt/project-files/sticks/voice-calls-plan.md (project files). Build order
   - `hangup`, `setMute`, `setHold`.
 - Events `{callId, state: ringing|answered|ended|failed, direction, number, by?, reason?}` go to the app and dialer socket.
 - Still to wire: the SIP line (`CallLine`, from the sip.ts UDP transport), the WebRTC Opus relay, the push (FCM/APNs keys in occultation), and the `/internal/calls` routes.
+
+## Tone sensing and phone manner (Ray 2026-12-05)
+
+- No separate audio emotion model. `prosody.ts` measures each caller utterance (pitch by autocorrelation,
+  loudness, words per second of speech, pauses). The caller's first ~4 s of speech set their own baseline;
+  later sentences get a tag only when they move past thresholds, e.g. `[tone: pitch +25% vs this caller's
+  normal, louder +6 dB]`. The text model reads words plus tag and judges mood itself (`VOICE_CALL_GUIDE`).
+- `CallMedia.listen` may now return `{text, audio}` (16-bit PCM). The SIP leg passes the decoded u-law
+  samples of each utterance; plain strings still work and get no tag.
+- Human manner: `speech-style.ts` cuts each spoken reply to two short sentences and one question; the loop
+  says a short filler ("Let me pull that up.") when the Stick takes over 1.5 s; the Stick already speaks
+  first. Truthful when asked if it is an AI (unchanged).
+- Still to do: add `VOICE_CALL_GUIDE` and `lineForModel` where the call turn prompt is built (with the SIP
+  leg); a per-tenant word list (names, places) sent as the transcription `prompt`. Add an audio emotion model
+  only if tests on real calls show misreads.
