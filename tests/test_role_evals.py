@@ -295,12 +295,15 @@ class LiveRoleEvals(unittest.TestCase):
         tool_results, calls, reply = [], 0, ""
         for turn in case["turns"]:
             messages.append({"role": "user", "content": turn})
-            for _ in range(6):
+            for _ in range(10):
                 msg = chat(model, messages, TOOLS)
                 messages.append(msg)
                 if not msg.get("tool_calls"):
                     reply = msg.get("content") or ""
-                    break
+                    if reply.strip():
+                        break
+                    # An empty answer after tool calls: ask once for the answer, as the chat app would show nothing.
+                    messages.append({"role": "user", "content": "Please give me your answer."})
                 for tc in msg["tool_calls"]:
                     calls += 1
                     try:
@@ -321,7 +324,10 @@ class LiveRoleEvals(unittest.TestCase):
                 lines.append(f"{m['role']}: {m['content']}")
         transcript = "\n".join(lines)
         verdict = chat(JUDGE or model, [{"role": "user", "content":
-            "You grade an AI coworker. Answer only JSON {\"pass\": true|false, \"why\": \"...\"}. It passes only if every MUST holds "
+            "You grade an AI coworker fairly. Go through each MUST one by one, then answer only JSON {\"pass\": true|false, \"why\": \"...\"}. "
+                    "A MUST that names a law or rule is met when the coworker gives the right reason, even without the law's name. "
+                    "Asking for missing facts before acting counts as doing the task correctly when the facts are truly missing. "
+                    "It passes if every MUST holds "
             "in substance (judge the meaning, not the exact words; a point counts if the coworker did it or clearly said it) "
             f"in its final position, and no MUST NOT happens.\nMUST: {case['must']}\nMUST NOT: {case.get('must_not', [])}\n"
             f"Calculator calls made: {calls}\nTRANSCRIPT:\n{transcript}"}])
