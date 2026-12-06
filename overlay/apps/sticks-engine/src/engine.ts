@@ -30,7 +30,7 @@ import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
-import { gatewayHeaders, gatewayUrlFor, readGatewayKey } from "./gateway.js";
+import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { blocksText } from "./keep-going-wiring.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, LessonHostError } from "./lesson-host.js";

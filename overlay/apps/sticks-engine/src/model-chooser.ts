@@ -25,9 +25,9 @@ export function parseAutoTiers(raw: string | undefined): AutoTier[] {
     });
   if (items.length === 0) return [];
   const words = items.map((m) => m.id.toLowerCase().split(/[-_.]/).filter((w) => w && !/^\d+$/.test(w)));
-  const shared = words[0].filter((w) => words.every((ws) => ws.includes(w)));
+  const shared = (words[0] ?? []).filter((w) => words.every((ws) => ws.includes(w)));
   const tiers = items.map((m, i) => {
-    const own = words[i].filter((w) => !shared.includes(w)).join("-");
+    const own = (words[i] ?? []).filter((w) => !shared.includes(w)).join("-");
     return { ...m, family: own || m.id.toLowerCase().replace(/-\d{8}$/, "") };
   });
   const families = new Set(tiers.map((t) => t.family));

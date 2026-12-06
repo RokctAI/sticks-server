@@ -65,7 +65,7 @@ describe("gateway ask", () => {
     }) as unknown as typeof fetch;
     const ask = gatewayAsk({ baseFor: (p) => `https://gw/${p}`, headersFor: () => ({ "x-api-key": "k" }), fetchFn });
     expect(await ask({ provider: "anthropic", id: "acme-lite-1-2", family: "lite" }, "q")).toBe("mid");
-    expect(seen[0].url).toBe("https://gw/anthropic/v1/messages");
-    expect(seen[0].body.max_tokens).toBe(8);
+    expect(seen[0]?.url).toBe("https://gw/anthropic/v1/messages");
+    expect(seen[0]?.body.max_tokens).toBe(8);
   });
 });
