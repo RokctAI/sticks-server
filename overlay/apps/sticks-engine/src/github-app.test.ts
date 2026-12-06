@@ -17,7 +17,7 @@ import {
 import { GITHUB_TOOL_NAMES, hiddenStickTools, stickToolRequest } from "./stick-tools.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-const config = { appId: "12345", privateKey: privateKey.export({ type: "pkcs1", format: "pem" }).toString(), slug: "sticks" };
+const config = { appId: "12345", privateKey: privateKey.export({ type: "pkcs1", format: "pem" }).toString(), slug: "sticks", clientId: "Iv1.abc", clientSecret: "cs" };
 
 type Seen = { url: string; method?: string; headers?: Record<string, string>; body?: string };
 function fakeGithub(routes: Record<string, { status?: number; body: unknown }>) {
@@ -33,10 +33,14 @@ function fakeGithub(routes: Record<string, { status?: number; body: unknown }>) 
   return { fetcher, seen };
 }
 
-function installsQuery(installation?: string) {
+function installsQuery(installation?: string, boundTo: Record<string, string> = {}) {
   const writes: unknown[][] = [];
   const query = async (text: string, values: unknown[] = []) => {
     if (text.startsWith("CREATE TABLE")) return [];
+    if (text.startsWith("SELECT org_id FROM sticks_github_installs")) {
+      const owner = boundTo[String(values[0])];
+      return owner && owner !== values[1] ? [{ org_id: owner }] : [];
+    }
     if (text.startsWith("INSERT INTO sticks_github_installs")) {
       writes.push(values);
       return [];
@@ -80,13 +84,45 @@ describe("GitHub through the Sticks GitHub App", () => {
     expect(installLink(config, "org_1", "secret")).toMatch(/^https:\/\/github\.com\/apps\/sticks\/installations\/new\?state=/);
   });
 
-  it("saves an installation only after GitHub confirms it is this App's", async () => {
+  // The installer's own list: user A manages installation 77 only.
+  const userA = {
+    "POST https://github.com/login/oauth/access_token": { body: { access_token: "ghu_A" } },
+    "GET /user/installations?per_page=100&page=1": { body: { installations: [{ id: 77, account: { login: "CompanyA" } }] } },
+  };
+
+  it("saves an installation the installing user can manage, with their OAuth code", async () => {
     const db = installsQuery();
-    const gh = fakeGithub({ "GET /app/installations/77": { body: { account: { login: "RokctAI" } } } });
-    expect(await saveInstallation(db.query, gh.fetcher, config, "org_1", "77")).toBe("RokctAI");
-    expect(db.writes[0]).toEqual(["org_1", "77", "RokctAI"]);
-    await expect(saveInstallation(db.query, gh.fetcher, config, "org_1", "78")).rejects.toThrow(GithubError);
-    await expect(saveInstallation(db.query, gh.fetcher, config, "org_1", "7; DROP")).rejects.toThrow(/installation_id/);
+    const gh = fakeGithub(userA);
+    expect(await saveInstallation(db.query, gh.fetcher, config, "org_A", "77", "code1")).toBe("CompanyA");
+    expect(db.writes[0]).toEqual(["org_A", "77", "CompanyA"]);
+    expect(gh.seen[0]?.body).toContain('"client_secret":"cs"');
+    expect(gh.seen[1]?.headers?.authorization).toBe("Bearer ghu_A");
+  });
+
+  it("cross-tenant: an admin of company A cannot bind company B's installation by changing the id", async () => {
+    const db = installsQuery();
+    const gh = fakeGithub(userA);
+    // 78 is company B's installation of the same App: real, but not in user A's list.
+    await expect(saveInstallation(db.query, gh.fetcher, config, "org_A", "78", "code1")).rejects.toThrow(/not one you can manage/);
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it("cross-tenant: an installation already bound to another company is refused, even for a user who can manage it", async () => {
+    const db = installsQuery(undefined, { "77": "org_B" });
+    await expect(saveInstallation(db.query, fakeGithub(userA).fetcher, config, "org_A", "77", "code1")).rejects.toThrow(/another company/);
+    expect(db.writes).toHaveLength(0);
+    // The same company connecting again is fine.
+    const again = installsQuery(undefined, { "77": "org_A" });
+    await saveInstallation(again.query, fakeGithub(userA).fetcher, config, "org_A", "77", "code2");
+    expect(again.writes).toHaveLength(1);
+  });
+
+  it("no code, a refused code or a malformed id saves nothing", async () => {
+    const db = installsQuery();
+    await expect(saveInstallation(db.query, fakeGithub(userA).fetcher, config, "org_A", "77", "")).rejects.toThrow(/sign-in code/);
+    await expect(saveInstallation(db.query, fakeGithub({}).fetcher, config, "org_A", "77", "bad")).rejects.toThrow(/did not accept/);
+    await expect(saveInstallation(db.query, fakeGithub(userA).fetcher, config, "org_A", "7; DROP", "code1")).rejects.toThrow(/installation_id/);
+    expect(db.writes).toHaveLength(0);
   });
 
   it("maps the twelve tools to GitHub calls and refuses bad names and paths", () => {

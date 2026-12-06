@@ -6,7 +6,11 @@
 // Secrets (engine secrets folder): github_app_id, github_app_private_key (the App's .pem), github_app_slug (the
 // App's URL name, for the install link). Without them the GitHub tools say GitHub is not set up.
 // Which company has which installation: sticks_github_installs (org_id -> installation_id), saved when GitHub sends
-// the admin back to the App's Setup URL (/github/setup) with a state this engine signed for that organization.
+// the admin back to the App's Setup URL (/internal/github/setup) with a state this engine signed for that
+// organization and an OAuth code (the App requests user authorization during installation). The installation id in
+// the URL is never trusted alone: ids are sequential, so the engine exchanges the code for the installing user's
+// token and saves the id only if it is in that user's own GET /user/installations list, and only if no other
+// company already has it. Secrets also needed: github_app_client_id, github_app_client_secret.
 import { createHmac, createSign, timingSafeEqual } from "node:crypto";
 
 export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_github_installs (
@@ -19,7 +23,7 @@ export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_gith
 export type SqlQuery = (text: string, values?: unknown[]) => Promise<unknown[]>;
 export type Fetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }>;
 
-export type GithubAppConfig = { appId: string; privateKey: string; slug: string };
+export type GithubAppConfig = { appId: string; privateKey: string; slug: string; clientId: string; clientSecret: string };
 
 export class GithubError extends Error {
   constructor(message: string, readonly status: 400 | 403 | 404 | 502 | 503) {
@@ -86,13 +90,39 @@ export function installLink(config: GithubAppConfig, org: string, secret: string
   return `https://github.com/apps/${encodeURIComponent(config.slug)}/installations/new?state=${encodeURIComponent(signState(org, secret))}`;
 }
 
-/** Saves the installation GitHub sent back, after checking with GitHub that it is this App's. */
-export async function saveInstallation(query: SqlQuery, fetcher: Fetch, config: GithubAppConfig, org: string, installationId: string): Promise<string> {
+/** Exchanges the OAuth code GitHub sent with the installer for that user's token (GitHub's web flow). */
+export async function userTokenFromCode(fetcher: Fetch, config: GithubAppConfig, code: string): Promise<string> {
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(code)) throw new GithubError("GitHub sent no sign-in code. Open Connect GitHub again.", 400);
+  const res = await fetcher("https://github.com/login/oauth/access_token", {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json", "user-agent": "sticks-engine" },
+    body: JSON.stringify({ client_id: config.clientId, client_secret: config.clientSecret, code }),
+  });
+  const body = (res.ok ? await res.json() : {}) as { access_token?: string };
+  if (!body.access_token) throw new GithubError("GitHub did not accept the sign-in. Open Connect GitHub again.", 400);
+  return body.access_token;
+}
+
+/**
+ * Saves the installation GitHub sent back. The id must be in the installing user's own installations of this App
+ * (checked with their token), and not already bound to another company.
+ */
+export async function saveInstallation(query: SqlQuery, fetcher: Fetch, config: GithubAppConfig, org: string, installationId: string, code: string): Promise<string> {
   if (!/^\d{1,20}$/.test(installationId)) throw new GithubError("bad installation_id", 400);
-  const res = await fetcher(`${API}/app/installations/${installationId}`, { headers: { ...ghHeaders(), authorization: `Bearer ${appJwt(config)}` } });
-  if (!res.ok) throw new GithubError("GitHub does not know this installation for the Sticks App", 400);
-  const account = ((await res.json()) as { account?: { login?: string } }).account?.login ?? null;
+  const userToken = await userTokenFromCode(fetcher, config, code);
+  let mine: { id: number; account?: { login?: string } } | undefined;
+  for (let page = 1; page <= 10 && !mine; page++) {
+    const res = await fetcher(`${API}/user/installations?per_page=100&page=${page}`, { headers: { ...ghHeaders(), authorization: `Bearer ${userToken}` } });
+    if (!res.ok) throw new GithubError("GitHub would not list your installations", 502);
+    const list = ((await res.json()) as { installations?: { id: number; account?: { login?: string } }[] }).installations ?? [];
+    mine = list.find((i) => String(i.id) === installationId);
+    if (list.length < 100) break;
+  }
+  if (!mine) throw new GithubError("That GitHub installation is not one you can manage. Nothing was saved.", 403);
   await query(GITHUB_INSTALLS_TABLE_SQL, []);
+  const taken = (await query(`SELECT org_id FROM sticks_github_installs WHERE installation_id = $1 AND org_id <> $2`, [installationId, org])) as unknown[];
+  if (taken.length) throw new GithubError("That GitHub installation is already connected to another company. Nothing was saved.", 403);
+  const account = mine.account?.login ?? null;
   await query(
     `INSERT INTO sticks_github_installs (org_id, installation_id, account, updated_at) VALUES ($1, $2, $3, now())
      ON CONFLICT (org_id) DO UPDATE SET installation_id = EXCLUDED.installation_id, account = EXCLUDED.account, updated_at = now()`,

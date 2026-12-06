@@ -1141,7 +1141,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // /internal/github/setup with a state this engine signed for their organization.
   const githubConfig = ((): GithubAppConfig | undefined => {
     try {
-      return { appId: readSecret("github_app_id", dir), privateKey: readSecret("github_app_private_key", dir), slug: readSecret("github_app_slug", dir) };
+      return {
+        appId: readSecret("github_app_id", dir),
+        privateKey: readSecret("github_app_private_key", dir),
+        slug: readSecret("github_app_slug", dir),
+        clientId: readSecret("github_app_client_id", dir),
+        clientSecret: readSecret("github_app_client_secret", dir),
+      };
     } catch {
       return undefined;
     }
@@ -1152,7 +1158,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const raw = sessionTokenFrom(headers);
     if (!raw) return undefined;
     const rows = (await sql(
-      `SELECT m."organizationId" AS org FROM session se JOIN member m ON m."userId" = se."userId" WHERE se.token = $1 AND se."expiresAt" > $2 AND m.role IN ('owner', 'admin') LIMIT 1`,
+      // The session's own active organization, never "any organization this user is an admin of".
+      `SELECT m."organizationId" AS org FROM session se JOIN member m ON m."userId" = se."userId" AND m."organizationId" = se."activeOrganizationId"
+       WHERE se.token = $1 AND se."expiresAt" > $2 AND m.role IN ('owner', 'admin')`,
       [raw, new Date()],
     )) as { org: string }[];
     return rows[0]?.org;
@@ -1170,7 +1178,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const org = verifyState(c.req.query("state") ?? "", secret);
     if (!org) return c.text("This link has expired. Open Connect GitHub again from Sticks.", 400);
     try {
-      const account = await saveInstallation(sql, githubFetch, githubConfig, org, c.req.query("installation_id") ?? "");
+      const account = await saveInstallation(sql, githubFetch, githubConfig, org, c.req.query("installation_id") ?? "", c.req.query("code") ?? "");
       return c.text(`GitHub is connected${account ? ` for ${account}` : ""}. Your Sticks can now use the repos you picked. You can close this page.`);
     } catch (error) {
       if (error instanceof GithubError) return c.text(error.message, error.status as 400);
