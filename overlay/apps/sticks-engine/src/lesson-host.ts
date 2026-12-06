@@ -34,36 +34,44 @@ export class LessonHostError extends Error {
 /**
  * The host's own organization and space (one per run). Students who chat with the host are members of this
  * organization only: never of the school's, whose member list and files they must not see (the org member list and
- * our storage routes both resolve the caller's organization through the member table). The school owner is its
- * owner, so the host Stick has an owner there. A retried start finds the same space.
+ * our storage routes both resolve the caller's organization through the member table). Its owner, and the host
+ * Stick's owner, is a synthetic user made for the run ("Lesson host", a .invalid address), so no real staff name or
+ * email is in its member list either; it goes with the organization when the run ends.
  */
 export async function ensureLessonSpace(
   query: SqlQuery,
-  input: { ownerId: string; lessonRunId: unknown; lessonTitle: string },
+  input: { lessonRunId: unknown; lessonTitle: string },
   now: Date = new Date(),
-): Promise<string> {
+): Promise<{ spaceId: string; ownerId: string }> {
   if (!validRunId(input.lessonRunId)) throw new LessonHostError("lesson run id is invalid", 400);
-  const key = lessonHostSpawnKey(input.lessonRunId);
-  const found = (await query(`SELECT "spaceId" FROM bots WHERE "spawnKey" = $1 AND "userId" = $2 LIMIT 1`, [key, input.ownerId])) as Array<{ spaceId: string }>;
-  if (found[0]) return found[0].spaceId;
   const { orgId, spaceId } = await newOrg(query, `Lesson: ${input.lessonTitle}`.slice(0, 120), now);
+  const ownerId = lessonOwnerUserId(spaceId);
+  await query(
+    `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, $4, $4)
+     ON CONFLICT (id) DO NOTHING`,
+    [ownerId, LESSON_OWNER_NAME, `${ownerId}@lesson.sticks.invalid`, now],
+  );
   await query(
     `INSERT INTO member (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'owner', $4)
      ON CONFLICT ("organizationId", "userId") DO NOTHING`,
-    [randomUUID(), orgId, input.ownerId, now],
+    [randomUUID(), orgId, ownerId, now],
   );
   await query(
     `INSERT INTO space_members (id, "spaceId", "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, $4, 'owner', $5)
      ON CONFLICT ("spaceId", "userId") DO NOTHING`,
-    [randomUUID(), spaceId, orgId, input.ownerId, now],
+    [randomUUID(), spaceId, orgId, ownerId, now],
   );
-  return spaceId;
+  return { spaceId, ownerId };
 }
 
-/** The engine user of one student in one lesson space. Removed with the lesson's organization when the run ends. */
+export const LESSON_OWNER_NAME = "Lesson host";
+/** The synthetic owner of one lesson space. Its id starts like the students' so one delete removes them all. */
+export const lessonOwnerUserId = (hostSpaceId: string) => `lesson-${hostSpaceId}-owner`;
+
+/** The engine user of one student in one lesson space (a student key is a 32-character hash, never "owner"). Removed with the lesson's organization when the run ends. */
 export const lessonStudentUserId = (hostSpaceId: string, student: string) => `lesson-${hostSpaceId}-${student}`;
 
-/** Removes a run's organization (its space and memberships go with it) and the students' engine users made for it. */
+/** Removes a run's organization (its space and memberships go with it) and the run's owner and student users. */
 export async function removeLessonSpace(query: SqlQuery, hostSpaceId: string): Promise<void> {
   const rows = (await query(`SELECT "organizationId" FROM spaces WHERE id = $1`, [hostSpaceId])) as Array<{ organizationId: string }>;
   await query(`DELETE FROM "user" WHERE id LIKE $1`, [`lesson-${hostSpaceId}-%`]);

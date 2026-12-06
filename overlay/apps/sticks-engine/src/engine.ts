@@ -33,7 +33,7 @@ import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { blocksText } from "./keep-going-wiring.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboardingSession, sweepFinishedSessions } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
@@ -448,13 +448,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         const spaceId = await spaceOf(body.site);
         const script = parseScript(body.script);
         const startedAt = typeof body.started_at === "string" && !Number.isNaN(Date.parse(body.started_at)) ? new Date(body.started_at) : new Date();
-        const owners = (await sql(`SELECT "userId" FROM space_members WHERE "spaceId" = $1 AND role = 'owner' ORDER BY "createdAt" ASC LIMIT 1`, [spaceId])) as Array<{ userId: string }>;
-        if (!owners[0]) return c.json({ error: "this site has no owner signed in yet" }, 409);
         const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "Lesson";
-        // The host lives in an organization of its own, so students signed in to chat with it reach nothing of the school's.
-        const hostSpaceId = await ensureLessonSpace(sql, { ownerId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
-        const host = await createLessonHost(sql, { spaceId: hostSpaceId, userId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
-        await saveLessonRun(sql, { stickId: host.id, spaceId, runId: String(body.lesson_run_id), startedAt, script, hostSpaceId });
+        // The host lives in an organization of its own with a synthetic owner, so students signed in to chat with it
+        // reach nothing of the school's and see no real staff name or email. A retried start reuses the run's space.
+        const runId = String(body.lesson_run_id);
+        const existing = await lessonRun(sql, spaceId, runId);
+        const hostOwner = (await sql(`SELECT "userId" FROM bots WHERE "spaceId" = $1 AND "spawnKey" = $2 LIMIT 1`, [existing?.hostSpaceId ?? "", lessonHostSpawnKey(runId)])) as Array<{ userId: string }>;
+        const lesson = existing?.hostSpaceId && hostOwner[0]
+          ? { spaceId: existing.hostSpaceId, ownerId: hostOwner[0].userId }
+          : await ensureLessonSpace(sql, { lessonRunId: body.lesson_run_id, lessonTitle: title });
+        const hostSpaceId = lesson.spaceId;
+        const host = await createLessonHost(sql, { spaceId: hostSpaceId, userId: lesson.ownerId, lessonRunId: body.lesson_run_id, lessonTitle: title });
+        await saveLessonRun(sql, { stickId: host.id, spaceId, runId, startedAt, script, hostSpaceId });
         return c.json({ stickId: host.id, created: host.created });
       } catch (error) {
         return lessonFail(c as never, error);
