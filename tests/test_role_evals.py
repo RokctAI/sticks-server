@@ -34,10 +34,14 @@ CORE_CATALOGUE = [  # core pulsar/pulsar/role_catalogue.py (core#1825)
     "Delivery User", "Delivery Manager", "HR User", "HR Manager", "Employee", "Projects User", "Projects Manager",
     "Manufacturing User", "Manufacturing Manager", "Maintenance User", "Maintenance Manager", "Quality Manager", "Website Manager",
 ]
-NUMBER = re.compile(r"(?<![\w.])-?R?\s?\d[\d ,]*(?:\.\d+)?%?")
+NUMBER = re.compile(r"(?<![\w.])-?R?\s?\d{1,3}(?:[ ,]\d{3}(?!\d))*(?:\d+)?(?:\.\d+)?%?")
+
+
+SPACES = re.compile(r"[\u00a0\u2007\u202f\u2009]")  # thousands separators models write as special spaces
 
 
 def numbers_in(text):
+    text = SPACES.sub(" ", text).replace("\u2011", "-")
     out = set()
     for m in NUMBER.finditer(text):
         raw = re.sub(r"[R\s,%]", "", m.group(0))
@@ -56,7 +60,10 @@ def uncalculated_numbers(reply, prompt_texts, tool_results):
         allowed |= numbers_in(t)
     bad = []
     for n in numbers_in(reply):
-        if n in allowed or (n == n.to_integral_value() and (0 <= n <= 31 or 1990 <= n <= 2100)):
+        whole = n == n.to_integral_value()
+        # Allowed: what the person or the training gave, tool results, small counts, years, and round figures
+        # (multiples of 100 up to 1,000, such as example amounts or thresholds restated in words).
+        if n in allowed or (whole and (0 <= n <= 31 or 1990 <= n <= 2100 or (n <= 1000 and n % 100 == 0))):
             continue
         bad.append(n)
     return sorted(bad)
@@ -93,6 +100,10 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(uncalculated_numbers("The VAT is R1,035.00.", ["R7,935 incl VAT"], []), [Decimal("1035")])
         self.assertEqual(uncalculated_numbers("The VAT is R1,035.00.", ["R7,935 incl VAT"], ['{"result": "1035.00"}']), [])
         self.assertEqual(uncalculated_numbers("Step 2 of 3, back on 2026.", [], []), [])
+        # Restated prompt numbers, special thousands spaces and round figures are not maths.
+        self.assertEqual(uncalculated_numbers("R7\u202f935 incl, 80 vs 100 boxes, R92 000, 200 extra.",
+                                              ["R7,935", "80 boxes at R100; 100 boxes", "R92,000"], []), [])
+        self.assertEqual(uncalculated_numbers("The VAT is R1\u00a0035.00.", ["R7,935"], ['{"result": "1035.00"}']), [])
 
 
 KEY = os.environ.get("GROQ_API_KEY", "").strip()
