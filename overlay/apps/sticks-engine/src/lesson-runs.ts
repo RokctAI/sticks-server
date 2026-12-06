@@ -13,6 +13,8 @@ export const LESSON_RUNS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_lesson_r
   script jsonb NOT NULL,
   UNIQUE (space_id, run_id)
 )`;
+/** The host's own space (lesson-host.ts ensureLessonSpace); older rows have none. */
+const LESSON_RUNS_HOST_SPACE_SQL = `ALTER TABLE sticks_lesson_runs ADD COLUMN IF NOT EXISTS host_space_id text`;
 
 /** One part of a lesson script: what is taught from `startsAtSeconds` into the lesson. */
 export type ScriptPart = { startsAtSeconds: number; text: string };
@@ -43,19 +45,31 @@ export function taughtSoFar(script: ScriptPart[], elapsedSeconds: number): Scrip
   return script.filter((p) => p.startsAtSeconds <= elapsedSeconds).sort((a, b) => a.startsAtSeconds - b.startsAtSeconds);
 }
 
-export async function saveLessonRun(query: SqlQuery, run: { stickId: string; spaceId: string; runId: string; startedAt: Date; script: ScriptPart[] }): Promise<void> {
+async function ensureTable(query: SqlQuery): Promise<void> {
   await query(LESSON_RUNS_TABLE_SQL, []);
+  await query(LESSON_RUNS_HOST_SPACE_SQL, []);
+}
+
+export async function saveLessonRun(query: SqlQuery, run: { stickId: string; spaceId: string; runId: string; startedAt: Date; script: ScriptPart[]; hostSpaceId?: string }): Promise<void> {
+  await ensureTable(query);
   await query(
-    `INSERT INTO sticks_lesson_runs (stick_id, space_id, run_id, started_at, script) VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (stick_id) DO UPDATE SET started_at = EXCLUDED.started_at, script = EXCLUDED.script`,
-    [run.stickId, run.spaceId, run.runId, run.startedAt, JSON.stringify(run.script)],
+    `INSERT INTO sticks_lesson_runs (stick_id, space_id, run_id, started_at, script, host_space_id) VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (stick_id) DO UPDATE SET started_at = EXCLUDED.started_at, script = EXCLUDED.script, host_space_id = EXCLUDED.host_space_id`,
+    [run.stickId, run.spaceId, run.runId, run.startedAt, JSON.stringify(run.script), run.hostSpaceId ?? null],
   );
+}
+
+/** A live run of the tenant's space: its host Stick and the host's own space. */
+export async function lessonRun(query: SqlQuery, spaceId: string, runId: string): Promise<{ stickId: string; hostSpaceId: string | null } | undefined> {
+  await ensureTable(query);
+  const rows = (await query(`SELECT stick_id, host_space_id FROM sticks_lesson_runs WHERE space_id = $1 AND run_id = $2`, [spaceId, runId])) as Array<{ stick_id: string; host_space_id: string | null }>;
+  return rows[0] ? { stickId: rows[0].stick_id, hostSpaceId: rows[0].host_space_id } : undefined;
 }
 
 /** What the host Stick may know right now: the taught parts and the minutes elapsed. Undefined when it hosts no run. */
 export async function scriptForStick(query: SqlQuery, stickId: unknown, now: Date = new Date()): Promise<{ elapsedMinutes: number; taught: ScriptPart[] } | undefined> {
   if (typeof stickId !== "string" || !stickId) return undefined;
-  await query(LESSON_RUNS_TABLE_SQL, []);
+  await ensureTable(query);
   const rows = (await query(`SELECT started_at, script FROM sticks_lesson_runs WHERE stick_id = $1`, [stickId])) as Array<{ started_at: Date | string; script: ScriptPart[] | string }>;
   if (!rows[0]) return undefined;
   const script = typeof rows[0].script === "string" ? (JSON.parse(rows[0].script) as ScriptPart[]) : rows[0].script;
@@ -64,6 +78,6 @@ export async function scriptForStick(query: SqlQuery, stickId: unknown, now: Dat
 }
 
 export async function deleteLessonRun(query: SqlQuery, spaceId: string, runId: string): Promise<void> {
-  await query(LESSON_RUNS_TABLE_SQL, []);
+  await ensureTable(query);
   await query(`DELETE FROM sticks_lesson_runs WHERE space_id = $1 AND run_id = $2`, [spaceId, runId]);
 }
