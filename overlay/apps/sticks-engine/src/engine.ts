@@ -23,6 +23,7 @@ import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } f
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
+import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
@@ -795,6 +796,32 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     handles.app.post("/internal/credits/ack", async (c) => {
       if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json({ cleared: await acknowledgeCreditsBack(sql) });
+    });
+    const orgOfSession = async (c: { req: { raw: Request } }) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return undefined;
+      const rows = (await sql(`SELECT "organizationId" AS org FROM member WHERE "userId" = $1 ORDER BY "createdAt" ASC LIMIT 1`, [user])) as Array<{ org: string }>;
+      return rows[0]?.org;
+    };
+    // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
+    // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
+    handles.app.get("/internal/storage", async (c) => {
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const t: StorageTransport | undefined =
+        pulsarSocket && creditsSecret
+          ? { call: (path, body) => socketTransport(pulsarSocket, creditsSecret).call(path as never, body) }
+          : undefined;
+      return c.json(await storageView(sql, org, t));
+    });
+    // GET /internal/storage/items?kind=photos|files[&limit=N]: largest first, for Manage storage. Deleting is
+    // upstream's artifacts.remove.
+    handles.app.get("/internal/storage/items", async (c) => {
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const kind = c.req.query("kind");
+      if (kind !== "photos" && kind !== "files") return c.json({ error: "kind must be photos or files" }, 400);
+      return c.json({ items: await storageItems(sql, org, kind, Number(c.req.query("limit") ?? 200)) });
     });
     // Top-up packs (Ray, 2026-12-01): GET /internal/credits/packs lists them, POST /internal/credits/top_up
     // {product_id, purchase_token} adds a pack bought through Google Play. See topUp() in pulsar-credits.ts.

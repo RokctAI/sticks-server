@@ -114,6 +114,14 @@ charges only what ran.
 
 Each model call takes its maximum cost off the block in memory, with no call to Pulsar. Below 20 percent left, the engine extends. Runs are kept in `sticks_credit_runs`. At boot the engine settles every run that has no `settled_at`, so a crash before settle is still charged.
 
+## 5a. Storage quota (Ray, 2026-12-06; engine side built, Pulsar side not built)
+
+| Call | Body | Answer |
+|---|---|---|
+| `/storage/quota` | `{}` | `{ok: true, quota_gb, warn_percent}` from the tenant's control Subscription Plan (`storage_quota_gb`, 0.5 on Free up to 50 on Ultra; `quota_warn_percent`, default 80). |
+
+The app reads `GET /internal/storage` (signed in): `{used_bytes, photos_bytes, files_bytes, quota_bytes, percent, warn_percent, state}` with `state` `ok`, `warn` (at or past `warn_percent`), `full` (100) or `unknown` (Pulsar did not answer: no warning shown). Used bytes are the sum of `artifacts.size` in the person's organization. Photos and files are listed and deleted with upstream's `artifacts.listSpace` and `artifacts.remove`.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.
