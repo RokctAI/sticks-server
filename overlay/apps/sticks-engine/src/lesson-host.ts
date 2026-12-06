@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { STATELESS_DISABLED_TOOLS } from "./stateless-stick.js";
+import { newOrg } from "./tenants.js";
 
 export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
 export const LESSON_HOST_COLOR = "#2F80ED";
@@ -31,40 +32,43 @@ export class LessonHostError extends Error {
 }
 
 /**
- * The host's own space in the tenant's organization (one per run). Students who chat with the host are members of
- * this space only, so they reach the host and nothing else of the school's (upstream scopes every request to the
- * caller's space memberships: packages/db/src/database/scope.ts). A retried start finds the same space.
+ * The host's own organization and space (one per run). Students who chat with the host are members of this
+ * organization only: never of the school's, whose member list and files they must not see (the org member list and
+ * our storage routes both resolve the caller's organization through the member table). The school owner is its
+ * owner, so the host Stick has an owner there. A retried start finds the same space.
  */
 export async function ensureLessonSpace(
   query: SqlQuery,
-  input: { orgId: string; ownerId: string; lessonRunId: unknown; lessonTitle: string },
+  input: { ownerId: string; lessonRunId: unknown; lessonTitle: string },
   now: Date = new Date(),
 ): Promise<string> {
   if (!validRunId(input.lessonRunId)) throw new LessonHostError("lesson run id is invalid", 400);
-  const name = `Lesson: ${input.lessonTitle}`.slice(0, 120);
   const key = lessonHostSpawnKey(input.lessonRunId);
-  const found = (await query(
-    `SELECT s.id FROM spaces s JOIN bots b ON b."spaceId" = s.id WHERE s."organizationId" = $1 AND b."spawnKey" = $2 LIMIT 1`,
-    [input.orgId, key],
-  )) as Array<{ id: string }>;
-  if (found[0]) return found[0].id;
-  const id = randomUUID();
-  await query(`INSERT INTO spaces (id, "organizationId", name, "isDefault", "createdAt") VALUES ($1, $2, $3, false, $4)`, [id, input.orgId, name, now]);
+  const found = (await query(`SELECT "spaceId" FROM bots WHERE "spawnKey" = $1 AND "userId" = $2 LIMIT 1`, [key, input.ownerId])) as Array<{ spaceId: string }>;
+  if (found[0]) return found[0].spaceId;
+  const { orgId, spaceId } = await newOrg(query, `Lesson: ${input.lessonTitle}`.slice(0, 120), now);
+  await query(
+    `INSERT INTO member (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'owner', $4)
+     ON CONFLICT ("organizationId", "userId") DO NOTHING`,
+    [randomUUID(), orgId, input.ownerId, now],
+  );
   await query(
     `INSERT INTO space_members (id, "spaceId", "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, $4, 'owner', $5)
      ON CONFLICT ("spaceId", "userId") DO NOTHING`,
-    [randomUUID(), id, input.orgId, input.ownerId, now],
+    [randomUUID(), spaceId, orgId, input.ownerId, now],
   );
-  return id;
+  return spaceId;
 }
 
-/** The engine user of one student in one lesson space. Removed with the space when the run ends. */
+/** The engine user of one student in one lesson space. Removed with the lesson's organization when the run ends. */
 export const lessonStudentUserId = (hostSpaceId: string, student: string) => `lesson-${hostSpaceId}-${student}`;
 
-/** Removes a run's space and the students' engine users made for it (their sign-ins go with them). */
+/** Removes a run's organization (its space and memberships go with it) and the students' engine users made for it. */
 export async function removeLessonSpace(query: SqlQuery, hostSpaceId: string): Promise<void> {
+  const rows = (await query(`SELECT "organizationId" FROM spaces WHERE id = $1`, [hostSpaceId])) as Array<{ organizationId: string }>;
   await query(`DELETE FROM "user" WHERE id LIKE $1`, [`lesson-${hostSpaceId}-%`]);
-  await query(`DELETE FROM spaces WHERE id = $1`, [hostSpaceId]);
+  if (rows[0]) await query(`DELETE FROM organization WHERE id = $1`, [rows[0].organizationId]);
+  else await query(`DELETE FROM spaces WHERE id = $1`, [hostSpaceId]);
 }
 
 const validRunId = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_.:-]{1,100}$/.test(s);

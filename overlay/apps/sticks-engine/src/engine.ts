@@ -425,9 +425,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         const owners = (await sql(`SELECT "userId" FROM space_members WHERE "spaceId" = $1 AND role = 'owner' ORDER BY "createdAt" ASC LIMIT 1`, [spaceId])) as Array<{ userId: string }>;
         if (!owners[0]) return c.json({ error: "this site has no owner signed in yet" }, 409);
         const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "Lesson";
-        // The host lives in a space of its own, so students signed in to chat with it reach nothing else of the school's.
-        const orgId = await orgOfSpace(spaceId);
-        const hostSpaceId = await ensureLessonSpace(sql, { orgId, ownerId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
+        // The host lives in an organization of its own, so students signed in to chat with it reach nothing of the school's.
+        const hostSpaceId = await ensureLessonSpace(sql, { ownerId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
         const host = await createLessonHost(sql, { spaceId: hostSpaceId, userId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
         await saveLessonRun(sql, { stickId: host.id, spaceId, runId: String(body.lesson_run_id), startedAt, script, hostSpaceId });
         return c.json({ stickId: host.id, created: host.created });
