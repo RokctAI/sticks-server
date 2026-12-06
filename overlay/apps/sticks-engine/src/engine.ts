@@ -27,6 +27,8 @@ import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
+import { createLessonHost, destroyLessonHost, LessonHostError } from "./lesson-host.js";
+import { deleteLessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboardingSession, sweepFinishedSessions } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
@@ -383,6 +385,65 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         }
       });
     }
+  }
+
+  // Live lesson hosts (Ray, 4 Dec; lesson-runs.ts). The tenant's Pulsar starts and ends a run with the engine secret,
+  // naming its site; the host Stick reads the taught script through patch 0026's tool, which lands on /stick/script.
+  {
+    const engineAuth = (header: string | undefined) => {
+      const secret = engineSecretFrom(dir);
+      return secret !== undefined && bearerMatches(header, secret);
+    };
+    const spaceOf = async (site: unknown) => {
+      if (typeof site !== "string" || !site) throw new LessonRunError("site is required", 400);
+      const t = knownTenant(site) ?? (await tenantBySite(sql, site));
+      if (!t) throw new LessonRunError("unknown site", 404);
+      return t.spaceId;
+    };
+    const lessonFail = (c: { json: (b: unknown, s: number) => Response }, error: unknown) => {
+      if (error instanceof LessonRunError || error instanceof LessonHostError) return c.json({ error: error.message }, error.status as never);
+      if (error instanceof SyntaxError) return c.json({ error: "body must be JSON" }, 400);
+      throw error;
+    };
+    handles.app.post("/internal/lessons/start", async (c) => {
+      if (!engineAuth(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+      try {
+        const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown; title?: unknown; script?: unknown; started_at?: unknown; recorded?: unknown };
+        // Recordings get no host and their chat is off (Ray, 4 Dec).
+        if (body.recorded === true) return c.json({ error: "recorded lessons get no host" }, 400);
+        const spaceId = await spaceOf(body.site);
+        const script = parseScript(body.script);
+        const startedAt = typeof body.started_at === "string" && !Number.isNaN(Date.parse(body.started_at)) ? new Date(body.started_at) : new Date();
+        const owners = (await sql(`SELECT "userId" FROM space_members WHERE "spaceId" = $1 AND role = 'owner' ORDER BY "createdAt" ASC LIMIT 1`, [spaceId])) as Array<{ userId: string }>;
+        if (!owners[0]) return c.json({ error: "this site has no owner signed in yet" }, 409);
+        const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "Lesson";
+        const host = await createLessonHost(sql, { spaceId, userId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
+        await saveLessonRun(sql, { stickId: host.id, spaceId, runId: String(body.lesson_run_id), startedAt, script });
+        return c.json({ stickId: host.id, created: host.created });
+      } catch (error) {
+        return lessonFail(c as never, error);
+      }
+    });
+    handles.app.post("/internal/lessons/end", async (c) => {
+      if (!engineAuth(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+      try {
+        const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown };
+        const spaceId = await spaceOf(body.site);
+        // Pulsar disables the host's Pulsar account itself when it ends the run, so the engine has nothing to call.
+        const removed = await destroyLessonHost(sql, async () => {}, spaceId, body.lesson_run_id);
+        await deleteLessonRun(sql, spaceId, String(body.lesson_run_id));
+        return c.json({ removed });
+      } catch (error) {
+        return lessonFail(c as never, error);
+      }
+    });
+    handles.app.post("/internal/lessons/stick/script", async (c) => {
+      if (!engineAuth(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown };
+      const now = await scriptForStick(sql, body.stick_id);
+      if (!now) return c.json({ error: "this Stick hosts no live lesson" }, 404);
+      return c.json({ result: { minutes_in: now.elapsedMinutes, taught: now.taught.map((p) => p.text) } });
+    });
   }
 
   // Hub feature switches (Ray 11-22). Pulsar posts the hub's resolved switches with the engine secret whenever they

@@ -17,7 +17,7 @@ export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
 export const LESSON_HOST_COLOR = "#2F80ED";
 export const LESSON_HOST_INSTRUCTIONS = [
   "You host one live lesson. Each student writes to you in their own private chat.",
-  "Every message you get carries the part of the lesson script taught so far. Answer only from that part.",
+  "Before every answer, call lesson_script_so_far: it gives the part of the lesson script taught so far. Answer only from that part.",
   "If a student asks about something not taught yet, say it comes later in the lesson and do not teach it now.",
   "Keep no notes, write no memory and make no tasks: when this lesson ends you are removed.",
   "Reply in the language the student writes in.",
