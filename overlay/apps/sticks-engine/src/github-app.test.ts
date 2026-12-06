@@ -5,6 +5,7 @@ import {
   appJwt,
   githubCall,
   GithubError,
+  githubStatus,
   InstallationTokens,
   installLink,
   runGithubTool,
@@ -168,5 +169,12 @@ describe("GitHub through the Sticks GitHub App", () => {
     expect(r).toEqual({ plugin: "github", method: "POST", path: "/internal/github/read_file", body: { owner: "o", repo: "r" } });
     for (const n of ["github_write_file", "github_create_issue", "github_comment_on_issue", "github_create_pull_request", "github_merge_pull_request"]) expect(toolRequiresApproval(n, false), n).toBe(true);
     for (const n of ["github_read_file", "github_list_repos"]) expect(toolRequiresApproval(n, false), n).toBe(false);
+  });
+
+  it("status for the app's GitHub row: off without the App, then connected per company", async () => {
+    const q = async (text: string, values: unknown[] = []) => (text.startsWith("SELECT account") && values[0] === "org_A" ? [{ account: "CompanyA" }] : []);
+    expect(await githubStatus(q, "org_A", false)).toEqual({ configured: false, connected: false, account: null });
+    expect(await githubStatus(q, "org_A", true)).toEqual({ configured: true, connected: true, account: "CompanyA" });
+    expect(await githubStatus(q, "org_B", true)).toEqual({ configured: true, connected: false, account: null });
   });
 });

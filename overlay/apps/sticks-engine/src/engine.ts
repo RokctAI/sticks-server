@@ -19,7 +19,7 @@ import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
-import { GithubError, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
@@ -1205,6 +1205,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     )) as { org: string }[];
     return rows[0]?.org;
   };
+  // What the app's Plugins screen shows on its GitHub row: whether this server has the App, and whether the signed-in
+  // member's company has installed it. Any member of the session's active organization may read it.
+  handles.app.get("/internal/github/status", async (c) => {
+    const raw = sessionTokenFrom(c.req.raw.headers);
+    if (!raw) return c.json({ error: "sign in first" }, 401);
+    const rows = (await sql(
+      `SELECT se."activeOrganizationId" AS org FROM session se JOIN member m ON m."userId" = se."userId" AND m."organizationId" = se."activeOrganizationId"
+       WHERE se.token = $1 AND se."expiresAt" > $2`,
+      [raw, new Date()],
+    )) as { org: string }[];
+    const org = rows[0]?.org;
+    if (!org) return c.json({ error: "sign in first" }, 401);
+    return c.json(await githubStatus(sql, org, Boolean(githubConfig)));
+  });
   handles.app.get("/internal/github/install-link", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!githubConfig || !secret) return c.json({ error: "GitHub is not set up on this server" }, 503);
