@@ -1,0 +1,226 @@
+// GitHub through the Sticks GitHub App (Ray 2026-12-06: "GitHub app is fine"). Not only for code: a Stick reads a
+// company's research or docs repos the same way. Ray creates one App; each company installs it on the repos it
+// picks, and the engine makes a short-lived installation token for every call. Nobody pastes a token, and the model
+// never sees one.
+//
+// Secrets (engine secrets folder): github_app_id, github_app_private_key (the App's .pem), github_app_slug (the
+// App's URL name, for the install link). Without them the GitHub tools say GitHub is not set up.
+// Which company has which installation: sticks_github_installs (org_id -> installation_id), saved when GitHub sends
+// the admin back to the App's Setup URL (/github/setup) with a state this engine signed for that organization.
+import { createHmac, createSign, timingSafeEqual } from "node:crypto";
+
+export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_github_installs (
+  org_id text PRIMARY KEY,
+  installation_id bigint NOT NULL,
+  account text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+)`;
+
+export type SqlQuery = (text: string, values?: unknown[]) => Promise<unknown[]>;
+export type Fetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }>;
+
+export type GithubAppConfig = { appId: string; privateKey: string; slug: string };
+
+export class GithubError extends Error {
+  constructor(message: string, readonly status: 400 | 403 | 404 | 502 | 503) {
+    super(message);
+  }
+}
+
+const API = "https://api.github.com";
+const b64url = (b: Buffer | string) => Buffer.from(b).toString("base64url");
+
+/** The App's own JWT (RS256, 9 minutes, backdated a minute for clock drift), per GitHub's docs. */
+export function appJwt(config: GithubAppConfig, now = Date.now()): string {
+  const iat = Math.floor(now / 1000) - 60;
+  const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const body = b64url(JSON.stringify({ iat, exp: iat + 600, iss: config.appId }));
+  const sig = createSign("RSA-SHA256").update(`${head}.${body}`).sign(config.privateKey);
+  return `${head}.${body}.${b64url(sig)}`;
+}
+
+/** Installation tokens, cached until five minutes before they expire. */
+export class InstallationTokens {
+  private cache = new Map<string, { token: string; expires: number }>();
+  constructor(private config: GithubAppConfig, private fetcher: Fetch, private now = () => Date.now()) {}
+
+  async token(installationId: string): Promise<string> {
+    const hit = this.cache.get(installationId);
+    if (hit && hit.expires - 5 * 60_000 > this.now()) return hit.token;
+    const res = await this.fetcher(`${API}/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
+      method: "POST",
+      headers: { ...ghHeaders(), authorization: `Bearer ${appJwt(this.config, this.now())}` },
+    });
+    if (res.status === 404) throw new GithubError("The Sticks GitHub App is no longer installed for this company. An admin installs it again.", 403);
+    if (!res.ok) throw new GithubError(`GitHub refused the App (HTTP ${res.status})`, 502);
+    const body = (await res.json()) as { token?: string; expires_at?: string };
+    if (!body.token) throw new GithubError("GitHub sent no token", 502);
+    this.cache.set(installationId, { token: body.token, expires: body.expires_at ? Date.parse(body.expires_at) : this.now() + 50 * 60_000 });
+    return body.token;
+  }
+}
+
+function ghHeaders(): Record<string, string> {
+  return { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "sticks-engine" };
+}
+
+// ---- install link and setup ------------------------------------------------------------------------------------
+
+/** A state that ties an install to one organization for an hour: org.expiry.hmac. */
+export function signState(org: string, secret: string, now = Date.now()): string {
+  const payload = `${b64url(org)}.${Math.floor(now / 1000) + 3600}`;
+  return `${payload}.${createHmac("sha256", secret).update(payload).digest("base64url")}`;
+}
+
+export function verifyState(state: string, secret: string, now = Date.now()): string | undefined {
+  const [org, exp, mac] = state.split(".");
+  if (!org || !exp || !mac) return undefined;
+  const want = createHmac("sha256", secret).update(`${org}.${exp}`).digest();
+  const got = Buffer.from(mac, "base64url");
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return undefined;
+  if (Number(exp) * 1000 < now) return undefined;
+  return Buffer.from(org, "base64url").toString("utf8");
+}
+
+export function installLink(config: GithubAppConfig, org: string, secret: string): string {
+  return `https://github.com/apps/${encodeURIComponent(config.slug)}/installations/new?state=${encodeURIComponent(signState(org, secret))}`;
+}
+
+/** Saves the installation GitHub sent back, after checking with GitHub that it is this App's. */
+export async function saveInstallation(query: SqlQuery, fetcher: Fetch, config: GithubAppConfig, org: string, installationId: string): Promise<string> {
+  if (!/^\d{1,20}$/.test(installationId)) throw new GithubError("bad installation_id", 400);
+  const res = await fetcher(`${API}/app/installations/${installationId}`, { headers: { ...ghHeaders(), authorization: `Bearer ${appJwt(config)}` } });
+  if (!res.ok) throw new GithubError("GitHub does not know this installation for the Sticks App", 400);
+  const account = ((await res.json()) as { account?: { login?: string } }).account?.login ?? null;
+  await query(GITHUB_INSTALLS_TABLE_SQL, []);
+  await query(
+    `INSERT INTO sticks_github_installs (org_id, installation_id, account, updated_at) VALUES ($1, $2, $3, now())
+     ON CONFLICT (org_id) DO UPDATE SET installation_id = EXCLUDED.installation_id, account = EXCLUDED.account, updated_at = now()`,
+    [org, installationId, account],
+  );
+  return account ?? "";
+}
+
+export async function installationForStick(query: SqlQuery, stickId: string): Promise<string | undefined> {
+  await query(GITHUB_INSTALLS_TABLE_SQL, []);
+  const rows = (await query(
+    `SELECT g.installation_id::text AS id FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN sticks_github_installs g ON g.org_id = s."organizationId" WHERE b.id = $1`,
+    [stickId],
+  )) as { id: string }[];
+  return rows[0]?.id;
+}
+
+// ---- the tools -------------------------------------------------------------------------------------------------
+
+export const GITHUB_OPS = [
+  "list_repos", "get_repo", "read_file", "write_file", "list_issues", "create_issue",
+  "get_issue", "comment_on_issue", "list_pull_requests", "create_pull_request", "get_pull_request", "merge_pull_request",
+] as const;
+export type GithubOp = (typeof GITHUB_OPS)[number];
+
+type Call = { method: "GET" | "POST" | "PUT"; path: string; body?: Record<string, unknown> };
+
+const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+const NUM = /^\d{1,10}$/;
+
+function need(args: Record<string, unknown>, key: string, re: RegExp): string {
+  const v = String(args[key] ?? "").trim();
+  if (!re.test(v)) throw new GithubError(`${key} is required`, 400);
+  return v;
+}
+const opt = (args: Record<string, unknown>, key: string) => (typeof args[key] === "string" && args[key] ? String(args[key]) : undefined);
+
+/** Maps one tool call to a GitHub API call. Only these twelve; owner and repo are checked names. */
+export function githubCall(op: string, args: Record<string, unknown>): Call {
+  if (op === "list_repos") return { method: "GET", path: "/installation/repositories?per_page=100" };
+  const repo = `/repos/${need(args, "owner", NAME)}/${need(args, "repo", NAME)}`;
+  const q = (pairs: Record<string, string | undefined>) => {
+    const s = new URLSearchParams(Object.entries(pairs).filter((e): e is [string, string] => Boolean(e[1]))).toString();
+    return s ? `?${s}` : "";
+  };
+  const filePath = () => {
+    const p = String(args.path ?? "").replace(/^\/+/, "");
+    if (p.split("/").some((part) => part === ".." )) throw new GithubError("bad path", 400);
+    return p.split("/").map(encodeURIComponent).join("/");
+  };
+  switch (op as GithubOp) {
+    case "get_repo":
+      return { method: "GET", path: repo };
+    case "read_file":
+      return { method: "GET", path: `${repo}/contents/${filePath()}${q({ ref: opt(args, "ref") })}` };
+    case "write_file": {
+      const content = String(args.content ?? "");
+      const message = need(args, "message", /^[\s\S]{1,500}$/);
+      if (!filePath()) throw new GithubError("path is required", 400);
+      return {
+        method: "PUT",
+        path: `${repo}/contents/${filePath()}`,
+        body: { message, content: Buffer.from(content, "utf8").toString("base64"), ...(opt(args, "sha") ? { sha: opt(args, "sha") } : {}), ...(opt(args, "branch") ? { branch: opt(args, "branch") } : {}) },
+      };
+    }
+    case "list_issues":
+      return { method: "GET", path: `${repo}/issues${q({ state: opt(args, "state"), per_page: "30" })}` };
+    case "create_issue":
+      return { method: "POST", path: `${repo}/issues`, body: { title: need(args, "title", /^[\s\S]{1,256}$/), ...(opt(args, "body") ? { body: opt(args, "body") } : {}) } };
+    case "get_issue":
+      return { method: "GET", path: `${repo}/issues/${need(args, "issue_number", NUM)}` };
+    case "comment_on_issue":
+      return { method: "POST", path: `${repo}/issues/${need(args, "issue_number", NUM)}/comments`, body: { body: need(args, "body", /^[\s\S]{1,65000}$/) } };
+    case "list_pull_requests":
+      return { method: "GET", path: `${repo}/pulls${q({ state: opt(args, "state"), per_page: "30" })}` };
+    case "create_pull_request":
+      return {
+        method: "POST",
+        path: `${repo}/pulls`,
+        body: { title: need(args, "title", /^[\s\S]{1,256}$/), head: need(args, "head", /^[\w./:-]{1,200}$/), base: need(args, "base", /^[\w./-]{1,200}$/), ...(opt(args, "body") ? { body: opt(args, "body") } : {}) },
+      };
+    case "get_pull_request":
+      return { method: "GET", path: `${repo}/pulls/${need(args, "pull_number", NUM)}` };
+    case "merge_pull_request":
+      return { method: "PUT", path: `${repo}/pulls/${need(args, "pull_number", NUM)}/merge`, body: {} };
+    default:
+      throw new GithubError("unknown GitHub operation", 404);
+  }
+}
+
+/** Makes the reply easy for a model: a file comes back as text, a repo list as names. */
+export function shapeReply(op: string, body: unknown): unknown {
+  if (op === "read_file" && body && !Array.isArray(body) && (body as { encoding?: string }).encoding === "base64") {
+    const f = body as { path: string; sha: string; size: number; content: string };
+    return { path: f.path, sha: f.sha, size: f.size, text: Buffer.from(f.content, "base64").toString("utf8") };
+  }
+  if (op === "read_file" && Array.isArray(body)) return body.map((e: { name: string; path: string; type: string }) => ({ name: e.name, path: e.path, type: e.type }));
+  if (op === "list_repos") return ((body as { repositories?: { full_name: string; private: boolean; description: string | null }[] }).repositories ?? []).map((r) => ({ full_name: r.full_name, private: r.private, description: r.description }));
+  return body;
+}
+
+/** One GitHub tool call for a Stick, with its company's installation token. */
+export async function runGithubTool(
+  deps: { query: SqlQuery; fetcher: Fetch; tokens: InstallationTokens | undefined; installHint: string },
+  stickId: string,
+  op: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  if (!deps.tokens) throw new GithubError("GitHub is not set up on this server (the Sticks GitHub App's secrets are missing). Nothing was done.", 503);
+  const call = githubCall(op, args);
+  const installation = await installationForStick(deps.query, stickId);
+  if (!installation) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
+  const token = await deps.tokens.token(installation);
+  const res = await deps.fetcher(`${API}${call.path}`, {
+    method: call.method,
+    headers: { ...ghHeaders(), authorization: `Bearer ${token}`, ...(call.body ? { "content-type": "application/json" } : {}) },
+    ...(call.body ? { body: JSON.stringify(call.body) } : {}),
+  });
+  const text = await res.text();
+  let body: unknown = text;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // keep text
+  }
+  if (!res.ok) {
+    const message = (body as { message?: string })?.message ?? `HTTP ${res.status}`;
+    throw new GithubError(res.status === 404 ? `${message}: the repo may not be one the company gave the Sticks App` : message, res.status === 404 ? 404 : res.status === 403 ? 403 : 400);
+  }
+  return shapeReply(op, body);
+}

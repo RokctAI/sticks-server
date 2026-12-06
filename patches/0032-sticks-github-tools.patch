@@ -1,0 +1,123 @@
+From 488d36aa1e652a606032cb782439581ba400842c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 16:50:45 +0000
+Subject: [PATCH] Sticks: GitHub tools through the Sticks GitHub App, answered
+ by the engine with the company's installation token
+
+Twelve github_* built-ins on the Stick tools bridge (0027): repos, files (as text), issues and pull requests on the repos a company gave the App. Writes ask the owner each time.
+---
+ .../tools/builtin-sticks.tool-definition.ts   | 23 ++++++++++++++++
+ .../adapters/src/tools/builtin-tool-bridge.ts |  2 ++
+ packages/contracts/src/bots/builtin-tools.ts  | 26 +++++++++++++++++++
+ packages/core/src/runs/action-approval.ts     |  6 +++++
+ 4 files changed, 57 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index e7ae160..e491c91 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -167,4 +167,27 @@ export const sticksTools: ConnectorTool[] = [
+     description: "Submit a Pulsar draft record (asks the owner first).",
+     inputSchema: obj({ area, doctype: str(), name: str() }, ["area", "doctype", "name"]),
+   },
++  // Sticks (patch 0032): GitHub through the Sticks GitHub App, on the repos the company gave the App. Code, research,
++  // docs: any repo. Reads run free; every write asks the owner.
++  { name: "github_list_repos", description: "GitHub: list the repos this company gave Sticks access to.", inputSchema: obj({}), readOnly: true },
++  { name: "github_get_repo", description: "GitHub: one repo's details (default branch, description).", inputSchema: obj({ owner: str(), repo: str() }, ["owner", "repo"]), readOnly: true },
++  {
++    name: "github_read_file",
++    description: "GitHub: read a file as text, or list a folder (leave path empty for the top). Use for research, docs and code alike.",
++    inputSchema: obj({ owner: str(), repo: str(), path: str("File or folder path"), ref: str("Branch, tag or commit; default branch if left out") }, ["owner", "repo"]),
++    readOnly: true,
++  },
++  {
++    name: "github_write_file",
++    description: "GitHub: create or replace a file with plain text (asks the owner first). To replace a file, pass the sha github_read_file gave.",
++    inputSchema: obj({ owner: str(), repo: str(), path: str(), content: str("The whole new file, plain text"), message: str("Commit message"), sha: str(), branch: str() }, ["owner", "repo", "path", "content", "message"]),
++  },
++  { name: "github_list_issues", description: "GitHub: list issues.", inputSchema: obj({ owner: str(), repo: str(), state: { type: "string", enum: ["open", "closed", "all"] } }, ["owner", "repo"]), readOnly: true },
++  { name: "github_create_issue", description: "GitHub: open an issue (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), title: str(), body: str() }, ["owner", "repo", "title"]) },
++  { name: "github_get_issue", description: "GitHub: one issue.", inputSchema: obj({ owner: str(), repo: str(), issue_number: str() }, ["owner", "repo", "issue_number"]), readOnly: true },
++  { name: "github_comment_on_issue", description: "GitHub: comment on an issue or pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), issue_number: str(), body: str() }, ["owner", "repo", "issue_number", "body"]) },
++  { name: "github_list_pull_requests", description: "GitHub: list pull requests.", inputSchema: obj({ owner: str(), repo: str(), state: { type: "string", enum: ["open", "closed", "all"] } }, ["owner", "repo"]), readOnly: true },
++  { name: "github_create_pull_request", description: "GitHub: open a pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), title: str(), head: str("Branch with the changes"), base: str("Branch to merge into"), body: str() }, ["owner", "repo", "title", "head", "base"]) },
++  { name: "github_get_pull_request", description: "GitHub: one pull request.", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]), readOnly: true },
++  { name: "github_merge_pull_request", description: "GitHub: merge a pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
+ ];
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index 9b2cba1..8e041e4 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -85,6 +85,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+   // Sticks (patch 0027)
+   ["Pulsar records", (name) => name.startsWith("pulsar_") || name.startsWith("documents_") || name.includes("record")],
+   ["tenders", (name) => name.startsWith("tenders_")],
++  // Sticks (patch 0032)
++  ["GitHub", (name) => name.startsWith("github_")],
+   ["goals and duty", (name) => /^(set_goal|complete_goal|set_duty)$/.test(name)],
+ ];
+ 
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index d26c254..8590fc3 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -76,6 +76,19 @@ export const BUILTIN_TOOL_NAMES = [
+   "pulsar_create",
+   "pulsar_update",
+   "pulsar_submit",
++  // Sticks (patch 0032): GitHub through the Sticks GitHub App.
++  "github_list_repos",
++  "github_get_repo",
++  "github_read_file",
++  "github_write_file",
++  "github_list_issues",
++  "github_create_issue",
++  "github_get_issue",
++  "github_comment_on_issue",
++  "github_list_pull_requests",
++  "github_create_pull_request",
++  "github_get_pull_request",
++  "github_merge_pull_request",
+   "request_secret",
+   "generate_secret",
+   "list_secrets",
+@@ -197,6 +210,19 @@ export const STICKS_TOOL_NAMES = [
+   "pulsar_create",
+   "pulsar_update",
+   "pulsar_submit",
++  // Sticks (patch 0032)
++  "github_list_repos",
++  "github_get_repo",
++  "github_read_file",
++  "github_write_file",
++  "github_list_issues",
++  "github_create_issue",
++  "github_get_issue",
++  "github_comment_on_issue",
++  "github_list_pull_requests",
++  "github_create_pull_request",
++  "github_get_pull_request",
++  "github_merge_pull_request",
+ ] as const;
+ 
+ export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index f145a51..2fa92b7 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -106,6 +106,12 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+   "pulsar_create",
+   "pulsar_update",
+   "pulsar_submit",
++  // Sticks (patch 0032): GitHub writes ask the owner each time.
++  "github_write_file",
++  "github_create_issue",
++  "github_comment_on_issue",
++  "github_create_pull_request",
++  "github_merge_pull_request",
+ ]);
+ const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
+   // Permanent: the owner sees the exact address before it is theirs for good.
+-- 
+2.43.0
+
