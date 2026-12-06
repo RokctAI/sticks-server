@@ -27,7 +27,7 @@ import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { endOnboardingSession, sessionByStick, startOnboardingSession } from "./onboarding-sessions.js";
+import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboardingSession, sweepFinishedSessions } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
@@ -316,6 +316,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         return fail(c as never, error);
       }
     });
+    // A signup whose one-minute cleanup was cut short by a restart is ended at boot, and every 10 minutes after.
+    const sweep = () => sweepFinishedSessions(sql, new Date(Date.now() - 60_000)).catch((error) => console.error("onboarding sweep failed", error));
+    await sweep();
+    setInterval(() => void sweep(), 10 * 60_000).unref();
     // The hub (Pulsar, engine secret) starts a signup's onboarding here, and again when the tenant comes back: its own
     // organization, user and Stick, and a fresh sign-in the hub's onboarding page chats with (onboarding-sessions.ts).
     handles.app.post("/internal/onboarding/sessions", async (c) => {
@@ -352,6 +356,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         // Onboarding is a buffer (Ray, 4 Dec): once the hub says finished, the Stick and everything it made go.
         // A minute later, so the Stick's own turn (which made this call) can end first.
         if (tool === "finish") {
+          if (session) await markSessionFinished(sql, session.key);
           const end = () => (session ? endOnboardingSession(sql, session.key) : removeOnboardingStick(sql).then(() => undefined));
           setTimeout(() => void end().catch((error) => console.error("onboarding cleanup failed", error)), 60_000).unref();
         }

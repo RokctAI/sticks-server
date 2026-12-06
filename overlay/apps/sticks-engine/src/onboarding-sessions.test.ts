@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, validSessionKey } from "./onboarding-sessions.js";
+import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey } from "./onboarding-sessions.js";
 
 function fakeDb() {
   const rows = new Map<string, { token: string; stick_id: string | null }>();
@@ -65,5 +65,21 @@ describe("a signup's onboarding on the hub", () => {
 
   it("gives each signup's Stick a spawn key that keeps the onboarding prefix (which turns its tools on)", () => {
     expect(sessionSpawnKey("abc").startsWith("sticks-onboarding")).toBe(true);
+  });
+});
+
+describe("sweeping finished signups", () => {
+  it("ends each signup that finished before the cut-off", async () => {
+    const ran: string[] = [];
+    const query = async (sql: string, v: unknown[] = []) => {
+      ran.push(sql.split(" WHERE")[0] + " " + JSON.stringify(v));
+      if (sql.startsWith("SELECT key FROM sticks_onboarding_sessions WHERE finished_at")) return [{ key: "a".repeat(32) }];
+      if (sql.startsWith("SELECT org_id")) return [{ org_id: "org-a", user_id: "u-a" }];
+      if (sql.startsWith("SELECT id FROM bots")) return [];
+      return [];
+    };
+    expect(await sweepFinishedSessions(query, new Date("2026-12-06T10:00:00Z"))).toBe(1);
+    expect(ran).toContain(`DELETE FROM organization ["org-a"]`);
+    expect(ran).toContain(`DELETE FROM "user" ["u-a"]`);
   });
 });
