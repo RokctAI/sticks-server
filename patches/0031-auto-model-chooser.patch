@@ -31,9 +31,9 @@ index 3d45dc4..a9c0ded 100644
 +  let selectedModelId = selected.id ?? runtimeFallback?.id;
 +  let selectedCredential = selected.credential;
 +  let selectedConnectionId = selected.connectionId;
-+  // Sticks (patch 0031): a Stick on Auto may move to another model for this task. Never for a pinned run
++  // Sticks (patch 0031): a Stick on Auto (no model of its own) may move to another model for this task. Never for a pinned run
 +  // or a computer's restored models; a chooser failure keeps the model selected above.
-+  if (!pinnedComputerModels && !run.modelPinned && selectedProvider && selectedModelId && sticksModelChoosers[0]) {
++  if (!pinnedComputerModels && !run.modelPinned && !modelChoice.modelId && selectedProvider && selectedModelId && sticksModelChoosers[0]) {
 +    const chosen = await sticksModelChoosers[0]({
 +      runId,
 +      threadId: run.threadId,
