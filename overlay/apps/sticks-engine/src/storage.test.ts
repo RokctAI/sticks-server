@@ -40,10 +40,10 @@ describe("storage view", () => {
     };
     const items = await storageItems(q, "org1", "photos");
     expect(items).toEqual([{ id: "f1", name: "shop-front.jpg", mime_type: "image/jpeg", bytes: 6_200_000, created_at: "2026-10-12T00:00:00.000Z", stick_id: "b1", stick_name: "Thandi", made_by_stick: false }]);
-    expect(seen[0].v).toEqual(["org1", true, 200]);
-    expect(seen[0].sql).toContain("ORDER BY fam.bytes DESC");
-    expect(seen[0].sql).toContain("NOT LIKE '%;profile=%'");
+    expect(seen[0]!.v).toEqual(["org1", true, 200]);
+    expect(seen[0]!.sql).toContain("ORDER BY fam.bytes DESC");
+    expect(seen[0]!.sql).toContain("NOT LIKE '%;profile=%'");
     await storageItems(q, "org1", "files", 9999);
-    expect(seen[1].v).toEqual(["org1", false, 500]);
+    expect(seen[1]!.v).toEqual(["org1", false, 500]);
   });
 });
