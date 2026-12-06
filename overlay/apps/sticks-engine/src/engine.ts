@@ -19,6 +19,7 @@ import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
+import { GithubError, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
@@ -1175,10 +1176,73 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       throw error;
     }
   });
+  // GitHub through the Sticks GitHub App (github-app.ts, Ray 2026-12-06). The App's secrets are optional: without them
+  // the GitHub tools say GitHub is not set up. A company's owner or admin gets an install link; GitHub sends them back to
+  // /internal/github/setup with a state this engine signed for their organization.
+  const githubConfig = ((): GithubAppConfig | undefined => {
+    try {
+      return {
+        appId: readSecret("github_app_id", dir),
+        privateKey: readSecret("github_app_private_key", dir),
+        slug: readSecret("github_app_slug", dir),
+        clientId: readSecret("github_app_client_id", dir),
+        clientSecret: readSecret("github_app_client_secret", dir),
+      };
+    } catch {
+      return undefined;
+    }
+  })();
+  const githubFetch: GithubFetch = (url, init) => fetch(url, init);
+  const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
+  const orgAdminOf = async (headers: Headers): Promise<string | undefined> => {
+    const raw = sessionTokenFrom(headers);
+    if (!raw) return undefined;
+    const rows = (await sql(
+      // The session's own active organization, never "any organization this user is an admin of".
+      `SELECT m."organizationId" AS org FROM session se JOIN member m ON m."userId" = se."userId" AND m."organizationId" = se."activeOrganizationId"
+       WHERE se.token = $1 AND se."expiresAt" > $2 AND m.role IN ('owner', 'admin')`,
+      [raw, new Date()],
+    )) as { org: string }[];
+    return rows[0]?.org;
+  };
+  handles.app.get("/internal/github/install-link", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (!githubConfig || !secret) return c.json({ error: "GitHub is not set up on this server" }, 503);
+    const org = await orgAdminOf(c.req.raw.headers);
+    if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
+    return c.json({ url: installLink(githubConfig, org, secret) });
+  });
+  handles.app.get("/internal/github/setup", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (!githubConfig || !secret) return c.text("GitHub is not set up on this server.", 503);
+    const org = verifyState(c.req.query("state") ?? "", secret);
+    if (!org) return c.text("This link has expired. Open Connect GitHub again from Sticks.", 400);
+    try {
+      const account = await saveInstallation(sql, githubFetch, githubConfig, org, c.req.query("installation_id") ?? "", c.req.query("code") ?? "");
+      return c.text(`GitHub is connected${account ? ` for ${account}` : ""}. Your Sticks can now use the repos you picked. You can close this page.`);
+    } catch (error) {
+      if (error instanceof GithubError) return c.text(error.message, error.status as 400);
+      throw error;
+    }
+  });
+  handles.app.post("/internal/github/:op", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const stick = c.req.header("x-sticks-stick") ?? "";
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    try {
+      const hint = githubConfig ? "The company's owner or an admin connects it under Connect GitHub." : "";
+      return c.json(await runGithubTool({ query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: hint }, stick, c.req.param("op"), body));
+    } catch (error) {
+      if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
   handles.app.get("/internal/stick-tools/hidden", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    return c.json({ hidden: hiddenStickTools(await approvedPlugins(sql)) });
+    return c.json({ hidden: hiddenStickTools(await approvedPlugins(sql), { configured: Boolean(githubConfig) }) });
   });
 
   // Idle and next wake (spec 7.6, brief task 8). GET /internal/idle needs the per-tenant engine secret.

@@ -11,6 +11,7 @@
 // Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
 import { calculatorPluginDocument } from "./calculator.js";
 import { dutyPluginDocument } from "./duty.js";
+import { GITHUB_OPS } from "./github-app.js";
 import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
 import { goalPluginDocument } from "./keep-going-wiring.js";
 import { areaPluginDocument, DOCUMENTS_AREA, pluginName, PULSAR_AREAS } from "./pulsar-plugin-docs.js";
@@ -43,7 +44,11 @@ export const PULSAR_VERBS = ["find", "get", "create", "update", "submit"] as con
 export const PULSAR_TOOL_NAMES = PULSAR_VERBS.map((verb) => `pulsar_${verb}`);
 export const PULSAR_TOOL_AREAS = Object.keys(PULSAR_AREAS).filter((area) => area !== DOCUMENTS_AREA);
 
-export const ALL_STICK_TOOL_NAMES = [...STICK_TOOLS.keys(), ...PULSAR_TOOL_NAMES];
+/** GitHub through the Sticks GitHub App (github-app.ts): github_<op>, answered by /internal/github/<op>. */
+export const GITHUB_PLUGIN = "github";
+export const GITHUB_TOOL_NAMES = GITHUB_OPS.map((op) => `github_${op}`);
+
+export const ALL_STICK_TOOL_NAMES = [...STICK_TOOLS.keys(), ...PULSAR_TOOL_NAMES, ...GITHUB_TOOL_NAMES];
 
 export class StickToolError extends Error {
   constructor(message: string, readonly status: 400 | 403 | 404) {
@@ -67,6 +72,13 @@ export function stickToolRequest(
   approved: ReadonlySet<string>,
 ): EngineRequest {
   const args: Record<string, unknown> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
+  if (GITHUB_TOOL_NAMES.includes(tool)) {
+    if (!pluginOn(GITHUB_PLUGIN, approved)) {
+      throw new StickToolError("The github plugin is not switched on for this company. A Sticks Admin approves it in Plugins. Nothing was done.", 403);
+    }
+    for (const key of ID_KEYS) delete args[key];
+    return { plugin: GITHUB_PLUGIN, method: "POST", path: `/internal/github/${tool.slice("github_".length)}`, body: args };
+  }
   let entry = STICK_TOOLS.get(tool);
   if (!entry && PULSAR_TOOL_NAMES.includes(tool)) {
     const area = String(args.area ?? "");
@@ -103,10 +115,14 @@ export function pluginOn(plugin: string, approved: ReadonlySet<string>): boolean
 }
 
 /** The tool names a Stick's run should NOT get, given the approved plugins (patch 0027 hides these). */
-export function hiddenStickTools(approved: ReadonlySet<string>): string[] {
+export function hiddenStickTools(approved: ReadonlySet<string>, github: { configured: boolean } = { configured: false }): string[] {
   const hidden = [...STICK_TOOLS].filter(([, e]) => !pluginOn(e.plugin, approved)).map(([name]) => name);
   const anyArea = PULSAR_TOOL_AREAS.some((area) => approved.has(pluginName(area)));
-  return anyArea ? hidden : [...hidden, ...PULSAR_TOOL_NAMES];
+  if (!anyArea) hidden.push(...PULSAR_TOOL_NAMES);
+  // GitHub needs the plugin on and the App's secrets on this server. A company that has not installed the App yet still
+  // sees the tools, and a call tells the Stick to ask the owner to connect GitHub.
+  if (!github.configured || !approved.has(GITHUB_PLUGIN)) hidden.push(...GITHUB_TOOL_NAMES);
+  return hidden;
 }
 
 type Operation = { method: "GET" | "POST"; path: string; pathParams: string[] };
