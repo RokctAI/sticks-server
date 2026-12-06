@@ -19,6 +19,7 @@ import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
+import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
@@ -1042,6 +1043,50 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       });
     }
   }
+
+  // Stick tools (stick-tools.ts, patch 0027): the built-in plugins reach Stick runs as built-in tools. The run sends
+  // its own Stick, chat and requester with the engine secret; the call runs on the plugin's own route in-process.
+  handles.app.post("/internal/stick-tools/call", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; requested_by?: unknown; tool?: unknown; args?: unknown };
+    const stickId = typeof body.stick_id === "string" ? body.stick_id : "";
+    const threadId = typeof body.thread_id === "string" ? body.thread_id : "";
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(stickId) || !threadId) return c.json({ error: "stick_id and thread_id are required" }, 400);
+    const owns = (await sql(`SELECT 1 FROM threads WHERE id = $1 AND "botId" = $2`, [threadId, stickId])) as unknown[];
+    if (!owns.length) return c.json({ error: "this chat is not this Stick's" }, 403);
+    try {
+      const r = stickToolRequest(String(body.tool ?? ""), body.args, { stickId, threadId }, await approvedPlugins(sql));
+      const requestedBy = typeof body.requested_by === "string" ? body.requested_by.slice(0, 140) : "";
+      const res = await handles.app.request(r.path, {
+        method: r.method,
+        headers: {
+          authorization: `Bearer ${secret}`,
+          "x-sticks-stick": stickId,
+          ...(requestedBy ? { "x-sticks-requested-by": requestedBy } : {}),
+          ...(r.body ? { "content-type": "application/json" } : {}),
+        },
+        ...(r.body ? { body: JSON.stringify(r.body) } : {}),
+      });
+      const text = await res.text();
+      let result: unknown = text;
+      try {
+        result = JSON.parse(text);
+      } catch {
+        // not JSON: pass the text on
+      }
+      if (res.status === 404 && typeof result === "string") return c.json({ error: `The ${r.plugin} plugin is not set up on this engine. Nothing was done.` }, 404);
+      return c.json(res.ok ? { result } : { error: (result as { error?: unknown })?.error ?? `HTTP ${res.status}` }, res.ok ? 200 : (res.status as 400));
+    } catch (error) {
+      if (error instanceof StickToolError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
+  handles.app.get("/internal/stick-tools/hidden", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    return c.json({ hidden: hiddenStickTools(await approvedPlugins(sql)) });
+  });
 
   // Idle and next wake (spec 7.6, brief task 8). GET /internal/idle needs the per-tenant engine secret.
   // Open streams are counted at the front door and running sandbox commands in the helper client (activity.ts).
