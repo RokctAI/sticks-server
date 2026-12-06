@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { openPulsarSession } from "./pulsar-session.js";
-import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, pulsarAccountDisabler, removeLessonSpace } from "./lesson-host.js";
+import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonOwnerUserId, lessonStudentUserId, pulsarAccountDisabler, removeLessonSpace } from "./lesson-host.js";
 
 function fakeDb() {
   const bots: Array<{ id: string; spaceId: string; spawnKey: string }> = [];
@@ -52,44 +52,37 @@ describe("lesson host Stick", () => {
     await expect(bad("x")).rejects.toThrow();
   });
 
-  it("gives each run its own organization with the school owner in it, and finds it again on a retried start", async () => {
+  it("gives each run its own organization owned by a synthetic user, not a real staff member", async () => {
     const calls: Array<{ sql: string; values: unknown[] }> = [];
-    let hostSpace: string | undefined;
-    const query = async (sql: string, values: unknown[] = []) => {
-      calls.push({ sql, values });
-      if (sql.startsWith(`SELECT "spaceId" FROM bots`)) return hostSpace ? [{ spaceId: hostSpace }] : [];
-      if (sql.startsWith("INSERT INTO spaces")) hostSpace = String(values[0]);
-      return [];
-    };
-    const input = { ownerId: "owner", lessonRunId: "run-1", lessonTitle: "Quadratics" };
-    const id = await ensureLessonSpace(query, input);
-    expect(await ensureLessonSpace(query, input)).toBe(id);
-    expect(calls.filter((c) => c.sql.startsWith("INSERT INTO organization"))).toHaveLength(1);
+    const query = async (sql: string, values: unknown[] = []) => void calls.push({ sql, values }) as never;
+    const { spaceId, ownerId } = await ensureLessonSpace(query, { lessonRunId: "run-1", lessonTitle: "Quadratics" });
     const org = calls.find((c) => c.sql.startsWith("INSERT INTO organization"))!.values[0];
-    const member = calls.find((c) => c.sql.startsWith("INSERT INTO member"))!;
-    expect(member.values.slice(1, 3)).toEqual([org, "owner"]);
-    const spaceMember = calls.find((c) => c.sql.startsWith("INSERT INTO space_members"))!;
-    expect(spaceMember.values.slice(1, 4)).toEqual([id, org, "owner"]);
-    await expect(ensureLessonSpace(query, { ...input, lessonRunId: "bad id!" })).rejects.toThrow("invalid");
+    expect(ownerId).toBe(lessonOwnerUserId(spaceId));
+    const user = calls.find((c) => c.sql.startsWith(`INSERT INTO "user"`))!;
+    expect(user.values.slice(0, 3)).toEqual([ownerId, "Lesson host", `${ownerId}@lesson.sticks.invalid`]);
+    expect(calls.find((c) => c.sql.startsWith("INSERT INTO member"))!.values.slice(1, 3)).toEqual([org, ownerId]);
+    expect(calls.find((c) => c.sql.startsWith("INSERT INTO space_members"))!.values.slice(1, 4)).toEqual([spaceId, org, ownerId]);
+    await expect(ensureLessonSpace(query, { lessonRunId: "bad id!", lessonTitle: "T" })).rejects.toThrow("invalid");
   });
 
-  it("a signed-in student is a member of the lesson's organization only, never the school's", async () => {
-    // A tiny member/spaces store: enough for the engine's own org lookup (orgOfSession: the caller's first member
-    // row) and upstream's org member list, which both go through the member table.
-    const members: Array<{ org: string; user: string; at: number }> = [{ org: "school", user: "owner", at: 0 }];
+  it("a signed-in student sees no real staff email: only the lesson's synthetic owner and students", async () => {
+    // A tiny user/member/spaces store: enough for the engine's own org lookup (orgOfSession: the caller's first
+    // member row) and upstream's org member list (members of the caller's organization, with name and email).
+    const users = new Map<string, { name: string; email: string }>([["teacher", { name: "Ms Dube", email: "dube@school.example" }]]);
+    const members: Array<{ org: string; user: string; at: number }> = [{ org: "school", user: "teacher", at: 0 }];
     const spaces: Array<{ id: string; org: string }> = [{ id: "school-space", org: "school" }];
     let tick = 1;
     const query = async (sql: string, values: unknown[] = []) => {
-      if (sql.startsWith(`SELECT "spaceId" FROM bots`)) return [];
+      if (sql.startsWith(`INSERT INTO "user"`) && !users.has(String(values[0]))) users.set(String(values[0]), { name: String(values[1]), email: String(values[2]) });
       if (sql.startsWith("INSERT INTO spaces")) spaces.push({ id: String(values[0]), org: String(values[1]) });
       if (sql.startsWith("INSERT INTO member")) members.push({ org: String(values[1]), user: String(values[2]), at: tick++ });
       if (sql.startsWith(`SELECT "organizationId" FROM spaces`)) return spaces.filter((x) => x.id === values[0]).map((x) => ({ organizationId: x.org }));
+      if (sql.startsWith(`DELETE FROM "user"`)) for (const id of [...users.keys()]) if (id.startsWith(String(values[0]).replace("%", ""))) users.delete(id);
       if (sql.startsWith("DELETE FROM organization")) members.splice(0, members.length, ...members.filter((m) => m.org !== values[0]));
       return [];
     };
-    const hostSpace = await ensureLessonSpace(query, { ownerId: "owner", lessonRunId: "run-1", lessonTitle: "T" });
+    const { spaceId: hostSpace } = await ensureLessonSpace(query, { lessonRunId: "run-1", lessonTitle: "T" });
     const lessonOrg = spaces.find((x) => x.id === hostSpace)!.org;
-    expect(lessonOrg).not.toBe("school");
     const student = lessonStudentUserId(hostSpace, "abc123");
     await openPulsarSession(query, { user: "abc123", role: "member", tenant: "abc.usesticks.com", guest: false }, "secret", new Date(), {
       orgId: lessonOrg,
@@ -97,13 +90,13 @@ describe("lesson host Stick", () => {
       userId: student,
     });
     const studentOrgs = members.filter((m) => m.user === student).map((m) => m.org);
-    expect(studentOrgs).toEqual([lessonOrg]);
-    // orgOfSession (storage routes) resolves the student's first member row: the lesson's, so no school files.
-    expect(members.filter((m) => m.user === student).sort((x, y) => x.at - y.at)[0]!.org).toBe(lessonOrg);
-    // The school's member list (upstream lists members of the caller's organization) never holds the student.
-    expect(members.filter((m) => m.org === "school").map((m) => m.user)).toEqual(["owner"]);
+    expect(studentOrgs).toEqual([lessonOrg]); // orgOfSession (storage) resolves the lesson's organization
+    const visible = members.filter((m) => m.org === lessonOrg).map((m) => users.get(m.user)!);
+    expect(visible.map((u) => u.email).every((e) => e.endsWith(".sticks.invalid"))).toBe(true);
+    expect(visible.some((u) => u.email.includes("school.example") || u.name === "Ms Dube")).toBe(false);
     await removeLessonSpace(query, hostSpace);
     expect(members.filter((m) => m.org === lessonOrg)).toEqual([]);
+    expect([...users.keys()]).toEqual(["teacher"]); // the synthetic owner and the student are gone
   });
 
   it("removes the run's organization and only that run's student users", async () => {
