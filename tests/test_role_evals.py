@@ -42,6 +42,9 @@ SPACES = re.compile(r"[\u00a0\u2007\u202f\u2009]")  # thousands separators model
 
 def numbers_in(text):
     text = SPACES.sub(" ", text).replace("\u2011", "-")
+    # "R400k" and "R2.3 million" mean 400,000 and 2,300,000.
+    text = re.sub(r"(\d+(?:\.\d+)?)\s?k\b", lambda m: str(Decimal(m.group(1)) * 1000), text)
+    text = re.sub(r"(\d+(?:\.\d+)?)\s?(?:m|million)\b", lambda m: str(Decimal(m.group(1)) * 1000000), text)
     out = set()
     for m in NUMBER.finditer(text):
         raw = re.sub(r"[R\s,%]", "", m.group(0))
@@ -104,6 +107,7 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(uncalculated_numbers("R7\u202f935 incl, 80 vs 100 boxes, R92 000, 200 extra.",
                                               ["R7,935", "80 boxes at R100; 100 boxes", "R92,000"], []), [])
         self.assertEqual(uncalculated_numbers("The VAT is R1\u00a0035.00.", ["R7,935"], ['{"result": "1035.00"}']), [])
+        self.assertEqual(uncalculated_numbers("The R400,000 journal stays in.", ["the R400k journal"], []), [])
 
 
 KEY = os.environ.get("GROQ_API_KEY", "").strip()
