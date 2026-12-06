@@ -9,6 +9,8 @@ import {
   gatewayUrlFor,
   providerKeysInEnv,
   readGatewayKey,
+  gatewayKeyName,
+  checkBuilderKey,
   throughGateway,
 } from "./gateway.js";
 
@@ -178,5 +180,30 @@ describe("against a fake gateway", () => {
     } finally {
       ceilingExceeded = false;
     }
+  });
+});
+
+describe("hub builder key (Ray 2026-12-06: Sticks improve Sticks on a hub-only key)", () => {
+  it("the builder engine spends builder_gateway_key and never gateway_key", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sticks-gw-"));
+    try {
+      await writeFile(join(dir, "gateway_key"), "platform\n");
+      await writeFile(join(dir, "builder_gateway_key"), "builder\n");
+      expect(readGatewayKey(dir, { STICKS_BUILDER: "1" })).toBe("builder");
+      expect(readGatewayKey(dir, {})).toBe("platform");
+      await rm(join(dir, "builder_gateway_key"));
+      expect(() => readGatewayKey(dir, { STICKS_BUILDER: "1" })).toThrow("builder_gateway_key");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a builder engine with no key does not start; other engines refuse the key", () => {
+    expect(gatewayKeyName({ STICKS_BUILDER: "1" })).toBe("builder_gateway_key");
+    expect(gatewayKeyName({})).toBe("gateway_key");
+    expect(() => checkBuilderKey({ STICKS_BUILDER: "1" }, () => false)).toThrow("building is off");
+    expect(() => checkBuilderKey({ STICKS_BUILDER: "1" }, (n) => n === "builder_gateway_key")).not.toThrow();
+    expect(() => checkBuilderKey({}, (n) => n === "builder_gateway_key")).toThrow("only for the hub builder");
+    expect(() => checkBuilderKey({}, () => false)).not.toThrow();
   });
 });
