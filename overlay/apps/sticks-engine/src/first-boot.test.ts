@@ -56,3 +56,10 @@ describe("first boot (brief task 10)", () => {
     expect(updates.map((v) => v[0])).toEqual(["a", "c"]);
   });
 });
+
+describe("default block content limits", () => {
+  it("refuses porn and indecent content", () => {
+    expect(DEFAULT_BLOCK).toContain("Adult and indecent content: never write, generate");
+    expect(DEFAULT_BLOCK.indexOf("Adult and indecent")).toBeLessThan(DEFAULT_BLOCK.indexOf(END));
+  });
+});
