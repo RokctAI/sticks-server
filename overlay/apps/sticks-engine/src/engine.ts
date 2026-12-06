@@ -408,9 +408,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     handles.app.post("/internal/lessons/start", async (c) => {
       if (!engineAuth(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
       try {
-        const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown; title?: unknown; script?: unknown; started_at?: unknown; recorded?: unknown };
-        // Recordings get no host and their chat is off (Ray, 4 Dec).
-        if (body.recorded === true) return c.json({ error: "recorded lessons get no host" }, 400);
+        const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown; title?: unknown; script?: unknown; started_at?: unknown; library?: unknown; recorded?: unknown };
+        // Every lesson is simulated (Ray, 6 Dec). A scheduled run (three a day) gets a host; a lesson opened from the
+        // library gets no host and no chat. `recorded` is the older name for `library`.
+        if (body.library === true || body.recorded === true) return c.json({ error: "library lessons get no host" }, 400);
         const spaceId = await spaceOf(body.site);
         const script = parseScript(body.script);
         const startedAt = typeof body.started_at === "string" && !Number.isNaN(Date.parse(body.started_at)) ? new Date(body.started_at) : new Date();
