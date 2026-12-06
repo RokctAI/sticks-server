@@ -1,0 +1,71 @@
+From fe0aa5bad5328369e47a759c75a13e03ec7ad89c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 15:06:36 +0000
+Subject: [PATCH] Sticks: a reaction quotes a 200-character snippet of the
+ message, not up to 20,000 characters; read_history fetches the whole message
+ by id
+
+Ray 2026-12-06: "Snippet is fine".
+---
+ .../runs/assembly/reply-context-sticks.test.ts  | 13 +++++++++++++
+ .../adapters/src/runs/assembly/reply-context.ts | 17 ++++++++++++++++-
+ 2 files changed, 29 insertions(+), 1 deletion(-)
+ create mode 100644 packages/adapters/src/runs/assembly/reply-context-sticks.test.ts
+
+diff --git a/packages/adapters/src/runs/assembly/reply-context-sticks.test.ts b/packages/adapters/src/runs/assembly/reply-context-sticks.test.ts
+new file mode 100644
+index 0000000..942c380
+--- /dev/null
++++ b/packages/adapters/src/runs/assembly/reply-context-sticks.test.ts
+@@ -0,0 +1,13 @@
++import { expect, it } from "vitest";
++import { REACTION_SNIPPET_MAX_CHARS, reactionSnippet } from "./reply-context.js";
++
++it("quotes a short reacted message whole", () => {
++  expect(reactionSnippet("Done, sent the quote.")).toEqual({ snippet: "Done, sent the quote." });
++});
++
++it("quotes only a snippet of a long reacted message and points to read_history", () => {
++  const out = reactionSnippet("x".repeat(20_000));
++  expect(out.snippet.length).toBe(REACTION_SNIPPET_MAX_CHARS);
++  expect(out.truncated).toBe(true);
++  expect(out.readWhole).toMatch(/read_history/);
++});
+diff --git a/packages/adapters/src/runs/assembly/reply-context.ts b/packages/adapters/src/runs/assembly/reply-context.ts
+index 0515100..dc02d5b 100644
+--- a/packages/adapters/src/runs/assembly/reply-context.ts
++++ b/packages/adapters/src/runs/assembly/reply-context.ts
+@@ -29,6 +29,19 @@ function messageBlocks(message: QuotedMessage): MessageBlock[] {
+   return storedMessageBlocks(message);
+ }
+ 
++/** Sticks (patch 0029): how much of a reacted-to message is quoted. Ray 2026-12-06: "Snippet is fine". */
++export const REACTION_SNIPPET_MAX_CHARS = 200;
++
++/** A reaction quotes a short snippet; the Stick reads the whole message with read_history(messageId) if it needs it. */
++export function reactionSnippet(content: string): { snippet: string; truncated?: true; readWhole?: string } {
++  if (content.length <= REACTION_SNIPPET_MAX_CHARS) return { snippet: content };
++  return {
++    snippet: `${content.slice(0, REACTION_SNIPPET_MAX_CHARS - 1)}…`,
++    truncated: true,
++    readWhole: "Call read_history with this messageId only if you need the whole message.",
++  };
++}
++
+ function replyContext(source: ReplyMessage, threadId: string): string | undefined {
+   const target = source.replyTo;
+   if (!target || target.threadId !== threadId) return undefined;
+@@ -43,7 +56,9 @@ function replyContext(source: ReplyMessage, threadId: string): string | undefine
+       : undefined;
+   const targetPayload = excerpt
+     ? { quotedText: truncateReplyQuote(excerpt) }
+-    : (() => {
++    : emoji && !wholePage
++      ? reactionSnippet(blocksToAgentHistoryText(messageBlocks(target)))
++      : (() => {
+         const content = blocksToAgentHistoryText(messageBlocks(target));
+         return {
+           content: content.slice(0, 20_000),
+-- 
+2.43.0
+
