@@ -64,7 +64,7 @@ export function documentsPluginDocument(engineUrl: string): unknown {
       [`${base}/result`]: {
         get: {
           operationId: "documents_result",
-          summary: "Fetch a queued photo read by its read_id: status \"queued\" (still waiting) or \"done\" with the result",
+          summary: "Fetch a queued photo read by its read_id: status \"queued\" (still waiting), \"done\" with the result, or \"failed\" (it could not be read; tell the person and ask them to send it again)",
           parameters: [{ name: "read_id", in: "query", required: true, schema: { type: "string" } }],
           responses: { "200": { description: "read_id, status, result" } },
         },
