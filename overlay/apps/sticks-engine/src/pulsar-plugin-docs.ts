@@ -58,14 +58,27 @@ export function documentsPluginDocument(engineUrl: string): unknown {
               },
             },
           },
-          responses: { "200": { description: "type, ok, error, fields, rows" } },
+          responses: { "200": { description: "type, ok, error, fields, rows. error \"queued\" with read_id: the photo is waiting to be read; tell the person and ask documents_result later" } },
+        },
+      },
+      [`${base}/result`]: {
+        get: {
+          operationId: "documents_result",
+          summary: "Fetch a queued photo read by its read_id: status \"queued\" (still waiting) or \"done\" with the result",
+          parameters: [{ name: "read_id", in: "query", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "read_id, status, result" } },
         },
       },
     },
   };
 }
 
-function documentsRequest(op: string, body: Record<string, unknown>): { method: string; path: string; body?: unknown } {
+function documentsRequest(op: string, body: Record<string, unknown>, query?: URLSearchParams): { method: string; path: string; body?: unknown } {
+  if (op === "result") {
+    const readId = String(query?.get("read_id") ?? body.read_id ?? "");
+    if (!/^[0-9a-f]{32}$/.test(readId)) throw new PulsarProxyError("bad read_id", 400);
+    return { method: "POST", path: GATEWAY_PATH, body: { cmd: "api.documents.parse_result", read_id: readId } };
+  }
   if (op === "types") return { method: "POST", path: GATEWAY_PATH, body: { cmd: "api.documents.parser_types" } };
   if (op !== "parse") throw new PulsarProxyError("unknown operation", 404);
   const type = String(body.type ?? "");
@@ -129,7 +142,7 @@ export class PulsarProxyError extends Error {
 
 /** Maps one plugin call to a Pulsar /api/resource request. Refuses record types outside the area. */
 export function pulsarRequest(area: string, op: string, q: URLSearchParams, body: Record<string, unknown>): { method: string; path: string; body?: unknown } {
-  if (area === DOCUMENTS_AREA) return documentsRequest(op, body);
+  if (area === DOCUMENTS_AREA) return documentsRequest(op, body, q);
   const a = PULSAR_AREAS[area];
   if (!a) throw new PulsarProxyError("unknown area", 404);
   if (!(OPS as readonly string[]).includes(op)) throw new PulsarProxyError("unknown operation", 404);

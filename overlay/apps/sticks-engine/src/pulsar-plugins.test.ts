@@ -38,6 +38,12 @@ describe("Document reader plugin", () => {
     expect(pulsarRequest("documents", "types", new URLSearchParams(), {}).body).toEqual({ cmd: "api.documents.parser_types" });
   });
 
+  it("fetches a queued photo read by its read_id", () => {
+    const id = "a".repeat(32);
+    expect(pulsarRequest("documents", "result", new URLSearchParams({ read_id: id }), {})).toEqual({ method: "POST", path: "/api/v1/method/rokct.platform.api", body: { cmd: "api.documents.parse_result", read_id: id } });
+    expect(() => pulsarRequest("documents", "result", new URLSearchParams({ read_id: "../x" }), {})).toThrow(PulsarProxyError);
+  });
+
   it("refuses unknown types and operations", () => {
     expect(() => pulsarRequest("documents", "parse", new URLSearchParams(), { type: "payslip" })).toThrow(PulsarProxyError);
     expect(() => pulsarRequest("documents", "delete", new URLSearchParams(), {})).toThrow(PulsarProxyError);
