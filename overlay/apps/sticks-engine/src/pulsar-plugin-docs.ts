@@ -58,7 +58,7 @@ export function documentsPluginDocument(engineUrl: string): unknown {
               },
             },
           },
-          responses: { "200": { description: "type, ok, error, fields, rows. error \"queued\" with read_id: the photo is waiting to be read; tell the person and ask documents_result later" } },
+          responses: { "200": { description: "type, ok, error, fields, rows. error \"queued\" with read_id: the photo is waiting to be read; tell the person and ask documents_result later. retake true with hints: the photo was not good enough; say the hint in your own friendly words and ask for a new photo" } },
         },
       },
       [`${base}/result`]: {
