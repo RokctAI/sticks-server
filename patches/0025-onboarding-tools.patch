@@ -115,10 +115,10 @@ index f40f469..b59a61c 100644
 +    inputSchema: {
 +      type: "object",
 +      properties: {
-+        key: { type: "string", description: "The question's key, as onboarding_state gave it." },
++        question_key: { type: "string", description: "The question's key, as onboarding_state gave it." },
 +        answer: { type: "string", description: "The tenant's answer in their own words." },
 +      },
-+      required: ["key", "answer"],
++      required: ["question_key", "answer"],
 +    },
 +  },
 +  {

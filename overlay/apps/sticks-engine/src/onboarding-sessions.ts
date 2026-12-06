@@ -22,6 +22,7 @@ export const ONBOARDING_SESSIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_
 const SESSIONS_COLUMNS_SQL = [
   `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS org_id text`,
   `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS user_id text`,
+  `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS finished_at timestamptz`,
 ];
 async function ensureTable(query: SqlQuery): Promise<void> {
   await query(ONBOARDING_SESSIONS_TABLE_SQL, []);
@@ -112,4 +113,18 @@ export async function endOnboardingSession(query: SqlQuery, key: string): Promis
   if (rows[0]?.org_id) await query(`DELETE FROM organization WHERE id = $1`, [rows[0].org_id]);
   if (rows[0]?.user_id) await query(`DELETE FROM "user" WHERE id = $1`, [rows[0].user_id]);
   await closeOnboardingSession(query, key);
+}
+
+/** Records that a signup finished, so its cleanup survives an engine restart (sweepFinishedSessions). */
+export async function markSessionFinished(query: SqlQuery, key: string): Promise<void> {
+  await ensureTable(query);
+  await query(`UPDATE sticks_onboarding_sessions SET finished_at = now() WHERE key = $1 AND finished_at IS NULL`, [key]);
+}
+
+/** Ends every signup that finished before `olderThan` but was never cleaned up (the engine stopped first). */
+export async function sweepFinishedSessions(query: SqlQuery, olderThan: Date): Promise<number> {
+  await ensureTable(query);
+  const rows = (await query(`SELECT key FROM sticks_onboarding_sessions WHERE finished_at IS NOT NULL AND finished_at < $1`, [olderThan])) as Array<{ key: string }>;
+  for (const { key } of rows) await endOnboardingSession(query, key);
+  return rows.length;
 }
