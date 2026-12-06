@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createLessonHost, destroyLessonHost, lessonHostSpawnKey, pulsarAccountDisabler } from "./lesson-host.js";
+import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, pulsarAccountDisabler, removeLessonSpace } from "./lesson-host.js";
 
 function fakeDb() {
   const bots: Array<{ id: string; spaceId: string; spawnKey: string }> = [];
@@ -49,5 +49,34 @@ describe("lesson host Stick", () => {
     expect(calls).toEqual(['https://p/api/method/api.sticks.disable_account {"stick_id":"stick-1"}']);
     const bad = pulsarAccountDisabler(async () => new Response("", { status: 500 }), "https://p", "t");
     await expect(bad("x")).rejects.toThrow();
+  });
+
+  it("gives each run its own space with the school owner in it, and finds it again on a retried start", async () => {
+    const calls: Array<{ sql: string; values: unknown[] }> = [];
+    let hostSpace: string | undefined;
+    const query = async (sql: string, values: unknown[] = []) => {
+      calls.push({ sql, values });
+      if (sql.startsWith("SELECT s.id FROM spaces")) return hostSpace ? [{ id: hostSpace }] : [];
+      if (sql.startsWith("INSERT INTO spaces")) hostSpace = String(values[0]);
+      return [];
+    };
+    const input = { orgId: "org", ownerId: "owner", lessonRunId: "run-1", lessonTitle: "Quadratics" };
+    const id = await ensureLessonSpace(query, input);
+    expect(await ensureLessonSpace(query, input)).toBe(id);
+    const space = calls.find((c) => c.sql.startsWith("INSERT INTO spaces"))!;
+    expect(space.values.slice(0, 3)).toEqual([id, "org", "Lesson: Quadratics"]);
+    expect(space.sql).toContain("false");
+    const member = calls.find((c) => c.sql.startsWith("INSERT INTO space_members"))!;
+    expect(member.values.slice(1, 4)).toEqual([id, "org", "owner"]);
+    expect(calls.filter((c) => c.sql.startsWith("INSERT INTO spaces"))).toHaveLength(1);
+    await expect(ensureLessonSpace(query, { ...input, lessonRunId: "bad id!" })).rejects.toThrow("invalid");
+  });
+
+  it("removes the run's space and only that run's student users", async () => {
+    const calls: Array<{ sql: string; values: unknown[] }> = [];
+    await removeLessonSpace(async (sql, values = []) => void calls.push({ sql, values }) as never, "sp1");
+    expect(calls.map((c) => c.values)).toEqual([["lesson-sp1-%"], ["sp1"]]);
+    expect(calls[1]!.sql).toContain("DELETE FROM spaces");
+    expect(lessonStudentUserId("sp1", "stu@x")).toBe("lesson-sp1-stu@x");
   });
 });

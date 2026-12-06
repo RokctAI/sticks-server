@@ -29,11 +29,11 @@ import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { createLessonHost, destroyLessonHost, LessonHostError } from "./lesson-host.js";
-import { deleteLessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
+import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboardingSession, sweepFinishedSessions } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
-import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
+import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
 import { providerKeysInEnv } from "./gateway.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
@@ -402,6 +402,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       if (!t) throw new LessonRunError("unknown site", 404);
       return t.spaceId;
     };
+    const orgOfSpace = async (spaceId: string) => {
+      const rows = (await sql(`SELECT "organizationId" FROM spaces WHERE id = $1`, [spaceId])) as Array<{ organizationId: string }>;
+      if (!rows[0]) throw new LessonRunError("unknown space", 404);
+      return rows[0].organizationId;
+    };
     const lessonFail = (c: { json: (b: unknown, s: number) => Response }, error: unknown) => {
       if (error instanceof LessonRunError || error instanceof LessonHostError) return c.json({ error: error.message }, error.status as never);
       if (error instanceof SyntaxError) return c.json({ error: "body must be JSON" }, 400);
@@ -420,8 +425,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         const owners = (await sql(`SELECT "userId" FROM space_members WHERE "spaceId" = $1 AND role = 'owner' ORDER BY "createdAt" ASC LIMIT 1`, [spaceId])) as Array<{ userId: string }>;
         if (!owners[0]) return c.json({ error: "this site has no owner signed in yet" }, 409);
         const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "Lesson";
-        const host = await createLessonHost(sql, { spaceId, userId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
-        await saveLessonRun(sql, { stickId: host.id, spaceId, runId: String(body.lesson_run_id), startedAt, script });
+        // The host lives in a space of its own, so students signed in to chat with it reach nothing else of the school's.
+        const orgId = await orgOfSpace(spaceId);
+        const hostSpaceId = await ensureLessonSpace(sql, { orgId, ownerId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
+        const host = await createLessonHost(sql, { spaceId: hostSpaceId, userId: owners[0].userId, lessonRunId: body.lesson_run_id, lessonTitle: title });
+        await saveLessonRun(sql, { stickId: host.id, spaceId, runId: String(body.lesson_run_id), startedAt, script, hostSpaceId });
         return c.json({ stickId: host.id, created: host.created });
       } catch (error) {
         return lessonFail(c as never, error);
@@ -432,10 +440,38 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       try {
         const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown };
         const spaceId = await spaceOf(body.site);
+        const run = await lessonRun(sql, spaceId, String(body.lesson_run_id));
         // Pulsar disables the host's Pulsar account itself when it ends the run, so the engine has nothing to call.
-        const removed = await destroyLessonHost(sql, async () => {}, spaceId, body.lesson_run_id);
+        // Runs started before hosts had their own space keep the host in the tenant's space.
+        const removed = await destroyLessonHost(sql, async () => {}, run?.hostSpaceId ?? spaceId, body.lesson_run_id);
+        if (run?.hostSpaceId) await removeLessonSpace(sql, run.hostSpaceId);
         await deleteLessonRun(sql, spaceId, String(body.lesson_run_id));
         return c.json({ removed });
+      } catch (error) {
+        return lessonFail(c as never, error);
+      }
+    });
+    // The tenant's Pulsar signs a student in to chat with a live run's host (engine secret): a member sign-in to the
+    // host's own space only, ending when the run ends (the student's engine user is removed with the space).
+    handles.app.post("/internal/lessons/signin", async (c) => {
+      if (!engineAuth(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+      const authSecret = env.BETTER_AUTH_SECRET?.trim();
+      if (!authSecret) return c.json({ error: "BETTER_AUTH_SECRET is not set" }, 500);
+      try {
+        const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown; student?: unknown };
+        if (typeof body.student !== "string" || !/^[A-Za-z0-9_.@-]{1,140}$/.test(body.student)) return c.json({ error: "student is invalid" }, 400);
+        const spaceId = await spaceOf(body.site);
+        const run = await lessonRun(sql, spaceId, String(body.lesson_run_id));
+        if (!run?.hostSpaceId) return c.json({ error: "this lesson has no live host" }, 404);
+        const orgId = await orgOfSpace(run.hostSpaceId);
+        const signIn = await openPulsarSession(
+          sql,
+          { user: body.student, role: "member", tenant: String(body.site), guest: false },
+          authSecret,
+          new Date(),
+          { orgId, spaceId: run.hostSpaceId, userId: lessonStudentUserId(run.hostSpaceId, body.student) },
+        );
+        return c.json({ bearer: signIn.bearer, expiresAt: signIn.expiresAt.toISOString(), stickId: run.stickId });
       } catch (error) {
         return lessonFail(c as never, error);
       }
