@@ -20,12 +20,12 @@ export function pluginName(area: string): string {
 
 /**
  * The document reader (Ray 11-29): one plugin over core's parser engine (pulsar.parsers), called by type.
- * Only "statement" exists so far. It rides the one gateway (cmd api.documents.parse). Pulsar answers 403 unless the
+ * Types: "statement" (the bank's own PDF only), "receipt" and "invoice" (PDF or photo, read by our OCR service). It rides the one gateway (cmd api.documents.parse). Pulsar answers 403 unless the
  * Stick's Pulsar account has a finance or lending role (Accounts User/Manager, Loan Manager), so other Sticks
  * cannot use it even when the plugin is on. Nothing is stored: the Stick shows the fields for the person to check.
  */
 export const DOCUMENTS_AREA = "documents";
-export const DOCUMENT_TYPES = ["statement"] as const;
+export const DOCUMENT_TYPES = ["statement", "receipt", "invoice"] as const;
 export const GATEWAY_PATH = "/api/v1/method/rokct.platform.api";
 
 export function documentsPluginDocument(engineUrl: string): unknown {
@@ -39,7 +39,7 @@ export function documentsPluginDocument(engineUrl: string): unknown {
       [`${base}/parse`]: {
         post: {
           operationId: "documents_parse",
-          summary: "Read a document (a bank statement PDF) the person uploaded and return the fields and rows found, for them to check",
+          summary: "Read a document the person uploaded (a bank statement PDF, or a receipt or supplier invoice as a PDF or photo) and return the fields and rows found, for them to check",
           requestBody: {
             required: true,
             content: {
@@ -58,14 +58,27 @@ export function documentsPluginDocument(engineUrl: string): unknown {
               },
             },
           },
-          responses: { "200": { description: "type, ok, error, fields, rows" } },
+          responses: { "200": { description: "type, ok, error, fields, rows. error \"queued\" with read_id: the photo is waiting to be read; tell the person and ask documents_result later. retake true with hints: the photo was not good enough; say the hint in your own friendly words and ask for a new photo" } },
+        },
+      },
+      [`${base}/result`]: {
+        get: {
+          operationId: "documents_result",
+          summary: "Fetch a queued photo read by its read_id: status \"queued\" (still waiting), \"done\" with the result, or \"failed\" (it could not be read; tell the person and ask them to send it again)",
+          parameters: [{ name: "read_id", in: "query", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "read_id, status, result" } },
         },
       },
     },
   };
 }
 
-function documentsRequest(op: string, body: Record<string, unknown>): { method: string; path: string; body?: unknown } {
+function documentsRequest(op: string, body: Record<string, unknown>, query?: URLSearchParams): { method: string; path: string; body?: unknown } {
+  if (op === "result") {
+    const readId = String(query?.get("read_id") ?? body.read_id ?? "");
+    if (!/^[0-9a-f]{32}$/.test(readId)) throw new PulsarProxyError("bad read_id", 400);
+    return { method: "POST", path: GATEWAY_PATH, body: { cmd: "api.documents.parse_result", read_id: readId } };
+  }
   if (op === "types") return { method: "POST", path: GATEWAY_PATH, body: { cmd: "api.documents.parser_types" } };
   if (op !== "parse") throw new PulsarProxyError("unknown operation", 404);
   const type = String(body.type ?? "");
@@ -129,7 +142,7 @@ export class PulsarProxyError extends Error {
 
 /** Maps one plugin call to a Pulsar /api/resource request. Refuses record types outside the area. */
 export function pulsarRequest(area: string, op: string, q: URLSearchParams, body: Record<string, unknown>): { method: string; path: string; body?: unknown } {
-  if (area === DOCUMENTS_AREA) return documentsRequest(op, body);
+  if (area === DOCUMENTS_AREA) return documentsRequest(op, body, q);
   const a = PULSAR_AREAS[area];
   if (!a) throw new PulsarProxyError("unknown area", 404);
   if (!(OPS as readonly string[]).includes(op)) throw new PulsarProxyError("unknown operation", 404);

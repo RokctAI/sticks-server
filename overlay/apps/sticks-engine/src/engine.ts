@@ -43,6 +43,7 @@ import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
 import { applyRoleTraining } from "./role-training.js";
 import { fetchLocale, LOCALE_TABLE_SQL, readLocale, saveLocale } from "./company-locale.js";
+import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs } from "./drain.js";
@@ -638,6 +639,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         if (error instanceof WrongMarkError) return c.json({ error: error.message }, error.status);
         throw error;
       }
+    });
+    // Thumbs up/down on a Stick's reply, per Stick and language (Ray, 2026-12-06); the summary feeds the role evals.
+    handles.app.post("/internal/reply-feedback", async (c) => {
+      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      try {
+        return c.json({ feedback: await rateReply(sql, body) });
+      } catch (error) {
+        if (error instanceof ReplyFeedbackError) return c.json({ error: error.message }, error.status);
+        throw error;
+      }
+    });
+    handles.app.get("/internal/reply-feedback/summary", async (c) => {
+      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ feedback: await feedbackSummary(sql) });
     });
     handles.app.get("/internal/handoff", async (c) => {
       if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
