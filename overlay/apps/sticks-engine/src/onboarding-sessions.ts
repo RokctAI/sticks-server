@@ -1,12 +1,17 @@
 // Onboarding in the hub's engine (Ray, 4 Dec: "Onboarding sticks need to be in hub, in hub's engine"). The hub's
 // engine serves many signups at once, so the single-token store in hub-onboarding.ts (one row per engine) is not
 // enough: each onboarding session gets its own Stick and its own hub onboarding token, found by a random key.
-// The key goes in the session's tool paths (/internal/onboarding/s/<key>/<tool>), so a tool call reaches the hub
-// with that session's token only. Nothing here keeps the tenant's answers: the hub keeps them and hands them over.
+// Each signup gets its own organization, space, user and Stick, so signups never see each other, and finishing
+// deletes the organization and the user: every chat, memory and file of that onboarding goes with them (stateless
+// beyond removing the Stick). The Stick's tools (patch 0025) reach the engine with the Stick's id, which finds the
+// session here, so the model never names a session or sees the token. The hub keeps the tenant's answers.
 import { randomBytes } from "node:crypto";
 
 import { OnboardingError } from "./hub-onboarding.js";
+import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { openPulsarSession } from "./pulsar-session.js";
+import { newOrg } from "./tenants.js";
 
 export const ONBOARDING_SESSIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_onboarding_sessions (
   key text PRIMARY KEY,
@@ -14,13 +19,21 @@ export const ONBOARDING_SESSIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_
   stick_id text,
   created_at timestamptz NOT NULL DEFAULT now()
 )`;
+const SESSIONS_COLUMNS_SQL = [
+  `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS org_id text`,
+  `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS user_id text`,
+];
+async function ensureTable(query: SqlQuery): Promise<void> {
+  await query(ONBOARDING_SESSIONS_TABLE_SQL, []);
+  for (const sql of SESSIONS_COLUMNS_SQL) await query(sql, []);
+}
 
 export const validSessionKey = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(s);
 
 /** Starts (or, for a token seen before, finds) an onboarding session. Returns its key. */
 export async function openOnboardingSession(query: SqlQuery, token: unknown): Promise<string> {
   if (typeof token !== "string" || !token.trim() || token.length > 512) throw new OnboardingError("onboarding_token must be a string", 400);
-  await query(ONBOARDING_SESSIONS_TABLE_SQL, []);
+  await ensureTable(query);
   const found = (await query(`SELECT key FROM sticks_onboarding_sessions WHERE token = $1`, [token.trim()])) as Array<{ key: string }>;
   if (found[0]) return found[0].key;
   const key = randomBytes(24).toString("base64url");
@@ -34,7 +47,7 @@ export async function setSessionStick(query: SqlQuery, key: string, stickId: str
 
 export async function sessionByKey(query: SqlQuery, key: unknown): Promise<{ token: string; stickId?: string } | undefined> {
   if (!validSessionKey(key)) return undefined;
-  await query(ONBOARDING_SESSIONS_TABLE_SQL, []);
+  await ensureTable(query);
   const rows = (await query(`SELECT token, stick_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{ token: string; stick_id: string | null }>;
   return rows[0] ? { token: rows[0].token, stickId: rows[0].stick_id ?? undefined } : undefined;
 }
@@ -44,11 +57,59 @@ export async function closeOnboardingSession(query: SqlQuery, key: string): Prom
   await query(`DELETE FROM sticks_onboarding_sessions WHERE key = $1`, [key]);
 }
 
-/** The tool paths for one session: the plugin document for that session's Stick. */
-export function sessionToolPaths(key: string): Record<"state" | "save-answer" | "finish", string> {
-  return {
-    state: `/internal/onboarding/s/${key}/state`,
-    "save-answer": `/internal/onboarding/s/${key}/save-answer`,
-    finish: `/internal/onboarding/s/${key}/finish`,
-  };
+
+/** The spawn key of one signup's Stick. It keeps the onboarding prefix, which is what turns its tools on. */
+export const sessionSpawnKey = (key: string) => `${ONBOARDING_SPAWN_KEY}:${key}`;
+
+/**
+ * The hub calls this at signup (engine secret), and again whenever the tenant comes back. The first call makes the
+ * signup's organization, space, user and Stick; every call opens a fresh 12-hour sign-in for that user, which the
+ * hub's onboarding page chats with. Returns the signed bearer, its expiry and the Stick.
+ */
+export async function startOnboardingSession(
+  query: SqlQuery,
+  token: unknown,
+  authSecret: string,
+  now: Date = new Date(),
+): Promise<{ bearer: string; expiresAt: Date; stickId: string }> {
+  const key = await openOnboardingSession(query, token);
+  const rows = (await query(`SELECT org_id, user_id, stick_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{ org_id: string | null; user_id: string | null; stick_id: string | null }>;
+  let orgId = rows[0]?.org_id ?? undefined;
+  const userId = rows[0]?.user_id ?? `onboarding-${key.slice(0, 16)}`;
+  let spaceId: string | undefined;
+  if (orgId) {
+    const spaces = (await query(`SELECT id FROM spaces WHERE "organizationId" = $1 ORDER BY "isDefault" DESC LIMIT 1`, [orgId])) as Array<{ id: string }>;
+    spaceId = spaces[0]?.id;
+  }
+  if (!orgId || !spaceId) {
+    const made = await newOrg(query, "Onboarding", now);
+    orgId = made.orgId;
+    spaceId = made.spaceId;
+    await query(`UPDATE sticks_onboarding_sessions SET org_id = $2, user_id = $3 WHERE key = $1`, [key, orgId, userId]);
+  }
+  const signIn = await openPulsarSession(query, { user: userId, role: "owner", tenant: "onboarding", guest: false }, authSecret, now, { orgId, spaceId, userId });
+  const stickId = await ensureOnboardingStick(query, userId, now, { spaceId, spawnKey: sessionSpawnKey(key) });
+  if (!stickId) throw new OnboardingError("could not make the onboarding Stick", 500);
+  await setSessionStick(query, key, stickId);
+  return { bearer: signIn.bearer, expiresAt: signIn.expiresAt, stickId };
+}
+
+/** The session of an onboarding Stick, found by the Stick's own id. */
+export async function sessionByStick(query: SqlQuery, stickId: unknown): Promise<{ key: string; token: string } | undefined> {
+  if (typeof stickId !== "string" || !stickId) return undefined;
+  await ensureTable(query);
+  const rows = (await query(`SELECT key, token FROM sticks_onboarding_sessions WHERE stick_id = $1`, [stickId])) as Array<{ key: string; token: string }>;
+  return rows[0];
+}
+
+/**
+ * Ends a finished signup: removes the Stick, then deletes its organization (cascading the space and everything in
+ * it) and its user (cascading sign-ins and memberships), and forgets the session.
+ */
+export async function endOnboardingSession(query: SqlQuery, key: string): Promise<void> {
+  const rows = (await query(`SELECT org_id, user_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{ org_id: string | null; user_id: string | null }>;
+  await removeOnboardingStick(query, sessionSpawnKey(key));
+  if (rows[0]?.org_id) await query(`DELETE FROM organization WHERE id = $1`, [rows[0].org_id]);
+  if (rows[0]?.user_id) await query(`DELETE FROM "user" WHERE id = $1`, [rows[0].user_id]);
+  await closeOnboardingSession(query, key);
 }

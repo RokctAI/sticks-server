@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeOnboardingSession, openOnboardingSession, sessionByKey, sessionToolPaths, setSessionStick, validSessionKey } from "./onboarding-sessions.js";
+import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, validSessionKey } from "./onboarding-sessions.js";
 
 function fakeDb() {
   const rows = new Map<string, { token: string; stick_id: string | null }>();
@@ -36,11 +36,34 @@ describe("onboarding sessions in the hub's engine", () => {
     expect(await sessionByKey(db.query, "short")).toBeUndefined();
   });
 
-  it("puts the key in each tool path", () => {
-    expect(sessionToolPaths("k".repeat(32)).finish).toBe(`/internal/onboarding/s/${"k".repeat(32)}/finish`);
-  });
-
   it("refuses a missing token", async () => {
     await expect(openOnboardingSession(fakeDb().query, "")).rejects.toThrow();
+  });
+});
+
+describe("a signup's onboarding on the hub", () => {
+  it("finds the session by the Stick's id, and ending it deletes the Stick, organization and user", async () => {
+    const calls: Array<[string, unknown[]]> = [];
+    const query = async (sql: string, v: unknown[] = []) => {
+      calls.push([sql, v]);
+      if (sql.startsWith("SELECT key, token")) return v[0] === "stick-1" ? [{ key: "k".repeat(32), token: "tok" }] : [];
+      if (sql.startsWith("SELECT org_id")) return [{ org_id: "org-1", user_id: "onboarding-u" }];
+      if (sql.startsWith(`SELECT id FROM bots`)) return [{ id: "stick-1" }];
+      if (sql.startsWith("SELECT to_regclass")) return [{ ok: false }];
+      return [];
+    };
+    expect(await sessionByStick(query, "stick-1")).toEqual({ key: "k".repeat(32), token: "tok" });
+    expect(await sessionByStick(query, "other")).toBeUndefined();
+    await endOnboardingSession(query, "k".repeat(32));
+    const ran = calls.map(([sql, v]) => `${sql.split(" WHERE")[0]} ${JSON.stringify(v)}`);
+    expect(ran).toContain(`SELECT id FROM bots ["${sessionSpawnKey("k".repeat(32))}"]`);
+    expect(ran).toContain(`DELETE FROM bots ["stick-1"]`);
+    expect(ran).toContain(`DELETE FROM organization ["org-1"]`);
+    expect(ran).toContain(`DELETE FROM "user" ["onboarding-u"]`);
+    expect(ran.some((r) => r.startsWith("DELETE FROM sticks_onboarding_sessions"))).toBe(true);
+  });
+
+  it("gives each signup's Stick a spawn key that keeps the onboarding prefix (which turns its tools on)", () => {
+    expect(sessionSpawnKey("abc").startsWith("sticks-onboarding")).toBe(true);
   });
 });

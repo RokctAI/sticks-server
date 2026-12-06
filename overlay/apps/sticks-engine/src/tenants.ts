@@ -62,7 +62,7 @@ export function engineUserId(t: Pick<Tenant, "tenant" | "legacy">, pulsarUser: s
   return t.legacy ? pulsarUser : `${t.tenant}/${pulsarUser}`;
 }
 
-async function newOrg(query: SqlQuery, company: string, now: Date): Promise<{ orgId: string; spaceId: string }> {
+export async function newOrg(query: SqlQuery, company: string, now: Date): Promise<{ orgId: string; spaceId: string }> {
   const orgId = randomUUID();
   const spaceId = randomUUID();
   await query(`INSERT INTO organization (id, name, slug, "createdAt") VALUES ($1, $2, $3, $4)`, [orgId, spaceName(company), `${slugOf(company)}-${orgId.slice(0, 8)}`, now]);

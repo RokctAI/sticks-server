@@ -27,7 +27,8 @@ import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { ensureOnboardingStick, removeOnboardingStick } from "./onboarding-stick.js";
+import { endOnboardingSession, sessionByStick, startOnboardingSession } from "./onboarding-sessions.js";
+import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
 import { providerKeysInEnv } from "./gateway.js";
@@ -311,6 +312,50 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         const owner = (await sql(`SELECT "userId" FROM session WHERE token = $1 LIMIT 1`, [raw])) as Array<{ userId: string }>;
         const stickId = owner[0] ? await ensureOnboardingStick(sql, owner[0].userId) : undefined;
         return c.json({ ok: true, stickId: stickId ?? null });
+      } catch (error) {
+        return fail(c as never, error);
+      }
+    });
+    // The hub (Pulsar, engine secret) starts a signup's onboarding here, and again when the tenant comes back: its own
+    // organization, user and Stick, and a fresh sign-in the hub's onboarding page chats with (onboarding-sessions.ts).
+    handles.app.post("/internal/onboarding/sessions", async (c) => {
+      const secret = engineSecretFrom(dir);
+      if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+      const authSecret = env.BETTER_AUTH_SECRET?.trim();
+      if (!authSecret) return c.json({ error: "BETTER_AUTH_SECRET is not set" }, 500);
+      try {
+        const body = (await c.req.json()) as { onboarding_token?: unknown };
+        const started = await startOnboardingSession(sql, body?.onboarding_token, authSecret);
+        return c.json({ bearer: started.bearer, expiresAt: started.expiresAt.toISOString(), stickId: started.stickId });
+      } catch (error) {
+        return fail(c as never, error);
+      }
+    });
+    // The onboarding Stick's built-in tools (patch 0025) land here over loopback with the engine secret and the
+    // Stick's id. The token comes from the Stick's own session (hub) or the engine's one stored token (a tenant's
+    // own engine), never from the model.
+    handles.app.post("/internal/onboarding/stick/:tool", async (c) => {
+      const secret = engineSecretFrom(dir);
+      if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+      const tool = c.req.param("tool") as OnboardingTool;
+      if (!["state", "save-answer", "finish"].includes(tool)) return c.json({ error: "unknown onboarding tool" }, 404);
+      try {
+        const body = (await c.req.json()) as { stick_id?: unknown; args?: unknown };
+        const session = await sessionByStick(sql, body?.stick_id);
+        let token = session?.token;
+        if (!token) {
+          const own = (await sql(`SELECT 1 FROM bots WHERE id = $1 AND "spawnKey" = $2`, [String(body?.stick_id ?? ""), ONBOARDING_SPAWN_KEY])) as unknown[];
+          if (own.length) token = await readOnboardingToken(sql);
+        }
+        if (!token) return c.json({ error: "this Stick has no onboarding session" }, 404);
+        const result = await callHub(onboarding.hubUrl, token, tool, body?.args ?? {});
+        // Onboarding is a buffer (Ray, 4 Dec): once the hub says finished, the Stick and everything it made go.
+        // A minute later, so the Stick's own turn (which made this call) can end first.
+        if (tool === "finish") {
+          const end = () => (session ? endOnboardingSession(sql, session.key) : removeOnboardingStick(sql).then(() => undefined));
+          setTimeout(() => void end().catch((error) => console.error("onboarding cleanup failed", error)), 60_000).unref();
+        }
+        return c.json({ result });
       } catch (error) {
         return fail(c as never, error);
       }
