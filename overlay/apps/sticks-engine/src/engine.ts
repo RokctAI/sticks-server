@@ -28,6 +28,10 @@ import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
+import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
+import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
+import { blocksText } from "./keep-going-wiring.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, LessonHostError } from "./lesson-host.js";
 import { deleteLessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
@@ -255,6 +259,28 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
         )
       : undefined;
+  // Auto is a router (Ray 2026-12-06): when a run starts on the cheapest model, that model reads the user's task and
+  // names the family to use (STICKS_AUTO_MODELS, cheapest first, provider/id). Off unless 2+ models and the gateway.
+  {
+    const tiers = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "");
+    const autoGateway = env.STICKS_GATEWAY_URL?.trim();
+    if (tiers.length >= 2 && autoGateway) {
+      sticksModelChoosers.push(
+        autoModelChooser({
+          tiers,
+          task: async (threadId) => {
+            const m = await runAsSystem("auto: latest user task", () =>
+              handles.prisma.message.findFirst({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, select: { blocks: true } }),
+            );
+            return m ? blocksText(m.blocks) : undefined;
+          },
+          ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey()) }),
+          log: (msg, data) => console.log(JSON.stringify({ msg, ...data })),
+        }),
+      );
+    }
+  }
+
   if (runCredits) {
     sticksCallObservers.push(runCredits.observer);
     const lowTransport = socketTransport(pulsarSocket!, creditsSecret!);
