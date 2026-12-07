@@ -59,40 +59,59 @@ export class TenderSubmitLock {
 export const LOCKED =
   "This is the tender's final Submit, and only the owner can let it go. Call tenders_submit with the portal page, the tender, the closing time and the files you uploaded; the owner gets an Approve card. Once they approve, click Submit again.";
 
+/** Keys that send a form: Enter or Return, typed as a key name or a line break. */
+export const SUBMIT_KEYS = /[\r\n]|\{(enter|return)\}|^\s*(enter|return)\s*$/i;
+
 /**
- * Wraps the page browser: a click on a Submit-like button on a tender portal is refused unless the owner approved
- * it. Element names come from the last snapshot the Stick was shown; a click on a portal whose element the
- * wrapper has not seen is refused too, so the Stick takes a snapshot first.
+ * Wraps the page browser. On a tender portal the final Submit is refused unless the owner approved it:
+ * - a click on a Submit-like button, or on an element the Stick has not been shown on this page;
+ * - Enter or Return typed or filled into a field (that submits the form);
+ * - any other step that is not a click, fill, type or upload.
+ * The page is tracked from every result that carries a url (navigate, snapshot, act); a new page forgets the old
+ * page's elements, so right after navigating the Stick must take a snapshot before it can click.
+ * The lock covers the browser tool only. A desktop or shell on the Stick's computer is not covered; the microVM
+ * sandbox work is meant to close that.
  */
 export function lockTenderSubmit(inner: BrowserProvider, lock: TenderSubmitLock, hosts: string[] = portalHosts()): BrowserProvider {
-  const seen = new Map<string, { url: string; names: Map<string, string> }>();
-  const remember = (computer: ComputerRef, url: string, elements?: BrowserSnapshotNode[]) => {
-    if (!elements) return;
-    seen.set(computer.botId, { url, names: new Map(elements.map((e) => [e.ref, e.name ?? ""])) });
+  const pages = new Map<string, { url: string; names: Map<string, string> }>();
+  const remember = (computer: ComputerRef, r: { url?: string; elements?: BrowserSnapshotNode[] }) => {
+    if (!r.url) return;
+    const before = pages.get(computer.botId);
+    const names = r.elements
+      ? new Map(r.elements.map((e) => [e.ref, e.name ?? ""]))
+      : before && before.url === r.url
+        ? before.names
+        : new Map<string, string>();
+    pages.set(computer.botId, { url: r.url, names });
+  };
+  const sends = (names: Map<string, string>, step: BrowserActRequest["actions"][number]): boolean => {
+    if (step.kind === "click") {
+      const name = names.get(step.ref);
+      return name === undefined || SUBMIT_WORDS.test(name);
+    }
+    if (step.kind === "fill" || step.kind === "type") return SUBMIT_KEYS.test(step.text ?? "");
+    return step.kind !== "upload";
   };
   const wrapped: BrowserProvider = {
     describe: () => inner.describe(),
-    navigate: (computer, request, context) => inner.navigate(computer, request, context),
+    async navigate(computer, request, context) {
+      const r = await inner.navigate(computer, request, context);
+      remember(computer, r);
+      return r;
+    },
     async snapshot(computer, request, context) {
       const r = await inner.snapshot(computer, request, context);
-      remember(computer, r.url, r.elements);
+      remember(computer, r);
       return r;
     },
     async act(computer: ComputerRef, request: BrowserActRequest, context: AdapterContext): Promise<BrowserActResult> {
-      const page = seen.get(computer.botId);
+      const page = pages.get(computer.botId);
       const portal = page ? portalOf(page.url, hosts) : undefined;
-      if (portal && page) {
-        const clicks = request.actions.filter((a) => a.kind === "click") as Array<{ ref: string }>;
-        const sends = clicks.filter((a) => {
-          const name = page.names.get(a.ref);
-          return name === undefined || SUBMIT_WORDS.test(name);
-        });
-        if (sends.length && !lock.take(computer.botId, portal)) {
-          return { ok: false, completed: 0, url: page.url, title: "", error: LOCKED };
-        }
+      if (portal && page && request.actions.some((step) => sends(page.names, step)) && !lock.take(computer.botId, portal)) {
+        return { ok: false, completed: 0, url: page.url, title: "", error: LOCKED };
       }
       const r = await inner.act(computer, request, context);
-      remember(computer, r.url, r.elements);
+      remember(computer, r);
       return r;
     },
   };

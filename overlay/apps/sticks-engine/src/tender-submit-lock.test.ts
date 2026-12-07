@@ -18,7 +18,7 @@ function fakeBrowser(url: string) {
   };
   const b = {
     describe: () => ({}) as never,
-    navigate: async () => ({}) as never,
+    navigate: async () => ({ url, title: "Bid" }),
     snapshot: async () => page,
     act: async (_c: unknown, request: unknown) => {
       acted.push(request);
@@ -69,5 +69,28 @@ describe("tender submit lock (Ray 2026-12-06: owner only)", () => {
     const w2 = lockTenderSubmit(other.b, new TenderSubmitLock(), ["etenders.gov.za"]);
     await w2.snapshot(computer, {}, ctx);
     expect((await w2.act(computer, { actions: [{ kind: "click", ref: "e2" }] }, ctx)).ok).toBe(true);
+  });
+
+  it("a click right after navigating to a portal is refused until a snapshot names it", async () => {
+    const { b, acted } = fakeBrowser("https://www.etenders.gov.za/bid/42");
+    const w = lockTenderSubmit(b, new TenderSubmitLock(), ["etenders.gov.za"]);
+    await w.navigate(computer, { url: "https://www.etenders.gov.za/bid/42" } as never, ctx);
+    expect((await w.act(computer, { actions: [{ kind: "click", ref: "e1" }] }, ctx)).ok).toBe(false);
+    await w.snapshot(computer, {}, ctx);
+    expect((await w.act(computer, { actions: [{ kind: "click", ref: "e1" }] }, ctx)).ok).toBe(true);
+    expect(acted).toHaveLength(1);
+  });
+
+  it("Enter or Return that would submit the form is locked too", async () => {
+    const lock = new TenderSubmitLock();
+    const { b } = fakeBrowser("https://etenders.gov.za/x");
+    const w = lockTenderSubmit(b, lock, ["etenders.gov.za"]);
+    await w.snapshot(computer, {}, ctx);
+    expect((await w.act(computer, { actions: [{ kind: "fill", ref: "e1", text: "Acme\n" }] }, ctx)).ok).toBe(false);
+    expect((await w.act(computer, { actions: [{ kind: "type", ref: "e1", text: "{Enter}" }] }, ctx)).ok).toBe(false);
+    expect((await w.act(computer, { actions: [{ kind: "type", ref: "e1", text: "Return" }] }, ctx)).ok).toBe(false);
+    expect((await w.act(computer, { actions: [{ kind: "fill", ref: "e1", text: "Return to sender ltd" }] }, ctx)).ok).toBe(true);
+    lock.unlock("tumi", "etenders.gov.za");
+    expect((await w.act(computer, { actions: [{ kind: "type", ref: "e1", text: "{Enter}" }] }, ctx)).ok).toBe(true);
   });
 });
