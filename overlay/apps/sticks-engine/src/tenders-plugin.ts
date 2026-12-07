@@ -14,7 +14,7 @@ import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
-export const TENDERS_OPS = ["prefs", "matches", "accept", "skip"] as const;
+export const TENDERS_OPS = ["prefs", "matches", "accept", "skip", "submit"] as const;
 
 const KINDS = ["tender", "grant"] as const;
 
@@ -53,6 +53,32 @@ export function tendersPluginDocument(engineUrl: string): unknown {
           responses: { "200": { description: "Accepted, with the project brief" } },
         },
       },
+      "/internal/tenders/submit": {
+        post: {
+          operationId: "tenders_submit",
+          summary:
+            "Ask the owner to let you click the final Submit on a tender portal (Approve/Decline). Call it only when the bid is filled in, every file is uploaded and you are on the final page. On Approve you may click Submit once, within 15 minutes.",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["portal_url", "tender", "closes", "files"],
+                  properties: {
+                    portal_url: { type: "string", description: "The final page's address" },
+                    tender: { type: "string", description: "Tender number and name, as the portal shows them" },
+                    closes: { type: "string", description: "Closing date and time" },
+                    summary: { type: "string", description: "One line: CSD number, price incl. VAT, briefing attended" },
+                    files: { type: "array", items: { type: "string" }, description: "The files you uploaded, as named on the portal" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "The owner approved; Submit is open for 15 minutes" } },
+        },
+      },
       "/internal/tenders/skip": {
         get: { operationId: "tenders_skip", summary: "Record that the owner declined a match, so it is not raised again", parameters: [slug, kind], responses: { "200": { description: "Declined" } } },
       },
@@ -75,7 +101,7 @@ export class TendersProxyError extends Error {
   }
 }
 
-const METHOD: Record<(typeof TENDERS_OPS)[number], "GET" | "POST"> = { prefs: "GET", matches: "GET", accept: "POST", skip: "GET" };
+const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit">, "GET" | "POST"> = { prefs: "GET", matches: "GET", accept: "POST", skip: "GET" };
 
 /** Maps one plugin call to the single Pulsar gateway call. Only kind and slug pass; the answer is fixed by the op. */
 export function tendersGatewayRequest(op: string, method: string, q: URLSearchParams, body: Record<string, unknown>): { cmd: string; payload: Record<string, unknown> } {

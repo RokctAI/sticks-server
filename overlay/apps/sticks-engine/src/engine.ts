@@ -9,6 +9,8 @@ import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/sr
 import { databaseUrlWithPassword, readSecret, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
+import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
+import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
 import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
@@ -115,6 +117,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   await deployMigrations({ migrationUrl: databaseUrl, dbPackageDir: DB_PACKAGE_DIR });
 
   const logger = createServiceLogger({ service: SERVICE_NAMES.api });
+  const sandbox = helperSandboxFromEnv(env);
+  const tenderLock = new TenderSubmitLock();
   const handles = await createApp({
     databaseUrl,
     encryptionKey: contentKey,
@@ -126,7 +130,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     deploymentLabs: ["board"],
     logger,
     // Commands and files for computers go to the sandbox helper when STICKS_COMPUTER=helper (brief task 16).
-    sandbox: helperSandboxFromEnv(env),
+    sandbox,
+    // The page browser, with a tender portal's final Submit locked until the owner approves (tender-submit-lock.ts).
+    browser: lockTenderSubmit(createBrowserProvider(undefined, { sandbox }), tenderLock),
     ...options.overrides,
   });
 
@@ -1050,6 +1056,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       // the mailbox of the person in X-Requested-By and refuses a call nobody asked for.
       // Tenders plugin (tenders-plugin.ts) rides the same path: reads run free, accept is a write and asks the owner.
       await seedTendersPlugin(sqlDraftRepository(sql), engineUrl);
+      // tenders_submit: a POST, so it runs only after the owner tapped Approve on its card. It opens the portal's
+      // Submit lock for this Stick, once, for 15 minutes (Ray 2026-12-06: only the owner approves a submit).
+      handles.app.post("/internal/tenders/submit", async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME)) return c.json({ error: NOT_IN_PLAN }, 403);
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const portal = portalOf(String(body.portal_url ?? ""), portalHosts(env));
+        if (!portal) return c.json({ error: "portal_url must be the tender portal's page" }, 400);
+        const until = tenderLock.unlock(stick, portal);
+        return c.json({ status: "approved", portal, until: new Date(until).toISOString(), note: "Click Submit once now, then save the portal's reference number." });
+      });
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
