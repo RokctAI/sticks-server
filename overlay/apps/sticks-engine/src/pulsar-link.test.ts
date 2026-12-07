@@ -145,3 +145,21 @@ describe("credits reach each tenant's own Pulsar (shared engine)", () => {
     }
   });
 });
+
+describe("Pulsar web calls and memory per tenant", () => {
+  it("finds a site's Pulsar web origin on its docker's host", async () => {
+    const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
+      if (sql.startsWith("CREATE")) return [];
+      return p[0] === "a.usesticks.com" ? [{ url: "http://tenant-a:8001" }] : [];
+    };
+    const { siteWebOrigin } = await import("./pulsar-link.js");
+    expect(await siteWebOrigin(q, "a.usesticks.com")).toBe("http://tenant-a:8000");
+    expect(await siteWebOrigin(q, "x.usesticks.com")).toBeUndefined();
+  });
+
+  it("refuses an Engram write when the chat's tenant has no Pulsar and there is no socket", async () => {
+    const q = async (sql: string): Promise<unknown[]> => (sql.startsWith("SELECT s.\"organizationId\" AS org, t.tenant") ? [{ org: "orgX", tenant: null }] : []);
+    const { tenantEngram } = await import("./pulsar-link.js");
+    await expect(tenantEngram(q, "s").remember({ chatId: "c", day: "2026-12-07", facts: "f" })).rejects.toThrow(/no Pulsar/);
+  });
+});
