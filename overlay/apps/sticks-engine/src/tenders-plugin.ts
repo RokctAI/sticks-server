@@ -14,7 +14,7 @@ import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
-export const TENDERS_OPS = ["prefs", "matches", "accept", "skip", "submit"] as const;
+export const TENDERS_OPS = ["prefs", "matches", "accept", "skip", "submit", "submitted"] as const;
 
 const KINDS = ["tender", "grant"] as const;
 
@@ -79,6 +79,14 @@ export function tendersPluginDocument(engineUrl: string): unknown {
           responses: { "200": { description: "The owner approved; Submit is open for 15 minutes" } },
         },
       },
+      "/internal/tenders/submitted": {
+        get: {
+          operationId: "tenders_submitted",
+          summary: "After the portal took the bid, record its reference number on the accepted tender",
+          parameters: [slug, { name: "reference", in: "query", required: true, schema: { type: "string" }, description: "The portal's reference number" }, kind],
+          responses: { "200": { description: "Recorded" } },
+        },
+      },
       "/internal/tenders/skip": {
         get: { operationId: "tenders_skip", summary: "Record that the owner declined a match, so it is not raised again", parameters: [slug, kind], responses: { "200": { description: "Declined" } } },
       },
@@ -101,7 +109,7 @@ export class TendersProxyError extends Error {
   }
 }
 
-const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit">, "GET" | "POST"> = { prefs: "GET", matches: "GET", accept: "POST", skip: "GET" };
+const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit">, "GET" | "POST"> = { prefs: "GET", matches: "GET", accept: "POST", skip: "GET", submitted: "GET" };
 
 /** Maps one plugin call to the single Pulsar gateway call. Only kind and slug pass; the answer is fixed by the op. */
 export function tendersGatewayRequest(op: string, method: string, q: URLSearchParams, body: Record<string, unknown>): { cmd: string; payload: Record<string, unknown> } {
@@ -122,5 +130,10 @@ export function tendersGatewayRequest(op: string, method: string, q: URLSearchPa
   if (op === "matches") return { cmd: "api.sticks.tenders.matches", payload };
   const slug = get("slug");
   if (!slug) throw new TendersProxyError("slug is required", 400);
+  if (op === "submitted") {
+    const reference = get("reference");
+    if (!reference) throw new TendersProxyError("reference is required", 400);
+    return { cmd: "api.sticks.tenders.submitted", payload: { ...payload, slug, reference } };
+  }
   return { cmd: "api.sticks.tenders.answer", payload: { ...payload, slug, answer: op === "accept" ? "accept" : "decline" } };
 }
