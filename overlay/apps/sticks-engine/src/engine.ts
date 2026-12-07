@@ -1,5 +1,6 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
+import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, rebindSite } from "./caller-keys.js";
 import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
@@ -251,6 +252,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         .catch((error) => logger.error("settings pull failed; keeping the stored settings", error));
     }
   }
+  // Caller keys (caller-keys.ts): a tenant docker holds only its own key, never the engine's secret. The server agent
+  // mints one per docker with the engine secret; a key reaches only the routes its Pulsar needs, for its own sites.
+  handles.app.use("/internal/*", async (c, next) => {
+    const h = c.req.header("authorization");
+    const caller = h?.startsWith("Bearer sck_") ? await callerOfKey(sql, h.slice("Bearer ".length)) : undefined;
+    if (!h || caller === undefined) return next();
+    const body = c.req.method === "GET" ? {} : (((await c.req.raw.clone().json().catch(() => ({}))) ?? {}) as Record<string, unknown>);
+    try {
+      await authorizeCaller(sql, caller, { method: c.req.method, path: c.req.path, query: (k) => c.req.query(k), body }, (stick) => pulsarSiteForStick(sql, stick));
+    } catch (error) {
+      if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+    return callerScope.run({ bearer: h }, () => next());
+  });
   handles.app.post("/internal/settings", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
@@ -259,6 +275,38 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       return c.json(await settings.update(await c.req.json()));
     } catch (error) {
       if (error instanceof SettingsError || error instanceof SyntaxError) return c.json({ error: error.message }, 400);
+      throw error;
+    }
+  });
+
+  handles.app.post("/internal/callers", async (c) => {
+    const s = engineSecretFrom(dir);
+    // The engine secret itself, never a caller key (callerScope is empty here: this route is not in CALLER_ROUTES).
+    if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+    try {
+      return c.json({ key: await mintCaller(sql, body.name) });
+    } catch (error) {
+      if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
+  // A site moved to another docker (the server agent's move restore): bind it to that docker's key and tell the engine
+  // where its Pulsar listens now. {site, caller, pulsar_url}, engine secret only.
+  handles.app.post("/internal/tenants/move", async (c) => {
+    const s = engineSecretFrom(dir);
+    if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; caller?: unknown; pulsar_url?: unknown };
+    const site = typeof body.site === "string" ? body.site.trim().toLowerCase() : "";
+    const t = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+    if (!t) return c.json({ error: "unknown site" }, 404);
+    try {
+      const url = validPulsarUrl(body.pulsar_url);
+      await rebindSite(sql, body.caller, site);
+      return c.json({ tenant: t.tenant, pulsar_url: await setTenantPulsar(sql, t.tenant, url) });
+    } catch (error) {
+      if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
+      if (error instanceof PulsarLinkError) return c.json({ error: error.message }, 400);
       throw error;
     }
   });
