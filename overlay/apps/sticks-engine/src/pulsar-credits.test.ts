@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, topUp, topUpPacks, webCheckout, socketTransport, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, socketTransport, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
 
 type Row = { run_id: string; block_micros: number; used_micros: number; usage: unknown; settled_at: Date | null };
 
@@ -235,6 +235,29 @@ describe("top-up packs (Ray, 2026-12-01)", () => {
     expect(await webCheckout(t, "")).toEqual({ ok: false, reason: "bad_request" });
     expect(await webCheckout(undefined, "credits_500")).toEqual({ ok: false, reason: "service_unavailable" });
     expect(await webCheckout(recording({ ok: false, reason: "unknown_pack" }).t, "x")).toEqual({ ok: false, reason: "unknown_pack" });
+  });
+
+  it("web checkout asks the hub to save the card only when told to", async () => {
+    const checkout = { url: "https://www.payfast.co.za/eng/process", fields: {} };
+    const { t, calls } = recording({ ok: true, order: "pf:abc", checkout });
+    await webCheckout(t, "credits_500", true);
+    expect(calls).toEqual([{ path: "/credits/checkout", body: { product_id: "credits_500", save_card: true } }]);
+  });
+
+  it("lists saved cards as handles and drops entries without one", async () => {
+    const { t } = recording({ ok: true, cards: [{ card: "c1", label: "Card saved 1 Dec 2026", default: true }, { card: "", label: "x", default: false }] });
+    expect(await savedCards(t)).toEqual([{ card: "c1", label: "Card saved 1 Dec 2026", default: true }]);
+    expect(await savedCards()).toEqual([]);
+  });
+
+  it("pays for a pack with a saved card and passes declines and pending orders on", async () => {
+    const { t, calls } = recording({ ok: true, added_micros: 5_000_000, balance_micros: 7_000_000, order: "pf:o1" });
+    expect(await payWithCard(t, "credits_500", "c1", "tap-1", "u1")).toEqual({ ok: true, added: 500, balance: 700, order: "pf:o1" });
+    expect(calls).toEqual([{ path: "/credits/pay_card", body: { product_id: "credits_500", card: "c1", key: "tap-1", user: "u1" } }]);
+    expect(await payWithCard(recording({ ok: false, reason: "pending", order: "pf:o2" }).t, "credits_500", "c1", "k", "u1"))
+      .toEqual({ ok: false, reason: "pending", order: "pf:o2" });
+    expect(await payWithCard(t, "credits_500", "c1", "", "u1")).toEqual({ ok: false, reason: "bad_request" });
+    expect(await removeCard(recording({ ok: true }).t, "c1")).toEqual({ ok: true });
   });
 
   it("the socket transport passes every field of Pulsar's answer on (packs were dropped before)", async () => {
