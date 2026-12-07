@@ -582,6 +582,23 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     return c.json(await readCatalog(sql));
   });
 
+  // A site moved to another docker on this server (server agent's move restore): its Pulsar now listens elsewhere.
+  // {site, pulsar_url} with the engine secret; only a registered site.
+  handles.app.post("/internal/tenants/pulsar", async (c) => {
+    const s = engineSecretFrom(dir);
+    if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; pulsar_url?: unknown };
+    const site = typeof body.site === "string" ? body.site.trim().toLowerCase() : "";
+    const t = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+    if (!t) return c.json({ error: "unknown site" }, 404);
+    try {
+      return c.json({ tenant: t.tenant, pulsar_url: await setTenantPulsar(sql, t.tenant, body.pulsar_url) });
+    } catch (error) {
+      if (error instanceof PulsarLinkError) return c.json({ error: error.message }, 400);
+      throw error;
+    }
+  });
+
   // Many tenants in one engine (Ray 11-22). Pulsar's first start registers its tenant with the engine secret:
   // {tenant, site, company, public_key}. Create-only: repeating it with the same key is harmless; another tenant's name or site is refused (400) and a different key for an existing tenant is refused (409).
   handles.app.post("/internal/tenants", async (c) => {
