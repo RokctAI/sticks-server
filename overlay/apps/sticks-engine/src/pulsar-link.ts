@@ -6,6 +6,8 @@
 // for engines still bundled in a docker.
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { TENANTS_TABLE_SQL } from "./tenants.js";
+import type { CreditsAnswer, CreditsTransport } from "./pulsar-credits.js";
 
 export const TENANT_PULSAR_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tenant_pulsar (
   tenant text PRIMARY KEY,
@@ -82,4 +84,74 @@ export function pulsarCall(target: PulsarTarget, path: string, secret: string, b
     req.on("error", reject);
     req.end(payload);
   });
+}
+
+// Per-tenant routing (shared engine). A shared engine serves many tenants, so every Pulsar call must reach the
+// tenant whose Stick or person it is about. The bundled unix socket stays the fallback for a single-tenant engine.
+
+/** The target of a tenant (by its engine organization): its Pulsar on the network, else the bundled socket. */
+export async function targetForOrg(query: SqlQuery, org: string | undefined, socketPath?: string): Promise<PulsarTarget | undefined> {
+  if (org) {
+    await query(TENANT_PULSAR_TABLE_SQL, []);
+    await query(TENANTS_TABLE_SQL, []);
+    const rows = (await query(
+      `SELECT p.url, t.site FROM sticks_tenants t JOIN sticks_tenant_pulsar p ON p.tenant = t.tenant WHERE t.org_id = $1`,
+      [org],
+    )) as Array<{ url: string; site: string }>;
+    if (rows[0]) return { url: rows[0].url, site: rows[0].site };
+  }
+  return socketPath ? { socketPath } : undefined;
+}
+
+/** The engine organization a Stick belongs to. */
+export async function orgOfStick(query: SqlQuery, stickId: string | undefined): Promise<string | undefined> {
+  if (!stickId) return undefined;
+  const rows = (await query(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stickId])) as Array<{
+    org: string;
+  }>;
+  return rows[0]?.org;
+}
+
+export const CREDIT_RUN_ORG_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_run_org (
+  run_id text PRIMARY KEY,
+  org text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+)`;
+
+async function callTarget(target: PulsarTarget | undefined, path: string, secret: string, body: Record<string, unknown>): Promise<CreditsAnswer> {
+  if (!target) return { ok: false, reason: "service_unavailable" };
+  const parsed = await pulsarCall(target, path, secret, body, 10_000);
+  return { ...parsed, ok: parsed.ok === true } as CreditsAnswer;
+}
+
+/**
+ * Credits calls for one tenant, chosen by organization (the signed-in person's, for app routes). Answers
+ * service_unavailable when the tenant has no Pulsar and there is no bundled socket.
+ */
+export function orgCreditsTransport(query: SqlQuery, secret: string, org: string | undefined, socketPath?: string): CreditsTransport {
+  return { call: async (path, body) => callTarget(await targetForOrg(query, org, socketPath), path, secret, body) };
+}
+
+/**
+ * Credits calls for runs: reserve carries the Stick, so its tenant is found then and kept per run (in the
+ * database, so a boot settle after a crash still reaches the right tenant); extend and settle reuse it.
+ */
+export function runCreditsTransport(query: SqlQuery, secret: string, socketPath?: string): CreditsTransport {
+  return {
+    call: async (path, body) => {
+      await query(CREDIT_RUN_ORG_TABLE_SQL, []);
+      const run = typeof body.run === "string" ? body.run : undefined;
+      let org: string | undefined;
+      if (path === "/credits/reserve") {
+        org = await orgOfStick(query, typeof body.stick === "string" ? body.stick : undefined);
+        if (run && org) await query(`INSERT INTO sticks_credit_run_org (run_id, org) VALUES ($1, $2) ON CONFLICT (run_id) DO NOTHING`, [run, org]);
+      } else if (run) {
+        const rows = (await query(`SELECT org FROM sticks_credit_run_org WHERE run_id = $1`, [run])) as Array<{ org: string }>;
+        org = rows[0]?.org;
+      }
+      const answer = await callTarget(await targetForOrg(query, org, socketPath), path, secret, body);
+      if (path === "/credits/settle" && run && answer.ok) await query(`DELETE FROM sticks_credit_run_org WHERE run_id = $1`, [run]);
+      return answer;
+    },
+  };
 }

@@ -1,6 +1,6 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
-import { PulsarLinkError, setTenantPulsar, validPulsarUrl } from "./pulsar-link.js";
+import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, validPulsarUrl } from "./pulsar-link.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
 import { createApp, type AppHandles } from "../../api/src/app.js";
@@ -23,7 +23,7 @@ import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { GithubError, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { socketEngram } from "./end-of-day-adapters.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { creditsRunHook } from "./credits-run-hook.js";
@@ -171,6 +171,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // The Pulsar unix socket (credits, Engram) and the per-tenant engine secret.
   const pulsarSocket = env.STICKS_PULSAR_SOCKET?.trim();
   const creditsSecret = engineSecretFrom(dir);
+  // The shared engine docker (one per server, STICKS_SHARED_ENGINE=1) has no socket: each tenant's Pulsar is
+  // reached on the network (pulsar-link.ts). Runs are metered when there is a socket or the engine is shared.
+  const sharedEngine = env.STICKS_SHARED_ENGINE?.trim() === "1";
+  const meterRuns = Boolean(creditsSecret && (pulsarSocket || sharedEngine));
+  const runTransport = () => runCreditsTransport(sql, creditsSecret!, pulsarSocket);
   const deploymentModel = resolveDeploymentModel(env);
   const endOfDayDeps = engineEndOfDayDeps({
     ...(pulsarSocket && creditsSecret ? { engram: socketEngram(pulsarSocket, creditsSecret, env.STICKS_TENANT?.trim() ?? "") } : {}),
@@ -247,8 +252,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   });
 
   // Credits (brief task 12): settle runs a crash left unsettled. Runs reserve and settle through pulsar-credits.ts.
-  if (pulsarSocket && creditsSecret) {
-    await settleLeftovers(socketTransport(pulsarSocket, creditsSecret), sql)
+  if (meterRuns) {
+    await settleLeftovers(runTransport(), sql)
       .then((n) => n && console.log(JSON.stringify({ msg: "settled runs left unsettled", count: n })))
       .catch((error) => logger.error("credits boot settle failed; will retry next boot", error));
   }
@@ -256,8 +261,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // Chat runs are metered through Pulsar (patch 0018): the first model call reserves, the finish settles, and a
   // refusal records the pause with its chat. Off when there is no socket or secret (runs are unmetered, as before).
   const runCredits =
-    pulsarSocket && creditsSecret
-      ? creditsRunHook(socketTransport(pulsarSocket, creditsSecret), sql, async (runId) =>
+    meterRuns
+      ? creditsRunHook(runTransport(), sql, async (runId) =>
           (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
         )
       : undefined;
@@ -285,7 +290,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
 
   if (runCredits) {
     sticksCallObservers.push(runCredits.observer);
-    const lowTransport = socketTransport(pulsarSocket!, creditsSecret!);
+    const lowTransport = runTransport();
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
       // Credits low: summarise today's chats into Engram now, once per low event (credits-low.ts).
@@ -861,29 +866,31 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     };
     // Credits for the app (Ray, 2026-11-30): GET /internal/credits -> {state: "ok" | "out" | "back"} for the signed-in
     // person, and POST /internal/credits/ack when they tap Continue after credits came back. See pulsar-credits.ts.
-    handles.app.get("/internal/credits", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await creditsView(sql, pulsarSocket && creditsSecret ? socketTransport(pulsarSocket, creditsSecret) : undefined));
-    });
-    handles.app.post("/internal/credits/ack", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ cleared: await acknowledgeCreditsBack(sql) });
-    });
     const orgOfSession = async (c: { req: { raw: Request } }) => {
       const user = await sessionUser(c);
       if (user === undefined) return undefined;
       const rows = (await sql(`SELECT "organizationId" AS org FROM member WHERE "userId" = $1 ORDER BY "createdAt" ASC LIMIT 1`, [user])) as Array<{ org: string }>;
       return rows[0]?.org;
     };
+    // Credits calls for the signed-in person's tenant (its own Pulsar on a shared engine, else the bundled socket).
+    const creditsTransport = (org: string | undefined): CreditsTransport | undefined =>
+      meterRuns ? (orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket)) : undefined;
+    handles.app.get("/internal/credits", async (c) => {
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json(await creditsView(sql, creditsTransport(org)));
+    });
+    handles.app.post("/internal/credits/ack", async (c) => {
+      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ cleared: await acknowledgeCreditsBack(sql) });
+    });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
     handles.app.get("/internal/storage", async (c) => {
       const org = await orgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
       const t: StorageTransport | undefined =
-        pulsarSocket && creditsSecret
-          ? { call: (path, body) => socketTransport(pulsarSocket, creditsSecret).call(path as never, body) }
-          : undefined;
+        meterRuns ? { call: (path, body) => creditsTransport(org)!.call(path as never, body) } : undefined;
       return c.json(await storageView(sql, org, t));
     });
     // GET /internal/storage/items?kind=photos|files[&limit=N]: largest first, for Manage storage. Deleting is
@@ -897,24 +904,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     });
     // Top-up packs (Ray, 2026-12-01): GET /internal/credits/packs lists them, POST /internal/credits/top_up
     // {product_id, purchase_token} adds a pack bought through Google Play. See topUp() in pulsar-credits.ts.
-    const creditsTransport = () => (pulsarSocket && creditsSecret ? socketTransport(pulsarSocket, creditsSecret) : undefined);
     handles.app.get("/internal/credits/packs", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ packs: await topUpPacks(creditsTransport()) });
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ packs: await topUpPacks(creditsTransport(org)) });
     });
     // A web purchase (PayFast through the hub): {product_id} -> {order, checkout: {url, fields}}; then top_up with
     // purchase_token = order once PayFast sends the browser back.
     handles.app.post("/internal/credits/checkout", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown };
-      const r = await webCheckout(creditsTransport(), String(body.product_id ?? ""));
+      const r = await webCheckout(creditsTransport(org), String(body.product_id ?? ""));
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     handles.app.post("/internal/credits/top_up", async (c) => {
       const user = await sessionUser(c);
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; purchase_token?: unknown };
-      const r = await topUp(creditsTransport(), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
+      const r = await topUp(creditsTransport(await orgOfSession(c)), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     // Record content (customer names, totals) is for the engine secret or a non-guest member, never a guest.
