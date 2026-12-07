@@ -1,5 +1,5 @@
 // Email plugin (Ray 11-28: "not all have gmail"; agent#746). Any mailbox over IMAP + SMTP, our own code, no
-// Composio. The mailbox lives in Pulsar (api.sticks.email.*): the person connects it on their own screen, the
+// Composio. The mailbox lives in Pulsar (core Pulsar api.connectors.email.*, shared by every module): the person connects it on their own screen, the
 // password stays in Pulsar's password store and never reaches the engine or a Stick.
 // A Stick reaches it only through this plugin, as its own Pulsar account, with the person who asked in
 // X-Requested-By: Pulsar uses that person's mailbox, and refuses a call nobody asked for (no watching of mail).
@@ -160,7 +160,7 @@ export function emailGatewayRequest(op: string, method: string, q: URLSearchPara
     cleanOutgoing(payload, ["subject", "body"]);
     if (payload.attachments !== undefined) payload.attachments = attachmentPaths(payload.attachments);
   }
-  return { cmd: `api.sticks.email.${op}`, payload };
+  return { cmd: `api.connectors.email.${op}`, payload };
 }
 
 export const GATEWAY_PATH = "/api/v1/method/rokct.platform.api";

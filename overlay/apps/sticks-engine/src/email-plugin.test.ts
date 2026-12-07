@@ -27,12 +27,12 @@ describe("email plugin", () => {
   });
 
   it("move and unsubscribe are writes", () => {
-    expect(emailGatewayRequest("move", "POST", new URLSearchParams(), { uids: ["1"], to_folder: "Archive", x: 1 })).toEqual({ cmd: "api.sticks.email.move", payload: { uids: ["1"], to_folder: "Archive" } });
+    expect(emailGatewayRequest("move", "POST", new URLSearchParams(), { uids: ["1"], to_folder: "Archive", x: 1 })).toEqual({ cmd: "api.connectors.email.move", payload: { uids: ["1"], to_folder: "Archive" } });
     expect(() => emailGatewayRequest("unsubscribe", "GET", new URLSearchParams({ uid: "1" }), {})).toThrow(EmailProxyError);
   });
 
   it("maps to the one gateway cmd and passes only known fields", () => {
-    expect(emailGatewayRequest("search", "GET", new URLSearchParams({ query: "invoice", password: "x" }), {})).toEqual({ cmd: "api.sticks.email.search", payload: { query: "invoice" } });
+    expect(emailGatewayRequest("search", "GET", new URLSearchParams({ query: "invoice", password: "x" }), {})).toEqual({ cmd: "api.connectors.email.search", payload: { query: "invoice" } });
     expect(emailGatewayRequest("send", "POST", new URLSearchParams(), { to: "a@b.co", subject: "Hi", body: "B", email_address: "x" }).payload).toEqual({ to: "a@b.co", subject: "Hi", body: "B" });
   });
 

@@ -19,7 +19,7 @@ function deps(over: Partial<PersonGatewayDeps> & { live?: boolean; site?: string
   return { d, sent };
 }
 
-const call = (headers: Record<string, string>, body = { cmd: "api.sticks.email.status" }) =>
+const call = (headers: Record<string, string>, body = { cmd: "api.connectors.email.status" }) =>
   new Request(`https://engine.example${PERSON_GATEWAY_PATH}`, {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
