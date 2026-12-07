@@ -14,7 +14,7 @@ export const LESSON_RUNS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_lesson_r
   UNIQUE (space_id, run_id)
 )`;
 /** The host's own space (lesson-host.ts ensureLessonSpace); older rows have none. */
-const LESSON_RUNS_HOST_SPACE_SQL = `ALTER TABLE sticks_lesson_runs ADD COLUMN IF NOT EXISTS host_space_id text`;
+export const LESSON_RUNS_HOST_SPACE_SQL = `ALTER TABLE sticks_lesson_runs ADD COLUMN IF NOT EXISTS host_space_id text`;
 
 /** One part of a lesson script: what is taught from `startsAtSeconds` into the lesson. */
 export type ScriptPart = { startsAtSeconds: number; text: string };

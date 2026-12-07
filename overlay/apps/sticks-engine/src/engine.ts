@@ -311,14 +311,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const secret = engineSecretFrom(dir);
     if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
     if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    const body = (await c.req.json().catch(() => ({}))) as { scope?: string };
+    const body = (await c.req.json().catch(() => ({}))) as { scope?: string; site?: unknown };
     const scope = body.scope === "day" || body.scope === "all" ? body.scope : "cycle";
-    await recordRenewal(sql, scope);
+    // A shared engine's Pulsar names its site, so only that tenant's Sticks wake. No site: a bundled engine.
+    let org: string | undefined;
+    if (typeof body.site === "string" && body.site) {
+      const t = knownTenant(body.site) ?? (await tenantBySite(sql, body.site));
+      if (!t) return c.json({ error: "unknown site" }, 404);
+      org = t.orgId;
+    }
+    await recordRenewal(sql, scope, new Date(), org);
     await clearLowMarker(sql);
     const woken = await resumeAfterRenewal(sql, scope, async (botId, where) => {
       if (!where || !wakePaused) throw new Error("no chat recorded for this pause, or follow-ups are not ready");
       await wakePaused(botId, where);
-    });
+    }, org);
     return c.json({ woken });
   });
 
@@ -878,11 +885,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     handles.app.get("/internal/credits", async (c) => {
       const org = await orgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await creditsView(sql, creditsTransport(org)));
+      return c.json(await creditsView(sql, creditsTransport(org), org));
     });
     handles.app.post("/internal/credits/ack", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ cleared: await acknowledgeCreditsBack(sql) });
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ cleared: await acknowledgeCreditsBack(sql, org) });
     });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
@@ -920,9 +928,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     });
     handles.app.post("/internal/credits/top_up", async (c) => {
       const user = await sessionUser(c);
-      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const org = await orgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; purchase_token?: unknown };
-      const r = await topUp(creditsTransport(await orgOfSession(c)), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
+      const r = await topUp(creditsTransport(org), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     // Record content (customer names, totals) is for the engine secret or a non-guest member, never a guest.

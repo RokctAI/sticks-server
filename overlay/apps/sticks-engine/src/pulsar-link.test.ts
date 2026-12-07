@@ -83,9 +83,10 @@ describe("credits reach each tenant's own Pulsar (shared engine)", () => {
   function tenantsDb(urls: Record<string, string>) {
     const runOrg = new Map<string, string>();
     const tenants: Record<string, { tenant: string; site: string }> = { orgA: { tenant: "a", site: "a.usesticks.com" }, orgB: { tenant: "b", site: "b.usesticks.com" } };
-    const stickOrg: Record<string, string> = { stickA: "orgA", stickB: "orgB" };
+    const stickOrg: Record<string, string> = { stickA: "orgA", stickB: "orgB", host: "orgLesson", stray: "orgNone" };
     const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
-      if (sql.startsWith("CREATE")) return [];
+      if (sql.startsWith("CREATE") || sql.startsWith("ALTER")) return [];
+      if (sql.includes("FROM sticks_lesson_runs")) return p[0] === "orgLesson" ? [{ org: "orgA" }] : [];
       if (sql.startsWith("SELECT p.url, t.site")) {
         const t = tenants[p[0] as string];
         return t && urls[t.tenant] ? [{ url: urls[t.tenant], site: t.site }] : [];
@@ -125,6 +126,20 @@ describe("credits reach each tenant's own Pulsar (shared engine)", () => {
       await orgCreditsTransport(q, "s3cret", "orgA").call("/credits/balance", {});
       expect(p.seen[0]).toMatchObject({ port: p.a, site: "a.usesticks.com" });
       expect(await orgCreditsTransport(q, "s3cret", "orgB").call("/credits/balance", {})).toEqual({ ok: false, reason: "service_unavailable" });
+    } finally {
+      p.close();
+    }
+  });
+
+  it("a lesson host's run is paid by the school's tenant; a run with no tenant is refused, never free", async () => {
+    const p = await twoPulsars();
+    try {
+      const { q } = tenantsDb({ a: `http://127.0.0.1:${p.a}`, b: `http://127.0.0.1:${p.b}` });
+      const t = runCreditsTransport(q, "s3cret");
+      expect((await t.call("/credits/reserve", { run: "r2", stick: "host", user: "u" })).ok).toBe(true);
+      expect(p.seen[0]).toMatchObject({ port: p.a, site: "a.usesticks.com" });
+      expect(await t.call("/credits/reserve", { run: "r3", stick: "stray", user: "u" })).toEqual({ ok: false, reason: "service_unavailable" });
+      expect(p.seen).toHaveLength(1);
     } finally {
       p.close();
     }

@@ -7,6 +7,7 @@
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { TENANTS_TABLE_SQL } from "./tenants.js";
+import { LESSON_RUNS_HOST_SPACE_SQL, LESSON_RUNS_TABLE_SQL } from "./lesson-runs.js";
 import type { CreditsAnswer, CreditsTransport } from "./pulsar-credits.js";
 
 export const TENANT_PULSAR_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tenant_pulsar (
@@ -94,13 +95,33 @@ export async function targetForOrg(query: SqlQuery, org: string | undefined, soc
   if (org) {
     await query(TENANT_PULSAR_TABLE_SQL, []);
     await query(TENANTS_TABLE_SQL, []);
-    const rows = (await query(
-      `SELECT p.url, t.site FROM sticks_tenants t JOIN sticks_tenant_pulsar p ON p.tenant = t.tenant WHERE t.org_id = $1`,
-      [org],
-    )) as Array<{ url: string; site: string }>;
+    const pulsarOf = async (o: string) =>
+      (await query(
+        `SELECT p.url, t.site FROM sticks_tenants t JOIN sticks_tenant_pulsar p ON p.tenant = t.tenant WHERE t.org_id = $1`,
+        [o],
+      )) as Array<{ url: string; site: string }>;
+    let rows = await pulsarOf(org);
+    if (!rows[0]) {
+      // A live lesson's host has an organization of its own (lesson-host.ts); the school's tenant pays for it.
+      const school = await schoolOfLessonOrg(query, org);
+      if (school) rows = await pulsarOf(school);
+    }
     if (rows[0]) return { url: rows[0].url, site: rows[0].site };
   }
   return socketPath ? { socketPath } : undefined;
+}
+
+/** The school's organization for a lesson host's own organization, or undefined. */
+export async function schoolOfLessonOrg(query: SqlQuery, org: string): Promise<string | undefined> {
+  await query(LESSON_RUNS_TABLE_SQL, []);
+  await query(LESSON_RUNS_HOST_SPACE_SQL, []);
+  const rows = (await query(
+    `SELECT ss."organizationId" AS org FROM sticks_lesson_runs r
+       JOIN spaces hs ON hs.id = r.host_space_id JOIN spaces ss ON ss.id = r.space_id
+      WHERE hs."organizationId" = $1 LIMIT 1`,
+    [org],
+  )) as Array<{ org: string }>;
+  return rows[0]?.org;
 }
 
 /** The engine organization a Stick belongs to. */
