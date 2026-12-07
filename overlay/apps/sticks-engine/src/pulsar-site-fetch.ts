@@ -6,12 +6,25 @@ import { request as httpsRequest } from "node:https";
 
 export type SiteFetch = (url: string, init: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<Response>;
 
+/**
+ * On the shared engine (one per server) each tenant's Pulsar is in its own docker, so the docker address in
+ * STICKS_PULSAR_URL is only a default: the engine registers a lookup from site to that tenant's Pulsar origin
+ * (http://host:port), and every call for a site goes there. A bundled engine registers none.
+ */
+let siteOrigin: ((site: string) => Promise<string | undefined>) | undefined;
+export function useSiteOrigins(lookup: ((site: string) => Promise<string | undefined>) | undefined): void {
+  siteOrigin = lookup;
+}
+
 /** A fetch-like call that sends `Host: site` when a site is given; plain fetch otherwise. */
 export function fetchForSite(site: string | undefined, timeoutMs = 30_000): SiteFetch {
   if (!site) return (url, init) => fetch(url, init);
-  return (url, init) =>
-    new Promise<Response>((resolve, reject) => {
-      const u = new URL(url);
+  return async (url, init) => {
+    const origin = siteOrigin ? await siteOrigin(site) : undefined;
+    return send(origin ? new URL(url.replace(/^https?:\/\/[^/]+/, origin)) : new URL(url), init);
+  };
+  function send(u: URL, init: { method?: string; headers?: Record<string, string>; body?: string }): Promise<Response> {
+    return new Promise<Response>((resolve, reject) => {
       const send = u.protocol === "https:" ? httpsRequest : httpRequest;
       const req = send(
         {
@@ -37,4 +50,5 @@ export function fetchForSite(site: string | undefined, timeoutMs = 30_000): Site
       if (init.body !== undefined) req.write(init.body);
       req.end();
     });
+  }
 }

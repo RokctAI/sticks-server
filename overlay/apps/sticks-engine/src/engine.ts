@@ -1,6 +1,6 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
-import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, validPulsarUrl } from "./pulsar-link.js";
+import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
 import { createApp, type AppHandles } from "../../api/src/app.js";
@@ -26,7 +26,6 @@ import { GithubError, installLink, InstallationTokens, runGithubTool, saveInstal
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
-import { socketEngram } from "./end-of-day-adapters.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
@@ -58,7 +57,7 @@ import { applyRoleTraining } from "./role-training.js";
 import { fetchLocale, LOCALE_TABLE_SQL, readLocale, saveLocale } from "./company-locale.js";
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
-import { fetchForSite } from "./pulsar-site-fetch.js";
+import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs } from "./drain.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } from "./duty.js";
 import { routineGates } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
@@ -182,9 +181,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   const sharedEngine = env.STICKS_SHARED_ENGINE?.trim() === "1";
   const meterRuns = Boolean(creditsSecret && (pulsarSocket || sharedEngine));
   const runTransport = () => runCreditsTransport(sql, creditsSecret!, pulsarSocket);
+  // Pulsar /api calls (plugins, Stick accounts, lessons) for a site go to that tenant's own docker.
+  if (sharedEngine) {
+    const webPort = Number(env.STICKS_PULSAR_WEB_PORT ?? 8000) || 8000;
+    useSiteOrigins((site) => siteWebOrigin(sql, site, webPort));
+  }
   const deploymentModel = resolveDeploymentModel(env);
   const endOfDayDeps = engineEndOfDayDeps({
-    ...(pulsarSocket && creditsSecret ? { engram: socketEngram(pulsarSocket, creditsSecret, env.STICKS_TENANT?.trim() ?? "") } : {}),
+    ...(meterRuns
+      ? { engram: tenantEngram(sql, creditsSecret!, pulsarSocket ? { socketPath: pulsarSocket, tenant: env.STICKS_TENANT?.trim() ?? "" } : undefined) }
+      : {}),
     compact: (threadId) =>
       compactHistory(
         {
