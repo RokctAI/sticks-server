@@ -1,5 +1,6 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
+import { PulsarLinkError, setTenantPulsar, validPulsarUrl } from "./pulsar-link.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
 import { createApp, type AppHandles } from "../../api/src/app.js";
@@ -564,11 +565,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     try {
+      // A shared engine docker (Ray 2026-12-07) also needs where the tenant's Pulsar listens; checked before anything
+      // is written, so a bad address leaves no half-registered tenant.
+      if (body.pulsar_url !== undefined) validPulsarUrl(body.pulsar_url);
       const t = await registerTenant(sql, { tenant: body.tenant, site: body.site, company: body.company, publicKey: body.public_key });
+      if (body.pulsar_url !== undefined) await setTenantPulsar(sql, t.tenant, body.pulsar_url);
       return c.json({ tenant: t.tenant, organization: t.orgId });
     } catch (error) {
       if (error instanceof TenantConflictError) return c.json({ error: error.message }, 409);
-      if (error instanceof TenantError) return c.json({ error: error.message }, 400);
+      if (error instanceof TenantError || error instanceof PulsarLinkError) return c.json({ error: error.message }, 400);
       throw error;
     }
   });
