@@ -54,6 +54,11 @@ comes from the route above.
 
 ## What a Stick can do
 
+Like a Claude thread (Ray 2026-12-07): the company gives the App all its repos, and each Stick attaches only the
+ones it needs with `github_attach_repo` (and `github_detach_repo`). Every other tool works only on attached repos.
+`github_list_repos` shows all the company's repos and marks the attached ones. The chat shows a one-line note,
+"Added owner/repo to this chat", when a Stick attaches one.
+
 `github_list_repos`, `github_get_repo`, `github_read_file` (files come back as text, folders as lists),
 `github_list_issues`, `github_get_issue`, `github_list_pull_requests` and `github_get_pull_request` run free.
 `github_write_file`, `github_create_issue`, `github_comment_on_issue`, `github_create_pull_request` and

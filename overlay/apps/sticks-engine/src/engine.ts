@@ -23,7 +23,7 @@ import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
-import { GithubError, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { attachedForMember, GithubError, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
@@ -1316,6 +1316,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const org = await orgAdminOf(c.req.raw.headers);
     if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
     return c.json({ url: installLink(githubConfig, org, secret) });
+  });
+  // The repos a Stick attached, for the chat's "Added owner/repo to this chat" lines (Ray 2026-12-07). Any member
+  // of the Stick's own company, signed in.
+  handles.app.get("/internal/github/attached", async (c) => {
+    const raw = sessionTokenFrom(c.req.raw.headers);
+    const stick = c.req.query("stick") ?? "";
+    if (!raw || !/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "sign in first" }, 401);
+    return c.json({ repos: await attachedForMember(sql, raw, stick) });
   });
   handles.app.get("/internal/github/setup", async (c) => {
     const secret = engineSecretFrom(dir);

@@ -20,6 +20,15 @@ export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_gith
   updated_at timestamptz NOT NULL DEFAULT now()
 )`;
 
+/** The repos each Stick attached to itself (Ray 2026-12-07: like a Claude thread attaches a repo). */
+export const GITHUB_ATTACHED_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_github_attached (
+  stick_id text NOT NULL,
+  repo text NOT NULL,
+  name text,
+  attached_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (stick_id, repo)
+)`;
+
 export type SqlQuery = (text: string, values?: unknown[]) => Promise<unknown[]>;
 export type Fetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }>;
 
@@ -143,7 +152,7 @@ export async function installationForStick(query: SqlQuery, stickId: string): Pr
 // ---- the tools -------------------------------------------------------------------------------------------------
 
 export const GITHUB_OPS = [
-  "list_repos", "get_repo", "read_file", "write_file", "list_issues", "create_issue",
+  "list_repos", "attach_repo", "detach_repo", "get_repo", "read_file", "write_file", "list_issues", "create_issue",
   "get_issue", "comment_on_issue", "list_pull_requests", "create_pull_request", "get_pull_request", "merge_pull_request",
 ] as const;
 export type GithubOp = (typeof GITHUB_OPS)[number];
@@ -160,7 +169,7 @@ function need(args: Record<string, unknown>, key: string, re: RegExp): string {
 }
 const opt = (args: Record<string, unknown>, key: string) => (typeof args[key] === "string" && args[key] ? String(args[key]) : undefined);
 
-/** Maps one tool call to a GitHub API call. Only these twelve; owner and repo are checked names. */
+/** Maps one tool call to a GitHub API call. Only these; owner and repo are checked names. */
 export function githubCall(op: string, args: Record<string, unknown>): Call {
   if (op === "list_repos") return { method: "GET", path: "/installation/repositories?per_page=100" };
   const repo = `/repos/${need(args, "owner", NAME)}/${need(args, "repo", NAME)}`;
@@ -175,6 +184,7 @@ export function githubCall(op: string, args: Record<string, unknown>): Call {
   };
   switch (op as GithubOp) {
     case "get_repo":
+    case "attach_repo":
       return { method: "GET", path: repo };
     case "read_file":
       return { method: "GET", path: `${repo}/contents/${filePath()}${q({ ref: opt(args, "ref") })}` };
@@ -208,6 +218,8 @@ export function githubCall(op: string, args: Record<string, unknown>): Call {
       return { method: "GET", path: `${repo}/pulls/${need(args, "pull_number", NUM)}` };
     case "merge_pull_request":
       return { method: "PUT", path: `${repo}/pulls/${need(args, "pull_number", NUM)}/merge`, body: {} };
+    case "detach_repo":
+      return { method: "GET", path: repo };
     default:
       throw new GithubError("unknown GitHub operation", 404);
   }
@@ -233,6 +245,17 @@ export async function runGithubTool(
 ): Promise<unknown> {
   if (!deps.tokens) throw new GithubError("GitHub is not set up on this server (the Sticks GitHub App's secrets are missing). Nothing was done.", 503);
   const call = githubCall(op, args);
+  await deps.query(GITHUB_ATTACHED_TABLE_SQL, []);
+  const full = op === "list_repos" ? "" : `${String(args.owner).trim()}/${String(args.repo).trim()}`.toLowerCase();
+  const attached = async () =>
+    ((await deps.query(`SELECT repo FROM sticks_github_attached WHERE stick_id = $1`, [stickId])) as { repo: string }[]).map((r) => r.repo);
+  if (op === "detach_repo") {
+    await deps.query(`DELETE FROM sticks_github_attached WHERE stick_id = $1 AND repo = $2`, [stickId, full]);
+    return { detached: full };
+  }
+  if (op !== "list_repos" && op !== "attach_repo" && !(await attached()).includes(full)) {
+    throw new GithubError(`${full} is not attached to you. Attach it first with github_attach_repo (github_list_repos shows the repos you can attach). Nothing was done.`, 403);
+  }
   const installation = await installationForStick(deps.query, stickId);
   if (!installation) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
   const token = await deps.tokens.token(installation);
@@ -252,5 +275,30 @@ export async function runGithubTool(
     const message = (body as { message?: string })?.message ?? `HTTP ${res.status}`;
     throw new GithubError(res.status === 404 ? `${message}: the repo may not be one the company gave the Sticks App` : message, res.status === 404 ? 404 : res.status === 403 ? 403 : 400);
   }
-  return shapeReply(op, body);
+  if (op === "attach_repo") {
+    // The GET above proved the company's installation can see the repo.
+    const name = (body as { full_name?: string }).full_name ?? full;
+    await deps.query(`INSERT INTO sticks_github_attached (stick_id, repo, name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [stickId, full, name]);
+    return { attached: name, note: `Added ${name} to this chat` };
+  }
+  const shaped = shapeReply(op, body);
+  if (op === "list_repos") {
+    const mine = new Set(await attached());
+    return (shaped as { full_name: string }[]).map((r) => ({ ...r, attached: mine.has(r.full_name.toLowerCase()) }));
+  }
+  return shaped;
+}
+
+/** A Stick's attached repos, oldest first, only when the signed-in session's active company owns the Stick. */
+export async function attachedForMember(query: SqlQuery, sessionToken: string, stickId: string, now = new Date()): Promise<{ repo: string; attached_at: string }[]> {
+  await query(GITHUB_ATTACHED_TABLE_SQL, []);
+  const rows = (await query(
+    `SELECT coalesce(a.name, a.repo) AS repo, a.attached_at FROM sticks_github_attached a
+       JOIN bots b ON b.id = a.stick_id JOIN spaces s ON s.id = b."spaceId"
+       JOIN session se ON se."activeOrganizationId" = s."organizationId"
+       JOIN member m ON m."userId" = se."userId" AND m."organizationId" = se."activeOrganizationId"
+     WHERE se.token = $1 AND se."expiresAt" > $2 AND a.stick_id = $3 ORDER BY a.attached_at`,
+    [sessionToken, now, stickId],
+  )) as { repo: string; attached_at: Date | string }[];
+  return rows.map((r) => ({ repo: r.repo, attached_at: new Date(r.attached_at).toISOString() }));
 }

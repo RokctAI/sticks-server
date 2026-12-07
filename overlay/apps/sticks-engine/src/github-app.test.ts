@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
 import {
   appJwt,
+  attachedForMember,
   githubCall,
   GithubError,
   InstallationTokens,
@@ -33,10 +34,19 @@ function fakeGithub(routes: Record<string, { status?: number; body: unknown }>) 
   return { fetcher, seen };
 }
 
-function installsQuery(installation?: string, boundTo: Record<string, string> = {}) {
+function installsQuery(installation?: string, boundTo: Record<string, string> = {}, attached: string[] = []) {
   const writes: unknown[][] = [];
   const query = async (text: string, values: unknown[] = []) => {
     if (text.startsWith("CREATE TABLE")) return [];
+    if (text.startsWith("SELECT repo FROM sticks_github_attached")) return attached.map((repo) => ({ repo }));
+    if (text.startsWith("INSERT INTO sticks_github_attached")) {
+      attached.push(String(values[1]));
+      return [];
+    }
+    if (text.startsWith("DELETE FROM sticks_github_attached")) {
+      attached.splice(attached.indexOf(String(values[1])), 1);
+      return [];
+    }
     if (text.startsWith("SELECT org_id FROM sticks_github_installs")) {
       const owner = boundTo[String(values[0])];
       return owner && owner !== values[1] ? [{ org_id: owner }] : [];
@@ -125,7 +135,7 @@ describe("GitHub through the Sticks GitHub App", () => {
     expect(db.writes).toHaveLength(0);
   });
 
-  it("maps the twelve tools to GitHub calls and refuses bad names and paths", () => {
+  it("maps the tools to GitHub calls and refuses bad names and paths", () => {
     expect(githubCall("list_repos", {}).path).toBe("/installation/repositories?per_page=100");
     expect(githubCall("read_file", { owner: "RokctAI", repo: "research", path: "notes/market.md", ref: "main" }).path).toBe("/repos/RokctAI/research/contents/notes/market.md?ref=main");
     const w = githubCall("write_file", { owner: "o", repo: "r", path: "a.md", content: "héllo", message: "Add a" });
@@ -137,7 +147,7 @@ describe("GitHub through the Sticks GitHub App", () => {
   });
 
   it("returns a file as text, so a Stick can read research in a repo", async () => {
-    const db = installsQuery("77");
+    const db = installsQuery("77", {}, ["rokctai/research"]);
     const gh = fakeGithub({
       "POST /app/installations/77/access_tokens": { body: { token: "ghs_1", expires_at: "2099-01-01T00:00:00Z" } },
       "GET /repos/RokctAI/research/contents/market.md": { body: { encoding: "base64", path: "market.md", sha: "abc", size: 5, content: Buffer.from("# Mkt").toString("base64") } },
@@ -146,6 +156,29 @@ describe("GitHub through the Sticks GitHub App", () => {
     const out = await runGithubTool({ query: db.query, fetcher: gh.fetcher, tokens, installHint: "" }, "stick_1", "read_file", { owner: "RokctAI", repo: "research", path: "market.md" });
     expect(out).toEqual({ path: "market.md", sha: "abc", size: 5, text: "# Mkt" });
     expect(gh.seen[1]?.headers?.authorization).toBe("Bearer ghs_1");
+  });
+
+  it("works only on repos the Stick attached, like a Claude thread (Ray 2026-12-07)", async () => {
+    const db = installsQuery("77", {}, []);
+    const gh = fakeGithub({
+      "POST /app/installations/77/access_tokens": { body: { token: "ghs_1", expires_at: "2099-01-01T00:00:00Z" } },
+      "GET /installation/repositories?per_page=100": { body: { repositories: [{ full_name: "RokctAI/PlatformStack", private: true, description: null }, { full_name: "RokctAI/research", private: true, description: null }] } },
+      "GET /repos/RokctAI/PlatformStack": { body: { full_name: "RokctAI/PlatformStack" } },
+      "GET /repos/RokctAI/PlatformStack/contents/README.md": { body: { encoding: "base64", path: "README.md", sha: "s", size: 2, content: Buffer.from("hi").toString("base64") } },
+    });
+    const deps = { query: db.query, fetcher: gh.fetcher, tokens: new InstallationTokens(config, gh.fetcher), installHint: "" };
+    const read = () => runGithubTool(deps, "s", "read_file", { owner: "RokctAI", repo: "PlatformStack", path: "README.md" });
+    await expect(read()).rejects.toThrow(/not attached to you. Attach it first/);
+    expect(await runGithubTool(deps, "s", "attach_repo", { owner: "RokctAI", repo: "PlatformStack" })).toEqual({ attached: "RokctAI/PlatformStack", note: "Added RokctAI/PlatformStack to this chat" });
+    expect(await read()).toMatchObject({ text: "hi" });
+    expect(await runGithubTool(deps, "s", "list_repos", {})).toEqual([
+      { full_name: "RokctAI/PlatformStack", private: true, description: null, attached: true },
+      { full_name: "RokctAI/research", private: true, description: null, attached: false },
+    ]);
+    // A repo the company did not give the App can't be attached.
+    await expect(runGithubTool(deps, "s", "attach_repo", { owner: "other", repo: "x" })).rejects.toThrow(/may not be one the company gave/);
+    await runGithubTool(deps, "s", "detach_repo", { owner: "RokctAI", repo: "PlatformStack" });
+    await expect(read()).rejects.toThrow(/not attached/);
   });
 
   it("tells the Stick to ask for GitHub to be connected, or that it is not set up", async () => {
@@ -167,6 +200,20 @@ describe("GitHub through the Sticks GitHub App", () => {
     const r = stickToolRequest("github_read_file", { owner: "o", repo: "r", stick_id: "other" }, { stickId: "s", threadId: "t" }, new Set(["github"]));
     expect(r).toEqual({ plugin: "github", method: "POST", path: "/internal/github/read_file", body: { owner: "o", repo: "r" } });
     for (const n of ["github_write_file", "github_create_issue", "github_comment_on_issue", "github_create_pull_request", "github_merge_pull_request"]) expect(toolRequiresApproval(n, false), n).toBe(true);
-    for (const n of ["github_read_file", "github_list_repos"]) expect(toolRequiresApproval(n, false), n).toBe(false);
+    for (const n of ["github_read_file", "github_list_repos", "github_attach_repo", "github_detach_repo"]) expect(toolRequiresApproval(n, false), n).toBe(false);
+  });
+});
+
+describe("attached repos for the chat", () => {
+  it("lists a Stick's repos for a member of its company, with GitHub's own name", async () => {
+    const seen: unknown[][] = [];
+    const query = async (text: string, values: unknown[] = []) => {
+      if (text.startsWith("CREATE TABLE")) return [];
+      seen.push(values);
+      return [{ repo: "RokctAI/PlatformStack", attached_at: new Date("2026-12-07T10:00:00Z") }];
+    };
+    expect(await attachedForMember(query, "tok", "stick_1", new Date("2026-12-07T12:00:00Z"))).toEqual([{ repo: "RokctAI/PlatformStack", attached_at: "2026-12-07T10:00:00.000Z" }]);
+    expect(seen[0]?.[0]).toBe("tok");
+    expect(seen[0]?.[2]).toBe("stick_1");
   });
 });
