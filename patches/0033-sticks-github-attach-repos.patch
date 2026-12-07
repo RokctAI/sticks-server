@@ -1,0 +1,53 @@
+From 13f0414a5beb634864589fd92832b544f25b2cca Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 13:50:43 +0000
+Subject: [PATCH] Sticks: a Stick attaches the GitHub repos it needs
+
+github_attach_repo and github_detach_repo (Ray 2026-12-07): the company gives the App all repos, each Stick attaches the ones it needs, like a Claude thread. The other github_* tools work only on attached repos (checked by the engine).
+---
+ .../adapters/src/tools/builtin-sticks.tool-definition.ts    | 6 +++++-
+ packages/contracts/src/bots/builtin-tools.ts                | 4 ++++
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 9a7982a..35532c2 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -169,7 +169,11 @@ export const sticksTools: ConnectorTool[] = [
+   },
+   // Sticks (patch 0032): GitHub through the Sticks GitHub App, on the repos the company gave the App. Code, research,
+   // docs: any repo. Reads run free; every write asks the owner.
+-  { name: "github_list_repos", description: "GitHub: list the repos this company gave Sticks access to.", inputSchema: obj({}), readOnly: true },
++  { name: "github_list_repos", description: "GitHub: list the repos this company gave Sticks access to; attached: true marks the ones attached to you.", inputSchema: obj({}), readOnly: true },
++  // Sticks (patch 0033): like a Claude thread, a Stick attaches only the repos it needs; the other github_* tools
++  // work only on attached repos (Ray 2026-12-07).
++  { name: "github_attach_repo", description: "GitHub: attach a repo from github_list_repos to yourself, so you can read and work on it.", inputSchema: obj({ owner: str(), repo: str() }, ["owner", "repo"]) },
++  { name: "github_detach_repo", description: "GitHub: detach a repo you no longer need.", inputSchema: obj({ owner: str(), repo: str() }, ["owner", "repo"]) },
+   { name: "github_get_repo", description: "GitHub: one repo's details (default branch, description).", inputSchema: obj({ owner: str(), repo: str() }, ["owner", "repo"]), readOnly: true },
+   {
+     name: "github_read_file",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 95fcef7..5d128c4 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -80,6 +80,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "pulsar_submit",
+   // Sticks (patch 0032): GitHub through the Sticks GitHub App.
+   "github_list_repos",
++  "github_attach_repo",
++  "github_detach_repo",
+   "github_get_repo",
+   "github_read_file",
+   "github_write_file",
+@@ -214,6 +216,8 @@ export const STICKS_TOOL_NAMES = [
+   "pulsar_submit",
+   // Sticks (patch 0032)
+   "github_list_repos",
++  "github_attach_repo",
++  "github_detach_repo",
+   "github_get_repo",
+   "github_read_file",
+   "github_write_file",
+-- 
+2.43.0
+
