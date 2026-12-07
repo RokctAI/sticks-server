@@ -1,4 +1,4 @@
-From b4b6bba9fbe523d48de5670c5fe28667ae4007f3 Mon Sep 17 00:00:00 2001
+From f790935c3c84d16a1b9c94a61d80c8c87985b480 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 6 Dec 2026 11:24:05 +0000
 Subject: [PATCH] Sticks: the engine's built-in plugins as built-in tools,
@@ -9,12 +9,12 @@ Nothing read plugin_draft, so calculator, duty, goal, record-confirm, email, ten
  .../assembly/run-assembly-capabilities.ts     |   8 +-
  .../src/runs/tools/run-tools-sticks.ts        |  68 +++++++
  packages/adapters/src/runs/tools/run-tools.ts |   3 +
- .../tools/builtin-sticks.tool-definition.ts   | 170 ++++++++++++++++++
+ .../tools/builtin-sticks.tool-definition.ts   | 185 ++++++++++++++++++
  .../adapters/src/tools/builtin-tool-bridge.ts |   6 +
  .../src/tools/builtin.tool-definition.ts      |   3 +
- packages/contracts/src/bots/builtin-tools.ts  |  55 ++++++
- packages/core/src/runs/action-approval.ts     |  18 ++
- 8 files changed, 329 insertions(+), 2 deletions(-)
+ packages/contracts/src/bots/builtin-tools.ts  |  57 ++++++
+ packages/core/src/runs/action-approval.ts     |  19 ++
+ 8 files changed, 347 insertions(+), 2 deletions(-)
  create mode 100644 packages/adapters/src/runs/tools/run-tools-sticks.ts
  create mode 100644 packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 
@@ -149,10 +149,10 @@ index 8295455..2b102cc 100644
    ["user_computer_list", userComputerList],
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 new file mode 100644
-index 0000000..e7ae160
+index 0000000..4b8cc72
 --- /dev/null
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,185 @@
 +// Sticks (patch 0027): the engine's built-in plugins as built-in tools. Each call goes to the Sticks engine
 +// (run-tools-sticks.ts), which runs it on the plugin's own route. Names are the plugins' operation ids; the
 +// overlay's stick-tools.test.ts checks these against the plugin documents.
@@ -247,7 +247,7 @@ index 0000000..e7ae160
 +    name: "email_send",
 +    description:
 +      "Send an email from the person's mailbox. Skill 'draft a reply in my style': first read a few of the person's own emails in the Sent folder (email_folders, email_search, email_read) and write the reply in the same tone, length and sign-off; show the draft, then send (asks for approval).",
-+    inputSchema: obj({ to: str(), subject: str(), body: str(), cc: str(), in_reply_to: str("message_id of the email being answered") }, ["to", "subject", "body"]),
++    inputSchema: obj({ to: str(), subject: str(), body: str(), cc: str(), in_reply_to: str("message_id of the email being answered"), attachments: { type: "array", items: str(), description: "Files on your computer to attach (a quote, an invoice, a tender bid pack): their paths, at most 10 files and 20 MB in all" } }, ["to", "subject", "body"]),
 +  },
 +  {
 +    name: "tenders_prefs",
@@ -267,6 +267,21 @@ index 0000000..e7ae160
 +    description:
 +      "Ask the owner to take on one tender or grant (Approve/Decline). On Approve it is accepted and the reply has the project brief: deadline, briefing, documents to prepare.",
 +    inputSchema: obj({ slug: str("From tenders_matches"), kind }, ["slug"]),
++  },
++  {
++    name: "tenders_submit",
++    description:
++      "Ask the owner to let you click the final Submit on a tender portal (Approve/Decline). Call it only when the bid is filled in, every file is uploaded and you are on the final page. On Approve you may click Submit once, within 15 minutes.",
++    inputSchema: obj(
++      {
++        portal_url: str("The final page's address"),
++        tender: str("Tender number and name, as the portal shows them"),
++        closes: str("Closing date and time"),
++        summary: str("One line: CSD number, price incl. VAT, briefing attended"),
++        files: { type: "array", items: str(), description: "The files you uploaded, as named on the portal" },
++      },
++      ["portal_url", "tender", "closes", "files"],
++    ),
 +  },
 +  {
 +    name: "tenders_skip",
@@ -369,10 +384,10 @@ index 9ffb893..2b3679c 100644
  
  export const FIND_TOOL = "find_tool";
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 299a7bf..d26c254 100644
+index 299a7bf..306ca42 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -49,6 +49,33 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -49,6 +49,34 @@ export const BUILTIN_TOOL_NAMES = [
    "onboarding_state",
    "onboarding_save_answer",
    "onboarding_finish",
@@ -395,6 +410,7 @@ index 299a7bf..d26c254 100644
 +  "tenders_matches",
 +  "tenders_accept",
 +  "tenders_skip",
++  "tenders_submit",
 +  "documents_types",
 +  "documents_parse",
 +  "documents_result",
@@ -406,7 +422,7 @@ index 299a7bf..d26c254 100644
    "request_secret",
    "generate_secret",
    "list_secrets",
-@@ -143,6 +170,34 @@ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answe
+@@ -143,6 +171,35 @@ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answe
  
  /** Sticks (patch 0026): only Sticks whose spawn key starts with this get lesson_script_so_far. */
  export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
@@ -429,6 +445,7 @@ index 299a7bf..d26c254 100644
 +  "tenders_matches",
 +  "tenders_accept",
 +  "tenders_skip",
++  "tenders_submit",
 +  "documents_types",
 +  "documents_parse",
 +  "documents_result",
@@ -442,7 +459,7 @@ index 299a7bf..d26c254 100644
  export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
    const disabled = new Set<string>();
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index d952be2..f145a51 100644
+index d952be2..7363540 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
 @@ -52,6 +52,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
@@ -454,7 +471,7 @@ index d952be2..f145a51 100644
    "purchase_status",
    "read_email",
    "read_file",
-@@ -96,6 +98,14 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+@@ -96,6 +98,15 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
    "send_email",
    "create_space",
    "set_child_bot_model",
@@ -463,13 +480,14 @@ index d952be2..f145a51 100644
 +  "email_unsubscribe",
 +  "email_move",
 +  "tenders_accept",
++  "tenders_submit",
 +  "pulsar_create",
 +  "pulsar_update",
 +  "pulsar_submit",
  ]);
  const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
    // Permanent: the owner sees the exact address before it is theirs for good.
-@@ -316,6 +326,14 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+@@ -316,6 +327,14 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",
