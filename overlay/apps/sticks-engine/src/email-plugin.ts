@@ -94,7 +94,18 @@ export function emailPluginDocument(engineUrl: string): unknown {
                 schema: {
                   type: "object",
                   required: ["to", "subject", "body"],
-                  properties: { to: { type: "string" }, subject: { type: "string" }, body: { type: "string" }, cc: { type: "string" }, in_reply_to: { type: "string", description: "message_id of the email being answered" } },
+                  properties: {
+                    to: { type: "string" },
+                    subject: { type: "string" },
+                    body: { type: "string" },
+                    cc: { type: "string" },
+                    in_reply_to: { type: "string", description: "message_id of the email being answered" },
+                    attachments: {
+                      type: "array",
+                      items: { type: "string" },
+                      description: "Files on your computer to attach (a quote, an invoice, a tender bid pack): their paths, at most 10 files and 20 MB in all",
+                    },
+                  },
                 },
               },
             },
@@ -121,7 +132,7 @@ export async function seedEmailPlugin(repo: DraftRepository, engineUrl: string):
 const ALLOWED: Record<(typeof EMAIL_OPS)[number], { method: "GET" | "POST"; fields: readonly string[] }> = {
   search: { method: "GET", fields: ["query", "folder", "limit", "unread_only"] },
   read: { method: "GET", fields: ["uid", "folder"] },
-  send: { method: "POST", fields: ["to", "subject", "body", "cc", "in_reply_to"] },
+  send: { method: "POST", fields: ["to", "subject", "body", "cc", "in_reply_to", "attachments"] },
   folders: { method: "GET", fields: [] },
   senders: { method: "GET", fields: ["folder", "limit"] },
   unsubscribe: { method: "POST", fields: ["uid", "folder"] },
@@ -145,8 +156,48 @@ export function emailGatewayRequest(op: string, method: string, q: URLSearchPara
     if (v !== null && v !== undefined && v !== "") payload[f] = v;
   }
   // A sent email is the Stick's words to a customer: swear words are stripped (swear-filter.ts).
-  if (op === "send") cleanOutgoing(payload, ["subject", "body"]);
+  if (op === "send") {
+    cleanOutgoing(payload, ["subject", "body"]);
+    if (payload.attachments !== undefined) payload.attachments = attachmentPaths(payload.attachments);
+  }
   return { cmd: `api.sticks.email.${op}`, payload };
 }
 
 export const GATEWAY_PATH = "/api/v1/method/rokct.platform.api";
+
+// Attachments (Ray 2026-12-07: quotes, invoices and tender bid packs need them; their absence was a bug). The Stick
+// names files on its own computer; the engine reads them there and passes the bytes to Pulsar, which attaches them.
+// The owner sees the file names on the Approve card before anything is sent.
+export const MAX_ATTACHMENTS = 10;
+export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+/** Checks the paths the Stick gave: a list of plain paths, at most 10, none climbing out with "..". */
+export function attachmentPaths(v: unknown): string[] {
+  const list = typeof v === "string" ? [v] : v;
+  if (!Array.isArray(list) || !list.every((x) => typeof x === "string" && x.trim() !== "")) {
+    throw new EmailProxyError("attachments must be a list of file paths", 400);
+  }
+  if (list.length > MAX_ATTACHMENTS) throw new EmailProxyError(`at most ${MAX_ATTACHMENTS} attachments`, 400);
+  for (const p of list) if (p.split(/[\\/]/).includes("..")) throw new EmailProxyError(`not a file on your computer: ${p}`, 400);
+  return list.map((p) => p.trim());
+}
+
+export type EmailAttachment = { name: string; data: string };
+
+/** Reads each file through `read` (the Stick's computer) and returns names with base64 bytes, 20 MB in all. */
+export async function loadAttachments(paths: string[], read: (path: string) => Promise<Uint8Array>): Promise<EmailAttachment[]> {
+  const out: EmailAttachment[] = [];
+  let total = 0;
+  for (const path of paths) {
+    let bytes: Uint8Array;
+    try {
+      bytes = await read(path);
+    } catch {
+      throw new EmailProxyError(`could not read ${path} on your computer`, 400);
+    }
+    total += bytes.byteLength;
+    if (total > MAX_ATTACHMENT_BYTES) throw new EmailProxyError("attachments are over 20 MB in all", 400);
+    out.push({ name: path.split(/[\\/]/).pop() || "file", data: Buffer.from(bytes).toString("base64") });
+  }
+  return out;
+}

@@ -6,6 +6,8 @@
 // A Stick therefore cannot accept a tender by itself. Turning one down only hides that match, so `skip` is a GET
 // the Stick calls after the owner taps Decline (or says no in chat); the owner is never asked twice for one match.
 // Preferences are the owner's own screen: prefs_set is not reachable from here.
+// Ray 2026-12-07: a tender is never sent from our platform email or a relay that uses our email; only from the
+// customer's own connected mailbox (email plugin), or on the portal after the owner's Approve.
 // The Stick learns how to use these from the built-in skill "Check tenders" (patches/0020): a plugin draft keeps only
 // operation names, so the description below is for people reading this file, not for the model.
 import { draftFromOpenApi } from "./plugin-builder.js";
@@ -25,7 +27,7 @@ export function tendersPluginDocument(engineUrl: string): unknown {
       title: "Tenders and grants (built-in plugin)",
       version: "1.0.0",
       description:
-        "Public tenders and grants that fit what the owner picked in the app. Skill 'check tenders' (for a routine such as every weekday morning): call tenders_matches for tender and for grant; for each match, call tenders_accept with its slug, saying in one line what it is, who issued it and the closing date, so the owner gets an Approve/Decline ask. If the owner declines, call tenders_skip with that slug. Never pick for the owner.",
+        "Public tenders and grants that fit what the owner picked in the app. Skill 'check tenders' (for a routine such as every weekday morning): call tenders_matches for tender and for grant; for each match, call tenders_accept with its slug, saying in one line what it is, who issued it and the closing date, so the owner gets an Approve/Decline ask. If the owner declines, call tenders_skip with that slug. Never pick for the owner. Submitting a bid: by email only from the person's own connected mailbox (email_send with the bid pack as attachments), never from your own address or any platform email; on a portal only after the owner taps Submit.",
     },
     servers: [{ url: engineUrl }],
     paths: {
