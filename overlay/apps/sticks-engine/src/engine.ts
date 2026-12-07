@@ -7,7 +7,7 @@ import { deployMigrations } from "../../../packages/db/src/index.ts";
 import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/src/index.ts";
 import { databaseUrlWithPassword, readSecret, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
-import { helperSandboxFromEnv } from "./helper-computer.js";
+import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
@@ -44,7 +44,7 @@ import { providerKeysInEnv } from "./gateway.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
-import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, seedEmailPlugin } from "./email-plugin.js";
+import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
@@ -1056,6 +1056,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           const r = mapCall(c.req.param("op"), c.req.method, new URL(c.req.url).searchParams, body);
           const stick = c.req.header("x-sticks-stick") ?? "";
           if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+          // Email attachments are paths on the Stick's own computer: read them there (the helper keeps reads inside
+          // the Stick's folder) and send the bytes on to Pulsar, which attaches them.
+          if (plugin === EMAIL_PLUGIN_NAME && Array.isArray(r.payload.attachments)) {
+            const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
+            r.payload.attachments = await loadAttachments(r.payload.attachments as string[], async (path) => {
+              const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
+              return new Uint8Array(Buffer.from(got.base64, "base64"));
+            });
+          }
           const requestedBy = c.req.header("x-sticks-requested-by");
           let token = await stickToken(sql, stick, secret);
           if (!token) {
