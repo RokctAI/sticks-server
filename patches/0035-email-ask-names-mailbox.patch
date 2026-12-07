@@ -1,0 +1,87 @@
+From c28f1e86448f995511e744af527fc15dc4537db3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 18:08:06 +0000
+Subject: [PATCH] Sticks: name the mailbox (Gmail or Email) on email send asks
+
+The Sticks app's Email card says "Sent from your <app>" from the ask's app field (agent #997/#998). Gmail send/reply tools get app Gmail; the core email connector's email_send gets app Email. Adds an optional app string to the ask block schema.
+---
+ .../src/approvals/approval-ask.test.ts        | 11 +++++++++
+ .../adapters/src/approvals/approval-ask.ts    | 23 +++++++++++++++++++
+ .../contracts/src/threads/message-blocks.ts   |  2 ++
+ 3 files changed, 36 insertions(+)
+
+diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
+index 51f467d..745c2eb 100644
+--- a/packages/adapters/src/approvals/approval-ask.test.ts
++++ b/packages/adapters/src/approvals/approval-ask.test.ts
+@@ -632,3 +632,14 @@ describe("Sticks tender submit card", () => {
+     expect(b.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
+   });
+ });
++
++describe("Sticks mailbox app on email asks", () => {
++  it("names Gmail on a Gmail send and Email on the core connector's send", () => {
++    expect(buildApprovalAskBlock("eff_1", "GMAIL_SEND_EMAIL", { to: "a@b.co", subject: "Hi", body: "x" }, [])).toMatchObject({ kind: "ask", app: "Gmail" });
++    expect(buildApprovalAskBlock("eff_2", "email_send", { to: "a@b.co", subject: "Hi", body: "x" }, [])).toMatchObject({ kind: "ask", app: "Email" });
++  });
++  it("leaves other asks without an app", () => {
++    expect(buildApprovalAskBlock("eff_3", "GMAIL_FETCH_EMAILS", {}, [])).not.toHaveProperty("app");
++    expect(buildApprovalAskBlock("eff_4", "send_email", { to: "a@b.co" }, [])).not.toHaveProperty("app");
++  });
++});
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index 2f8af65..4047f79 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -73,12 +73,35 @@ export type ApprovalCardOptions = {
+   allowOutgoingDraft?: boolean;
+ };
+ 
++/**
++ * Sticks: the mailbox an email send goes from, named on the ask (Ray 2026-12-07), so the Sticks app's Email card
++ * says "Sent from your Gmail" or "Sent from your Email". Gmail = the Gmail app's send/reply tools; Email = the core
++ * email connector (api.connectors.email, our email_send plugin tool). Other tools get no app.
++ */
++export function sticksMailboxApp(toolName: string): string | undefined {
++  if (toolName === "email_send") return "Email";
++  if (/^GMAIL_/.test(toolName) && /(SEND|REPLY)/.test(toolName)) return "Gmail";
++  return undefined;
++}
++
+ export function buildApprovalAskBlock(
+   effectId: string,
+   toolName: string,
+   args: Record<string, unknown>,
+   secrets: string[],
+   options?: ApprovalCardOptions,
++): MessageBlock {
++  const block = buildApprovalAskBlockUpstream(effectId, toolName, args, secrets, options);
++  const app = sticksMailboxApp(toolName);
++  return app && block.kind === "ask" ? { ...block, app } : block;
++}
++
++function buildApprovalAskBlockUpstream(
++  effectId: string,
++  toolName: string,
++  args: Record<string, unknown>,
++  secrets: string[],
++  options?: ApprovalCardOptions,
+ ): MessageBlock {
+   // Sticks: a tender's final Submit (Ray 2026-12-06: only the owner approves, every time). The card carries the
+   // portal, the tender, the closing time and the files as JSON, so the Sticks app draws its tender slip, and it never
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index b10bbe0..c7066c7 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -123,6 +123,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     text: z.string(),
+     approvalEffectId: Id.optional(),
+     outgoingDraft: OutgoingDraft.optional(),
++    /** Sticks: the app the action runs in (e.g. "Gmail", "Email"), so apps can say where an email goes from. */
++    app: z.string().max(200).optional(),
+     instructionUpdate: z
+       .object({
+         botId: Id,
+-- 
+2.43.0
+
