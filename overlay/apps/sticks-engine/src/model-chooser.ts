@@ -101,6 +101,8 @@ export function gatewayAsk(opts: {
   headersFor: (provider: string) => Record<string, string>;
   fetchFn?: typeof fetch;
   timeoutMs?: number;
+  /** The answer's length; the router needs one word (8), a summary more. */
+  maxTokens?: number;
 }) {
   const f = opts.fetchFn ?? fetch;
   return async (tier: AutoTier, prompt: string): Promise<string> => {
@@ -111,7 +113,7 @@ export function gatewayAsk(opts: {
       const r = await f(`${base}/v1/messages`, {
         method: "POST",
         headers: { ...headers, "anthropic-version": "2023-06-01" },
-        body: JSON.stringify({ model: tier.id, max_tokens: 8, messages: [{ role: "user", content: prompt }] }),
+        body: JSON.stringify({ model: tier.id, max_tokens: opts.maxTokens ?? 8, messages: [{ role: "user", content: prompt }] }),
         signal,
       });
       if (!r.ok) throw new Error(`gateway ${r.status}`);
@@ -121,7 +123,7 @@ export function gatewayAsk(opts: {
     const r = await f(`${base}/v1/chat/completions`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ model: tier.id, max_tokens: 8, messages: [{ role: "user", content: prompt }] }),
+      body: JSON.stringify({ model: tier.id, max_tokens: opts.maxTokens ?? 8, messages: [{ role: "user", content: prompt }] }),
       signal,
     });
     if (!r.ok) throw new Error(`gateway ${r.status}`);

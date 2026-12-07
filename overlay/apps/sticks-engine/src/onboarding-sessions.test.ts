@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey } from "./onboarding-sessions.js";
+import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH } from "./onboarding-sessions.js";
 
 function fakeDb() {
   const rows = new Map<string, { token: string; stick_id: string | null }>();
@@ -81,5 +81,35 @@ describe("sweeping finished signups", () => {
     expect(await sweepFinishedSessions(query, new Date("2026-12-06T10:00:00Z"))).toBe(1);
     expect(ran).toContain(`DELETE FROM organization ["org-a"]`);
     expect(ran).toContain(`DELETE FROM "user" ["u-a"]`);
+  });
+});
+
+describe("keepAsChiefOfStaff", () => {
+  const fake = () => {
+    const calls: Array<{ sql: string; p: unknown[] }> = [];
+    const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
+      calls.push({ sql, p });
+      if (sql.includes("FROM bots WHERE id")) return [{ spaceId: "sp1", userId: "u1" }];
+      if (sql.includes("FROM messages m")) return [{ role: "user", blocks: [{ type: "text", text: "We sell shoes" }] }];
+      return [];
+    };
+    return { q, calls };
+  };
+  it("writes one summary and keeps the Stick with AI", async () => {
+    const { q, calls } = fake();
+    const now = new Date("2026-12-07T00:00:00Z");
+    await keepAsChiefOfStaff(q, "b1", true, async () => "- sells shoes", now);
+    const mem = calls.find((c) => c.sql.includes("INSERT INTO memory_documents"))!;
+    expect(mem.p).toContain(ONBOARDING_SUMMARY_PATH);
+    expect(mem.p).toContain("- sells shoes");
+    const upd = calls.find((c) => c.sql.startsWith("UPDATE bots"))!;
+    expect(upd.p).toEqual(["b1", `${CHIEF_OF_STAFF_SPAWN_KEY}:b1`, [], null, now]);
+  });
+  it("archives, never deletes, on a plan without AI", async () => {
+    const { q, calls } = fake();
+    const now = new Date("2026-12-07T00:00:00Z");
+    await keepAsChiefOfStaff(q, "b1", false, async () => "x", now);
+    expect(calls.some((c) => c.sql.includes("memory_documents") || c.sql.startsWith("DELETE"))).toBe(false);
+    expect(calls.find((c) => c.sql.startsWith("UPDATE bots"))!.p[3]).toBe(now);
   });
 });
