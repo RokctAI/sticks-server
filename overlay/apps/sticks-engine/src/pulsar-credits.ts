@@ -254,12 +254,13 @@ export async function resumeAfterRenewal(
   query: SqlQuery,
   scope: "cycle" | "day" | "all",
   wake: (botId: string, where?: PausedRun) => Promise<void>,
+  org?: string,
 ): Promise<string[]> {
   await query(CREDIT_PAUSED_TABLE_SQL, []);
   await query(CREDIT_PAUSED_WHERE_SQL, []);
   const rows = (await query(
-    `SELECT bot_id, reason, run_id, thread_id, space_id, user_id FROM sticks_credit_paused ORDER BY paused_at`,
-    [],
+    `SELECT bot_id, reason, run_id, thread_id, space_id, user_id FROM sticks_credit_paused${pausedOf(org)} ORDER BY paused_at`,
+    orgArgs(org),
   )) as Array<{ bot_id: string; reason: string; run_id: string | null; thread_id: string | null; space_id: string | null; user_id: string | null }>;
   const woken: string[] = [];
   for (const row of rows) {
@@ -293,6 +294,18 @@ export const CREDIT_RENEWALS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_cred
   day_at timestamptz
 )`;
 
+/** One tenant's renewals on a shared engine (Pulsar names its site). The single row above is a bundled engine's. */
+export const CREDIT_RENEWALS_ORG_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_renewals_org (
+  org text PRIMARY KEY,
+  cycle_at timestamptz,
+  day_at timestamptz
+)`;
+
+/** Limits paused rows to one tenant's Sticks (its engine organization) when org is given. */
+const pausedOf = (org: string | undefined) =>
+  org === undefined ? "" : ` WHERE bot_id IN (SELECT b.id FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE s."organizationId" = $1)`;
+const orgArgs = (org: string | undefined) => (org === undefined ? [] : [org]);
+
 export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: string; balance?: number };
 
 /** Micro-dollars to whole credits (10,000 micros make one credit). */
@@ -303,8 +316,8 @@ export const microsToCredits = (m: number): number => Math.floor(m / 10_000);
  * says the balance is low, plus `renews_at` when Pulsar gives it. Pulsar being unreachable only drops those two:
  * the paused/renewed state still answers.
  */
-export async function creditsView(query: SqlQuery, t?: CreditsTransport): Promise<CreditsView> {
-  const view = await creditsState(query);
+export async function creditsView(query: SqlQuery, t?: CreditsTransport, org?: string): Promise<CreditsView> {
+  const view = await creditsState(query, org);
   if (!t) return view;
   try {
     const r = await t.call("/credits/balance", {});
@@ -323,7 +336,16 @@ export async function creditsView(query: SqlQuery, t?: CreditsTransport): Promis
  * Notes that credits renewed now (Pulsar's POST /internal/credits/renewed), before any Stick is woken. A "cycle"
  * renewal covers tenant credits, a "day" renewal covers a Stick's daily cap, "all" covers both.
  */
-export async function recordRenewal(query: SqlQuery, scope: "cycle" | "day" | "all", at: Date = new Date()): Promise<void> {
+export async function recordRenewal(query: SqlQuery, scope: "cycle" | "day" | "all", at: Date = new Date(), org?: string): Promise<void> {
+  if (org !== undefined) {
+    await query(CREDIT_RENEWALS_ORG_TABLE_SQL, []);
+    await query(
+      `INSERT INTO sticks_credit_renewals_org (org, cycle_at, day_at) VALUES ($3, $1, $2)
+       ON CONFLICT (org) DO UPDATE SET cycle_at = COALESCE($1, sticks_credit_renewals_org.cycle_at), day_at = COALESCE($2, sticks_credit_renewals_org.day_at)`,
+      [scope === "day" ? null : at, scope === "cycle" ? null : at, org],
+    );
+    return;
+  }
   await query(CREDIT_RENEWALS_TABLE_SQL, []);
   await query(
     `INSERT INTO sticks_credit_renewals (id, cycle_at, day_at) VALUES (1, $1, $2)
@@ -336,15 +358,21 @@ export async function recordRenewal(query: SqlQuery, scope: "cycle" | "day" | "a
  * The state for the app, from the recorded pauses and the renewals. Every pause must have been renewed after it
  * was recorded (its own kind of renewal) for the state to be "back"; one still waiting makes it "out".
  */
-export async function creditsState(query: SqlQuery): Promise<CreditsView> {
+export async function creditsState(query: SqlQuery, org?: string): Promise<CreditsView> {
   await query(CREDIT_PAUSED_TABLE_SQL, []);
   await query(CREDIT_RENEWALS_TABLE_SQL, []);
-  const paused = (await query(`SELECT reason, paused_at FROM sticks_credit_paused`, [])) as Array<{ reason: string; paused_at: Date | string }>;
+  const paused = (await query(`SELECT reason, paused_at FROM sticks_credit_paused${pausedOf(org)}`, orgArgs(org))) as Array<{ reason: string; paused_at: Date | string }>;
   if (paused.length === 0) return { state: "ok" };
-  const renewed = (await query(`SELECT cycle_at, day_at FROM sticks_credit_renewals WHERE id = 1`, [])) as Array<{ cycle_at: Date | string | null; day_at: Date | string | null }>;
+  type Renewed = Array<{ cycle_at: Date | string | null; day_at: Date | string | null }>;
+  const renewed = [...((await query(`SELECT cycle_at, day_at FROM sticks_credit_renewals WHERE id = 1`, [])) as Renewed)];
+  if (org !== undefined) {
+    await query(CREDIT_RENEWALS_ORG_TABLE_SQL, []);
+    renewed.push(...((await query(`SELECT cycle_at, day_at FROM sticks_credit_renewals_org WHERE org = $1`, [org])) as Renewed));
+  }
   const at = (v: Date | string | null | undefined) => (v ? new Date(v).getTime() : -Infinity);
-  const cycle = at(renewed[0]?.cycle_at);
-  const day = at(renewed[0]?.day_at);
+  // The bundled engine's single row and the tenant's own row: the later renewal counts.
+  const cycle = Math.max(-Infinity, ...renewed.map((x) => at(x.cycle_at)));
+  const day = Math.max(-Infinity, ...renewed.map((x) => at(x.day_at)));
   const stillOut = paused.some((p) => {
     const renewedAt = p.reason === "stick_daily_cap" ? Math.max(day, cycle) : cycle;
     return renewedAt < new Date(p.paused_at).getTime();
@@ -356,9 +384,9 @@ export async function creditsState(query: SqlQuery): Promise<CreditsView> {
  * The owner told the Sticks to carry on (the app's Continue button): clears the pauses, but only once credits
  * have renewed, so tapping early changes nothing. Returns true when it cleared.
  */
-export async function acknowledgeCreditsBack(query: SqlQuery): Promise<boolean> {
-  if ((await creditsState(query)).state !== "back") return false;
-  await query(`DELETE FROM sticks_credit_paused`, []);
+export async function acknowledgeCreditsBack(query: SqlQuery, org?: string): Promise<boolean> {
+  if ((await creditsState(query, org)).state !== "back") return false;
+  await query(`DELETE FROM sticks_credit_paused${pausedOf(org)}`, orgArgs(org));
   return true;
 }
 
