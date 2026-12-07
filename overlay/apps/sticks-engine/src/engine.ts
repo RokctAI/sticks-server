@@ -26,7 +26,7 @@ import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { attachedForMember, GithubError, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
@@ -999,8 +999,31 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     handles.app.post("/internal/credits/checkout", async (c) => {
       const org = await orgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
-      const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown };
-      const r = await webCheckout(creditsTransport(org), String(body.product_id ?? ""));
+      const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; save_card?: unknown };
+      const r = await webCheckout(creditsTransport(org), String(body.product_id ?? ""), body.save_card === true);
+      return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
+    });
+    // Saved cards (Ray, 2026-12-04: the hub keeps the card tokens; only handles reach here). GET /internal/credits/cards
+    // lists them; POST /internal/credits/pay_card {product_id, card, key} buys a pack with one (key: one per tap);
+    // POST /internal/credits/remove_card {card} forgets one.
+    handles.app.get("/internal/credits/cards", async (c) => {
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ cards: await savedCards(creditsTransport(org)) });
+    });
+    handles.app.post("/internal/credits/pay_card", async (c) => {
+      const user = await sessionUser(c);
+      const org = await orgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; card?: unknown; key?: unknown };
+      const r = await payWithCard(creditsTransport(org), String(body.product_id ?? ""), String(body.card ?? ""), String(body.key ?? ""), user);
+      return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : r.reason === "pending" ? 202 : 402);
+    });
+    handles.app.post("/internal/credits/remove_card", async (c) => {
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { card?: unknown };
+      const r = await removeCard(creditsTransport(org), String(body.card ?? ""));
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     handles.app.post("/internal/credits/top_up", async (c) => {

@@ -70,11 +70,13 @@ export type CreditsAnswer = {
   /** /credits/checkout: the web order ("pf:<id>", the purchase_token for top_up) and the PayFast form to post. */
   order?: string | undefined;
   checkout?: { url: string; fields: Record<string, string> } | undefined;
+  /** /credits/cards: the tenant's saved cards, as handles; the hub keeps the tokens (Ray, 2026-12-04). */
+  cards?: SavedCard[] | undefined;
 };
 
 /** The four Pulsar calls. Each answers {ok: true, block_micros?} or {ok: false, reason}. */
 export interface CreditsTransport {
-  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance" | "/credits/packs" | "/credits/checkout" | "/credits/top_up", body: Record<string, unknown>): Promise<CreditsAnswer>;
+  call(path: "/credits/reserve" | "/credits/extend" | "/credits/settle" | "/credits/balance" | "/credits/packs" | "/credits/checkout" | "/credits/top_up" | "/credits/cards" | "/credits/pay_card" | "/credits/remove_card", body: Record<string, unknown>): Promise<CreditsAnswer>;
 }
 
 /** HTTP over the unix socket in STICKS_PULSAR_SOCKET, with the per-tenant engine secret. */
@@ -423,11 +425,11 @@ export type WebCheckout = { ok: true; order: string; checkout: { url: string; fi
  * A web purchase of a pack (Pulsar /credits/checkout, a once-off PayFast payment through the hub). The browser posts
  * checkout.fields to checkout.url; after PayFast sends it back, the app calls top_up with purchase_token = order.
  */
-export async function webCheckout(t: CreditsTransport | undefined, productId: string): Promise<WebCheckout> {
+export async function webCheckout(t: CreditsTransport | undefined, productId: string, saveCard = false): Promise<WebCheckout> {
   if (!productId) return { ok: false, reason: "bad_request" };
   if (!t) return { ok: false, reason: "service_unavailable" };
   try {
-    const r = await t.call("/credits/checkout", { product_id: productId });
+    const r = await t.call("/credits/checkout", saveCard ? { product_id: productId, save_card: true } : { product_id: productId });
     if (r.ok && r.order && r.checkout?.url && r.checkout.fields) return { ok: true, order: r.order, checkout: r.checkout };
     return { ok: false, reason: r.reason ?? "service_unavailable" };
   } catch {
@@ -451,4 +453,60 @@ export async function topUp(t: CreditsTransport | undefined, productId: string, 
     added: microsToCredits(r.added_micros ?? 0),
     ...(typeof r.balance_micros === "number" ? { balance: microsToCredits(r.balance_micros) } : {}),
   };
+}
+
+// Saved cards (Ray, 2026-12-04: plans are bought in the hub and card tokens stay there). A web checkout with
+// save_card keeps the card in the hub; the app then pays for packs with it. Only handles pass through here.
+
+export type SavedCard = { card: string; label: string; default: boolean };
+
+/** The tenant's saved cards (Pulsar /credits/cards, from the hub), the default first. None when Pulsar is down. */
+export async function savedCards(t?: CreditsTransport): Promise<SavedCard[]> {
+  if (!t) return [];
+  try {
+    const r = await t.call("/credits/cards", {});
+    if (!r.ok || !Array.isArray(r.cards)) return [];
+    return r.cards
+      .filter((c) => typeof c?.card === "string" && c.card !== "")
+      .map((c) => ({ card: c.card, label: String(c.label ?? ""), default: c.default === true }));
+  } catch {
+    return [];
+  }
+}
+
+export type PayCardResult = { ok: true; added: number; balance?: number; order: string } | { ok: false; reason: string; order?: string };
+
+/**
+ * Buys a pack with a saved card (Pulsar /credits/pay_card): the hub charges the card and Pulsar adds the pack at once.
+ * key is one per tap, so a retry after a dropped answer never charges twice. reason "pending": PayFast was slow; the
+ * app polls top_up with the order.
+ */
+export async function payWithCard(t: CreditsTransport | undefined, productId: string, card: string, key: string, user: string): Promise<PayCardResult> {
+  if (!productId || !card || !key) return { ok: false, reason: "bad_request" };
+  if (!t) return { ok: false, reason: "service_unavailable" };
+  let r: CreditsAnswer;
+  try {
+    r = await t.call("/credits/pay_card", { product_id: productId, card, key, user });
+  } catch {
+    return { ok: false, reason: "service_unavailable" };
+  }
+  if (!r.ok) return { ok: false, reason: r.reason ?? "card_declined", ...(r.order ? { order: r.order } : {}) };
+  return {
+    ok: true,
+    added: microsToCredits(r.added_micros ?? 0),
+    ...(typeof r.balance_micros === "number" ? { balance: microsToCredits(r.balance_micros) } : {}),
+    order: r.order ?? "",
+  };
+}
+
+/** Forgets a saved card in the hub (Pulsar /credits/remove_card). */
+export async function removeCard(t: CreditsTransport | undefined, card: string): Promise<{ ok: boolean; reason?: string }> {
+  if (!card) return { ok: false, reason: "bad_request" };
+  if (!t) return { ok: false, reason: "service_unavailable" };
+  try {
+    const r = await t.call("/credits/remove_card", { card });
+    return r.ok ? { ok: true } : { ok: false, reason: r.reason ?? "refused" };
+  } catch {
+    return { ok: false, reason: "service_unavailable" };
+  }
 }
