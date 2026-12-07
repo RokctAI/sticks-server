@@ -7,6 +7,7 @@
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { TENANTS_TABLE_SQL } from "./tenants.js";
+import { siteKey } from "./caller-keys.js";
 import { LESSON_RUNS_HOST_SPACE_SQL, LESSON_RUNS_TABLE_SQL } from "./lesson-runs.js";
 import type { CreditsAnswer, CreditsTransport } from "./pulsar-credits.js";
 
@@ -49,7 +50,7 @@ export async function tenantPulsar(query: SqlQuery, tenant: string): Promise<str
 }
 
 /** Where a call goes: a bundled engine's unix socket, or a tenant's Pulsar on the network with its site. */
-export type PulsarTarget = { socketPath: string } | { url: string; site: string };
+export type PulsarTarget = { socketPath: string } | { url: string; site: string; key?: string };
 
 /** One POST to Pulsar's engine routes with the engine secret. Answers the parsed JSON body. */
 export function pulsarCall(target: PulsarTarget, path: string, secret: string, body: unknown, timeoutMs = 20_000): Promise<Record<string, unknown>> {
@@ -57,7 +58,7 @@ export function pulsarCall(target: PulsarTarget, path: string, secret: string, b
     const payload = JSON.stringify(body);
     const headers: Record<string, string | number> = {
       "content-type": "application/json",
-      authorization: `Bearer ${secret}`,
+      authorization: `Bearer ${"key" in target && target.key ? target.key : secret}`,
       "content-length": Buffer.byteLength(payload),
     };
     let where: { socketPath: string } | { host: string; port: number };
@@ -106,7 +107,11 @@ export async function targetForOrg(query: SqlQuery, org: string | undefined, soc
       const school = await schoolOfLessonOrg(query, org);
       if (school) rows = await pulsarOf(school);
     }
-    if (rows[0]) return { url: rows[0].url, site: rows[0].site };
+    if (rows[0]) {
+      // The docker's own caller key (caller-keys.ts); the engine's secret only for a site registered before keys.
+      const key = await siteKey(query, rows[0].site);
+      return { url: rows[0].url, site: rows[0].site, ...(key ? { key } : {}) };
+    }
   }
   return socketPath ? { socketPath } : undefined;
 }

@@ -58,7 +58,7 @@ describe("where each tenant's Pulsar listens (shared engine docker)", () => {
 
 describe("credits reach each tenant's own Pulsar (shared engine)", () => {
   async function twoPulsars() {
-    const seen: Array<{ port: number; site?: string; path?: string; body: Record<string, unknown> }> = [];
+    const seen: Array<{ port: number; site?: string; path?: string; body: Record<string, unknown>; auth?: string }> = [];
     const start = () =>
       new Promise<number>((resolve) => {
         const server = createServer((req, res) => {
@@ -66,7 +66,7 @@ describe("credits reach each tenant's own Pulsar (shared engine)", () => {
           req.on("data", (c) => (body += c));
           req.on("end", () => {
             const port = (server.address() as AddressInfo).port;
-            seen.push({ port, site: req.headers["x-sticks-site"] as string, path: req.url, body: JSON.parse(body) });
+            seen.push({ port, site: req.headers["x-sticks-site"] as string, path: req.url, body: JSON.parse(body), auth: req.headers.authorization });
             res.setHeader("content-type", "application/json");
             res.end(JSON.stringify({ ok: true, block_micros: 5 }));
           });
@@ -86,6 +86,7 @@ describe("credits reach each tenant's own Pulsar (shared engine)", () => {
     const stickOrg: Record<string, string> = { stickA: "orgA", stickB: "orgB", host: "orgLesson", stray: "orgNone" };
     const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
       if (sql.startsWith("CREATE") || sql.startsWith("ALTER")) return [];
+      if (sql.startsWith("SELECT c.key FROM sticks_caller_sites")) return p[0] === "b.usesticks.com" ? [{ key: "sck_b" }] : [];
       if (sql.includes("FROM sticks_lesson_runs")) return p[0] === "orgLesson" ? [{ org: "orgA" }] : [];
       if (sql.startsWith("SELECT p.url, t.site")) {
         const t = tenants[p[0] as string];
@@ -114,6 +115,8 @@ describe("credits reach each tenant's own Pulsar (shared engine)", () => {
         [p.b, "b.usesticks.com", "/credits/settle"],
       ]);
       expect(runOrg.size).toBe(0);
+      // b's docker has its own caller key: the engine sends it, never the engine secret
+      expect(new Set(p.seen.map((s) => s.auth))).toEqual(new Set(["Bearer sck_b"]));
     } finally {
       p.close();
     }

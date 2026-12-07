@@ -1,6 +1,7 @@
 // Idle and next-wake (spec 7.6; brief task 8). The runner reads GET /internal/idle to decide when to stop a
 // tenant's container, and the next wake time to start it again. Nothing here polls: the snapshot is computed
 // when it is asked for, and pushed when it changes (see the PR for what drives the change).
+import { callerScope } from "./caller-keys.js";
 import { timingSafeEqual } from "node:crypto";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { readSecret, SECRETS_DIR } from "./config.js";
@@ -94,6 +95,8 @@ export function engineSecretFrom(dir: string = SECRETS_DIR): string | undefined 
 
 /** Constant-time check of `Authorization: Bearer <secret>`. Pure; tested. */
 export function bearerMatches(header: string | undefined, secret: string | undefined): boolean {
+  // A tenant docker's caller key, already checked for this route and its site (caller-keys.ts, engine.ts).
+  if (header !== undefined && callerScope.getStore()?.bearer === header) return true;
   if (!secret || !header?.startsWith("Bearer ")) return false;
   const given = Buffer.from(header.slice("Bearer ".length));
   const expected = Buffer.from(secret);
