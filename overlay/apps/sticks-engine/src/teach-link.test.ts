@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { lessonPrompt, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
+import { draftTaughtSkill, lessonPrompt, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 
 function fakeDb() {
   const tokens: Array<{ token_hash: string; bot_id: string; user_id: string }> = [];
   const lessons: Array<unknown[]> = [];
+  const skills: Array<unknown[]> = [];
   const query = async (sql: string, v: unknown[] = []) => {
     if (sql.startsWith("DELETE FROM sticks_teach_tokens")) {
       for (let i = tokens.length - 1; i >= 0; i--) if (tokens[i]!.bot_id === v[0] && tokens[i]!.user_id === v[1]) tokens.splice(i, 1);
@@ -12,9 +13,10 @@ function fakeDb() {
     if (sql.startsWith("INSERT INTO sticks_teach_tokens")) tokens.push({ token_hash: v[0] as string, bot_id: v[1] as string, user_id: v[2] as string });
     if (sql.startsWith("SELECT user_id FROM sticks_teach_tokens")) return tokens.filter((t) => t.token_hash === v[0] && t.bot_id === v[1]);
     if (sql.startsWith("INSERT INTO sticks_teach_lessons")) lessons.push(v);
+    if (sql.startsWith("INSERT INTO taught_skills")) skills.push(v);
     return [];
   };
-  return { query, tokens, lessons };
+  return { query, tokens, lessons, skills };
 }
 
 const tokenOf = (url: string) => new URL(url).searchParams.get("t")!;
@@ -82,5 +84,17 @@ describe("lessons", () => {
     expect(p).toContain("3. Submit the form (picture saved)");
     expect(p).toContain("checklist skill");
     expect(p).not.toContain("base64");
+  });
+
+  it("puts the lesson in the taught-skills list as a draft to check", async () => {
+    const db = fakeDb();
+    const l = readLesson(body);
+    const id = await draftTaughtSkill(db.query, { spaceId: "s1", botId: "bot1", userId: "u1" }, l, "tch1");
+    const row = db.skills[0]!;
+    expect(row.slice(0, 5)).toEqual(["tch1", "s1", "bot1", "u1", "Shown in Chrome on 2026-12-08"]);
+    const pb = JSON.parse(row[5] as string);
+    expect(pb.steps[0]).toBe('Click "Sign in"');
+    expect(pb.approvalBoundaries).toContain("private value");
+    expect(lessonPrompt(l, "L1", id)).toContain("draft tch1");
   });
 });
