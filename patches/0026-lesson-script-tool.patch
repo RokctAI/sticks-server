@@ -1,0 +1,112 @@
+From d54ea0f1373f70a3724a2adca9d194ec5f0742ec Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 11:20:36 +0000
+Subject: [PATCH] Sticks: lesson_script_so_far for live lesson hosts only; the
+ engine works out the taught part from the run's clock
+
+---
+ .../assembly/run-assembly-capabilities.ts     |  4 +++-
+ .../src/runs/tools/run-tools-messaging.ts     | 23 +++++++++++++++++++
+ .../builtin-conversation.tool-definition.ts   |  7 ++++++
+ packages/contracts/src/bots/builtin-tools.ts  |  5 ++++
+ 4 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+index a49bae8..4efe5f3 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+@@ -1,6 +1,6 @@
+ import type { AgentRunRequest } from "@rakazo/adapter-kit";
+ import type { MessageBlock } from "@rakazo/contracts";
+-import { disabledBuiltinToolSet, ONBOARDING_SPAWN_PREFIX, ONBOARDING_TOOL_NAMES } from "@rakazo/contracts";
++import { disabledBuiltinToolSet, ONBOARDING_SPAWN_PREFIX, ONBOARDING_TOOL_NAMES, LESSON_HOST_SPAWN_PREFIX } from "@rakazo/contracts";
+ import {
+   BACKGROUND_HELPER_TRIGGER,
+   chatAppConnectNote,
+@@ -537,6 +537,8 @@ export async function resolveRunCapabilities(
+   const disabledBuiltinTools = disabledBuiltinToolSet(bot.disabledBuiltinTools);
+   // Sticks (patch 0025): the onboarding tools belong to onboarding Sticks only.
+   if (!bot.spawnKey?.startsWith(ONBOARDING_SPAWN_PREFIX)) for (const name of ONBOARDING_TOOL_NAMES) disabledBuiltinTools.add(name);
++  // Sticks (patch 0026): the lesson script tool belongs to live lesson hosts only.
++  if (!bot.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) disabledBuiltinTools.add("lesson_script_so_far");
+   const replyMode = runReplyMode(run.trigger, bot.replyMode, disabledBuiltinTools);
+   const emailName = deps.inboundEmailDomain
+     ? await deps.prisma.botEmailAddress.findUnique({
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index 1167fce..6b06c23 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -278,6 +278,29 @@ export const messagingTools: ToolHandlers = {
+       }),
+     );
+   },
++  // Sticks (patch 0026): the engine works out the taught script from this Stick's lesson run and the clock.
++  async lesson_script_so_far(ctx, call) {
++    let secret = "";
++    try {
++      secret = (await readFile(join(process.env.STICKS_SECRETS_DIR || "/run/secrets", "engine_secret"), "utf8")).trim();
++    } catch {
++      secret = "";
++    }
++    if (!secret) return call.finish({ error: "Lessons are not set up on this engine." });
++    try {
++      const res = await fetch(`http://127.0.0.1:${process.env.API_PORT || "3100"}/internal/lessons/stick/script`, {
++        method: "POST",
++        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
++        body: JSON.stringify({ stick_id: ctx.bot.id }),
++        signal: AbortSignal.timeout(10_000),
++      });
++      const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: unknown };
++      if (!res.ok) return call.finish({ error: typeof body.error === "string" ? body.error : `HTTP ${res.status}` });
++      return call.finish(body.result ?? {});
++    } catch {
++      return call.finish({ error: "The lesson script could not be read." });
++    }
++  },
+   // Sticks (patch 0021): one emoji on the person's message (the newest one unless message_id names another).
+   async react(ctx, call) {
+     const emoji = String(call.args.emoji ?? "").trim();
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index c6c64a3..5c785e7 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -154,6 +154,13 @@ export const conversationTools: ConnectorTool[] = [
+       };
+     },
+   },
++  // Sticks (patch 0026): a live lesson host's view of the script, shown only to lesson hosts.
++  {
++    name: "lesson_script_so_far",
++    description:
++      "Live lesson: the parts of the lesson script taught so far, and how many minutes into the lesson it is. Call it before every answer and answer only from what it returns.",
++    inputSchema: { type: "object", properties: {} },
++  },
+   // Sticks (patch 0021): reactions, stored in the engine's sticks_reactions table and shown by the app.
+   {
+     name: "react",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index f0508a4..299a7bf 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -41,6 +41,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "ask_user",
+   "connect_app",
+   "message_user",
++  // Sticks (patch 0026): a live lesson's host reads the script taught so far. Hidden from every other Stick.
++  "lesson_script_so_far",
+   // Sticks (patch 0021): a Stick reacts to the owner's message with one emoji.
+   "react",
+   // Sticks (patch 0025): the onboarding Stick's three hub tools. Hidden from every other Stick.
+@@ -139,6 +141,9 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
+ export const ONBOARDING_SPAWN_PREFIX = "sticks-onboarding";
+ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answer", "onboarding_finish"] as const;
+ 
++/** Sticks (patch 0026): only Sticks whose spawn key starts with this get lesson_script_so_far. */
++export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
++
+ export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
+   const disabled = new Set<string>();
+   if (!names) return disabled;
+-- 
+2.43.0
+

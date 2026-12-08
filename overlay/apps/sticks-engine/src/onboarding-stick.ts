@@ -15,20 +15,26 @@ export const ONBOARDING_INSTRUCTIONS = "# Onboarding bot: instruction\n\nYou hel
  * default space. A Stick with the onboarding spawn key (archived or not) means it exists: it is never made twice.
  * Returns the Stick id, or undefined when the tenant has no space yet.
  */
-export async function ensureOnboardingStick(query: SqlQuery, userId: string, now: Date = new Date()): Promise<string | undefined> {
-  const found = (await query(`SELECT id FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [ONBOARDING_SPAWN_KEY])) as Array<{ id: string }>;
+export async function ensureOnboardingStick(
+  query: SqlQuery,
+  userId: string,
+  now: Date = new Date(),
+  /** On the hub: each signup's own space and spawn key (onboarding-sessions.ts). Spawn keys keep the prefix. */
+  at: { spaceId: string; spawnKey: string } | undefined = undefined,
+): Promise<string | undefined> {
+  const spawnKey = at?.spawnKey ?? ONBOARDING_SPAWN_KEY;
+  const found = (await query(`SELECT id FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [spawnKey])) as Array<{ id: string }>;
   if (found[0]) return found[0].id;
-  const spaces = (await query(
-    `SELECT id FROM spaces WHERE "deletingAt" IS NULL ORDER BY "isDefault" DESC, "createdAt" ASC LIMIT 1`,
-    [],
-  )) as Array<{ id: string }>;
+  const spaces = at
+    ? [{ id: at.spaceId }]
+    : ((await query(`SELECT id FROM spaces WHERE "deletingAt" IS NULL ORDER BY "isDefault" DESC, "createdAt" ASC LIMIT 1`, [])) as Array<{ id: string }>);
   const spaceId = spaces[0]?.id;
   if (!spaceId) return undefined;
   const id = randomUUID();
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "disabledBuiltinTools", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)`,
-    [id, spaceId, userId, ONBOARDING_STICK_NAME, "Sets up your business profile", ONBOARDING_INSTRUCTIONS, ONBOARDING_COLOR, ONBOARDING_SPAWN_KEY, [...STATELESS_DISABLED_TOOLS], now],
+    [id, spaceId, userId, ONBOARDING_STICK_NAME, "Sets up your business profile", ONBOARDING_INSTRUCTIONS, ONBOARDING_COLOR, spawnKey, [...STATELESS_DISABLED_TOOLS], now],
   );
   return id;
 }
@@ -39,8 +45,8 @@ export async function ensureOnboardingStick(query: SqlQuery, userId: string, now
  * Deleting the bots row cascades its chat threads and memory documents (upstream onDelete: Cascade). Returns
  * whether a Stick was removed.
  */
-export async function removeOnboardingStick(query: SqlQuery): Promise<boolean> {
-  const found = (await query(`SELECT id FROM bots WHERE "spawnKey" = $1`, [ONBOARDING_SPAWN_KEY])) as Array<{ id: string }>;
+export async function removeOnboardingStick(query: SqlQuery, spawnKey: string = ONBOARDING_SPAWN_KEY): Promise<boolean> {
+  const found = (await query(`SELECT id FROM bots WHERE "spawnKey" = $1`, [spawnKey])) as Array<{ id: string }>;
   for (const { id } of found) {
     for (const [table, col] of [["sticks_pulsar_tokens", "stick_id"], ["sticks_keep_going", "bot_id"], ["sticks_credit_paused", "bot_id"]] as const) {
       const exists = (await query(`SELECT to_regclass($1) IS NOT NULL AS ok`, [table])) as Array<{ ok: boolean }>;

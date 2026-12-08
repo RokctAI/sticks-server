@@ -6,13 +6,15 @@
 // A Stick therefore cannot accept a tender by itself. Turning one down only hides that match, so `skip` is a GET
 // the Stick calls after the owner taps Decline (or says no in chat); the owner is never asked twice for one match.
 // Preferences are the owner's own screen: prefs_set is not reachable from here.
+// Ray 2026-12-07: a tender is never sent from our platform email or a relay that uses our email; only from the
+// customer's own connected mailbox (email plugin), or on the portal after the owner's Approve.
 // The Stick learns how to use these from the built-in skill "Check tenders" (patches/0020): a plugin draft keeps only
 // operation names, so the description below is for people reading this file, not for the model.
 import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
-export const TENDERS_OPS = ["prefs", "matches", "accept", "skip"] as const;
+export const TENDERS_OPS = ["prefs", "matches", "accept", "skip", "submit", "submitted"] as const;
 
 const KINDS = ["tender", "grant"] as const;
 
@@ -25,7 +27,7 @@ export function tendersPluginDocument(engineUrl: string): unknown {
       title: "Tenders and grants (built-in plugin)",
       version: "1.0.0",
       description:
-        "Public tenders and grants that fit what the owner picked in the app. Skill 'check tenders' (for a routine such as every weekday morning): call tenders_matches for tender and for grant; for each match, call tenders_accept with its slug, saying in one line what it is, who issued it and the closing date, so the owner gets an Approve/Decline ask. If the owner declines, call tenders_skip with that slug. Never pick for the owner.",
+        "Public tenders and grants that fit what the owner picked in the app. Skill 'check tenders' (for a routine such as every weekday morning): call tenders_matches for tender and for grant; for each match, call tenders_accept with its slug, saying in one line what it is, who issued it and the closing date, so the owner gets an Approve/Decline ask. If the owner declines, call tenders_skip with that slug. Never pick for the owner. Submitting a bid: by email only from the person's own connected mailbox (email_send with the bid pack as attachments), never from your own address or any platform email; on a portal only after the owner taps Submit.",
     },
     servers: [{ url: engineUrl }],
     paths: {
@@ -51,6 +53,40 @@ export function tendersPluginDocument(engineUrl: string): unknown {
           responses: { "200": { description: "Accepted, with the project brief" } },
         },
       },
+      "/internal/tenders/submit": {
+        post: {
+          operationId: "tenders_submit",
+          summary:
+            "Ask the owner to let you click the final Submit on a tender portal (Approve/Decline). Call it only when the bid is filled in, every file is uploaded and you are on the final page. On Approve you may click Submit once, within 15 minutes.",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["portal_url", "tender", "closes", "files"],
+                  properties: {
+                    portal_url: { type: "string", description: "The final page's address" },
+                    tender: { type: "string", description: "Tender number and name, as the portal shows them" },
+                    closes: { type: "string", description: "Closing date and time" },
+                    summary: { type: "string", description: "One line: CSD number, price incl. VAT, briefing attended" },
+                    files: { type: "array", items: { type: "string" }, description: "The files you uploaded, as named on the portal" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "The owner approved; Submit is open for 15 minutes" } },
+        },
+      },
+      "/internal/tenders/submitted": {
+        get: {
+          operationId: "tenders_submitted",
+          summary: "After the portal took the bid, record its reference number on the accepted tender",
+          parameters: [slug, { name: "reference", in: "query", required: true, schema: { type: "string" }, description: "The portal's reference number" }, kind],
+          responses: { "200": { description: "Recorded" } },
+        },
+      },
       "/internal/tenders/skip": {
         get: { operationId: "tenders_skip", summary: "Record that the owner declined a match, so it is not raised again", parameters: [slug, kind], responses: { "200": { description: "Declined" } } },
       },
@@ -73,7 +109,7 @@ export class TendersProxyError extends Error {
   }
 }
 
-const METHOD: Record<(typeof TENDERS_OPS)[number], "GET" | "POST"> = { prefs: "GET", matches: "GET", accept: "POST", skip: "GET" };
+const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit">, "GET" | "POST"> = { prefs: "GET", matches: "GET", accept: "POST", skip: "GET", submitted: "GET" };
 
 /** Maps one plugin call to the single Pulsar gateway call. Only kind and slug pass; the answer is fixed by the op. */
 export function tendersGatewayRequest(op: string, method: string, q: URLSearchParams, body: Record<string, unknown>): { cmd: string; payload: Record<string, unknown> } {
@@ -94,5 +130,10 @@ export function tendersGatewayRequest(op: string, method: string, q: URLSearchPa
   if (op === "matches") return { cmd: "api.sticks.tenders.matches", payload };
   const slug = get("slug");
   if (!slug) throw new TendersProxyError("slug is required", 400);
+  if (op === "submitted") {
+    const reference = get("reference");
+    if (!reference) throw new TendersProxyError("reference is required", 400);
+    return { cmd: "api.sticks.tenders.submitted", payload: { ...payload, slug, reference } };
+  }
   return { cmd: "api.sticks.tenders.answer", payload: { ...payload, slug, answer: op === "accept" ? "accept" : "decline" } };
 }

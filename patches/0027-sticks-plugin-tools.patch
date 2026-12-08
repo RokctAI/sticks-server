@@ -1,0 +1,507 @@
+From f790935c3c84d16a1b9c94a61d80c8c87985b480 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 11:24:05 +0000
+Subject: [PATCH] Sticks: the engine's built-in plugins as built-in tools,
+ answered by the engine with the run's own Stick and chat
+
+Nothing read plugin_draft, so calculator, duty, goal, record-confirm, email, tenders, documents and the Pulsar areas never reached a Stick. These built-ins call the engine's /internal/stick-tools/call over loopback; plugins nobody switched on are hidden. Also passes the run's own disabled set to tool selection, so the onboarding (0025) and lesson host (0026) hides take effect.
+---
+ .../assembly/run-assembly-capabilities.ts     |   8 +-
+ .../src/runs/tools/run-tools-sticks.ts        |  68 +++++++
+ packages/adapters/src/runs/tools/run-tools.ts |   3 +
+ .../tools/builtin-sticks.tool-definition.ts   | 185 ++++++++++++++++++
+ .../adapters/src/tools/builtin-tool-bridge.ts |   6 +
+ .../src/tools/builtin.tool-definition.ts      |   3 +
+ packages/contracts/src/bots/builtin-tools.ts  |  57 ++++++
+ packages/core/src/runs/action-approval.ts     |  19 ++
+ 8 files changed, 347 insertions(+), 2 deletions(-)
+ create mode 100644 packages/adapters/src/runs/tools/run-tools-sticks.ts
+ create mode 100644 packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+index 4efe5f3..3d45dc4 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+@@ -1,6 +1,7 @@
+ import type { AgentRunRequest } from "@rakazo/adapter-kit";
+ import type { MessageBlock } from "@rakazo/contracts";
+ import { disabledBuiltinToolSet, ONBOARDING_SPAWN_PREFIX, ONBOARDING_TOOL_NAMES, LESSON_HOST_SPAWN_PREFIX } from "@rakazo/contracts";
++import { hiddenSticksTools } from "../tools/run-tools-sticks.js";
+ import {
+   BACKGROUND_HELPER_TRIGGER,
+   chatAppConnectNote,
+@@ -539,6 +540,8 @@ export async function resolveRunCapabilities(
+   if (!bot.spawnKey?.startsWith(ONBOARDING_SPAWN_PREFIX)) for (const name of ONBOARDING_TOOL_NAMES) disabledBuiltinTools.add(name);
+   // Sticks (patch 0026): the lesson script tool belongs to live lesson hosts only.
+   if (!bot.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) disabledBuiltinTools.add("lesson_script_so_far");
++  // Sticks (patch 0027): the engine's plugin tools (only STICKS_TOOL_NAMES; never the onboarding or lesson tools), less the plugins nobody switched on.
++  for (const name of await hiddenSticksTools()) disabledBuiltinTools.add(name);
+   const replyMode = runReplyMode(run.trigger, bot.replyMode, disabledBuiltinTools);
+   const emailName = deps.inboundEmailDomain
+     ? await deps.prisma.botEmailAddress.findUnique({
+@@ -751,9 +754,10 @@ export async function selectRunTools(
+       messagingChannelRun: nonOwnerChatRun,
+       voiceCall,
+       // Every member already got a message that names nobody, so a handoff only repeats it.
++      // Sticks (patch 0027): the run's own set, so the onboarding (0025), lesson host (0026) and plugin hides take effect.
+       disabledBuiltinTools: groupReplyOptional
+-        ? [...(bot.disabledBuiltinTools ?? []), "handoff_to_bot"]
+-        : bot.disabledBuiltinTools,
++        ? [...disabledBuiltinTools, "handoff_to_bot"]
++        : [...disabledBuiltinTools],
+       fleetManagement: bot.fleetManagement,
+       hasTeammates: teammates.length > 0,
+       hasGroups: otherGroups.length > 0,
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+new file mode 100644
+index 0000000..2610252
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+@@ -0,0 +1,68 @@
++// Sticks (patch 0027): the engine's built-in plugins as built-in tools. Every call goes to the Sticks engine over
++// loopback with the engine secret. The Stick, the chat and the person behind the run come from the run itself,
++// never from the model, so a Stick cannot act as another Stick or in another chat.
++import { readFile } from "node:fs/promises";
++import { join } from "node:path";
++import { STICKS_TOOL_NAMES } from "@rakazo/contracts";
++import type { ToolHandler, ToolHandlers } from "./run-tool-gate.js";
++
++const engineBase = () => `http://127.0.0.1:${process.env.API_PORT || "3100"}`;
++
++export async function sticksEngineSecret(): Promise<string> {
++  try {
++    return (await readFile(join(process.env.STICKS_SECRETS_DIR || "/run/secrets", "engine_secret"), "utf8")).trim();
++  } catch {
++    return "";
++  }
++}
++
++/** Sticks tools this run must not offer: plugins nobody switched on. All of them when the engine cannot say.
++ * Only ever names from STICKS_TOOL_NAMES, so the onboarding and lesson host tools are never touched here. */
++export async function hiddenSticksTools(): Promise<readonly string[]> {
++  const secret = await sticksEngineSecret();
++  if (!secret) return STICKS_TOOL_NAMES;
++  try {
++    const res = await fetch(`${engineBase()}/internal/stick-tools/hidden`, {
++      headers: { authorization: `Bearer ${secret}` },
++      signal: AbortSignal.timeout(5_000),
++    });
++    const body = (await res.json()) as { hidden?: unknown };
++    return res.ok && Array.isArray(body.hidden) ? body.hidden.filter((n): n is string => typeof n === "string" && (STICKS_TOOL_NAMES as readonly string[]).includes(n)) : STICKS_TOOL_NAMES;
++  } catch {
++    return STICKS_TOOL_NAMES;
++  }
++}
++
++const sticksTool =
++  (name: string): ToolHandler =>
++  async (ctx, call) => {
++    const secret = await sticksEngineSecret();
++    if (!secret) return call.finish({ error: "This tool is not set up on this server. Nothing was done." });
++    const person = await ctx.deps.prisma.user
++      .findUnique({ where: { id: ctx.run.userId }, select: { email: true } })
++      .catch(() => null);
++    try {
++      const res = await fetch(`${engineBase()}/internal/stick-tools/call`, {
++        method: "POST",
++        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
++        body: JSON.stringify({
++          stick_id: ctx.bot.id,
++          thread_id: ctx.thread.id,
++          requested_by: person?.email ?? undefined,
++          tool: name,
++          args: call.args ?? {},
++        }),
++        signal: AbortSignal.timeout(60_000),
++      });
++      const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: unknown };
++      if (!res.ok) {
++        const error = typeof body.error === "string" ? body.error : `HTTP ${res.status}`;
++        return call.finish({ error: /nothing was/i.test(error) ? error : `${error}. Nothing was done.` });
++      }
++      return call.finish(body.result ?? { ok: true });
++    } catch {
++      return call.finish({ error: "The Sticks engine could not be reached. Nothing was done." });
++    }
++  };
++
++export const sticksTools: ToolHandlers = Object.fromEntries(STICKS_TOOL_NAMES.map((name) => [name, sticksTool(name)]));
+diff --git a/packages/adapters/src/runs/tools/run-tools.ts b/packages/adapters/src/runs/tools/run-tools.ts
+index 8295455..2b102cc 100644
+--- a/packages/adapters/src/runs/tools/run-tools.ts
++++ b/packages/adapters/src/runs/tools/run-tools.ts
+@@ -48,6 +48,7 @@ import { fleetTools } from "./run-tools-fleet.js";
+ import { cloudAgentTool, connectorTool, integrationTools } from "./run-tools-integrations.js";
+ import { memoryTools } from "./run-tools-memory.js";
+ import { messagingTools } from "./run-tools-messaging.js";
++import { sticksTools } from "./run-tools-sticks.js";
+ import { pageTools } from "./run-tools-pages.js";
+ import { preferenceTools } from "./run-tools-preferences.js";
+ import { purchaseTools } from "./run-tools-purchases.js";
+@@ -90,6 +91,8 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
+   ...Object.entries(integrationTools),
+   ...Object.entries(taskTools),
+   ...Object.entries(messagingTools),
++  // Sticks (patch 0027)
++  ...Object.entries(sticksTools),
+   ...Object.entries(secretTools),
+   ...Object.entries(fleetTools),
+   ["user_computer_list", userComputerList],
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+new file mode 100644
+index 0000000..4b8cc72
+--- /dev/null
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -0,0 +1,185 @@
++// Sticks (patch 0027): the engine's built-in plugins as built-in tools. Each call goes to the Sticks engine
++// (run-tools-sticks.ts), which runs it on the plugin's own route. Names are the plugins' operation ids; the
++// overlay's stick-tools.test.ts checks these against the plugin documents.
++import type { ConnectorTool } from "@rakazo/adapter-kit";
++
++const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required });
++const str = (description?: string) => (description ? { type: "string", description } : { type: "string" });
++const kind = { type: "string", enum: ["tender", "grant"], description: "tender (default) or grant" };
++const folder = str("Folder, default INBOX");
++export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects"];
++const area = { type: "string", enum: STICKS_PULSAR_AREAS, description: "The Pulsar area" };
++
++export const sticksTools: ConnectorTool[] = [
++  {
++    name: "calculate",
++    description:
++      "Work out any number, date or count: sums, totals, VAT, discounts, percentages, payroll, averages, today's date, deadlines and working days. Always use this instead of working a number out yourself, even for simple sums, and never guess today's date. Operators + - * / ^ ( ) and a postfix % (15% = 0.15); functions round(x, places), min, max, abs, sum(a, b, ...), count(a, b, ...), length(\"text\"), today() or today(\"Time/Zone\"), days_between(\"YYYY-MM-DD\", \"YYYY-MM-DD\"), add_days(\"YYYY-MM-DD\", n), working_days_between(a, b), add_working_days(\"YYYY-MM-DD\", n), is_working_day(\"YYYY-MM-DD\") (working days skip weekends and the company country's public holidays). Pass places 2 for money.",
++    inputSchema: obj(
++      {
++        expression: str("For example (1200 + 350.50) * 15% or days_between(\"2026-11-01\", \"2026-12-04\")"),
++        places: { type: "integer", description: "Decimals in the answer; 2 for money" },
++      },
++      ["expression"],
++    ),
++    readOnly: true,
++  },
++  {
++    name: "set_duty",
++    description:
++      "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people.",
++    inputSchema: obj({
++      off: obj({ until: { type: "string", format: "date-time" }, reason: str() }),
++      on: { type: "boolean" },
++      hours: obj({ tz: str(), days: { type: "object", additionalProperties: { type: "array", items: { type: "array", items: str() } } } }),
++    }),
++  },
++  {
++    name: "set_goal",
++    description: "Set the goal for this chat when the owner gives you one to finish. You keep working toward it until you mark it done.",
++    inputSchema: obj({ goal: str() }, ["goal"]),
++  },
++  {
++    name: "complete_goal",
++    description: "Mark this chat's goal done, only when it really is done, with a short note of what shows it.",
++    inputSchema: obj({ note: str() }, ["note"]),
++  },
++  {
++    name: "ask_to_confirm_record",
++    description:
++      "Show the person the Pulsar record you are about to create, update or submit, and ask them to allow it. Pass the record exactly as Pulsar returned it; never calculate totals.",
++    inputSchema: obj({ module: str(), action: str(), record: { type: "object" }, message_id: str() }, ["module", "action", "record"]),
++  },
++  {
++    name: "get_record_answer",
++    description: "Read whether the person allowed or declined. decision is null while they have not answered.",
++    inputSchema: obj({ requestId: str("From ask_to_confirm_record") }, ["requestId"]),
++    readOnly: true,
++  },
++  {
++    name: "email_search",
++    description: "The asking person's own mailbox: find recent emails (headers only), newest first. Read only when asked.",
++    inputSchema: obj({ query: str("Words to look for"), folder, limit: { type: "integer", description: "At most 25" }, unread_only: { type: "integer", description: "1 for unread only" } }),
++    readOnly: true,
++  },
++  {
++    name: "email_read",
++    description: "Read one email by uid (stays unread).",
++    inputSchema: obj({ uid: str("From email_search"), folder }, ["uid"]),
++    readOnly: true,
++  },
++  { name: "email_folders", description: "List the mailbox folders (find Sent and Archive).", inputSchema: obj({}), readOnly: true },
++  {
++    name: "email_senders",
++    description:
++      "Skill 'bulk unsubscribe' and 'tidy my inbox', only when the person asks: who sends the most of the newest emails, with each sender's uids and unsubscribe option. Show the person a short list and let them pick; never act on all by yourself.",
++    inputSchema: obj({ folder, limit: { type: "integer", description: "How many newest emails to scan, at most 200" } }),
++    readOnly: true,
++  },
++  {
++    name: "email_unsubscribe",
++    description:
++      "Skill 'bulk unsubscribe': unsubscribe from the list one email (uid) came from. One call per sender the person picked; each asks for approval. If the reply is open_link, give the person the link.",
++    inputSchema: obj({ uid: str(), folder }, ["uid"]),
++  },
++  {
++    name: "email_move",
++    description:
++      "Skill 'tidy my inbox': move the emails the person agreed to (uids from email_senders or email_search) into a folder such as Archive, in one call. Nothing is deleted.",
++    inputSchema: obj({ uids: { type: "array", items: str() }, to_folder: str(), folder }, ["uids", "to_folder"]),
++  },
++  {
++    name: "email_send",
++    description:
++      "Send an email from the person's mailbox. Skill 'draft a reply in my style': first read a few of the person's own emails in the Sent folder (email_folders, email_search, email_read) and write the reply in the same tone, length and sign-off; show the draft, then send (asks for approval).",
++    inputSchema: obj({ to: str(), subject: str(), body: str(), cc: str(), in_reply_to: str("message_id of the email being answered"), attachments: { type: "array", items: str(), description: "Files on your computer to attach (a quote, an invoice, a tender bid pack): their paths, at most 10 files and 20 MB in all" } }, ["to", "subject", "body"]),
++  },
++  {
++    name: "tenders_prefs",
++    description: "Tenders and grants: what the owner asked to look for (categories, provinces, keywords).",
++    inputSchema: obj({ kind }),
++    readOnly: true,
++  },
++  {
++    name: "tenders_matches",
++    description:
++      "Open tenders or grants that fit the owner's picks and are not answered yet, closing soonest first. Skill 'check tenders': call for tender and for grant; for each match call tenders_accept, saying in one line what it is, who issued it and the closing date. Never pick for the owner.",
++    inputSchema: obj({ kind }),
++    readOnly: true,
++  },
++  {
++    name: "tenders_accept",
++    description:
++      "Ask the owner to take on one tender or grant (Approve/Decline). On Approve it is accepted and the reply has the project brief: deadline, briefing, documents to prepare.",
++    inputSchema: obj({ slug: str("From tenders_matches"), kind }, ["slug"]),
++  },
++  {
++    name: "tenders_submit",
++    description:
++      "Ask the owner to let you click the final Submit on a tender portal (Approve/Decline). Call it only when the bid is filled in, every file is uploaded and you are on the final page. On Approve you may click Submit once, within 15 minutes.",
++    inputSchema: obj(
++      {
++        portal_url: str("The final page's address"),
++        tender: str("Tender number and name, as the portal shows them"),
++        closes: str("Closing date and time"),
++        summary: str("One line: CSD number, price incl. VAT, briefing attended"),
++        files: { type: "array", items: str(), description: "The files you uploaded, as named on the portal" },
++      },
++      ["portal_url", "tender", "closes", "files"],
++    ),
++  },
++  {
++    name: "tenders_skip",
++    description: "Record that the owner declined a match, so it is not raised again.",
++    inputSchema: obj({ slug: str("From tenders_matches"), kind }, ["slug"]),
++  },
++  { name: "documents_types", description: "List the document types that can be read.", inputSchema: obj({}), readOnly: true },
++  {
++    name: "documents_parse",
++    description:
++      "Read a document the person uploaded (a bank statement PDF, or a receipt or supplier invoice as a PDF or photo) and return the fields and rows found, for them to check. error \"queued\" with read_id: tell the person and ask documents_result later. retake true with hints: say the hint in your own friendly words and ask for a new photo.",
++    inputSchema: obj(
++      {
++        type: { type: "string", enum: ["statement", "receipt", "invoice"] },
++        file_base64: str("The file, base64"),
++        kind: { type: "string", enum: ["pdf", "image"], description: "What the file is" },
++        text: str("Text already read from the document, instead of a file"),
++        file_name: str(),
++      },
++      ["type"],
++    ),
++  },
++  {
++    name: "documents_result",
++    description: "Fetch a queued photo read by its read_id: status \"queued\" (still waiting), \"done\" with the result, or \"failed\" (ask the person to send it again).",
++    inputSchema: obj({ read_id: str() }, ["read_id"]),
++    readOnly: true,
++  },
++  {
++    name: "pulsar_find",
++    description: `Find Pulsar records of one record type (doctype) in an area (${STICKS_PULSAR_AREAS.join(", ")}), with optional filters.`,
++    inputSchema: obj({ area, doctype: str("For example Customer, Sales Invoice"), filters: str("JSON list of [field, op, value]"), limit: { type: "integer" } }, ["area", "doctype"]),
++    readOnly: true,
++  },
++  {
++    name: "pulsar_get",
++    description: "Read one Pulsar record by its name.",
++    inputSchema: obj({ area, doctype: str(), name: str() }, ["area", "doctype", "name"]),
++    readOnly: true,
++  },
++  {
++    name: "pulsar_create",
++    description: "Create a Pulsar record (asks the owner first).",
++    inputSchema: obj({ area, doctype: str(), fields: { type: "object" } }, ["area", "doctype", "fields"]),
++  },
++  {
++    name: "pulsar_update",
++    description: "Update a Pulsar record (asks the owner first).",
++    inputSchema: obj({ area, doctype: str(), name: str(), fields: { type: "object" } }, ["area", "doctype", "name", "fields"]),
++  },
++  {
++    name: "pulsar_submit",
++    description: "Submit a Pulsar draft record (asks the owner first).",
++    inputSchema: obj({ area, doctype: str(), name: str() }, ["area", "doctype", "name"]),
++  },
++];
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index c93dffe..9b2cba1 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -57,6 +57,8 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+   "read_email",
+   "send_email",
+   "end_call",
++  // Sticks (patch 0027): every number and date comes from the calculator, so it is always listed.
++  "calculate",
+ ]);
+ 
+ const FLEET_NAMES: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
+@@ -80,6 +82,10 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+   ["cloud agents", (name) => name.startsWith("cloud_agent_")],
+   ["purchases", (name) => name.includes("purchase") || name === "paid_request"],
+   ["email", (name) => name.includes("email")],
++  // Sticks (patch 0027)
++  ["Pulsar records", (name) => name.startsWith("pulsar_") || name.startsWith("documents_") || name.includes("record")],
++  ["tenders", (name) => name.startsWith("tenders_")],
++  ["goals and duty", (name) => /^(set_goal|complete_goal|set_duty)$/.test(name)],
+ ];
+ 
+ export function isDeferredTool(name: string): boolean {
+diff --git a/packages/adapters/src/tools/builtin.tool-definition.ts b/packages/adapters/src/tools/builtin.tool-definition.ts
+index 9ffb893..2b3679c 100644
+--- a/packages/adapters/src/tools/builtin.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin.tool-definition.ts
+@@ -7,6 +7,7 @@ import { conversationTools } from "./builtin-conversation.tool-definition.js";
+ import { fleetTools } from "./builtin-fleet.tool-definition.js";
+ import { memoryTools } from "./builtin-memory.tool-definition.js";
+ import { serviceTools } from "./builtin-services.tool-definition.js";
++import { sticksTools } from "./builtin-sticks.tool-definition.js";
+ import { workTools } from "./builtin-work.tool-definition.js";
+ 
+ export const DELEGATION_TOOL_NAMES = new Set<string>([
+@@ -27,6 +28,8 @@ export const builtinAgentTools: ConnectorTool[] = [
+   ...workTools,
+   ...personalCalendarTools,
+   ...fleetTools,
++  // Sticks (patch 0027)
++  ...sticksTools,
+ ];
+ 
+ export const FIND_TOOL = "find_tool";
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 299a7bf..306ca42 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -49,6 +49,34 @@ export const BUILTIN_TOOL_NAMES = [
+   "onboarding_state",
+   "onboarding_save_answer",
+   "onboarding_finish",
++  // Sticks (patch 0027): the engine's built-in plugins (calculator, duty, goal, record-confirm, email, tenders,
++  // documents, Pulsar areas). Answered by the Sticks engine; hidden while their plugin is not switched on.
++  "calculate",
++  "set_duty",
++  "set_goal",
++  "complete_goal",
++  "ask_to_confirm_record",
++  "get_record_answer",
++  "email_search",
++  "email_read",
++  "email_folders",
++  "email_senders",
++  "email_unsubscribe",
++  "email_move",
++  "email_send",
++  "tenders_prefs",
++  "tenders_matches",
++  "tenders_accept",
++  "tenders_skip",
++  "tenders_submit",
++  "documents_types",
++  "documents_parse",
++  "documents_result",
++  "pulsar_find",
++  "pulsar_get",
++  "pulsar_create",
++  "pulsar_update",
++  "pulsar_submit",
+   "request_secret",
+   "generate_secret",
+   "list_secrets",
+@@ -143,6 +171,35 @@ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answe
+ 
+ /** Sticks (patch 0026): only Sticks whose spawn key starts with this get lesson_script_so_far. */
+ export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
++/** Sticks (patch 0027): the tools the Sticks engine answers (run-tools-sticks.ts). */
++export const STICKS_TOOL_NAMES = [
++  "calculate",
++  "set_duty",
++  "set_goal",
++  "complete_goal",
++  "ask_to_confirm_record",
++  "get_record_answer",
++  "email_search",
++  "email_read",
++  "email_folders",
++  "email_senders",
++  "email_unsubscribe",
++  "email_move",
++  "email_send",
++  "tenders_prefs",
++  "tenders_matches",
++  "tenders_accept",
++  "tenders_skip",
++  "tenders_submit",
++  "documents_types",
++  "documents_parse",
++  "documents_result",
++  "pulsar_find",
++  "pulsar_get",
++  "pulsar_create",
++  "pulsar_update",
++  "pulsar_submit",
++] as const;
+ 
+ export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
+   const disabled = new Set<string>();
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index d952be2..7363540 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -52,6 +52,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+   "list_secrets",
+   "message_user",
+   "react",
++  // Sticks (patch 0027): pure arithmetic.
++  "calculate",
+   "purchase_status",
+   "read_email",
+   "read_file",
+@@ -96,6 +98,15 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+   "send_email",
+   "create_space",
+   "set_child_bot_model",
++  // Sticks (patch 0027): writes outside the Stick's own state ask the owner each time.
++  "email_send",
++  "email_unsubscribe",
++  "email_move",
++  "tenders_accept",
++  "tenders_submit",
++  "pulsar_create",
++  "pulsar_update",
++  "pulsar_submit",
+ ]);
+ const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
+   // Permanent: the owner sees the exact address before it is theirs for good.
+@@ -316,6 +327,14 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "list_secrets",
+   "message_user",
+   "react",
++  // Sticks (patch 0027): the engine's own state and the owner's answers, nothing from outside.
++  "calculate",
++  "set_duty",
++  "set_goal",
++  "complete_goal",
++  "ask_to_confirm_record",
++  "get_record_answer",
++  "tenders_prefs",
+   "read_history",
+   "recall_memory",
+   "reflect_memory",
+-- 
+2.43.0
+

@@ -1,0 +1,364 @@
+From a8c11fa75d0af4574824a1b5c7b4b010ad82d629 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 14:54:05 +0000
+Subject: [PATCH] Sticks: a picture the person sent goes to the model on its
+ own turn only; later turns get its id and what the Stick said, and view_image
+ fetches it again
+
+Ray's ruling 2026-12-06: upstream re-sent the last three turns' pictures on every turn and never dropped a user's image, so each later turn paid for them again.
+---
+ packages/adapters/src/models/model-vision.ts  |   2 +
+ .../src/runs/assembly/run-assembly-context.ts |  17 +--
+ packages/adapters/src/runs/tools/run-tools.ts |   3 +
+ .../runs/turn/run-turn-images-sticks.test.ts  |  78 +++++++++++++
+ .../src/runs/turn/run-turn-images-sticks.ts   | 108 ++++++++++++++++++
+ .../builtin-conversation.tool-definition.ts   |  13 +++
+ packages/contracts/src/bots/builtin-tools.ts  |   2 +
+ packages/core/src/runs/action-approval.ts     |   4 +
+ 8 files changed, 216 insertions(+), 11 deletions(-)
+ create mode 100644 packages/adapters/src/runs/turn/run-turn-images-sticks.test.ts
+ create mode 100644 packages/adapters/src/runs/turn/run-turn-images-sticks.ts
+
+diff --git a/packages/adapters/src/models/model-vision.ts b/packages/adapters/src/models/model-vision.ts
+index bbe7009..6f98718 100644
+--- a/packages/adapters/src/models/model-vision.ts
++++ b/packages/adapters/src/models/model-vision.ts
+@@ -22,6 +22,8 @@ export const IMAGE_RETURNING_COMPUTER_TOOLS = new Set([
+   "computer_act",
+   "open_path",
+   "launch_app",
++  // Sticks (patch 0028): returns a picture, so a model that cannot see is not offered it.
++  "view_image",
+ ]);
+ 
+ export function modelIdSupportsImages(
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-context.ts b/packages/adapters/src/runs/assembly/run-assembly-context.ts
+index 73a59b6..fa82c80 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-context.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-context.ts
+@@ -21,7 +21,8 @@ import { builtinAgentSkillRecords } from "../../tools/skill-tools.js";
+ import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
+ import { buildApprovalContinuation } from "../lifecycle/run-effects.js";
+ import { createReplyState } from "../lifecycle/run-progress.js";
+-import { withLatestStepScreenshot, withRecentTurnImages } from "../turn/run-turn-images.js";
++import { withLatestStepScreenshot } from "../turn/run-turn-images.js";
++import { withEarlierImageNotes } from "../turn/run-turn-images-sticks.js";
+ import { missingTurnImagesInstruction } from "../turn/run-turn-images.prompt.js";
+ import { checkpointAnswerHistory } from "./checkpoint-answer-history.js";
+ import { formatCurrentTimeInstruction } from "./current-time.prompt.js";
+@@ -289,7 +290,7 @@ export async function buildTurnPrompt(
+     recalledMemory,
+     turnBlocks,
+   } = parts.turnContext;
+-  const { resolved, runModelId, runModelProvider } = parts.model;
++  const { runModelId, runModelProvider } = parts.model;
+   const { attachedFilesPrompt, modelSeesImages } = parts.computer;
+   const { callEndRun, disabledBuiltinTools, ownerStartedRun, voiceCall } = parts.capabilities;
+   const { approvedEffects, tools } = parts.tools;
+@@ -434,22 +435,16 @@ export async function buildTurnPrompt(
+       )
+     : undefined;
+   const replayHistory = resumeHistory?.history ?? history;
+-  const modelImageBudget =
+-    resolved.maxImagesPerPrompt === undefined
+-      ? undefined
+-      : Math.max(0, resolved.maxImagesPerPrompt - (currentTurnImages?.length ?? 0));
+   // A text-only model keeps the [image:] marker. Putting image parts in
+   // history makes the provider reject a follow-up that used to be text.
+   const historyWithImages = modelSeesImages
+     ? await withLatestStepScreenshot(
+         deps,
+-        await withRecentTurnImages(deps, replayHistory, historyMessages, context, {
+-          skipMessageId: currentTurnMessage?.id,
+-          maxImages: modelImageBudget,
+-        }),
++        // Sticks (patch 0028): earlier pictures are never re-sent; a note gives their id and the Stick uses view_image.
++        withEarlierImageNotes(replayHistory, historyMessages, currentTurnMessage?.id),
+         context,
+       )
+-    : replayHistory;
++    : withEarlierImageNotes(replayHistory, historyMessages, currentTurnMessage?.id);
+   const runtimeHistory = [...historicalContext, ...historyWithImages, ...recalledContext];
+   const groupDirectory =
+     conversationThread.groupId || ownerComputerRoutine
+diff --git a/packages/adapters/src/runs/tools/run-tools.ts b/packages/adapters/src/runs/tools/run-tools.ts
+index 2b102cc..6573a5c 100644
+--- a/packages/adapters/src/runs/tools/run-tools.ts
++++ b/packages/adapters/src/runs/tools/run-tools.ts
+@@ -49,6 +49,7 @@ import { cloudAgentTool, connectorTool, integrationTools } from "./run-tools-int
+ import { memoryTools } from "./run-tools-memory.js";
+ import { messagingTools } from "./run-tools-messaging.js";
+ import { sticksTools } from "./run-tools-sticks.js";
++import { viewImage } from "../turn/run-turn-images-sticks.js";
+ import { pageTools } from "./run-tools-pages.js";
+ import { preferenceTools } from "./run-tools-preferences.js";
+ import { purchaseTools } from "./run-tools-purchases.js";
+@@ -93,6 +94,8 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
+   ...Object.entries(messagingTools),
+   // Sticks (patch 0027)
+   ...Object.entries(sticksTools),
++  // Sticks (patch 0028)
++  ["view_image", viewImage],
+   ...Object.entries(secretTools),
+   ...Object.entries(fleetTools),
+   ["user_computer_list", userComputerList],
+diff --git a/packages/adapters/src/runs/turn/run-turn-images-sticks.test.ts b/packages/adapters/src/runs/turn/run-turn-images-sticks.test.ts
+new file mode 100644
+index 0000000..dac308f
+--- /dev/null
++++ b/packages/adapters/src/runs/turn/run-turn-images-sticks.test.ts
+@@ -0,0 +1,78 @@
++import type { MessageBlock } from "@rakazo/contracts";
++import { describe, expect, it, vi } from "vitest";
++import type { RunContext } from "../assembly/run-context.js";
++import type { ToolCall } from "../tools/run-tool-gate.js";
++import { viewImage, withEarlierImageNotes } from "./run-turn-images-sticks.js";
++
++const photo = (artifactId: string, name: string) =>
++  ({ kind: "image", artifactId, name, mimeType: "image/png" }) as unknown as MessageBlock;
++
++describe("withEarlierImageNotes", () => {
++  it("replaces an earlier picture with its id and what the Stick said, and drops its bytes", () => {
++    const history = [
++      {
++        id: "m1",
++        role: "user" as const,
++        content: "here [image: shop.png]",
++        images: [{ name: "shop.png", mimeType: "image/png" as const, data: new Uint8Array([1]) }],
++      },
++      { id: "m2", role: "assistant" as const, content: "A blue shop front with a red door." },
++      { id: "m3", role: "user" as const, content: "what colour was the door?" },
++    ];
++    const out = withEarlierImageNotes(history, [{ id: "m1", blocks: [photo("art-1", "shop.png")] }], "m3");
++    expect(out[0]!.images).toBeUndefined();
++    expect(out[0]!.content).toContain("image id art-1");
++    expect(out[0]!.content).toContain('"A blue shop front with a red door."');
++    expect(out[0]!.content).toContain('view_image with image_id "art-1"');
++    expect(out[0]!.content).not.toContain("[image: shop.png]");
++    expect(out[2]).toBe(history[2]);
++  });
++
++  it("leaves the current turn's picture alone", () => {
++    const history = [{ id: "m1", role: "user" as const, content: "[image: a.png]" }];
++    const out = withEarlierImageNotes(history, [{ id: "m1", blocks: [photo("art-1", "a.png")] }], "m1");
++    expect(out).toBe(history);
++  });
++
++  it("notes a picture with no reply yet without a quote", () => {
++    const history = [{ id: "m1", role: "user" as const, content: "[image: a.png]" }];
++    const out = withEarlierImageNotes(history, [{ id: "m1", blocks: [photo("art-9", "a.png")] }], "m2");
++    expect(out[0]!.content).toContain("image id art-9");
++    expect(out[0]!.content).not.toContain("What you said");
++  });
++});
++
++describe("view_image", () => {
++  const png = Buffer.from(
++    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
++    "base64",
++  );
++  const ctx = (row: unknown) =>
++    ({
++      deps: {
++        prisma: { artifact: { findFirst: vi.fn(async () => row) } },
++        artifacts: { get: vi.fn(async () => png) },
++      },
++      run: { spaceId: "s1", userId: "u1" },
++      bot: { id: "b1" },
++      context: {},
++    }) as unknown as RunContext;
++  const call = (args: Record<string, unknown>) =>
++    ({ args, finish: async (result: unknown) => result }) as unknown as ToolCall;
++
++  it("returns the stored picture, scoped to the space and the person or Stick", async () => {
++    const c = ctx({ storageKey: "k", name: "shop.png", mimeType: "image/png" });
++    const result = (await viewImage(c, call({ image_id: "art-1" }))) as { content: Array<{ type: string }> };
++    expect(result.content.map((part) => part.type)).toEqual(["text", "image"]);
++    expect(c.deps.prisma.artifact.findFirst).toHaveBeenCalledWith(
++      expect.objectContaining({
++        where: expect.objectContaining({ id: "art-1", spaceId: "s1", OR: [{ userId: "u1" }, { botId: "b1" }] }),
++      }),
++    );
++  });
++
++  it("refuses an id it does not keep", async () => {
++    const result = (await viewImage(ctx(null), call({ image_id: "nope" }))) as { error: string };
++    expect(result.error).toMatch(/No picture/);
++  });
++});
+diff --git a/packages/adapters/src/runs/turn/run-turn-images-sticks.ts b/packages/adapters/src/runs/turn/run-turn-images-sticks.ts
+new file mode 100644
+index 0000000..1fa7880
+--- /dev/null
++++ b/packages/adapters/src/runs/turn/run-turn-images-sticks.ts
+@@ -0,0 +1,108 @@
++// Sticks (patch 0028): a picture the person sent is sent to the model on its own turn only. On every later turn it
++// is replaced by a line that says where it is kept (its id) and what the Stick said about it then, and the Stick
++// calls view_image with that id when it needs to look again. Ray's ruling, 2026-12-06: re-sending every picture on
++// every turn paid for the same image again and again.
++import type { AgentRunRequest } from "@rakazo/adapter-kit";
++import type { MessageBlock } from "@rakazo/contracts";
++import { detectImageMimeType } from "../../media/image-mime-type.js";
++import type { RunContext } from "../assembly/run-context.js";
++import type { ToolCall } from "../tools/run-tool-gate.js";
++
++/** How much of the Stick's reply after a picture is kept as its description. */
++export const EARLIER_IMAGE_QUOTE_MAX_CHARS = 300;
++
++type ImageBlock = Extract<MessageBlock, { kind: "image" }>;
++
++function quoteOf(text: string): string {
++  const flat = text.replace(/\s+/g, " ").trim().replace(/"/g, "'");
++  return flat.length > EARLIER_IMAGE_QUOTE_MAX_CHARS
++    ? `${flat.slice(0, EARLIER_IMAGE_QUOTE_MAX_CHARS - 1)}…`
++    : flat;
++}
++
++export function earlierImageNote(block: Pick<ImageBlock, "name" | "artifactId">, said: string): string {
++  const quote = quoteOf(said);
++  return (
++    `[image: ${block.name} — sent earlier and kept as image id ${block.artifactId}; it is not sent again. ` +
++    (quote ? `What you said after seeing it: "${quote}". ` : "") +
++    `To look at it again, call view_image with image_id "${block.artifactId}".]`
++  );
++}
++
++/**
++ * Every earlier user turn's `[image: name]` markers become notes with the image id and what the Stick said next.
++ * No history entry carries image bytes after this. The current turn (skipMessageId) is left alone: its pictures
++ * reach the model as currentTurnImages.
++ */
++export function withEarlierImageNotes(
++  history: AgentRunRequest["history"],
++  messages: ReadonlyArray<{ id: string; blocks: MessageBlock[] }>,
++  skipMessageId?: string | null,
++): AgentRunRequest["history"] {
++  const blocksById = new Map(messages.map((message) => [message.id, message.blocks]));
++  let changed = false;
++  const out = history.map((entry, index) => {
++    if (entry.role !== "user" || !entry.id || entry.id === skipMessageId) return entry;
++    const images = (blocksById.get(entry.id) ?? []).filter(
++      (block): block is ImageBlock => block.kind === "image",
++    );
++    if (!images.length && !entry.images?.length) return entry;
++    const reply = history.slice(index + 1).find((next) => next.role !== "user" || next.speaker);
++    const said = reply && reply.role === "assistant" && !reply.speaker ? reply.content : "";
++    let content = entry.content;
++    let cursor = 0;
++    for (const block of images) {
++      const marker = `[image: ${block.name}]`;
++      const at = content.indexOf(marker, cursor);
++      const note = earlierImageNote(block, said);
++      if (at < 0) {
++        content = `${content}\n${note}`;
++        cursor = content.length;
++        continue;
++      }
++      content = content.slice(0, at) + note + content.slice(at + marker.length);
++      cursor = at + note.length;
++    }
++    changed = true;
++    const { images: _dropped, ...rest } = entry;
++    return { ...rest, content };
++  });
++  return changed ? out : history;
++}
++
++/** view_image: one picture the person sent in this chat, fetched again by its id. */
++export async function viewImage(ctx: RunContext, call: ToolCall): Promise<unknown> {
++  const id = typeof call.args.image_id === "string" ? call.args.image_id.trim() : "";
++  if (!id) return call.finish({ error: "image_id is required. Nothing was loaded." });
++  if (!ctx.deps.artifacts) return call.finish({ error: "Pictures are not stored on this server." });
++  // Only a picture stored in this space and uploaded by this run's person or made for this Stick, so a Stick cannot
++  // open someone else's files by guessing ids.
++  const row = await ctx.deps.prisma.artifact.findFirst({
++    where: {
++      id,
++      spaceId: ctx.run.spaceId,
++      mimeType: { startsWith: "image/" },
++      OR: [{ userId: ctx.run.userId }, { botId: ctx.bot.id }],
++    },
++    select: { storageKey: true, name: true, mimeType: true },
++  });
++  if (!row) return call.finish({ error: "No picture with that id is kept for this chat. Tell the person and do not guess what it showed." });
++  let bytes: Uint8Array;
++  try {
++    bytes = await ctx.deps.artifacts.get(row.storageKey, ctx.context);
++  } catch {
++    return call.finish({ error: "That picture could not be loaded. Tell the person and do not guess what it showed." });
++  }
++  return call.finish({
++    kind: "agent_tool_result",
++    content: [
++      { type: "text", text: `The picture ${row.name} (image id ${id}), as the person sent it:` },
++      {
++        type: "image",
++        data: Buffer.from(bytes).toString("base64"),
++        mimeType: detectImageMimeType(bytes) ?? row.mimeType,
++      },
++    ],
++    details: { imageId: id, name: row.name },
++  });
++}
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index 5c785e7..fad3c41 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -161,6 +161,19 @@ export const conversationTools: ConnectorTool[] = [
+       "Live lesson: the parts of the lesson script taught so far, and how many minutes into the lesson it is. Call it before every answer and answer only from what it returns.",
+     inputSchema: { type: "object", properties: {} },
+   },
++  // Sticks (patch 0028): earlier pictures are not re-sent each turn; this fetches one again by its id.
++  {
++    name: "view_image",
++    description:
++      "Look again at a picture the person sent earlier in this chat. Earlier pictures appear in the conversation as a note with an image id and what you said about it then; call this only when that note is not enough to answer.",
++    inputSchema: {
++      type: "object",
++      properties: {
++        image_id: { type: "string", description: "The image id from the note. Only pass an id you were shown." },
++      },
++      required: ["image_id"],
++    },
++  },
+   // Sticks (patch 0021): reactions, stored in the engine's sticks_reactions table and shown by the app.
+   {
+     name: "react",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index d26c254..4f1425c 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -45,6 +45,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "lesson_script_so_far",
+   // Sticks (patch 0021): a Stick reacts to the owner's message with one emoji.
+   "react",
++  // Sticks (patch 0028): look again at a picture the person sent earlier, by its image id.
++  "view_image",
+   // Sticks (patch 0025): the onboarding Stick's three hub tools. Hidden from every other Stick.
+   "onboarding_state",
+   "onboarding_save_answer",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index f145a51..0839654 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -52,6 +52,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+   "list_secrets",
+   "message_user",
+   "react",
++  // Sticks (patch 0028): the person's own picture, already seen in this chat.
++  "view_image",
+   // Sticks (patch 0027): pure arithmetic.
+   "calculate",
+   "purchase_status",
+@@ -326,6 +328,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "list_secrets",
+   "message_user",
+   "react",
++  // Sticks (patch 0028): the person's own picture, already seen in this chat.
++  "view_image",
+   // Sticks (patch 0027): the engine's own state and the owner's answers, nothing from outside.
+   "calculate",
+   "set_duty",
+-- 
+2.43.0
+

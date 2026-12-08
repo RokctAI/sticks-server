@@ -59,3 +59,11 @@ Other statuses are the provider's own, passed through.
   upstream's file (upstream's adapters package cannot import from `apps/`).
 - Speech providers' base URL wiring (**BLOCKED**, same reason).
 - The own-model-keys refusal: not built (an undecided proposal, spec 13).
+
+## Auto model router (STICKS_AUTO_MODELS)
+
+Auto is a router, not a fixed model (Ray, 2026-12-06). Set `STICKS_AUTO_MODELS` to a comma-separated list of
+`provider/model-id`, cheapest first. When a run starts on the first (cheapest) model and the Stick has no model
+picked by hand, that model gets the user's latest task and answers with one family name (no version). The engine
+maps the family to the full id and runs the turn on it, once per task. Off unless two or more models are listed and
+`STICKS_GATEWAY_URL` is set. Any failure stays on the cheapest model. The app keeps showing "Auto".

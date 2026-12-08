@@ -1,12 +1,19 @@
 // Onboarding in the hub's engine (Ray, 4 Dec: "Onboarding sticks need to be in hub, in hub's engine"). The hub's
 // engine serves many signups at once, so the single-token store in hub-onboarding.ts (one row per engine) is not
 // enough: each onboarding session gets its own Stick and its own hub onboarding token, found by a random key.
-// The key goes in the session's tool paths (/internal/onboarding/s/<key>/<tool>), so a tool call reaches the hub
-// with that session's token only. Nothing here keeps the tenant's answers: the hub keeps them and hands them over.
+// Each signup gets its own organization, space, user and Stick, so signups never see each other, and finishing
+// deletes the organization and the user: every chat, memory and file of that onboarding goes with them (stateless
+// beyond removing the Stick). The Stick's tools (patch 0025) reach the engine with the Stick's id, which finds the
+// session here, so the model never names a session or sees the token. The hub keeps the tenant's answers.
 import { randomBytes } from "node:crypto";
 
+import { blocksText } from "./keep-going-wiring.js";
+
 import { OnboardingError } from "./hub-onboarding.js";
+import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { openPulsarSession } from "./pulsar-session.js";
+import { newOrg, reserveTenant } from "./tenants.js";
 
 export const ONBOARDING_SESSIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_onboarding_sessions (
   key text PRIMARY KEY,
@@ -14,13 +21,25 @@ export const ONBOARDING_SESSIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_
   stick_id text,
   created_at timestamptz NOT NULL DEFAULT now()
 )`;
+const SESSIONS_COLUMNS_SQL = [
+  `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS org_id text`,
+  `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS user_id text`,
+  `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS finished_at timestamptz`,
+  // Born in the tenant's own organization (kept at finish as its chief of staff), and whether its plan has AI.
+  `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS tenant text`,
+  `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS ai_enabled boolean NOT NULL DEFAULT true`,
+];
+async function ensureTable(query: SqlQuery): Promise<void> {
+  await query(ONBOARDING_SESSIONS_TABLE_SQL, []);
+  for (const sql of SESSIONS_COLUMNS_SQL) await query(sql, []);
+}
 
 export const validSessionKey = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_-]{32,64}$/.test(s);
 
 /** Starts (or, for a token seen before, finds) an onboarding session. Returns its key. */
 export async function openOnboardingSession(query: SqlQuery, token: unknown): Promise<string> {
   if (typeof token !== "string" || !token.trim() || token.length > 512) throw new OnboardingError("onboarding_token must be a string", 400);
-  await query(ONBOARDING_SESSIONS_TABLE_SQL, []);
+  await ensureTable(query);
   const found = (await query(`SELECT key FROM sticks_onboarding_sessions WHERE token = $1`, [token.trim()])) as Array<{ key: string }>;
   if (found[0]) return found[0].key;
   const key = randomBytes(24).toString("base64url");
@@ -34,7 +53,7 @@ export async function setSessionStick(query: SqlQuery, key: string, stickId: str
 
 export async function sessionByKey(query: SqlQuery, key: unknown): Promise<{ token: string; stickId?: string } | undefined> {
   if (!validSessionKey(key)) return undefined;
-  await query(ONBOARDING_SESSIONS_TABLE_SQL, []);
+  await ensureTable(query);
   const rows = (await query(`SELECT token, stick_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{ token: string; stick_id: string | null }>;
   return rows[0] ? { token: rows[0].token, stickId: rows[0].stick_id ?? undefined } : undefined;
 }
@@ -44,11 +63,144 @@ export async function closeOnboardingSession(query: SqlQuery, key: string): Prom
   await query(`DELETE FROM sticks_onboarding_sessions WHERE key = $1`, [key]);
 }
 
-/** The tool paths for one session: the plugin document for that session's Stick. */
-export function sessionToolPaths(key: string): Record<"state" | "save-answer" | "finish", string> {
-  return {
-    state: `/internal/onboarding/s/${key}/state`,
-    "save-answer": `/internal/onboarding/s/${key}/save-answer`,
-    finish: `/internal/onboarding/s/${key}/finish`,
-  };
+
+/** The spawn key of one signup's Stick. It keeps the onboarding prefix, which is what turns its tools on. */
+export const sessionSpawnKey = (key: string) => `${ONBOARDING_SPAWN_KEY}:${key}`;
+
+/**
+ * The hub calls this at signup (engine secret), and again whenever the tenant comes back. The first call makes the
+ * signup's organization, space, user and Stick; every call opens a fresh 12-hour sign-in for that user, which the
+ * hub's onboarding page chats with. Returns the signed bearer, its expiry and the Stick.
+ */
+export async function startOnboardingSession(
+  query: SqlQuery,
+  token: unknown,
+  authSecret: string,
+  now: Date = new Date(),
+  /** The tenant this signup becomes (Ray 2026-12-07): the Stick is born in its organization and kept at finish. */
+  tenant?: { tenant: unknown; site: unknown; company: unknown; aiEnabled?: unknown },
+): Promise<{ bearer: string; expiresAt: Date; stickId: string }> {
+  const key = await openOnboardingSession(query, token);
+  const rows = (await query(`SELECT org_id, user_id, stick_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{ org_id: string | null; user_id: string | null; stick_id: string | null }>;
+  let orgId = rows[0]?.org_id ?? undefined;
+  const userId = rows[0]?.user_id ?? `onboarding-${key.slice(0, 16)}`;
+  let spaceId: string | undefined;
+  if (orgId) {
+    const spaces = (await query(`SELECT id FROM spaces WHERE "organizationId" = $1 ORDER BY "isDefault" DESC LIMIT 1`, [orgId])) as Array<{ id: string }>;
+    spaceId = spaces[0]?.id;
+  }
+  if (!orgId || !spaceId) {
+    const made = tenant ? await reserveTenant(query, tenant, now) : await newOrg(query, "Onboarding", now);
+    orgId = made.orgId;
+    spaceId = made.spaceId;
+    await query(`UPDATE sticks_onboarding_sessions SET org_id = $2, user_id = $3, tenant = $4, ai_enabled = $5 WHERE key = $1`, [
+      key,
+      orgId,
+      userId,
+      tenant ? String(tenant.tenant) : null,
+      tenant?.aiEnabled !== false,
+    ]);
+  }
+  const signIn = await openPulsarSession(query, { user: userId, role: "owner", tenant: "onboarding", guest: false }, authSecret, now, { orgId, spaceId, userId });
+  const stickId = await ensureOnboardingStick(query, userId, now, { spaceId, spawnKey: sessionSpawnKey(key) });
+  if (!stickId) throw new OnboardingError("could not make the onboarding Stick", 500);
+  await setSessionStick(query, key, stickId);
+  return { bearer: signIn.bearer, expiresAt: signIn.expiresAt, stickId };
+}
+
+/** The session of an onboarding Stick, found by the Stick's own id. */
+export async function sessionByStick(query: SqlQuery, stickId: unknown): Promise<{ key: string; token: string } | undefined> {
+  if (typeof stickId !== "string" || !stickId) return undefined;
+  await ensureTable(query);
+  const rows = (await query(`SELECT key, token FROM sticks_onboarding_sessions WHERE stick_id = $1`, [stickId])) as Array<{ key: string; token: string }>;
+  return rows[0];
+}
+
+/**
+ * Ends a finished signup: removes the Stick, then deletes its organization (cascading the space and everything in
+ * it) and its user (cascading sign-ins and memberships), and forgets the session.
+ */
+export async function endOnboardingSession(query: SqlQuery, key: string, summarise?: Summarise): Promise<void> {
+  await ensureTable(query);
+  const rows = (await query(`SELECT org_id, user_id, tenant, ai_enabled, stick_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{
+    org_id: string | null;
+    user_id: string | null;
+    tenant: string | null;
+    ai_enabled: boolean | null;
+    stick_id: string | null;
+  }>;
+  // Born in the tenant's own organization: the Stick stays as its chief of staff.
+  if (rows[0]?.tenant && rows[0].stick_id) {
+    await keepAsChiefOfStaff(query, rows[0].stick_id, rows[0].ai_enabled !== false, summarise);
+    await closeOnboardingSession(query, key);
+    return;
+  }
+  await removeOnboardingStick(query, sessionSpawnKey(key));
+  if (rows[0]?.org_id) await query(`DELETE FROM organization WHERE id = $1`, [rows[0].org_id]);
+  if (rows[0]?.user_id) await query(`DELETE FROM "user" WHERE id = $1`, [rows[0].user_id]);
+  await closeOnboardingSession(query, key);
+}
+
+/** Records that a signup finished, so its cleanup survives an engine restart (sweepFinishedSessions). */
+export async function markSessionFinished(query: SqlQuery, key: string): Promise<void> {
+  await ensureTable(query);
+  await query(`UPDATE sticks_onboarding_sessions SET finished_at = now() WHERE key = $1 AND finished_at IS NULL`, [key]);
+}
+
+/** Ends every signup that finished before `olderThan` but was never cleaned up (the engine stopped first). */
+export async function sweepFinishedSessions(query: SqlQuery, olderThan: Date, summarise?: Summarise): Promise<number> {
+  await ensureTable(query);
+  const rows = (await query(`SELECT key FROM sticks_onboarding_sessions WHERE finished_at IS NOT NULL AND finished_at < $1`, [olderThan])) as Array<{ key: string }>;
+  for (const { key } of rows) await endOnboardingSession(query, key, summarise);
+  return rows.length;
+}
+
+/** One cheap model call (the cheapest tier): the prompt in, the text out. */
+export type Summarise = (prompt: string) => Promise<string>;
+
+export const CHIEF_OF_STAFF_SPAWN_KEY = "chief-of-staff";
+export const ONBOARDING_SUMMARY_PATH = "onboarding-summary.md";
+const MAX_TRANSCRIPT = 40_000;
+
+/**
+ * The onboarding Stick becomes the tenant's chief of staff (Ray 2026-12-07): its onboarding tools go (a new spawn
+ * key without the onboarding prefix), it gets every built-in tool back, and one cheap summary of the onboarding chat
+ * goes into its own memory. On a plan without AI it is disabled (archived), never deleted. A failed summary is
+ * skipped: the Stick is kept either way.
+ */
+export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEnabled: boolean, summarise?: Summarise, now: Date = new Date()): Promise<void> {
+  const bot = (await query(`SELECT "spaceId", "userId" FROM bots WHERE id = $1`, [stickId])) as Array<{ spaceId: string; userId: string }>;
+  if (!bot[0]) return;
+  if (summarise && aiEnabled) {
+    const lines = (await query(
+      `SELECT m.role, m.blocks FROM messages m JOIN threads t ON t.id = m."threadId" WHERE t."botId" = $1 ORDER BY m."createdAt", m.seq`,
+      [stickId],
+    )) as Array<{ role: string; blocks: unknown }>;
+    const transcript = lines.map((l) => `${l.role}: ${blocksText(l.blocks)}`).join("\n").slice(-MAX_TRANSCRIPT);
+    if (transcript.trim()) {
+      try {
+        const summary = (
+          await summarise(
+            "Summarise this onboarding chat for the assistant who will keep working with this business. In English, as short " +
+              "bullet points: the business, its people, its goals and anything they asked for or worried about. Facts only.\n\n" +
+              transcript,
+          )
+        ).trim();
+        if (summary) {
+          await query(
+            `INSERT INTO memory_documents (id, "spaceId", "userId", "botId", scope, path, content, revision, "createdAt", "updatedAt")
+             VALUES ($1, $2, $3, $4, 'bot', $5, $6, 1, $7, $7)
+             ON CONFLICT ("spaceId", scope, "botId", path) DO UPDATE SET content = EXCLUDED.content, "updatedAt" = EXCLUDED."updatedAt"`,
+            [randomBytes(12).toString("hex"), bot[0].spaceId, bot[0].userId, stickId, ONBOARDING_SUMMARY_PATH, summary, now],
+          );
+        }
+      } catch (error) {
+        console.error(JSON.stringify({ level: "warn", event: "onboarding_summary_failed", error: String(error) }));
+      }
+    }
+  }
+  await query(
+    `UPDATE bots SET "spawnKey" = $2, "disabledBuiltinTools" = $3, "archivedAt" = $4, "updatedAt" = $5 WHERE id = $1`,
+    [stickId, `${CHIEF_OF_STAFF_SPAWN_KEY}:${stickId}`, [], aiEnabled ? null : now, now],
+  );
 }

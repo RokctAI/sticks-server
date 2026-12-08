@@ -21,3 +21,13 @@ Ray: "The rule was one docker had one rakazo inside. It didn't limit tenants. A 
 2. Rest of step 2: Stick accounts and keys (the Pulsar proxy, record cards, onboarding and features still assume one tenant).
 3. Credits per tenant (each run charged to its own tenant's Pulsar).
 4. Two-tenant isolation tests on a real database.
+
+## Shared engine docker (Ray 2026-12-07)
+
+Every docker (hub and tenants) stops bundling the engine; one engine docker per server (PlatformStack#466). Pulsar is
+reached over the docker network (core#1837, `STICKS_PULSAR_LISTEN`, calls carry `X-Sticks-Site`).
+- Done here: `pulsar-link.ts` keeps where each tenant's Pulsar listens (`sticks_tenant_pulsar`; `POST /internal/tenants`
+  takes an optional `pulsar_url` = `http://host:port`, stored and moved on re-registration) and `pulsarCall` makes one
+  call to either a unix socket or a tenant's Pulsar with its site.
+- Next: credits, Engram, the Pulsar plugin proxy and Stick accounts pick the target per tenant (today they use the one
+  engine-wide socket and `STICKS_TENANT`); wake-ups out of memory; then core's first start sends `pulsar_url`.

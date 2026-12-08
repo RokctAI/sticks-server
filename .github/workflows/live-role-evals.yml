@@ -1,0 +1,47 @@
+# Live role evals (roles/evals/*.json) against a real model on Groq, like live-tool-use.yml: same secret
+# (GROQ_API_KEY, falling back to GROQ_API). Runs by hand, and on pull requests that change the role packs or evals, so
+# the free-tier key is spent only when training changes. Inputs pick the model and a subset of roles.
+name: Live role evals (Groq)
+
+on:
+  # Daily at 15:45 UTC (17:45 SAST), after Groq's free daily limits reset.
+  schedule:
+    - cron: "45 15 * * *"
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Groq model id (empty: first preferred model Groq serves)"
+        required: false
+      roles:
+        description: "Comma list of eval file names, e.g. accounts-user,sales-user (empty: all)"
+        required: false
+  pull_request:
+    paths:
+      - "roles/**"
+      - "tests/test_role_evals.py"
+      - "templates/stick-defaults.md"
+
+permissions:
+  contents: read
+
+jobs:
+  role-evals:
+    name: Role evals (live)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run the role evals
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
+          ROLE_EVAL_MODEL: ${{ inputs.model }}
+          ROLE_EVAL_ROLES: ${{ inputs.roles }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          if [ -z "$GROQ_API_KEY" ]; then
+            echo "GROQ_API_KEY is not set; the live role evals are skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python -m unittest tests.test_role_evals.LiveRoleEvals -v

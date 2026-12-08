@@ -12,14 +12,16 @@ import { randomUUID } from "node:crypto";
 
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { STATELESS_DISABLED_TOOLS } from "./stateless-stick.js";
+import { newOrg } from "./tenants.js";
 
 export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
 export const LESSON_HOST_COLOR = "#2F80ED";
 export const LESSON_HOST_INSTRUCTIONS = [
   "You host one live lesson. Each student writes to you in their own private chat.",
-  "Every message you get carries the part of the lesson script taught so far. Answer only from that part.",
+  "Before every answer, call lesson_script_so_far: it gives the part of the lesson script taught so far. Answer only from that part.",
   "If a student asks about something not taught yet, say it comes later in the lesson and do not teach it now.",
   "Keep no notes, write no memory and make no tasks: when this lesson ends you are removed.",
+  "Reply in the language the student writes in.",
   "Be short, kind and clear. If a student needs a person, say the teacher will follow up.",
 ].join(" ");
 
@@ -27,6 +29,54 @@ export class LessonHostError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
   }
+}
+
+/**
+ * The host's own organization and space (one per run). Students who chat with the host are members of this
+ * organization only: never of the school's, whose member list and files they must not see (the org member list and
+ * our storage routes both resolve the caller's organization through the member table). Its owner, and the host
+ * Stick's owner, is a synthetic user made for the run ("Lesson host", a .invalid address), so no real staff name or
+ * email is in its member list either; it goes with the organization when the run ends.
+ */
+export async function ensureLessonSpace(
+  query: SqlQuery,
+  input: { lessonRunId: unknown; lessonTitle: string },
+  now: Date = new Date(),
+): Promise<{ spaceId: string; ownerId: string }> {
+  if (!validRunId(input.lessonRunId)) throw new LessonHostError("lesson run id is invalid", 400);
+  const { orgId, spaceId } = await newOrg(query, `Lesson: ${input.lessonTitle}`.slice(0, 120), now);
+  const ownerId = lessonOwnerUserId(spaceId);
+  await query(
+    `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, $4, $4)
+     ON CONFLICT (id) DO NOTHING`,
+    [ownerId, LESSON_OWNER_NAME, `${ownerId}@lesson.sticks.invalid`, now],
+  );
+  await query(
+    `INSERT INTO member (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, 'owner', $4)
+     ON CONFLICT ("organizationId", "userId") DO NOTHING`,
+    [randomUUID(), orgId, ownerId, now],
+  );
+  await query(
+    `INSERT INTO space_members (id, "spaceId", "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, $4, 'owner', $5)
+     ON CONFLICT ("spaceId", "userId") DO NOTHING`,
+    [randomUUID(), spaceId, orgId, ownerId, now],
+  );
+  return { spaceId, ownerId };
+}
+
+export const LESSON_OWNER_NAME = "Lesson host";
+/** The synthetic owner of one lesson space. Its id starts like the students' so one delete removes them all. */
+export const lessonOwnerUserId = (hostSpaceId: string) => `lesson-${hostSpaceId}-owner`;
+
+/** The engine user of one student in one lesson space (a student key is a 32-character hash, never "owner"). Removed with the lesson's organization when the run ends. */
+export const lessonStudentUserId = (hostSpaceId: string, student: string) => `lesson-${hostSpaceId}-${student}`;
+
+/** Removes a run's organization (its space and memberships go with it) and the run's owner and student users. */
+export async function removeLessonSpace(query: SqlQuery, hostSpaceId: string): Promise<void> {
+  const rows = (await query(`SELECT "organizationId" FROM spaces WHERE id = $1`, [hostSpaceId])) as Array<{ organizationId: string }>;
+  await query(`DELETE FROM "user" WHERE id LIKE $1`, [`lesson-${hostSpaceId}-%`]);
+  if (rows[0]) await query(`DELETE FROM organization WHERE id = $1`, [rows[0].organizationId]);
+  else await query(`DELETE FROM spaces WHERE id = $1`, [hostSpaceId]);
 }
 
 const validRunId = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_.:-]{1,100}$/.test(s);

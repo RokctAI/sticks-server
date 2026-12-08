@@ -24,4 +24,15 @@
 0022-claim-only-what-tools-did.patch
 0023-flag-soft-tool-failures.patch
 0024-small-screen-picture.patch
-0025-hide-secret-pages-and-last-click.patch
+0025-onboarding-tools.patch
+0026-lesson-script-tool.patch
+0027-sticks-plugin-tools.patch
+0028-earlier-pictures-by-id.patch
+0029-reaction-snippet.patch
+0030-summary-no-attachment-references.patch
+0031-auto-model-chooser.patch
+0032-sticks-github-tools.patch
+0033-sticks-github-attach-repos.patch
+0034-tender-submit-card.patch
+0035-email-ask-names-mailbox.patch
+0036-hide-secret-pages-and-last-click.patch

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, topUp, topUpPacks, webCheckout, socketTransport, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, socketTransport, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
 
 type Row = { run_id: string; block_micros: number; used_micros: number; usage: unknown; settled_at: Date | null };
 
@@ -237,6 +237,29 @@ describe("top-up packs (Ray, 2026-12-01)", () => {
     expect(await webCheckout(recording({ ok: false, reason: "unknown_pack" }).t, "x")).toEqual({ ok: false, reason: "unknown_pack" });
   });
 
+  it("web checkout asks the hub to save the card only when told to", async () => {
+    const checkout = { url: "https://www.payfast.co.za/eng/process", fields: {} };
+    const { t, calls } = recording({ ok: true, order: "pf:abc", checkout });
+    await webCheckout(t, "credits_500", true);
+    expect(calls).toEqual([{ path: "/credits/checkout", body: { product_id: "credits_500", save_card: true } }]);
+  });
+
+  it("lists saved cards as handles and drops entries without one", async () => {
+    const { t } = recording({ ok: true, cards: [{ card: "c1", label: "Card saved 1 Dec 2026", default: true }, { card: "", label: "x", default: false }] });
+    expect(await savedCards(t)).toEqual([{ card: "c1", label: "Card saved 1 Dec 2026", default: true }]);
+    expect(await savedCards()).toEqual([]);
+  });
+
+  it("pays for a pack with a saved card and passes declines and pending orders on", async () => {
+    const { t, calls } = recording({ ok: true, added_micros: 5_000_000, balance_micros: 7_000_000, order: "pf:o1" });
+    expect(await payWithCard(t, "credits_500", "c1", "tap-1", "u1")).toEqual({ ok: true, added: 500, balance: 700, order: "pf:o1" });
+    expect(calls).toEqual([{ path: "/credits/pay_card", body: { product_id: "credits_500", card: "c1", key: "tap-1", user: "u1" } }]);
+    expect(await payWithCard(recording({ ok: false, reason: "pending", order: "pf:o2" }).t, "credits_500", "c1", "k", "u1"))
+      .toEqual({ ok: false, reason: "pending", order: "pf:o2" });
+    expect(await payWithCard(t, "credits_500", "c1", "", "u1")).toEqual({ ok: false, reason: "bad_request" });
+    expect(await removeCard(recording({ ok: true }).t, "c1")).toEqual({ ok: true });
+  });
+
   it("the socket transport passes every field of Pulsar's answer on (packs were dropped before)", async () => {
     const { createServer } = await import("node:http");
     const { mkdtempSync } = await import("node:fs");
@@ -279,5 +302,46 @@ describe("top-up packs (Ray, 2026-12-01)", () => {
   it("the view carries the balance in credits", async () => {
     const query = async () => [];
     expect(await creditsView(query, recording({ ok: true, low: false, balance_micros: 1_205_000 }).t)).toEqual({ state: "ok", balance: 120 });
+  });
+});
+
+describe("credits state per tenant on a shared engine", () => {
+  // Bots b1 (orgA) and b2 (orgB) are both paused; renewals and acks for one tenant leave the other alone.
+  function shared() {
+    const orgOf: Record<string, string> = { b1: "orgA", b2: "orgB" };
+    const paused = new Map<string, { reason: string; paused_at: Date }>([
+      ["b1", { reason: "tenant_credits_exhausted", paused_at: new Date(1000) }],
+      ["b2", { reason: "tenant_credits_exhausted", paused_at: new Date(1000) }],
+    ]);
+    const renewals = new Map<string, Date>();
+    const mine = (org: unknown) => [...paused.entries()].filter(([b]) => orgOf[b] === org);
+    const query = async (sql: string, v: unknown[] = []) => {
+      if (sql.startsWith("CREATE") || sql.startsWith("ALTER")) return [];
+      if (sql.startsWith("SELECT reason, paused_at FROM sticks_credit_paused WHERE")) return mine(v[0]).map(([, p]) => p);
+      if (sql.includes("FROM sticks_credit_paused WHERE") && sql.startsWith("SELECT bot_id"))
+        return mine(v[0]).map(([b, p]) => ({ bot_id: b, reason: p.reason, run_id: null, thread_id: null, space_id: null, user_id: null }));
+      if (sql.startsWith("SELECT cycle_at, day_at FROM sticks_credit_renewals WHERE id = 1")) return [];
+      if (sql.startsWith("SELECT cycle_at, day_at FROM sticks_credit_renewals_org")) return renewals.has(v[0] as string) ? [{ cycle_at: renewals.get(v[0] as string), day_at: null }] : [];
+      if (sql.startsWith("INSERT INTO sticks_credit_renewals_org")) return void renewals.set(v[2] as string, v[0] as Date), [];
+      if (sql.startsWith("DELETE FROM sticks_credit_paused WHERE bot_id IN")) return void mine(v[0]).forEach(([b]) => paused.delete(b)), [];
+      if (sql.startsWith("DELETE FROM sticks_credit_paused WHERE bot_id = $1")) return void paused.delete(v[0] as string), [];
+      throw new Error(`unexpected: ${sql}`);
+    };
+    return { paused, query };
+  }
+
+  it("a renewal for one tenant brings back only that tenant, and its ack clears only its Sticks", async () => {
+    const { paused, query } = shared();
+    await recordRenewal(query, "cycle", new Date(5000), "orgA");
+    expect((await creditsState(query, "orgA")).state).toBe("back");
+    expect((await creditsState(query, "orgB")).state).toBe("out");
+    expect(await acknowledgeCreditsBack(query, "orgB")).toBe(false);
+    expect(await acknowledgeCreditsBack(query, "orgA")).toBe(true);
+    expect([...paused.keys()]).toEqual(["b2"]);
+  });
+
+  it("wakes only the renewed tenant's Sticks", async () => {
+    const { query } = shared();
+    expect(await resumeAfterRenewal(query, "cycle", async () => {}, "orgB")).toEqual(["b2"]);
   });
 });

@@ -1,0 +1,152 @@
+// Stick tools (the plugin_draft gap, Dec 2026). The engine's built-in plugins were stored in plugin_draft but nothing
+// ever offered them to a Stick. Patch 0027 gives every Stick run these tools as upstream built-ins; each call comes
+// here over loopback with the engine secret, the Stick's id and the chat's id taken from the run (never from the
+// model). This module turns one call into a request on the engine's own route for that plugin operation, which then
+// runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
+//
+// Which tools a Stick may use:
+// - SYSTEM plugins (calculator, duty, goal, record-confirm) are the engine's own and always on.
+// - ADMIN plugins (email, tenders, the Pulsar areas and documents) need their plugin_draft row to be approved, as
+//   before: a draft is never callable. The run hides their tools until then (patch 0027 reads the same table).
+// Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
+import { calculatorPluginDocument } from "./calculator.js";
+import { dutyPluginDocument } from "./duty.js";
+import { GITHUB_OPS } from "./github-app.js";
+import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
+import { goalPluginDocument } from "./keep-going-wiring.js";
+import { areaPluginDocument, DOCUMENTS_AREA, pluginName, PULSAR_AREAS } from "./pulsar-plugin-docs.js";
+import { recordConfirmPluginDocument } from "./record-requests.js";
+import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
+
+/** Only used to build the documents; calls never leave the engine. */
+const LOCAL = "https://engine.local";
+
+export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm"] as const;
+
+type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
+
+const fixed = (plugin: string, document: (url: string) => unknown, ops: string[]): [string, Entry][] =>
+  ops.map((operationId) => [operationId, { plugin, document, operationId }]);
+
+/** Every Stick tool except the five Pulsar area tools, by tool name (= the plugin's operationId). */
+export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
+  ...fixed("calculator", calculatorPluginDocument, ["calculate"]),
+  ...fixed("duty", dutyPluginDocument, ["set_duty"]),
+  ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
+  ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
+  ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_folders", "email_senders", "email_unsubscribe", "email_move", "email_send"]),
+  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_matches", "tenders_accept", "tenders_skip", "tenders_submit", "tenders_submitted"]),
+  ...fixed(pluginName(DOCUMENTS_AREA), (url) => areaPluginDocument(DOCUMENTS_AREA, url), ["documents_types", "documents_parse", "documents_result"]),
+]);
+
+/** One tool per verb over every Pulsar area; `area` picks the area's plugin. */
+export const PULSAR_VERBS = ["find", "get", "create", "update", "submit"] as const;
+export const PULSAR_TOOL_NAMES = PULSAR_VERBS.map((verb) => `pulsar_${verb}`);
+export const PULSAR_TOOL_AREAS = Object.keys(PULSAR_AREAS).filter((area) => area !== DOCUMENTS_AREA);
+
+/** GitHub through the Sticks GitHub App (github-app.ts): github_<op>, answered by /internal/github/<op>. */
+export const GITHUB_PLUGIN = "github";
+export const GITHUB_TOOL_NAMES = GITHUB_OPS.map((op) => `github_${op}`);
+
+export const ALL_STICK_TOOL_NAMES = [...STICK_TOOLS.keys(), ...PULSAR_TOOL_NAMES, ...GITHUB_TOOL_NAMES];
+
+export class StickToolError extends Error {
+  constructor(message: string, readonly status: 400 | 403 | 404) {
+    super(message);
+  }
+}
+
+export type EngineRequest = { plugin: string; method: "GET" | "POST"; path: string; body?: Record<string, unknown> };
+
+/** Ids the engine injects; whatever the model sent under these names is replaced. */
+const ID_KEYS = ["stick", "thread", "stick_id", "thread_id"];
+
+/**
+ * Turns one tool call into the engine request for its plugin operation. Stick and chat come from the run.
+ * `approved` is the set of plugin names approved in plugin_draft.
+ */
+export function stickToolRequest(
+  tool: string,
+  rawArgs: unknown,
+  ids: { stickId: string; threadId: string },
+  approved: ReadonlySet<string>,
+): EngineRequest {
+  const args: Record<string, unknown> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
+  if (GITHUB_TOOL_NAMES.includes(tool)) {
+    if (!pluginOn(GITHUB_PLUGIN, approved)) {
+      throw new StickToolError("The github plugin is not switched on for this company. A Sticks Admin approves it in Plugins. Nothing was done.", 403);
+    }
+    for (const key of ID_KEYS) delete args[key];
+    return { plugin: GITHUB_PLUGIN, method: "POST", path: `/internal/github/${tool.slice("github_".length)}`, body: args };
+  }
+  let entry = STICK_TOOLS.get(tool);
+  if (!entry && PULSAR_TOOL_NAMES.includes(tool)) {
+    const area = String(args.area ?? "");
+    delete args.area;
+    if (!PULSAR_TOOL_AREAS.includes(area)) throw new StickToolError(`area must be one of: ${PULSAR_TOOL_AREAS.join(", ")}`, 400);
+    entry = { plugin: pluginName(area), document: (url) => areaPluginDocument(area, url), operationId: `${area}_${tool.slice("pulsar_".length)}` };
+  }
+  if (!entry) throw new StickToolError(`unknown tool ${tool}`, 404);
+  if (!pluginOn(entry.plugin, approved)) {
+    throw new StickToolError(`The ${entry.plugin} plugin is not switched on for this company. A Sticks Admin approves it in Plugins. Nothing was done.`, 403);
+  }
+  const op = findOperation(entry.document(LOCAL), entry.operationId);
+  if (!op) throw new StickToolError(`unknown operation ${entry.operationId}`, 404);
+  for (const key of ID_KEYS) delete args[key];
+  let path = op.path;
+  for (const name of op.pathParams) {
+    const value = String(args[name] ?? "");
+    if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(value)) throw new StickToolError(`${name} is required`, 400);
+    path = path.replace(`{${name}}`, encodeURIComponent(value));
+    delete args[name];
+  }
+  if (op.method === "GET") {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(args)) if (v !== undefined && v !== null) q.set(k, typeof v === "string" ? v : JSON.stringify(v));
+    q.set("stick", ids.stickId);
+    q.set("thread", ids.threadId);
+    return { plugin: entry.plugin, method: "GET", path: `${path}?${q}` };
+  }
+  return { plugin: entry.plugin, method: "POST", path, body: { ...args, stick_id: ids.stickId, thread_id: ids.threadId } };
+}
+
+export function pluginOn(plugin: string, approved: ReadonlySet<string>): boolean {
+  return (SYSTEM_PLUGINS as readonly string[]).includes(plugin) || approved.has(plugin);
+}
+
+/** The tool names a Stick's run should NOT get, given the approved plugins (patch 0027 hides these). */
+export function hiddenStickTools(approved: ReadonlySet<string>, github: { configured: boolean } = { configured: false }): string[] {
+  const hidden = [...STICK_TOOLS].filter(([, e]) => !pluginOn(e.plugin, approved)).map(([name]) => name);
+  const anyArea = PULSAR_TOOL_AREAS.some((area) => approved.has(pluginName(area)));
+  if (!anyArea) hidden.push(...PULSAR_TOOL_NAMES);
+  // GitHub needs the plugin on and the App's secrets on this server. A company that has not installed the App yet still
+  // sees the tools, and a call tells the Stick to ask the owner to connect GitHub.
+  if (!github.configured || !approved.has(GITHUB_PLUGIN)) hidden.push(...GITHUB_TOOL_NAMES);
+  return hidden;
+}
+
+type Operation = { method: "GET" | "POST"; path: string; pathParams: string[] };
+
+/** Method and path of one operation in an OpenAPI document. */
+export function findOperation(document: unknown, operationId: string): Operation | undefined {
+  const paths = (document as { paths?: Record<string, Record<string, { operationId?: string; parameters?: { name: string; in: string }[] }>> }).paths ?? {};
+  for (const [path, item] of Object.entries(paths)) {
+    for (const method of ["get", "post"] as const) {
+      const op = item[method];
+      if (op?.operationId !== operationId) continue;
+      const pathParams = (op.parameters ?? []).filter((p) => p.in === "path").map((p) => p.name);
+      return { method: method === "get" ? "GET" : "POST", path, pathParams };
+    }
+  }
+  return undefined;
+}
+
+/** Approved plugin names from plugin_draft. A missing table means nothing is approved. */
+export async function approvedPlugins(query: (text: string, values?: unknown[]) => Promise<unknown[]>): Promise<Set<string>> {
+  try {
+    const rows = (await query(`SELECT name FROM plugin_draft WHERE status = 'approved'`, [])) as { name: string }[];
+    return new Set(rows.map((r) => r.name));
+  } catch {
+    return new Set();
+  }
+}
