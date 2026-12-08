@@ -6,7 +6,7 @@ Steps (spec 11.4):
   2. apply patches/series in order;
   3. copy overlay/ on top at the same relative paths. Refuse (exit 2) if any overlay file would
      overwrite a file that already exists in upstream;
-  4. pnpm install --frozen-lockfile, then upstream's typecheck (`pnpm run check`). pnpm comes from
+  4. pnpm install --frozen-lockfile, put @rokct/hub-token (hub-token.pin) in node_modules, then upstream's typecheck (`pnpm run check`). pnpm comes from
      corepack, which reads the version upstream pins in its packageManager field;
   4b. `tsc --noEmit` on each overlay tsconfig.json under apps/ (task 5b): a type error fails the build;
   5. vitest run on our overlay test files only (a temporary config outside this repo).
@@ -35,6 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hub_token  # noqa: E402
 import sync_upstream as up  # noqa: E402  (clone, patch and pin helpers are shared with the weekly sync)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -228,6 +229,13 @@ def main() -> int:
     if r.returncode != 0:
         print(r.stdout[-3000:], r.stderr[-3000:], sep="\n", file=sys.stderr)
         return EXIT_BROKEN
+
+    step("@rokct/hub-token at the commit in hub-token.pin")
+    try:
+        hub_token.install(checkout)
+    except Exception as exc:  # noqa: BLE001  (git or copy failed; the message says which)
+        print(f"could not fetch @rokct/hub-token: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
 
     step("upstream typecheck: pnpm run check")
     r = up.run([pnpm, "run", "check"], cwd=checkout, check=False)

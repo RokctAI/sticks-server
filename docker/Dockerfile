@@ -78,7 +78,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && rm -rf /var/lib/apt/lists/* && corepack enable
 WORKDIR /src
 COPY . /src
-RUN python3 scripts/package_engine.py --workdir /opt/sticks && rm -rf /src
+# The private hub-token SDK (hub-token.pin) is fetched with a BuildKit secret (build with
+# --secret id=gh_token,env=MONOREPO_PAT). git reads it from env in this step only; it never lands in a layer.
+RUN --mount=type=secret,id=gh_token,required=true \
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0="url.https://x-access-token:$(cat /run/secrets/gh_token)@github.com/RokctAI/users.insteadOf" \
+    GIT_CONFIG_VALUE_0=https://github.com/RokctAI/users \
+    python3 scripts/package_engine.py --workdir /opt/sticks && rm -rf /src
 WORKDIR /opt/sticks
 ENV NODE_ENV=production API_PORT=3100
 EXPOSE 3100
