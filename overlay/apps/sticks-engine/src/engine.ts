@@ -67,6 +67,7 @@ import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { KeepGoingStore } from "./keep-going.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
+import { ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
 import { CATALOG_TABLE_SQL, readCatalog, saveCatalog } from "./app-catalog.js";
 import { answerRecordRequest, createRecordRequest, getRecordRequest, listRecordRequests, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
@@ -811,6 +812,55 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const queued = await queueFollowUpDurable(followUps, e, where.userId, "Credits have renewed. Carry on where you stopped.", 0);
       if (!queued) throw new Error("tenant is draining; the pause stays for the next renewal");
     };
+    // Teach a Stick (Chrome extension; teach-link.ts). The app asks for a link with its own session
+    // (POST /internal/teach/link {stick_id}); the extension uses only that link's token.
+    {
+      const teachBase = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
+      await ensureTeachTables(sql);
+      handles.app.post("/internal/teach/link", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown };
+        const bot = await botOf(body.stick_id, undefined);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        const raw = sessionTokenFrom(c.req.raw.headers);
+        const owner = raw ? ((await sql(`SELECT "userId" FROM session WHERE token = $1 LIMIT 1`, [raw])) as Array<{ userId: string }>)[0] : undefined;
+        if (!owner) return c.json({ error: "sign in to make a teach link" }, 401);
+        try {
+          return c.json(await mintTeachLink(sql, teachBase ?? "", bot.id, owner.userId));
+        } catch (error) {
+          if (error instanceof TeachError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      });
+      handles.app.get("/teach/:stick", async (c) => {
+        try {
+          await ownerOfTeachToken(sql, c.req.param("stick"), c.req.header("authorization"));
+          const rows = (await sql(`SELECT name FROM bots WHERE id = $1`, [c.req.param("stick")])) as Array<{ name: string }>;
+          return rows[0] ? c.json({ name: rows[0].name }) : c.json({ error: "unknown Stick" }, 404);
+        } catch (error) {
+          if (error instanceof TeachError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      });
+      handles.app.post("/teach/:stick/lessons", async (c) => {
+        const stick = c.req.param("stick");
+        try {
+          const userId = await ownerOfTeachToken(sql, stick, c.req.header("authorization"));
+          if (Number(c.req.header("content-length") ?? 0) > MAX_LESSON_BYTES) throw new TeachError("lesson too large", 413);
+          const lesson = readLesson(await c.req.json().catch(() => undefined));
+          const thread = ((await sql(`SELECT id, "spaceId" FROM threads WHERE "botId" = $1 LIMIT 1`, [stick])) as Array<{ id: string; spaceId: string }>)[0];
+          if (!thread) return c.json({ error: "this Stick has no chat yet" }, 404);
+          const lessonId = await saveLesson(sql, stick, userId, lesson);
+          const e = { runId: "", outcome: "lesson", spaceId: thread.spaceId, threadId: thread.id, botId: stick };
+          await learnOrg(e.spaceId);
+          const run = await queueFollowUpDurable(followUps, e, userId, lessonPrompt(lesson, lessonId), 0);
+          return c.json({ lesson_id: lessonId, steps: lesson.steps.length, queued: run !== undefined });
+        } catch (error) {
+          if (error instanceof TeachError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      });
+    }
     runFinishedHooks.push(async (e) => {
       await learnOrg(e.spaceId);
       return keepGoingAfterRun(
