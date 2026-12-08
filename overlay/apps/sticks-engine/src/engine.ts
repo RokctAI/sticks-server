@@ -328,11 +328,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         )
       : undefined;
   // Auto is a router (Ray 2026-12-06): when a run starts on the cheapest model, that model reads the user's task and
-  // names the family to use (STICKS_AUTO_MODELS, cheapest first, provider/id). Off unless 2+ models and the gateway.
+  // names the family to use (STICKS_AUTO_MODELS, cheapest first, provider/id). Off unless 2+ models. The question
+  // goes through upstream's own model call with the member's key (patch 0032); no gateway is needed.
   {
     const tiers = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "");
     const autoGateway = env.STICKS_GATEWAY_URL?.trim();
-    if (tiers.length >= 2 && autoGateway) {
+    if (tiers.length >= 2) {
       sticksModelChoosers.push(
         autoModelChooser({
           tiers,
@@ -342,7 +343,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             );
             return m ? blocksText(m.blocks) : undefined;
           },
-          ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey()) }),
+          ...(autoGateway ? { ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey()) }) } : {}),
           log: (msg, data) => console.log(JSON.stringify({ msg, ...data })),
         }),
       );

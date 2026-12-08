@@ -1,0 +1,84 @@
+Sticks: the Auto chooser asks its model through upstream's own model call, with the run member's key, so
+Auto needs no separate model gateway. The chooser gets an `ask` with each run; any failure keeps upstream's choice.
+
+--- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+@@ -33,6 +33,8 @@
+ import { approvedModelCreditOffering } from "../../model-credits/offerings.js";
+ import { resolveDeploymentModel } from "../../models/deployment-model.js";
+ import { selectConfiguredModel } from "../../models/model-roles.js";
++import { creditOfferingFromConnectionId } from "@rakazo/contracts";
++import { resolveModelKey } from "../turn/run-model.js";
+ import {
+   findConnectedModelCredential,
+   PINNED_PROVIDER_NOT_CONNECTED,
+@@ -100,7 +102,14 @@
+  * model per task). Returning undefined keeps upstream's choice. Empty means upstream behaviour.
+  */
+ export const sticksModelChoosers: Array<
+-  (run: { runId: string; threadId: string; provider: string; id: string }) => Promise<{ provider: string; id: string } | undefined>
++  (run: {
++    runId: string;
++    threadId: string;
++    provider: string;
++    id: string;
++    /** Asks one model a short question through the engine's own model call (patch 0032): no gateway. */
++    ask?: (tier: { provider: string; id: string }, prompt: string) => Promise<string>;
++  }) => Promise<{ provider: string; id: string } | undefined>
+ > = [];
+ 
+ /** Undefined when the run cannot start its model: it was failed instead of starting a turn. */
+@@ -149,11 +158,53 @@
+   // Sticks (patch 0031): a Stick on Auto (no model of its own) may move to another model for this task. Never for a pinned run
+   // or a computer's restored models; a chooser failure keeps the model selected above.
+   if (!pinnedComputerModels && !run.modelPinned && !modelChoice.modelId && selectedProvider && selectedModelId && sticksModelChoosers[0]) {
++    // Sticks (patch 0032): the chooser asks its model the way a run would, with the same member's key,
++    // so Auto needs no separate gateway. Its words are tiny and never shown.
++    const fromProvider = selectedProvider;
++    const fromCredential = selectedCredential;
++    const fromConnectionId = selectedConnectionId;
++    const ask = async (tier: { provider: string; id: string }, prompt: string): Promise<string> => {
++      const resolved = await resolveModelKey(
++        deps,
++        run.userId,
++        run.spaceId,
++        tier.provider === fromProvider ? fromCredential : null,
++        tier.provider,
++        tier.id,
++        (values) => runSecrets.push(...values),
++        { creditOfferingId: creditOfferingFromConnectionId(fromConnectionId) },
++      );
++      let text = "";
++      for await (const event of deps.runtime.run(
++        {
++          botId: bot.id,
++          threadId: run.threadId,
++          runId: `auto:${runId}`,
++          prompt,
++          instructions: "Answer with one word.",
++          history: [],
++          tools: [],
++          model: { provider: tier.provider, id: tier.id, ...resolvedModelRunFields(resolved, null) },
++          allowSilentEmpty: true,
++        },
++        {
++          operationId: `auto:${runId}`,
++          traceId: `auto:${runId}`,
++          spaceId: run.spaceId,
++          userId: run.userId,
++          signal: AbortSignal.timeout(8000),
++        },
++      )) {
++        if (event.type === "done" && event.text) text = event.text;
++      }
++      return text;
++    };
+     const chosen = await sticksModelChoosers[0]({
+       runId,
+       threadId: run.threadId,
+       provider: selectedProvider,
+       id: selectedModelId,
++      ask,
+     }).catch(() => undefined);
+     if (chosen && (chosen.provider !== selectedProvider || chosen.id !== selectedModelId)) {
+       if (chosen.provider !== selectedProvider) selectedCredential = null;

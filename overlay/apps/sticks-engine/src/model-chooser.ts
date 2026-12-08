@@ -9,7 +9,14 @@
 /** One model on the Auto ladder, cheapest first. */
 export type AutoTier = { provider: string; id: string; family: string };
 
-export type ChooseInput = { runId: string; threadId: string; provider: string; id: string };
+export type ChooseInput = {
+  runId: string;
+  threadId: string;
+  provider: string;
+  id: string;
+  /** Upstream asks the model with the run's own key (patch 0032). */
+  ask?: (tier: { provider: string; id: string }, prompt: string) => Promise<string>;
+};
 export type Chosen = { provider: string; id: string };
 
 /** Parses STICKS_AUTO_MODELS: comma-separated `provider/id`, cheapest first. Families are derived. */
@@ -60,8 +67,9 @@ export type ChooserDeps = {
   tiers: AutoTier[];
   /** The newest message the person wrote in the chat (the task), or undefined. */
   task: (threadId: string) => Promise<string | undefined>;
-  /** Sends one prompt to the cheapest model and returns its text. */
-  ask: (tier: AutoTier, prompt: string) => Promise<string>;
+  /** Sends one prompt to the cheapest model and returns its text. Upstream's own model call (patch 0032)
+   *  comes in with each run and wins; this one is only a fallback, e.g. through the model gateway. */
+  ask?: (tier: AutoTier, prompt: string) => Promise<string>;
   /** Choices kept, by chat; bounded. */
   memory?: Map<string, { task: string; chosen: AutoTier }>;
   log?: (msg: string, fields: Record<string, unknown>) => void;
@@ -81,7 +89,9 @@ export function autoModelChooser(d: ChooserDeps) {
       const kept = memory.get(input.threadId);
       let chosen = kept && kept.task === task ? kept.chosen : undefined;
       if (!chosen) {
-        chosen = familyIn(d.tiers, await d.ask(cheap, choosePrompt(d.tiers, cheap.family, task))) ?? cheap;
+        const ask = input.ask ?? d.ask;
+        if (!ask) return undefined;
+        chosen = familyIn(d.tiers, await ask(cheap, choosePrompt(d.tiers, cheap.family, task))) ?? cheap;
         memory.delete(input.threadId);
         memory.set(input.threadId, { task, chosen });
         while (memory.size > 500) memory.delete(memory.keys().next().value as string);

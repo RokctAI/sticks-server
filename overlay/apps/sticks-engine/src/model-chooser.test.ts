@@ -69,3 +69,19 @@ describe("gateway ask", () => {
     expect(seen[0]?.body.max_tokens).toBe(8);
   });
 });
+
+describe("asking without a gateway", () => {
+  it("uses the ask that comes with the run (upstream's own model call)", async () => {
+    const tiers = parseAutoTiers("acme/acme-lite-1-2,acme/acme-mid-1-2");
+    const choose = autoModelChooser({ tiers, task: async () => "write a long tender response" });
+    const asked: string[] = [];
+    const got = await choose({ runId: "r", threadId: "t", provider: "acme", id: "acme-lite-1-2", ask: async (tier) => (asked.push(tier.id), "mid") });
+    expect(asked).toEqual(["acme-lite-1-2"]);
+    expect(got).toEqual({ provider: "acme", id: "acme-mid-1-2" });
+  });
+  it("stays on the cheapest when there is no way to ask", async () => {
+    const tiers = parseAutoTiers("acme/acme-lite-1-2,acme/acme-mid-1-2");
+    const choose = autoModelChooser({ tiers, task: async () => "hi" });
+    expect(await choose({ runId: "r", threadId: "t", provider: "acme", id: "acme-lite-1-2" })).toBeUndefined();
+  });
+});
