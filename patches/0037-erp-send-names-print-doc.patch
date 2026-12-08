@@ -1,0 +1,85 @@
+From e226299c9ceff49ef8e9a8f315af04a661d7dccc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 14:32:34 +0000
+Subject: [PATCH] Sticks: name the ERP document on a pulsar_submit ask (print
+ template, Ray 2026-12-08)
+
+---
+ .../src/approvals/approval-ask.test.ts        | 11 +++++++++++
+ .../adapters/src/approvals/approval-ask.ts    | 19 ++++++++++++++++++-
+ .../contracts/src/threads/message-blocks.ts   |  2 ++
+ 3 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
+index 745c2eb..6a81a26 100644
+--- a/packages/adapters/src/approvals/approval-ask.test.ts
++++ b/packages/adapters/src/approvals/approval-ask.test.ts
+@@ -643,3 +643,14 @@ describe("Sticks mailbox app on email asks", () => {
+     expect(buildApprovalAskBlock("eff_4", "send_email", { to: "a@b.co" }, [])).not.toHaveProperty("app");
+   });
+ });
++
++describe("Sticks print template on ERP sends", () => {
++  it("names the document a pulsar_submit sends", () => {
++    const block = buildApprovalAskBlock("e1", "pulsar_submit", { area: "erp", doctype: "Sales Invoice", name: "ACC-SINV-1" }, []);
++    expect(block).toMatchObject({ kind: "ask", print: { doc_type: "Sales Invoice", name: "ACC-SINV-1" } });
++  });
++  it("leaves other documents and tools alone", () => {
++    expect(buildApprovalAskBlock("e1", "pulsar_submit", { area: "hr", doctype: "Leave Application", name: "L1" }, [])).not.toHaveProperty("print");
++    expect(buildApprovalAskBlock("e1", "pulsar_update", { area: "erp", doctype: "Sales Invoice", name: "x", fields: {} }, [])).not.toHaveProperty("print");
++  });
++});
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index 4047f79..aeedc16 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -84,6 +84,21 @@ export function sticksMailboxApp(toolName: string): string | undefined {
+   return undefined;
+ }
+ 
++/** Sticks: the ERP document types with Ray's city print templates (RokctAI/pay erp print_library DOC_TYPES). */
++const PRINTED_DOCTYPES = new Set(["Sales Invoice", "POS Invoice", "Quotation", "Purchase Invoice", "Purchase Order"]);
++
++/**
++ * Sticks: the ERP document a pulsar_submit ask sends, so the Sticks app shows its print template and, on the first
++ * send of that type, asks which one (Ray 2026-12-08). Other tools get none.
++ */
++export function sticksPrintDoc(toolName: string, args: Record<string, unknown>): { doc_type: string; name?: string } | undefined {
++  if (toolName !== "pulsar_submit") return undefined;
++  const docType = String(args.doctype ?? "");
++  if (!PRINTED_DOCTYPES.has(docType)) return undefined;
++  const name = String(args.name ?? "").slice(0, 140);
++  return name ? { doc_type: docType, name } : { doc_type: docType };
++}
++
+ export function buildApprovalAskBlock(
+   effectId: string,
+   toolName: string,
+@@ -92,8 +107,10 @@ export function buildApprovalAskBlock(
+   options?: ApprovalCardOptions,
+ ): MessageBlock {
+   const block = buildApprovalAskBlockUpstream(effectId, toolName, args, secrets, options);
++  if (block.kind !== "ask") return block;
+   const app = sticksMailboxApp(toolName);
+-  return app && block.kind === "ask" ? { ...block, app } : block;
++  const print = sticksPrintDoc(toolName, args);
++  return { ...block, ...(app ? { app } : {}), ...(print ? { print } : {}) };
+ }
+ 
+ function buildApprovalAskBlockUpstream(
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index c7066c7..62c775e 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -125,6 +125,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     outgoingDraft: OutgoingDraft.optional(),
+     /** Sticks: the app the action runs in (e.g. "Gmail", "Email"), so apps can say where an email goes from. */
+     app: z.string().max(200).optional(),
++    /** Sticks: the ERP document this ask sends, so the app shows and asks for its print template. */
++    print: z.object({ doc_type: z.string().max(140), name: z.string().max(140).optional() }).optional(),
+     instructionUpdate: z
+       .object({
+         botId: Id,
+-- 
+2.43.0
+
