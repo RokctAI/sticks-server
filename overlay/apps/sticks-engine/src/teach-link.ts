@@ -88,14 +88,37 @@ export async function saveLesson(query: SqlQuery, botId: string, userId: string,
   return id;
 }
 
+/**
+ * Puts the lesson in the Stick's taught-skills list (upstream taught_skills) as a draft for the owner to check,
+ * beside skills taught on its own computer. The steps are the lesson's step texts; the Stick refines the draft.
+ */
+export async function draftTaughtSkill(query: SqlQuery, at: { spaceId: string; botId: string; userId: string }, lesson: Lesson, id: string = `tch${randomBytes(10).toString("hex")}`): Promise<string> {
+  const day = (lesson.startedAt || new Date().toISOString()).slice(0, 10);
+  const playbook = {
+    whenToUse: "",
+    inputs: [],
+    steps: lesson.steps.map((s) => s.text),
+    howToCheck: "",
+    whatToReturn: "",
+    approvalBoundaries: lesson.steps.some((s) => s.redacted) ? "Ask the owner for every private value; never store one." : "",
+    failureHandling: "",
+  };
+  await query(
+    `INSERT INTO taught_skills (id, "spaceId", "botId", "userId", name, goal, status, playbook, "stoppedAt", "updatedAt") VALUES ($1, $2, $3, $4, '', $5, 'draft', $6, now(), now())`,
+    [id, at.spaceId, at.botId, at.userId, `Shown in Chrome on ${day}`, JSON.stringify(playbook)],
+  );
+  return id;
+}
+
 /** What the Stick is asked to do with a lesson. Text only: pictures stay in the lesson row. */
-export function lessonPrompt(lesson: Lesson, lessonId: string): string {
+export function lessonPrompt(lesson: Lesson, lessonId: string, skillId?: string): string {
   const lines = lesson.steps.map((s, i) => `${i + 1}. ${s.text}${s.image ? " (picture saved)" : ""}`);
   return [
     "Your owner just showed you a task in their browser with Teach a Stick.",
     `Lesson ${lessonId}, ${lesson.steps.length} steps:`,
     ...lines,
     "",
-    "Write this up as a checklist skill with a clear name. Steps marked as a private value were not recorded: ask your owner for those each time, never guess or store them. Ask your owner about anything unclear, then offer one supervised trial run.",
+    ...(skillId ? [`It is in your taught skills as draft ${skillId}. Give it a clear name and fill in when to use it and how to check it.`] : ["Write this up as a checklist skill with a clear name."]),
+    " Steps marked as a private value were not recorded: ask your owner for those each time, never guess or store them. Ask your owner about anything unclear, then offer one supervised trial run.",
   ].join("\n");
 }

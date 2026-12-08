@@ -67,7 +67,7 @@ import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { KeepGoingStore } from "./keep-going.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
-import { ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
+import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
 import { CATALOG_TABLE_SQL, readCatalog, saveCatalog } from "./app-catalog.js";
 import { answerRecordRequest, createRecordRequest, getRecordRequest, listRecordRequests, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
@@ -851,10 +851,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           const thread = ((await sql(`SELECT id, "spaceId" FROM threads WHERE "botId" = $1 LIMIT 1`, [stick])) as Array<{ id: string; spaceId: string }>)[0];
           if (!thread) return c.json({ error: "this Stick has no chat yet" }, 404);
           const lessonId = await saveLesson(sql, stick, userId, lesson);
+          const skillId = await draftTaughtSkill(sql, { spaceId: thread.spaceId, botId: stick, userId }, lesson);
           const e = { runId: "", outcome: "lesson", spaceId: thread.spaceId, threadId: thread.id, botId: stick };
           await learnOrg(e.spaceId);
-          const run = await queueFollowUpDurable(followUps, e, userId, lessonPrompt(lesson, lessonId), 0);
-          return c.json({ lesson_id: lessonId, steps: lesson.steps.length, queued: run !== undefined });
+          const run = await queueFollowUpDurable(followUps, e, userId, lessonPrompt(lesson, lessonId, skillId), 0);
+          return c.json({ lesson_id: lessonId, skill_id: skillId, steps: lesson.steps.length, queued: run !== undefined });
         } catch (error) {
           if (error instanceof TeachError) return c.json({ error: error.message }, error.status);
           throw error;
