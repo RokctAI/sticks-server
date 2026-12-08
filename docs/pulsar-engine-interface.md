@@ -43,7 +43,7 @@ Pulsar signs a short-lived token that says who the user is for this request. The
 - **Transport:** `Authorization: Bearer <base64url of the JSON envelope>`. `envelopeFromAuthorization`
   reads it. The verifier then checks the envelope as above.
 
-Both are in `overlay/apps/sticks-engine/src/pulsar-token.ts`, with tests.
+Both are in the hub-token SDK (`@rokct/hub-token`, RokctAI/users `auth/hub-token/ts`, pinned in `hub-token.pin`), with tests.
 
 ## 2. Roles (task 9)
 
@@ -54,7 +54,7 @@ Both are in `overlay/apps/sticks-engine/src/pulsar-token.ts`, with tests.
 | `Sticks Member` | space `member` | Proposed. |
 | `Sticks Guest` | space `member`, marked guest | Settled 11-20. A guest session may only read (GET, HEAD, OPTIONS); every other request answers 403. Sending chat messages is not allowed for guests in v1. |
 
-The table is `STICKS_ROLE_MAP` in `overlay/apps/sticks-engine/src/pulsar-token.ts`. Guests are recorded in the
+The table is `STICKS_ROLE_MAP` in `overlay/apps/sticks-engine/src/sticks-roles.ts`. Guests are recorded in the
 engine's `sticks_guest` table at sign-in.
 
 ## 3. Sign-in and closed routes (task 9, built)

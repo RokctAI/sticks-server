@@ -2,13 +2,13 @@
 // - POST /internal/pulsar/sign-in turns a verified Pulsar token into a session;
 // - every other upstream sign-in route (password, emailed code, passkey, SSO, sign-up) answers 404;
 // - a guest session may only read.
-import { envelopeFromAuthorization, NonceCache, PulsarTokenError, verifyPulsarToken } from "./pulsar-token.js";
+import { envelopeFromAuthorization, HubTokenError, NonceCache, publicKeyFromRawBase64, verifyHubToken } from "@rokct/hub-token";
+import { GUEST_ROLE, STICKS_ROLE_MAP } from "./sticks-roles.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { guestMayDo, isClosedAuthPath, isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import type { FetchApp, NodeEnv } from "./serve.js";
 import { countStream } from "./activity.js";
 import { engineUserId, knownTenant } from "./tenants.js";
-import { publicKeyFromRawBase64 } from "./pulsar-token.js";
 
 import { drainFlag, drainingOrgs, refusedWhileDraining, sessionOrg } from "./drain.js";
 
@@ -46,15 +46,17 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           registered = typeof site === "string" ? knownTenant(site) : undefined;
           const key = registered ? publicKeyFromRawBase64(registered.publicKey) : deps.publicKey();
           if (!key) return json(401, { error: "unauthorized" });
-          verified = verifyPulsarToken(envelope, {
+          const checked = verifyHubToken(envelope, {
             publicKey: key,
             expectedSender: registered ? { kind: deps.sender.kind, id: registered.site } : deps.sender,
             tenant: registered ? registered.tenant : deps.tenant,
             nowSeconds: Math.floor(at.getTime() / 1000),
             nonces,
+            roleMap: STICKS_ROLE_MAP,
           });
+          verified = { user: checked.user, role: checked.role, tenant: checked.tenant, guest: checked.tokenRole === GUEST_ROLE };
         } catch (error) {
-          if (error instanceof PulsarTokenError) return json(401, { error: error.code });
+          if (error instanceof HubTokenError) return json(401, { error: error.code });
           return json(401, { error: "malformed" });
         }
         // User ids inside the engine carry the tenant ("acme/Administrator"), so a Pulsar user name with a slash could

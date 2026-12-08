@@ -4,7 +4,8 @@ import { startEngine } from "./engine.js";
 import { serveFetch } from "./serve.js";
 import { readSecret, SECRETS_DIR } from "./config.js";
 import { pulsarFront } from "./pulsar-front.js";
-import { publicKeyFromRawBase64, senderFromTenantSite } from "./pulsar-token.js";
+import { publicKeyFromRawBase64 } from "@rokct/hub-token";
+import { senderFromTenantSite } from "./sticks-roles.js";
 
 // startEngine sets the variables loadEnv requires (DATABASE_URL, ENCRYPTION_KEY), so it runs first.
 const handles = await startEngine();

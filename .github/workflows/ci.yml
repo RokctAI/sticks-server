@@ -45,6 +45,11 @@ jobs:
 
   engine:
     name: Engine build, typecheck and overlay tests
+    env:
+      # The private hub-token SDK (hub-token.pin) is fetched with the org's MONOREPO_PAT; git reads it from env only.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.MONOREPO_PAT }}@github.com/RokctAI/users.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/RokctAI/users
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -73,6 +78,11 @@ jobs:
 
   measure:
     name: Measurements
+    env:
+      # The private hub-token SDK (hub-token.pin) is fetched with the org's MONOREPO_PAT; git reads it from env only.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.MONOREPO_PAT }}@github.com/RokctAI/users.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/RokctAI/users
     needs: engine
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -114,6 +124,8 @@ jobs:
         uses: docker/setup-buildx-action@v3
       - if: steps.has.outputs.run == 'true'
         name: Build every target in docker/Dockerfile and report sizes
+        env:
+          MONOREPO_PAT: ${{ secrets.MONOREPO_PAT }}
         run: |
           {
             echo "## Image sizes"
@@ -122,7 +134,7 @@ jobs:
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           for target in $(grep -iE '^FROM .* AS ' docker/Dockerfile | awk '{print $NF}'); do
-            docker buildx build --load --target "$target" -t "sticks-ci:$target" -f docker/Dockerfile .
+            docker buildx build --load --secret id=gh_token,env=MONOREPO_PAT --target "$target" -t "sticks-ci:$target" -f docker/Dockerfile .
             size=$(docker image inspect "sticks-ci:$target" --format '{{.Size}}')
             echo "| $target | $((size / 1048576)) MB |" >> "$GITHUB_STEP_SUMMARY"
           done

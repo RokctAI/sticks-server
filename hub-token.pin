@@ -1,0 +1,5 @@
+# The hub sign-in token SDK the engine imports as @rokct/hub-token (brief task 25). Single record of its
+# version. Private repo: fetched with MONOREPO_PAT (git insteadOf in CI, BuildKit secret in Docker).
+REPO=https://github.com/RokctAI/users
+COMMIT=45f3448dab6ffee839ecfd2e41209c9d558b0507
+PATH_IN_REPO=auth/hub-token/ts
