@@ -1007,6 +1007,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const rows = (await sql(`SELECT "organizationId" AS org FROM member WHERE "userId" = $1 ORDER BY "createdAt" ASC LIMIT 1`, [user])) as Array<{ org: string }>;
       return rows[0]?.org;
     };
+    // Paying is the owner's (Ray, 2026-12-08: "owner is the payer"): checkout, top_up, saved cards, pay_card and
+    // remove_card answer 403 owner_only for anyone else in the organization.
+    const ownerOrgOfSession = async (c: { req: { raw: Request } }) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return { user: undefined, org: undefined, owner: false };
+      const rows = (await sql(`SELECT "organizationId" AS org, role FROM member WHERE "userId" = $1 ORDER BY "createdAt" ASC LIMIT 1`, [user])) as Array<{ org: string; role: string | null }>;
+      return { user, org: rows[0]?.org, owner: String(rows[0]?.role ?? "").split(",").map((r) => r.trim()).includes("owner") };
+    };
     // Credits calls for the signed-in person's tenant (its own Pulsar on a shared engine, else the bundled socket).
     const creditsTransport = (org: string | undefined): CreditsTransport | undefined =>
       meterRuns ? (orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket)) : undefined;
@@ -1048,8 +1056,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     // A web purchase (PayFast through the hub): {product_id} -> {order, checkout: {url, fields}}; then top_up with
     // purchase_token = order once PayFast sends the browser back.
     handles.app.post("/internal/credits/checkout", async (c) => {
-      const org = await orgOfSession(c);
-      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
       const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; save_card?: unknown };
       const r = await webCheckout(creditsTransport(org), String(body.product_id ?? ""), body.save_card === true);
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
@@ -1058,29 +1067,31 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     // lists them; POST /internal/credits/pay_card {product_id, card, key} buys a pack with one (key: one per tap);
     // POST /internal/credits/remove_card {card} forgets one.
     handles.app.get("/internal/credits/cards", async (c) => {
-      const org = await orgOfSession(c);
-      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
       return c.json({ cards: await savedCards(creditsTransport(org)) });
     });
     handles.app.post("/internal/credits/pay_card", async (c) => {
-      const user = await sessionUser(c);
-      const org = await orgOfSession(c);
+      const { user, org, owner } = await ownerOrgOfSession(c);
       if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
       const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; card?: unknown; key?: unknown };
       const r = await payWithCard(creditsTransport(org), String(body.product_id ?? ""), String(body.card ?? ""), String(body.key ?? ""), user);
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : r.reason === "pending" ? 202 : 402);
     });
     handles.app.post("/internal/credits/remove_card", async (c) => {
-      const org = await orgOfSession(c);
-      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
       const body = (await c.req.json().catch(() => ({}))) as { card?: unknown };
       const r = await removeCard(creditsTransport(org), String(body.card ?? ""));
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     handles.app.post("/internal/credits/top_up", async (c) => {
-      const user = await sessionUser(c);
-      const org = await orgOfSession(c);
+      const { user, org, owner } = await ownerOrgOfSession(c);
       if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
       const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; purchase_token?: unknown };
       const r = await topUp(creditsTransport(org), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
