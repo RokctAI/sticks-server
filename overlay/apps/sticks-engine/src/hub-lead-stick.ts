@@ -17,13 +17,30 @@ export const LEAD_INSTRUCTIONS =
 /** Makes the lead Stick once in `spaceId`, owned by `userId`; returns its id. A Stick with the spawn key (archived
  * or not) means it exists, so it is never made twice. */
 export async function ensureLeadStick(query: SqlQuery, spaceId: string, userId: string, now: Date = new Date()): Promise<string> {
-  const found = (await query(`SELECT id FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [LEAD_SPAWN_KEY])) as Array<{ id: string }>;
-  if (found[0]) return found[0].id;
+  const found = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [LEAD_SPAWN_KEY])) as Array<{
+    id: string;
+    spaceId: string;
+    userId: string;
+  }>;
+  if (found[0]) {
+    await ensureThread(query, found[0].id, found[0].spaceId, found[0].userId, now);
+    return found[0].id;
+  }
   const id = randomUUID();
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
     [id, spaceId, userId, LEAD_STICK_NAME, "Leads the hub's Sticks", LEAD_INSTRUCTIONS, LEAD_COLOR, LEAD_SPAWN_KEY, now],
   );
+  await ensureThread(query, id, spaceId, userId, now);
   return id;
+}
+
+/** Every Stick needs its chat thread: without one the engine refuses to list the space's Sticks ("Bot is missing
+ * its thread"), so every app page failed (2026-12-09). Adds it when missing. */
+async function ensureThread(query: SqlQuery, botId: string, spaceId: string, userId: string, now: Date): Promise<void> {
+  await query(
+    `INSERT INTO threads (id, "spaceId", "botId", "userId", "createdAt") VALUES ($1, $2, $3, $4, $5) ON CONFLICT ("botId") DO NOTHING`,
+    [randomUUID(), spaceId, botId, userId, now],
+  );
 }
