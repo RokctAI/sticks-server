@@ -9,6 +9,7 @@ import { guestMayDo, isClosedAuthPath, isGuestSession, openPulsarSession, sessio
 import type { FetchApp, NodeEnv } from "./serve.js";
 import { countStream } from "./activity.js";
 import { engineUserId, knownTenant } from "./tenants.js";
+import { ensureLeadStick, HUB_TENANT } from "./hub-lead-stick.js";
 
 import { drainFlag, drainingOrgs, refusedWhileDraining, sessionOrg } from "./drain.js";
 
@@ -67,6 +68,10 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           deps.query, verified, deps.authSecret, at,
           registered ? { orgId: registered.orgId, spaceId: registered.spaceId, userId: engineUserId(registered, verified.user) } : undefined,
         );
+        // The hub never signs up, so it gets no onboarding Stick: its first owner sign-in makes its lead Stick.
+        if (registered?.tenant === HUB_TENANT && verified.role === "owner") {
+          await ensureLeadStick(deps.query, registered.spaceId, engineUserId(registered, verified.user), at);
+        }
         return json(200, { token: session.bearer, expiresAt: session.expiresAt.toISOString() });
       }
       if (isClosedAuthPath(url.pathname)) return json(404, { error: "not found" });
