@@ -1,0 +1,108 @@
+From d71bc723daedcf86ada1c805a8cdf02635341c53 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 16:18:17 +0000
+Subject: [PATCH] Sticks: tender Submit card and tenders_submitted tool
+
+The tenders_submit approval card: 'Submit this tender?', Submit / Don't submit, never Always allow, with the tender as JSON in detail for the Sticks app's portal slip (Ray 2026-12-06: owner only, every time). tenders_submitted records the portal's reference on the accepted tender (Ray 2026-12-07).
+---
+ .../src/approvals/approval-ask.test.ts        | 15 +++++++++++++
+ .../adapters/src/approvals/approval-ask.ts    | 22 +++++++++++++++++++
+ .../tools/builtin-sticks.tool-definition.ts   |  5 +++++
+ packages/contracts/src/bots/builtin-tools.ts  |  2 ++
+ 4 files changed, 44 insertions(+)
+
+diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
+index 7465984..51f467d 100644
+--- a/packages/adapters/src/approvals/approval-ask.test.ts
++++ b/packages/adapters/src/approvals/approval-ask.test.ts
+@@ -617,3 +617,18 @@ describe("approval card arguments", () => {
+     );
+   });
+ });
++
++describe("Sticks tender submit card", () => {
++  it("shows the tender as JSON, Submit or Don't submit, never Always allow", () => {
++    const block = buildApprovalAskBlock(
++      "eff_1",
++      "tenders_submit",
++      { portal_url: "https://www.etenders.gov.za/bid/42", tender: "DPWI 24/2026", closes: "9 Dec 11:00", summary: "R 1 284 600", files: ["SBD1.pdf"] },
++      [],
++    );
++    expect(block).toMatchObject({ kind: "ask", text: "Submit this tender?", detailFormat: "code" });
++    const b = block as { detail: string; actions: Array<{ id: string; label: string }> };
++    expect(JSON.parse(b.detail).tender_submit.files).toEqual(["SBD1.pdf"]);
++    expect(b.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
++  });
++});
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index 3194789..2f8af65 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -80,6 +80,28 @@ export function buildApprovalAskBlock(
+   secrets: string[],
+   options?: ApprovalCardOptions,
+ ): MessageBlock {
++  // Sticks: a tender's final Submit (Ray 2026-12-06: only the owner approves, every time). The card carries the
++  // portal, the tender, the closing time and the files as JSON, so the Sticks app draws its tender slip, and it never
++  // offers Always allow.
++  if (toolName === "tenders_submit") {
++    const files = Array.isArray(args.files) ? args.files.map((f) => redactSecrets(String(f), secrets)) : [];
++    const field = (k: string) => redactSecrets(String(args[k] ?? ""), secrets);
++    return {
++      kind: "ask",
++      approvalEffectId: effectId,
++      text: "Submit this tender?",
++      detail: truncate(
++        JSON.stringify({ tender_submit: { portal_url: field("portal_url"), tender: field("tender"), closes: field("closes"), summary: field("summary"), files } }),
++        MAX_APPROVAL_DETAIL_LENGTH,
++      ),
++      detailFormat: "code",
++      status: "pending",
++      actions: [
++        { id: "allow", label: "Submit" },
++        { id: "deny", label: "Don't submit" },
++      ],
++    };
++  }
+   const onceOnly = toolRequiresExplicitApproval(toolName) || Boolean(options?.onceOnly);
+   const draft = options?.allowOutgoingDraft
+     ? outgoingDraftForApproval(options, args, secrets)
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 72fb382..fda8f20 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -128,6 +128,11 @@ export const sticksTools: ConnectorTool[] = [
+       ["portal_url", "tender", "closes", "files"],
+     ),
+   },
++  {
++    name: "tenders_submitted",
++    description: "After the portal took the bid, record its reference number on the accepted tender.",
++    inputSchema: obj({ slug: str("From tenders_matches"), reference: str("The portal's reference number"), kind }, ["slug", "reference"]),
++  },
+   {
+     name: "tenders_skip",
+     description: "Record that the owner declined a match, so it is not raised again.",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 8c46b41..89caacd 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -71,6 +71,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "tenders_accept",
+   "tenders_skip",
+   "tenders_submit",
++  "tenders_submitted",
+   "documents_types",
+   "documents_parse",
+   "documents_result",
+@@ -208,6 +209,7 @@ export const STICKS_TOOL_NAMES = [
+   "tenders_accept",
+   "tenders_skip",
+   "tenders_submit",
++  "tenders_submitted",
+   "documents_types",
+   "documents_parse",
+   "documents_result",
+-- 
+2.43.0
+

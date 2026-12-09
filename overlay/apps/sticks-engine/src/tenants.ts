@@ -70,6 +70,43 @@ export async function newOrg(query: SqlQuery, company: string, now: Date): Promi
   return { orgId, spaceId };
 }
 
+// A tenant's organization made at signup, before its Pulsar exists (Ray 2026-12-07: the onboarding Stick is born in
+// the tenant's own organization on its server's engine, and stays as its chief of staff). Pulsar's first registration
+// (registerTenant) adopts it instead of making a new one.
+export const RESERVED_TENANTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_reserved_tenants (
+  tenant text PRIMARY KEY,
+  site text NOT NULL UNIQUE,
+  org_id text NOT NULL UNIQUE,
+  space_id text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+)`;
+
+/** The organization reserved for a tenant (made once; the same tenant and site again return it). */
+export async function reserveTenant(
+  query: SqlQuery,
+  input: { tenant: unknown; site: unknown; company: unknown },
+  now: Date = new Date(),
+): Promise<{ orgId: string; spaceId: string }> {
+  const { tenant, site, company } = input;
+  if (typeof tenant !== "string" || !NAME.test(tenant)) throw new TenantError("tenant is invalid");
+  if (typeof site !== "string" || !NAME.test(site)) throw new TenantError("site is invalid");
+  if (typeof company !== "string" || !company.trim()) throw new TenantError("company is required");
+  await query(TENANTS_TABLE_SQL, []);
+  await query(RESERVED_TENANTS_TABLE_SQL, []);
+  const live = (await query(`SELECT tenant, site, org_id, space_id FROM sticks_tenants WHERE tenant = $1 OR site = $2`, [tenant, site])) as Array<Record<string, string>>;
+  const held = live.length
+    ? live
+    : ((await query(`SELECT tenant, site, org_id, space_id FROM sticks_reserved_tenants WHERE tenant = $1 OR site = $2`, [tenant, site])) as Array<Record<string, string>>);
+  if (held.length > 1 || (held[0] && (held[0].tenant !== tenant || held[0].site !== site))) {
+    throw new TenantError("tenant or site already belongs to another tenant");
+  }
+  const h = held[0];
+  if (h?.org_id && h.space_id) return { orgId: h.org_id, spaceId: h.space_id };
+  const made = await newOrg(query, company, now);
+  await query(`INSERT INTO sticks_reserved_tenants (tenant, site, org_id, space_id) VALUES ($1, $2, $3, $4)`, [tenant, site, made.orgId, made.spaceId]);
+  return made;
+}
+
 /**
  * Adds a tenant, or returns it when it is already there (same site and same key). A tenant name or site already used by a
  * different tenant is refused, so one tenant can never take over another's organization.
@@ -95,7 +132,14 @@ export async function registerTenant(
     if (existing[0].public_key !== publicKey) throw new TenantConflictError("this tenant already has a different key; registration cannot change it");
     return remember(toTenant(existing[0]));
   }
-  const { orgId, spaceId } = await newOrg(query, company, now);
+  // The organization reserved at signup (its onboarding Stick is already there), else a new one.
+  await query(RESERVED_TENANTS_TABLE_SQL, []);
+  const reserved = (await query(`SELECT org_id, space_id FROM sticks_reserved_tenants WHERE tenant = $1 AND site = $2`, [tenant, site])) as Array<{
+    org_id: string;
+    space_id: string;
+  }>;
+  const { orgId, spaceId } = reserved[0] ? { orgId: reserved[0].org_id, spaceId: reserved[0].space_id } : await newOrg(query, company, now);
+  if (reserved[0]) await query(`DELETE FROM sticks_reserved_tenants WHERE tenant = $1`, [tenant]);
   await query(
     `INSERT INTO sticks_tenants (tenant, site, org_id, space_id, public_key) VALUES ($1,$2,$3,$4,$5)`,
     [tenant, site, orgId, spaceId, publicKey],

@@ -5,12 +5,12 @@ import { seedTendersPlugin, tendersGatewayRequest, tendersPluginDocument, Tender
 const repoOver = (store: Map<string, any>) => ({ get: async (n: string) => store.get(n), put: async (p: { name: string }) => void store.set(p.name, p) }) as never;
 
 describe("tenders plugin", () => {
-  it("only accept is a write, so only accept asks the owner", () => {
+  it("only accept and submit are writes, so only they ask the owner", () => {
     const d = draftFromOpenApi("tenders", tendersPluginDocument("https://e.example"));
     expect(d.status).toBe("draft");
     const posts = d.operations.filter((o) => o.method === "POST");
-    expect(posts).toHaveLength(1);
-    expect(d.operations).toHaveLength(4);
+    expect(posts).toHaveLength(2);
+    expect(d.operations).toHaveLength(6);
   });
 
   it("seeds once and keeps an approved copy approved", async () => {
@@ -38,5 +38,11 @@ describe("tenders plugin", () => {
     expect(() => tendersGatewayRequest("prefs_set", "POST", new URLSearchParams(), {})).toThrow(TendersProxyError);
     expect(() => tendersGatewayRequest("matches", "GET", new URLSearchParams({ kind: "loan" }), {})).toThrow(TendersProxyError);
     expect(() => tendersGatewayRequest("skip", "GET", new URLSearchParams(), {})).toThrow(TendersProxyError);
+  });
+
+  it("submitted records the portal reference (Ray 2026-12-07)", () => {
+    const q = new URLSearchParams({ slug: "dpwi-24", reference: "ETR-123" });
+    expect(tendersGatewayRequest("submitted", "GET", q, {})).toEqual({ cmd: "api.sticks.tenders.submitted", payload: { slug: "dpwi-24", reference: "ETR-123" } });
+    expect(() => tendersGatewayRequest("submitted", "GET", new URLSearchParams({ slug: "x" }), {})).toThrow(/reference/);
   });
 });

@@ -1,5 +1,7 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
+import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, rebindSite } from "./caller-keys.js";
+import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
 import { createApp, type AppHandles } from "../../api/src/app.js";
@@ -7,7 +9,9 @@ import { deployMigrations } from "../../../packages/db/src/index.ts";
 import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/src/index.ts";
 import { databaseUrlWithPassword, readSecret, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
-import { helperSandboxFromEnv } from "./helper-computer.js";
+import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
+import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
+import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
 import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
@@ -19,11 +23,10 @@ import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
-import { GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
-import { socketEngram } from "./end-of-day-adapters.js";
+import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
@@ -36,7 +39,7 @@ import { blocksText } from "./keep-going-wiring.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
-import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboardingSession, sweepFinishedSessions } from "./onboarding-sessions.js";
+import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboardingSession, sweepFinishedSessions, type Summarise } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
@@ -44,7 +47,7 @@ import { providerKeysInEnv } from "./gateway.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
-import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, seedEmailPlugin } from "./email-plugin.js";
+import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
@@ -55,7 +58,7 @@ import { applyRoleTraining } from "./role-training.js";
 import { fetchLocale, LOCALE_TABLE_SQL, readLocale, saveLocale } from "./company-locale.js";
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
-import { fetchForSite } from "./pulsar-site-fetch.js";
+import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs } from "./drain.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } from "./duty.js";
 import { routineGates } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
@@ -64,6 +67,7 @@ import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { KeepGoingStore } from "./keep-going.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
+import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
 import { CATALOG_TABLE_SQL, readCatalog, saveCatalog } from "./app-catalog.js";
 import { answerRecordRequest, createRecordRequest, getRecordRequest, listRecordRequests, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
@@ -114,6 +118,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   await deployMigrations({ migrationUrl: databaseUrl, dbPackageDir: DB_PACKAGE_DIR });
 
   const logger = createServiceLogger({ service: SERVICE_NAMES.api });
+  const sandbox = helperSandboxFromEnv(env);
+  const tenderLock = new TenderSubmitLock();
   const handles = await createApp({
     databaseUrl,
     encryptionKey: contentKey,
@@ -125,7 +131,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     deploymentLabs: ["board"],
     logger,
     // Commands and files for computers go to the sandbox helper when STICKS_COMPUTER=helper (brief task 16).
-    sandbox: helperSandboxFromEnv(env),
+    sandbox,
+    // The page browser, with a tender portal's final Submit locked until the owner approves (tender-submit-lock.ts).
+    browser: lockTenderSubmit(createBrowserProvider(undefined, { sandbox }), tenderLock),
     ...options.overrides,
   });
 
@@ -170,9 +178,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // The Pulsar unix socket (credits, Engram) and the per-tenant engine secret.
   const pulsarSocket = env.STICKS_PULSAR_SOCKET?.trim();
   const creditsSecret = engineSecretFrom(dir);
+  // The shared engine docker (one per server, STICKS_SHARED_ENGINE=1) has no socket: each tenant's Pulsar is
+  // reached on the network (pulsar-link.ts). Runs are metered when there is a socket or the engine is shared.
+  const sharedEngine = env.STICKS_SHARED_ENGINE?.trim() === "1";
+  const meterRuns = Boolean(creditsSecret && (pulsarSocket || sharedEngine));
+  const runTransport = () => runCreditsTransport(sql, creditsSecret!, pulsarSocket);
+  // Pulsar /api calls (plugins, Stick accounts, lessons) for a site go to that tenant's own docker.
+  if (sharedEngine) {
+    const webPort = Number(env.STICKS_PULSAR_WEB_PORT ?? 8000) || 8000;
+    useSiteOrigins((site) => siteWebOrigin(sql, site, webPort));
+  }
   const deploymentModel = resolveDeploymentModel(env);
   const endOfDayDeps = engineEndOfDayDeps({
-    ...(pulsarSocket && creditsSecret ? { engram: socketEngram(pulsarSocket, creditsSecret, env.STICKS_TENANT?.trim() ?? "") } : {}),
+    ...(meterRuns
+      ? { engram: tenantEngram(sql, creditsSecret!, pulsarSocket ? { socketPath: pulsarSocket, tenant: env.STICKS_TENANT?.trim() ?? "" } : undefined) }
+      : {}),
     compact: (threadId) =>
       compactHistory(
         {
@@ -233,6 +253,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         .catch((error) => logger.error("settings pull failed; keeping the stored settings", error));
     }
   }
+  // Caller keys (caller-keys.ts): a tenant docker holds only its own key, never the engine's secret. The server agent
+  // mints one per docker with the engine secret; a key reaches only the routes its Pulsar needs, for its own sites.
+  handles.app.use("/internal/*", async (c, next) => {
+    const h = c.req.header("authorization");
+    const caller = h?.startsWith("Bearer sck_") ? await callerOfKey(sql, h.slice("Bearer ".length)) : undefined;
+    if (!h || caller === undefined) return next();
+    const body = c.req.method === "GET" ? {} : (((await c.req.raw.clone().json().catch(() => ({}))) ?? {}) as Record<string, unknown>);
+    try {
+      await authorizeCaller(sql, caller, { method: c.req.method, path: c.req.path, query: (k) => c.req.query(k), body }, (stick) => pulsarSiteForStick(sql, stick));
+    } catch (error) {
+      if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+    return callerScope.run({ bearer: h }, () => next());
+  });
   handles.app.post("/internal/settings", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
@@ -245,9 +280,41 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     }
   });
 
+  handles.app.post("/internal/callers", async (c) => {
+    const s = engineSecretFrom(dir);
+    // The engine secret itself, never a caller key (callerScope is empty here: this route is not in CALLER_ROUTES).
+    if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+    try {
+      return c.json({ key: await mintCaller(sql, body.name) });
+    } catch (error) {
+      if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
+  // A site moved to another docker (the server agent's move restore): bind it to that docker's key and tell the engine
+  // where its Pulsar listens now. {site, caller, pulsar_url}, engine secret only.
+  handles.app.post("/internal/tenants/move", async (c) => {
+    const s = engineSecretFrom(dir);
+    if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; caller?: unknown; pulsar_url?: unknown };
+    const site = typeof body.site === "string" ? body.site.trim().toLowerCase() : "";
+    const t = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+    if (!t) return c.json({ error: "unknown site" }, 404);
+    try {
+      const url = validPulsarUrl(body.pulsar_url);
+      await rebindSite(sql, body.caller, site);
+      return c.json({ tenant: t.tenant, pulsar_url: await setTenantPulsar(sql, t.tenant, url) });
+    } catch (error) {
+      if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
+      if (error instanceof PulsarLinkError) return c.json({ error: error.message }, 400);
+      throw error;
+    }
+  });
+
   // Credits (brief task 12): settle runs a crash left unsettled. Runs reserve and settle through pulsar-credits.ts.
-  if (pulsarSocket && creditsSecret) {
-    await settleLeftovers(socketTransport(pulsarSocket, creditsSecret), sql)
+  if (meterRuns) {
+    await settleLeftovers(runTransport(), sql)
       .then((n) => n && console.log(JSON.stringify({ msg: "settled runs left unsettled", count: n })))
       .catch((error) => logger.error("credits boot settle failed; will retry next boot", error));
   }
@@ -255,8 +322,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // Chat runs are metered through Pulsar (patch 0018): the first model call reserves, the finish settles, and a
   // refusal records the pause with its chat. Off when there is no socket or secret (runs are unmetered, as before).
   const runCredits =
-    pulsarSocket && creditsSecret
-      ? creditsRunHook(socketTransport(pulsarSocket, creditsSecret), sql, async (runId) =>
+    meterRuns
+      ? creditsRunHook(runTransport(), sql, async (runId) =>
           (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
         )
       : undefined;
@@ -284,7 +351,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
 
   if (runCredits) {
     sticksCallObservers.push(runCredits.observer);
-    const lowTransport = socketTransport(pulsarSocket!, creditsSecret!);
+    const lowTransport = runTransport();
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
       // Credits low: summarise today's chats into Engram now, once per low event (credits-low.ts).
@@ -305,14 +372,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const secret = engineSecretFrom(dir);
     if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
     if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    const body = (await c.req.json().catch(() => ({}))) as { scope?: string };
+    const body = (await c.req.json().catch(() => ({}))) as { scope?: string; site?: unknown };
     const scope = body.scope === "day" || body.scope === "all" ? body.scope : "cycle";
-    await recordRenewal(sql, scope);
+    // A shared engine's Pulsar names its site, so only that tenant's Sticks wake. No site: a bundled engine.
+    let org: string | undefined;
+    if (typeof body.site === "string" && body.site) {
+      const t = knownTenant(body.site) ?? (await tenantBySite(sql, body.site));
+      if (!t) return c.json({ error: "unknown site" }, 404);
+      org = t.orgId;
+    }
+    await recordRenewal(sql, scope, new Date(), org);
     await clearLowMarker(sql);
     const woken = await resumeAfterRenewal(sql, scope, async (botId, where) => {
       if (!where || !wakePaused) throw new Error("no chat recorded for this pause, or follow-ups are not ready");
       await wakePaused(botId, where);
-    });
+    }, org);
     return c.json({ woken });
   });
 
@@ -327,6 +401,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const rows = (await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[];
       return rows.length > 0 && !(await isGuestSession(sql, raw));
     };
+    // One cheap summary of the onboarding chat (Ray 2026-12-07): the cheapest Auto tier, once, at finish.
+    const summaryTier = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
+    const summaryGateway = env.STICKS_GATEWAY_URL?.trim();
+    const onboardingSummary: Summarise | undefined =
+      summaryTier && summaryGateway
+        ? (prompt) =>
+            gatewayAsk({
+              baseFor: (p) => gatewayUrlFor(summaryGateway, p),
+              headersFor: (p) => gatewayHeaders(p, readGatewayKey()),
+              maxTokens: 600,
+              timeoutMs: 30_000,
+            })(summaryTier, prompt)
+        : undefined;
     await seedBuiltinPlugin(sqlDraftRepository(sql), "hub-onboarding", onboardingPluginDocument(onboarding.engineUrl));
     const fail = (c: { json: (b: unknown, s: number) => Response }, error: unknown) => {
       if (error instanceof OnboardingError) return c.json({ error: error.message }, error.status);
@@ -348,7 +435,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       }
     });
     // A signup whose one-minute cleanup was cut short by a restart is ended at boot, and every 10 minutes after.
-    const sweep = () => sweepFinishedSessions(sql, new Date(Date.now() - 60_000)).catch((error) => console.error("onboarding sweep failed", error));
+    const sweep = () => sweepFinishedSessions(sql, new Date(Date.now() - 60_000), onboardingSummary).catch((error) => console.error("onboarding sweep failed", error));
     await sweep();
     setInterval(() => void sweep(), 10 * 60_000).unref();
     // The hub (Pulsar, engine secret) starts a signup's onboarding here, and again when the tenant comes back: its own
@@ -359,8 +446,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const authSecret = env.BETTER_AUTH_SECRET?.trim();
       if (!authSecret) return c.json({ error: "BETTER_AUTH_SECRET is not set" }, 500);
       try {
-        const body = (await c.req.json()) as { onboarding_token?: unknown };
-        const started = await startOnboardingSession(sql, body?.onboarding_token, authSecret);
+        const body = (await c.req.json()) as { onboarding_token?: unknown; tenant?: unknown; site?: unknown; company?: unknown; ai_enabled?: unknown };
+        // With tenant and site, the Stick is born in that tenant's own organization and kept at finish (Ray 2026-12-07).
+        const tenant = body?.tenant !== undefined || body?.site !== undefined
+          ? { tenant: body.tenant, site: body.site, company: body.company, aiEnabled: body.ai_enabled }
+          : undefined;
+        const started = await startOnboardingSession(sql, body?.onboarding_token, authSecret, new Date(), tenant);
         return c.json({ bearer: started.bearer, expiresAt: started.expiresAt.toISOString(), stickId: started.stickId });
       } catch (error) {
         return fail(c as never, error);
@@ -388,7 +479,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         // A minute later, so the Stick's own turn (which made this call) can end first.
         if (tool === "finish") {
           if (session) await markSessionFinished(sql, session.key);
-          const end = () => (session ? endOnboardingSession(sql, session.key) : removeOnboardingStick(sql).then(() => undefined));
+          const end = () => (session ? endOnboardingSession(sql, session.key, onboardingSummary) : removeOnboardingStick(sql).then(() => undefined));
           setTimeout(() => void end().catch((error) => console.error("onboarding cleanup failed", error)), 60_000).unref();
         }
         return c.json({ result });
@@ -564,11 +655,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     try {
+      // A shared engine docker (Ray 2026-12-07) also needs where the tenant's Pulsar listens; checked before anything
+      // is written, so a bad address leaves no half-registered tenant.
+      if (body.pulsar_url !== undefined) validPulsarUrl(body.pulsar_url);
       const t = await registerTenant(sql, { tenant: body.tenant, site: body.site, company: body.company, publicKey: body.public_key });
+      if (body.pulsar_url !== undefined) await setTenantPulsar(sql, t.tenant, body.pulsar_url);
       return c.json({ tenant: t.tenant, organization: t.orgId });
     } catch (error) {
       if (error instanceof TenantConflictError) return c.json({ error: error.message }, 409);
-      if (error instanceof TenantError) return c.json({ error: error.message }, 400);
+      if (error instanceof TenantError || error instanceof PulsarLinkError) return c.json({ error: error.message }, 400);
       throw error;
     }
   });
@@ -717,6 +812,56 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const queued = await queueFollowUpDurable(followUps, e, where.userId, "Credits have renewed. Carry on where you stopped.", 0);
       if (!queued) throw new Error("tenant is draining; the pause stays for the next renewal");
     };
+    // Teach a Stick (Chrome extension; teach-link.ts). The app asks for a link with its own session
+    // (POST /internal/teach/link {stick_id}); the extension uses only that link's token.
+    {
+      const teachBase = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
+      await ensureTeachTables(sql);
+      handles.app.post("/internal/teach/link", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown };
+        const bot = await botOf(body.stick_id, undefined);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        const raw = sessionTokenFrom(c.req.raw.headers);
+        const owner = raw ? ((await sql(`SELECT "userId" FROM session WHERE token = $1 LIMIT 1`, [raw])) as Array<{ userId: string }>)[0] : undefined;
+        if (!owner) return c.json({ error: "sign in to make a teach link" }, 401);
+        try {
+          return c.json(await mintTeachLink(sql, teachBase ?? "", bot.id, owner.userId));
+        } catch (error) {
+          if (error instanceof TeachError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      });
+      handles.app.get("/teach/:stick", async (c) => {
+        try {
+          await ownerOfTeachToken(sql, c.req.param("stick"), c.req.header("authorization"));
+          const rows = (await sql(`SELECT name FROM bots WHERE id = $1`, [c.req.param("stick")])) as Array<{ name: string }>;
+          return rows[0] ? c.json({ name: rows[0].name }) : c.json({ error: "unknown Stick" }, 404);
+        } catch (error) {
+          if (error instanceof TeachError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      });
+      handles.app.post("/teach/:stick/lessons", async (c) => {
+        const stick = c.req.param("stick");
+        try {
+          const userId = await ownerOfTeachToken(sql, stick, c.req.header("authorization"));
+          if (Number(c.req.header("content-length") ?? 0) > MAX_LESSON_BYTES) throw new TeachError("lesson too large", 413);
+          const lesson = readLesson(await c.req.json().catch(() => undefined));
+          const thread = ((await sql(`SELECT id, "spaceId" FROM threads WHERE "botId" = $1 LIMIT 1`, [stick])) as Array<{ id: string; spaceId: string }>)[0];
+          if (!thread) return c.json({ error: "this Stick has no chat yet" }, 404);
+          const lessonId = await saveLesson(sql, stick, userId, lesson);
+          const skillId = await draftTaughtSkill(sql, { spaceId: thread.spaceId, botId: stick, userId }, lesson);
+          const e = { runId: "", outcome: "lesson", spaceId: thread.spaceId, threadId: thread.id, botId: stick };
+          await learnOrg(e.spaceId);
+          const run = await queueFollowUpDurable(followUps, e, userId, lessonPrompt(lesson, lessonId, skillId), 0);
+          return c.json({ lesson_id: lessonId, skill_id: skillId, steps: lesson.steps.length, queued: run !== undefined });
+        } catch (error) {
+          if (error instanceof TeachError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      });
+    }
     runFinishedHooks.push(async (e) => {
       await learnOrg(e.spaceId);
       return keepGoingAfterRun(
@@ -856,29 +1001,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     };
     // Credits for the app (Ray, 2026-11-30): GET /internal/credits -> {state: "ok" | "out" | "back"} for the signed-in
     // person, and POST /internal/credits/ack when they tap Continue after credits came back. See pulsar-credits.ts.
-    handles.app.get("/internal/credits", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await creditsView(sql, pulsarSocket && creditsSecret ? socketTransport(pulsarSocket, creditsSecret) : undefined));
-    });
-    handles.app.post("/internal/credits/ack", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ cleared: await acknowledgeCreditsBack(sql) });
-    });
     const orgOfSession = async (c: { req: { raw: Request } }) => {
       const user = await sessionUser(c);
       if (user === undefined) return undefined;
       const rows = (await sql(`SELECT "organizationId" AS org FROM member WHERE "userId" = $1 ORDER BY "createdAt" ASC LIMIT 1`, [user])) as Array<{ org: string }>;
       return rows[0]?.org;
     };
+    // Paying is the owner's (Ray, 2026-12-08: "owner is the payer"): checkout, top_up, saved cards, pay_card and
+    // remove_card answer 403 owner_only for anyone else in the organization.
+    const ownerOrgOfSession = async (c: { req: { raw: Request } }) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return { user: undefined, org: undefined, owner: false };
+      const rows = (await sql(`SELECT "organizationId" AS org, role FROM member WHERE "userId" = $1 ORDER BY "createdAt" ASC LIMIT 1`, [user])) as Array<{ org: string; role: string | null }>;
+      return { user, org: rows[0]?.org, owner: String(rows[0]?.role ?? "").split(",").map((r) => r.trim()).includes("owner") };
+    };
+    // Credits calls for the signed-in person's tenant (its own Pulsar on a shared engine, else the bundled socket).
+    const creditsTransport = (org: string | undefined): CreditsTransport | undefined =>
+      meterRuns ? (orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket)) : undefined;
+    handles.app.get("/internal/credits", async (c) => {
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json(await creditsView(sql, creditsTransport(org), org));
+    });
+    handles.app.post("/internal/credits/ack", async (c) => {
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ cleared: await acknowledgeCreditsBack(sql, org) });
+    });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
     handles.app.get("/internal/storage", async (c) => {
       const org = await orgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
       const t: StorageTransport | undefined =
-        pulsarSocket && creditsSecret
-          ? { call: (path, body) => socketTransport(pulsarSocket, creditsSecret).call(path as never, body) }
-          : undefined;
+        meterRuns ? { call: (path, body) => creditsTransport(org)!.call(path as never, body) } : undefined;
       return c.json(await storageView(sql, org, t));
     });
     // GET /internal/storage/items?kind=photos|files[&limit=N]: largest first, for Manage storage. Deleting is
@@ -892,24 +1048,52 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     });
     // Top-up packs (Ray, 2026-12-01): GET /internal/credits/packs lists them, POST /internal/credits/top_up
     // {product_id, purchase_token} adds a pack bought through Google Play. See topUp() in pulsar-credits.ts.
-    const creditsTransport = () => (pulsarSocket && creditsSecret ? socketTransport(pulsarSocket, creditsSecret) : undefined);
     handles.app.get("/internal/credits/packs", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ packs: await topUpPacks(creditsTransport()) });
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ packs: await topUpPacks(creditsTransport(org)) });
     });
     // A web purchase (PayFast through the hub): {product_id} -> {order, checkout: {url, fields}}; then top_up with
     // purchase_token = order once PayFast sends the browser back.
     handles.app.post("/internal/credits/checkout", async (c) => {
-      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
-      const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown };
-      const r = await webCheckout(creditsTransport(), String(body.product_id ?? ""));
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
+      const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; save_card?: unknown };
+      const r = await webCheckout(creditsTransport(org), String(body.product_id ?? ""), body.save_card === true);
+      return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
+    });
+    // Saved cards (Ray, 2026-12-04: the hub keeps the card tokens; only handles reach here). GET /internal/credits/cards
+    // lists them; POST /internal/credits/pay_card {product_id, card, key} buys a pack with one (key: one per tap);
+    // POST /internal/credits/remove_card {card} forgets one.
+    handles.app.get("/internal/credits/cards", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
+      return c.json({ cards: await savedCards(creditsTransport(org)) });
+    });
+    handles.app.post("/internal/credits/pay_card", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
+      const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; card?: unknown; key?: unknown };
+      const r = await payWithCard(creditsTransport(org), String(body.product_id ?? ""), String(body.card ?? ""), String(body.key ?? ""), user);
+      return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : r.reason === "pending" ? 202 : 402);
+    });
+    handles.app.post("/internal/credits/remove_card", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
+      const body = (await c.req.json().catch(() => ({}))) as { card?: unknown };
+      const r = await removeCard(creditsTransport(org), String(body.card ?? ""));
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     handles.app.post("/internal/credits/top_up", async (c) => {
-      const user = await sessionUser(c);
-      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ ok: false, reason: "owner_only" }, 403);
       const body = (await c.req.json().catch(() => ({}))) as { product_id?: unknown; purchase_token?: unknown };
-      const r = await topUp(creditsTransport(), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
+      const r = await topUp(creditsTransport(org), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
     // Record content (customer names, totals) is for the engine secret or a non-guest member, never a guest.
@@ -1045,6 +1229,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       // the mailbox of the person in X-Requested-By and refuses a call nobody asked for.
       // Tenders plugin (tenders-plugin.ts) rides the same path: reads run free, accept is a write and asks the owner.
       await seedTendersPlugin(sqlDraftRepository(sql), engineUrl);
+      // tenders_submit: a POST, so it runs only after the owner tapped Approve on its card. It opens the portal's
+      // Submit lock for this Stick, once, for 15 minutes (Ray 2026-12-06: only the owner approves a submit).
+      handles.app.post("/internal/tenders/submit", async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME)) return c.json({ error: NOT_IN_PLAN }, 403);
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const portal = portalOf(String(body.portal_url ?? ""), portalHosts(env));
+        if (!portal) return c.json({ error: "portal_url must be the tender portal's page" }, 400);
+        const until = tenderLock.unlock(stick, portal);
+        return c.json({ status: "approved", portal, until: new Date(until).toISOString(), note: "Click Submit once now, then save the portal's reference number." });
+      });
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -1056,6 +1254,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           const r = mapCall(c.req.param("op"), c.req.method, new URL(c.req.url).searchParams, body);
           const stick = c.req.header("x-sticks-stick") ?? "";
           if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+          // Email attachments are paths on the Stick's own computer: read them there (the helper keeps reads inside
+          // the Stick's folder) and send the bytes on to Pulsar, which attaches them.
+          if (plugin === EMAIL_PLUGIN_NAME && Array.isArray(r.payload.attachments)) {
+            const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
+            r.payload.attachments = await loadAttachments(r.payload.attachments as string[], async (path) => {
+              const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
+              return new Uint8Array(Buffer.from(got.base64, "base64"));
+            });
+          }
           const requestedBy = c.req.header("x-sticks-requested-by");
           let token = await stickToken(sql, stick, secret);
           if (!token) {
@@ -1225,6 +1432,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const org = await orgAdminOf(c.req.raw.headers);
     if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
     return c.json({ url: installLink(githubConfig, org, secret) });
+  });
+  // The repos a Stick attached, for the chat's "Added owner/repo to this chat" lines (Ray 2026-12-07). Any member
+  // of the Stick's own company, signed in.
+  handles.app.get("/internal/github/attached", async (c) => {
+    const raw = sessionTokenFrom(c.req.raw.headers);
+    const stick = c.req.query("stick") ?? "";
+    if (!raw || !/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "sign in first" }, 401);
+    return c.json({ repos: await attachedForMember(sql, raw, stick) });
   });
   handles.app.get("/internal/github/setup", async (c) => {
     const secret = engineSecretFrom(dir);

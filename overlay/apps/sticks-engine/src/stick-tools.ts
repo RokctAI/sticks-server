@@ -35,7 +35,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
   ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_folders", "email_senders", "email_unsubscribe", "email_move", "email_send"]),
-  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_matches", "tenders_accept", "tenders_skip"]),
+  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_matches", "tenders_accept", "tenders_skip", "tenders_submit", "tenders_submitted"]),
   ...fixed(pluginName(DOCUMENTS_AREA), (url) => areaPluginDocument(DOCUMENTS_AREA, url), ["documents_types", "documents_parse", "documents_result"]),
 ]);
 

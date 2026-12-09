@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { draftFromOpenApi } from "./plugin-builder.js";
-import { emailGatewayRequest, emailPluginDocument, EmailProxyError, seedEmailPlugin } from "./email-plugin.js";
+import { attachmentPaths, emailGatewayRequest, emailPluginDocument, EmailProxyError, loadAttachments, MAX_ATTACHMENT_BYTES, seedEmailPlugin } from "./email-plugin.js";
 
 describe("email plugin", () => {
   it("reads run free and send asks", () => {
@@ -27,12 +27,12 @@ describe("email plugin", () => {
   });
 
   it("move and unsubscribe are writes", () => {
-    expect(emailGatewayRequest("move", "POST", new URLSearchParams(), { uids: ["1"], to_folder: "Archive", x: 1 })).toEqual({ cmd: "api.sticks.email.move", payload: { uids: ["1"], to_folder: "Archive" } });
+    expect(emailGatewayRequest("move", "POST", new URLSearchParams(), { uids: ["1"], to_folder: "Archive", x: 1 })).toEqual({ cmd: "api.connectors.email.move", payload: { uids: ["1"], to_folder: "Archive" } });
     expect(() => emailGatewayRequest("unsubscribe", "GET", new URLSearchParams({ uid: "1" }), {})).toThrow(EmailProxyError);
   });
 
   it("maps to the one gateway cmd and passes only known fields", () => {
-    expect(emailGatewayRequest("search", "GET", new URLSearchParams({ query: "invoice", password: "x" }), {})).toEqual({ cmd: "api.sticks.email.search", payload: { query: "invoice" } });
+    expect(emailGatewayRequest("search", "GET", new URLSearchParams({ query: "invoice", password: "x" }), {})).toEqual({ cmd: "api.connectors.email.search", payload: { query: "invoice" } });
     expect(emailGatewayRequest("send", "POST", new URLSearchParams(), { to: "a@b.co", subject: "Hi", body: "B", email_address: "x" }).payload).toEqual({ to: "a@b.co", subject: "Hi", body: "B" });
   });
 
@@ -40,5 +40,26 @@ describe("email plugin", () => {
     expect(() => emailGatewayRequest("connect", "POST", new URLSearchParams(), {})).toThrow(EmailProxyError);
     expect(() => emailGatewayRequest("disconnect", "POST", new URLSearchParams(), {})).toThrow(EmailProxyError);
     expect(() => emailGatewayRequest("send", "GET", new URLSearchParams({ to: "a@b.co" }), {})).toThrow(EmailProxyError);
+  });
+});
+
+describe("email attachments (Ray 2026-12-07)", () => {
+  it("send passes the attachment paths on", () => {
+    const r = emailGatewayRequest("send", "POST", new URLSearchParams(), { to: "a@b.co", subject: "Quote", body: "Attached.", attachments: ["work/quote.pdf"] });
+    expect(r.payload.attachments).toEqual(["work/quote.pdf"]);
+  });
+  it("refuses paths that climb out, too many files, or a non-list", () => {
+    expect(() => attachmentPaths(["../secrets.txt"])).toThrow(EmailProxyError);
+    expect(() => attachmentPaths(Array.from({ length: 11 }, (_, i) => `f${i}.pdf`))).toThrow(/at most 10/);
+    expect(() => attachmentPaths([1])).toThrow(EmailProxyError);
+    expect(attachmentPaths("bid.pdf")).toEqual(["bid.pdf"]);
+  });
+  it("reads each file and sends name and base64 bytes", async () => {
+    const got = await loadAttachments(["work/bid pack.pdf"], async () => new Uint8Array([104, 105]));
+    expect(got).toEqual([{ name: "bid pack.pdf", data: "aGk=" }]);
+  });
+  it("stops at 20 MB in all and says when a file can't be read", async () => {
+    await expect(loadAttachments(["a", "b"], async () => new Uint8Array(MAX_ATTACHMENT_BYTES / 2 + 1))).rejects.toThrow(/20 MB/);
+    await expect(loadAttachments(["missing.pdf"], async () => { throw new Error("nope"); })).rejects.toThrow(/could not read missing.pdf/);
   });
 });

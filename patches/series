@@ -32,3 +32,8 @@
 0030-summary-no-attachment-references.patch
 0031-auto-model-chooser.patch
 0032-sticks-github-tools.patch
+0033-sticks-github-attach-repos.patch
+0034-tender-submit-card.patch
+0035-email-ask-names-mailbox.patch
+0036-hide-secret-pages-and-last-click.patch
+0037-erp-send-names-print-doc.patch

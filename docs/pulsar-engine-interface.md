@@ -43,7 +43,7 @@ Pulsar signs a short-lived token that says who the user is for this request. The
 - **Transport:** `Authorization: Bearer <base64url of the JSON envelope>`. `envelopeFromAuthorization`
   reads it. The verifier then checks the envelope as above.
 
-Both are in `overlay/apps/sticks-engine/src/pulsar-token.ts`, with tests.
+Both are in the hub-token SDK (`@rokct/hub-token`, RokctAI/users `auth/hub-token/ts`, pinned in `hub-token.pin`), with tests.
 
 ## 2. Roles (task 9)
 
@@ -54,7 +54,7 @@ Both are in `overlay/apps/sticks-engine/src/pulsar-token.ts`, with tests.
 | `Sticks Member` | space `member` | Proposed. |
 | `Sticks Guest` | space `member`, marked guest | Settled 11-20. A guest session may only read (GET, HEAD, OPTIONS); every other request answers 403. Sending chat messages is not allowed for guests in v1. |
 
-The table is `STICKS_ROLE_MAP` in `overlay/apps/sticks-engine/src/pulsar-token.ts`. Guests are recorded in the
+The table is `STICKS_ROLE_MAP` in `overlay/apps/sticks-engine/src/sticks-roles.ts`. Guests are recorded in the
 engine's `sticks_guest` table at sign-in.
 
 ## 3. Sign-in and closed routes (task 9, built)
@@ -103,8 +103,11 @@ The engine calls Pulsar over the unix socket in `STICKS_PULSAR_SOCKET`. Each cal
 | `/credits/settle` | `{run, used_micros, usage}` | `{ok: true}`. Idempotent on `run`: Pulsar must accept a repeat and charge once. |
 | `/credits/balance` | `{}` | `{ok: true, balance_micros, low, renews_at}` (`low`: true when the tenant is near the end of its credits; `renews_at`: ISO time of the next renewal), or `{ok: false, reason}`. The app reads it through `GET /internal/credits`; if Pulsar does not answer, the app simply gets no `low`, no `renews_at` and no `balance`. |
 | `/credits/packs` | `{}` | `{ok: true, packs: [{product_id, credits}]}`: the top-up packs on sale, each a Google Play consumable product. Google Play prices them in the app. The app reads them through `GET /internal/credits/packs`. |
-| `/credits/checkout` | `{product_id}` | `{ok: true, order, checkout: {url, fields}}`: a once-off PayFast payment made by the hub. The browser posts `fields` to `url`; afterwards the app calls `/credits/top_up` with `purchase_token = order` (`"pf:<id>"`). Packs sold on the web carry `web_price_zar` in `/credits/packs`. The app calls it through `POST /internal/credits/checkout`. |
+| `/credits/checkout` | `{product_id, save_card?}` | `{ok: true, order, checkout: {url, fields}}`: a once-off PayFast payment made by the hub. With `save_card` the hub keeps the card for later packs (card tokens stay in the hub, Ray 2026-12-04). The browser posts `fields` to `url`; afterwards the app calls `/credits/top_up` with `purchase_token = order` (`"pf:<id>"`). Packs sold on the web carry `web_price_zar` in `/credits/packs`. The app calls it through `POST /internal/credits/checkout`. |
 | `/credits/top_up` | `{product_id, purchase_token, user}` | `{ok: true, added_micros, balance_micros}`, or `{ok: false, reason}`. Pulsar checks the token with Google Play, consumes it, and adds the pack to the tenant wallet. It must be idempotent on `purchase_token`, because the app retries after a dropped answer. A repeat of a claimed token answers the same `{ok: true, added_micros, balance_micros}` and adds nothing. Refusals include `unknown_pack`, `purchase_not_valid` (not paid, or not this pack) and `service_unavailable` (no hub). Top-up credits do not reset at renewal. The app calls it through `POST /internal/credits/top_up`. |
+| `/credits/cards` | `{}` | `{ok: true, cards: [{card, label, default}]}`: the tenant's saved cards from the hub (handles only, never tokens). The app reads them through `GET /internal/credits/cards`. |
+| `/credits/pay_card` | `{product_id, card, key, user}` | The hub charges the saved card (PayFast ad hoc), then Pulsar claims the order like `/credits/top_up`: `{ok: true, added_micros, balance_micros, order}`, or `{ok: false, reason, order?}`. `key` is one per tap, so a repeat never charges twice. `card_declined`: the card was refused. `pending`: PayFast was slow, so poll `/credits/top_up` with `order`. The app calls it through `POST /internal/credits/pay_card`. |
+| `/credits/remove_card` | `{card}` | `{ok}`. The app calls it through `POST /internal/credits/remove_card`. |
 
 **Refusal reasons** (`reason`): `tenant_credits_exhausted` (the tenant's wallet is empty), `stick_daily_cap` (the Stick's
 daily cap), `service_unavailable` (our platform balance or a model provider is out; Pulsar must refuse rather than let

@@ -2,7 +2,7 @@ import { createHmac, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { isClosedAuthPath, placeholderEmail, sessionTokenFrom, signSessionToken } from "./pulsar-session.js";
-import { privateKeyFromRawBase64, publicKeyFromRawBase64, signEnvelope, type TokenBody } from "./pulsar-token.js";
+import { privateKeyFromRawBase64, publicKeyFromRawBase64, signEnvelope, type TokenBody } from "@rokct/hub-token";
 import type { NodeEnv } from "./serve.js";
 import { registerTenant } from "./tenants.js";
 import { drainingOrgs } from "./drain.js";
