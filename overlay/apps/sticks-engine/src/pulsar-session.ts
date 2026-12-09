@@ -16,6 +16,17 @@ export const GUEST_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_guest (
 export type VerifiedToken = { user: string; role: "owner" | "admin" | "member"; tenant: string; guest: boolean };
 
 /** The email upstream's user row requires. The .invalid domain can never receive mail. */
+/**
+ * The email and name the engine shows for a Pulsar user (the app's profile reads them). The hub's own Administrator is
+ * the owner who signs in with ADMIN_EMAIL (core #1862), so the hub tenant's Administrator gets HUB_ADMIN_EMAIL and the
+ * name "Admin". Everyone else keeps the .invalid placeholder as before (tenants' staff emails stay out of the engine).
+ */
+export function userIdentity(user: string, tenant: string, env: NodeJS.ProcessEnv = process.env): { email: string; name: string } {
+  const hubAdmin = (env.HUB_ADMIN_EMAIL ?? "").trim().toLowerCase();
+  if (tenant === "hub" && user === "Administrator" && hubAdmin.includes("@")) return { email: hubAdmin, name: "Admin" };
+  return { email: placeholderEmail(user, tenant), name: user };
+}
+
 export function placeholderEmail(user: string, tenant: string): string {
   const safe = (s: string) => s.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
   return `${safe(user)}@${safe(tenant)}.sticks.invalid`;
@@ -63,11 +74,13 @@ export async function openPulsarSession(
   tenant?: { orgId: string; spaceId: string; userId: string },
 ): Promise<{ bearer: string; expiresAt: Date; userId: string }> {
   const userId = tenant?.userId ?? token.user;
+  const identity = userIdentity(token.user, token.tenant);
   await query(
     `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, true, $4, $4)
-     ON CONFLICT (id) DO UPDATE SET "updatedAt" = EXCLUDED."updatedAt"`,
-    [userId, userId, placeholderEmail(token.user, token.tenant), now],
+     ON CONFLICT (id) DO UPDATE SET "updatedAt" = EXCLUDED."updatedAt", email = EXCLUDED.email,
+       name = CASE WHEN "user".name = "user".id THEN EXCLUDED.name ELSE "user".name END`,
+    [userId, identity.name, identity.email, now],
   );
 
   const orgs = tenant ? [{ id: tenant.orgId }] : ((await query(`SELECT id FROM organization ORDER BY "createdAt" ASC LIMIT 1`, [])) as Array<{ id: string }>);
