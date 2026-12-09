@@ -160,6 +160,12 @@ export type Summarise = (prompt: string) => Promise<string>;
 
 export const CHIEF_OF_STAFF_SPAWN_KEY = "chief-of-staff";
 export const ONBOARDING_SUMMARY_PATH = "onboarding-summary.md";
+/** Replaces the onboarding instructions at finish: those name tools the chief of staff no longer has. */
+export const CHIEF_OF_STAFF_INSTRUCTIONS =
+  "You are this business's chief of staff, its first Stick. You helped the owner set up the business and you know " +
+  "it from that chat (onboarding-summary.md in your memory). You work with the owner: keep the team and the work " +
+  "on track, plan, follow up and help with whatever they need. Ask before any change that cannot be undone. You " +
+  "are a Stick, never a bot, and you never name the engine.";
 const MAX_TRANSCRIPT = 40_000;
 
 /**
@@ -200,7 +206,7 @@ export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEna
     }
   }
   await query(
-    `UPDATE bots SET "spawnKey" = $2, "disabledBuiltinTools" = $3, "archivedAt" = $4, "updatedAt" = $5 WHERE id = $1`,
-    [stickId, `${CHIEF_OF_STAFF_SPAWN_KEY}:${stickId}`, [], aiEnabled ? null : now, now],
+    `UPDATE bots SET "spawnKey" = $2, "disabledBuiltinTools" = $3, "archivedAt" = $4, instructions = $6, "updatedAt" = $5 WHERE id = $1`,
+    [stickId, `${CHIEF_OF_STAFF_SPAWN_KEY}:${stickId}`, [], aiEnabled ? null : now, now, CHIEF_OF_STAFF_INSTRUCTIONS],
   );
 }

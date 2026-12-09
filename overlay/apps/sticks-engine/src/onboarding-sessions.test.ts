@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH } from "./onboarding-sessions.js";
+import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_INSTRUCTIONS, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH } from "./onboarding-sessions.js";
 
 function fakeDb() {
   const rows = new Map<string, { token: string; stick_id: string | null }>();
@@ -103,7 +103,8 @@ describe("keepAsChiefOfStaff", () => {
     expect(mem.p).toContain(ONBOARDING_SUMMARY_PATH);
     expect(mem.p).toContain("- sells shoes");
     const upd = calls.find((c) => c.sql.startsWith("UPDATE bots"))!;
-    expect(upd.p).toEqual(["b1", `${CHIEF_OF_STAFF_SPAWN_KEY}:b1`, [], null, now]);
+    // The onboarding instructions go too: they name tools the chief of staff no longer has.
+    expect(upd.p).toEqual(["b1", `${CHIEF_OF_STAFF_SPAWN_KEY}:b1`, [], null, now, CHIEF_OF_STAFF_INSTRUCTIONS]);
   });
   it("archives, never deletes, on a plan without AI", async () => {
     const { q, calls } = fake();
