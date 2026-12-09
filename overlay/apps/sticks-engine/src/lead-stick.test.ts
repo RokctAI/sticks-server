@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BRIEF_CRON, BRIEF_NAME, ensureInboxWatch, ensureMorningBrief, INBOX_WATCH_NAME, tenantTimezone } from "./lead-stick.js";
+import { BRIEF_CRON, BRIEF_NAME, briefPrompt, ensureInboxWatch, ensureMorningBrief, INBOX_WATCH_NAME, tenantTimezone } from "./lead-stick.js";
 
 /** A fake SQL: the bots and routines tables as arrays, answering only the queries lead-stick.ts sends. */
 function fakeDb(
@@ -108,5 +108,26 @@ describe("lead Stick inbox watch: wakes only on new mail, after Gmail is connect
   it("is added once", async () => {
     const db = fakeDb(team, [{ id: "r1", botId: "kabelo", name: INBOX_WATCH_NAME }], ["s1/u1"]);
     expect(await ensureInboxWatch(db.query, "UTC", async () => {})).toBe(0);
+  });
+});
+
+describe("brief carries business performance (Ray 2026-12-09)", () => {
+  it("every owner brief asks for revenue from Pulsar, never worked out", async () => {
+    const db = fakeDb(team);
+    await ensureMorningBrief(db.query, "UTC", async () => {});
+    const prompt = db.inserted[0]![5] as string;
+    expect(prompt).toBe(briefPrompt("owner"));
+    expect(prompt).toContain("How the business is doing");
+    expect(prompt).toContain("revenue");
+    expect(prompt).toContain("never worked out yourself");
+  });
+
+  it("a Stick running as operator briefs the shareholders on performance", async () => {
+    const db = fakeDb(team);
+    await ensureMorningBrief(db.query, "UTC", async () => {}, new Date(), "shareholders");
+    const prompt = db.inserted[0]![5] as string;
+    expect(prompt).toMatch(/^Morning brief for the shareholders/);
+    expect(prompt).toContain("How the business is doing");
+    expect(prompt).not.toContain("for the owner");
   });
 });
