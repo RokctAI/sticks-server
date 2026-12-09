@@ -34,9 +34,39 @@ export function gatewayHeaders(provider: string, gatewayKey: string): Record<str
   return style === "x-api-key" ? { "x-api-key": gatewayKey } : { authorization: `Bearer ${gatewayKey}` };
 }
 
-/** The gateway key, from /run/secrets/gateway_key (or a folder given for tests). */
-export function readGatewayKey(secretsDir: string = SECRETS_DIR): string {
-  return readSecret("gateway_key", secretsDir);
+/**
+ * Hub builder (Ray 2026-12-06): Sticks that improve Sticks run on the hub, in an engine started with
+ * STICKS_BUILDER=1. That engine spends only the hub-only key, /run/secrets/builder_gateway_key, and never
+ * falls back to gateway_key, so builder work cannot use up the key the rest of the platform relies on.
+ * The key is optional: with no builder key, the builder engine does not start and building is off.
+ */
+export const BUILDER_KEY = "builder_gateway_key";
+
+export function isBuilder(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): boolean {
+  return (env.STICKS_BUILDER ?? "").trim() === "1";
+}
+
+/** The secret file this engine's model calls spend: builder_gateway_key on the hub builder, else gateway_key. */
+export function gatewayKeyName(env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
+  return isBuilder(env) ? BUILDER_KEY : "gateway_key";
+}
+
+/** The gateway key this engine spends (or a folder given for tests). */
+export function readGatewayKey(secretsDir: string = SECRETS_DIR, env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): string {
+  return readSecret(gatewayKeyName(env), secretsDir);
+}
+
+/**
+ * Start-up check for the builder key. A builder engine without its key refuses to start (building is off).
+ * Any other engine refuses to start if the builder key is in its secrets folder, so the hub-only key can
+ * never reach a tenant's engine.
+ */
+export function checkBuilderKey(env: NodeJS.ProcessEnv | Record<string, string | undefined>, hasSecret: (name: string) => boolean): void {
+  if (isBuilder(env)) {
+    if (!hasSecret(BUILDER_KEY)) throw new Error(`STICKS_BUILDER=1 needs ${BUILDER_KEY}; without it building is off`);
+  } else if (hasSecret(BUILDER_KEY)) {
+    throw new Error(`${BUILDER_KEY} is only for the hub builder engine (STICKS_BUILDER=1); remove it from this engine`);
+  }
 }
 
 /** The provider key variables (any `*_API_KEY`) set to a non-empty value. Empty values do not count. */

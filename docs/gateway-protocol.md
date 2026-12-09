@@ -67,3 +67,12 @@ Auto is a router, not a fixed model (Ray, 2026-12-06). Set `STICKS_AUTO_MODELS` 
 picked by hand, that model gets the user's latest task and answers with one family name (no version). The engine
 maps the family to the full id and runs the turn on it, once per task. Off unless two or more models are listed and
 `STICKS_GATEWAY_URL` is set. Any failure stays on the cheapest model. The app keeps showing "Auto".
+
+## Hub builder key (Ray 2026-12-06)
+
+Sticks that improve Sticks run on the hub, in a separate engine started with `STICKS_BUILDER=1`. That
+engine spends only `/run/secrets/builder_gateway_key`, a second, optional gateway key that only the hub
+holds; it never falls back to `gateway_key`. With no builder key the builder engine refuses to start, so
+building is off and the platform key is untouched. Every other engine refuses to start if
+`builder_gateway_key` is in its secrets folder, so the key cannot reach a tenant
+(`checkBuilderKey` in `overlay/apps/sticks-engine/src/gateway.ts`; patch 0005 picks the file by the same rule).

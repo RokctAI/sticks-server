@@ -51,7 +51,7 @@ index 1271bbfd6..ebbc78e2a 100644
 +        const { readFile } = await import("node:fs/promises");
 +        const { join } = await import("node:path");
 +        const dir = process.env.STICKS_SECRETS_DIR?.trim() || "/run/secrets";
-+        const key = await readFile(join(dir, "gateway_key"), "utf8").then((text) => text.trim(), () => "");
++        const key = await readFile(join(dir, process.env.STICKS_BUILDER?.trim() === "1" ? "builder_gateway_key" : "gateway_key"), "utf8").then((text) => text.trim(), () => "");
 +        return key ? { auth: { apiKey: key }, source: "Sticks gateway" } : undefined;
 +      },
 +    },

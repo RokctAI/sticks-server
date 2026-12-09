@@ -43,7 +43,7 @@ import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboard
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
-import { providerKeysInEnv } from "./gateway.js";
+import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
@@ -101,6 +101,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   if (providerKeys.length > 0) {
     throw new Error(`provider keys must not be in the engine's environment: ${providerKeys.join(", ")}`);
   }
+  checkBuilderKey(env, (name) => {
+    try {
+      return readSecret(name, dir) !== "";
+    } catch {
+      return false;
+    }
+  });
 
   const databaseUrl = databaseUrlWithPassword(base, readSecret("db_password", dir));
   const contentKey = readSecret("content_key", dir);
@@ -342,7 +349,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             );
             return m ? blocksText(m.blocks) : undefined;
           },
-          ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey()) }),
+          ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)) }),
           log: (msg, data) => console.log(JSON.stringify({ msg, ...data })),
         }),
       );
@@ -1163,7 +1170,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       handles.app.all("/internal/voice/v1/*", async (c) => {
         const path = new URL(c.req.url).pathname.replace(/^\/internal\/voice\/v1\//, "");
         return forwardVoice(
-          { gatewayUrl, gatewayKey: readGatewayKey(dir), engineSecret: secret, credits: pulsarSocket ? socketTransport(pulsarSocket, secret) : undefined },
+          { gatewayUrl, gatewayKey: readGatewayKey(dir, env), engineSecret: secret, credits: pulsarSocket ? socketTransport(pulsarSocket, secret) : undefined },
           path,
           c.req.raw,
         );
