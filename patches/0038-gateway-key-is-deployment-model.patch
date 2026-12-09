@@ -1,0 +1,53 @@
+Sticks: behind the model gateway, the gateway key (secrets folder) is the deployment model key, so models show as connected.
+
+diff --git a/packages/adapters/src/models/deployment-model.ts b/packages/adapters/src/models/deployment-model.ts
+index caeeeef..5ac615e 100644
+--- a/packages/adapters/src/models/deployment-model.ts
++++ b/packages/adapters/src/models/deployment-model.ts
+@@ -1,3 +1,6 @@
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++
+ import { getEnvApiKey } from "@earendil-works/pi-ai/compat";
+ import type { ModelUsageLookup, SecretStore } from "@rakazo/adapter-kit";
+ import { canonicalPiProviderId } from "@rakazo/contracts";
+@@ -46,6 +49,20 @@ export function resolveDeploymentModel(env: NodeJS.ProcessEnv = process.env) {
+       hostCredentials: false,
+     };
+   }
++  // Sticks: behind the model gateway the deployment key is the gateway key from the secrets folder (never the
++  // environment), so the default model counts as configured and its models show as managed.
++  const gatewayKey = sticksGatewayKey(env);
++  if (gatewayKey) {
++    const provider = env.PI_DEFAULT_PROVIDER?.trim() || "anthropic";
++    const deployment = modelProviderDefinition(provider)?.deployment;
++    return {
++      provider,
++      model: env.PI_DEFAULT_MODEL?.trim() || deployment?.defaultModel || DEFAULT_OPENROUTER_MODEL_ID,
++      key: gatewayKey,
++      configured: true,
++      hostCredentials: false,
++    };
++  }
+   const provider = env.PI_DEFAULT_PROVIDER?.trim() || "openrouter";
+   // An unknown provider gets no key rather than another vendor's.
+   const deployment = modelProviderDefinition(provider)?.deployment;
+@@ -68,6 +85,18 @@ export function resolveDeploymentModel(env: NodeJS.ProcessEnv = process.env) {
+   };
+ }
+ 
++/** The Sticks gateway key when STICKS_GATEWAY_URL is set; the builder engine reads only its builder key. */
++function sticksGatewayKey(env: NodeJS.ProcessEnv): string | undefined {
++  if (!env.STICKS_GATEWAY_URL?.trim()) return undefined;
++  const dir = env.STICKS_SECRETS_DIR?.trim() || "/run/secrets";
++  const file = env.STICKS_BUILDER?.trim() === "1" ? "builder_gateway_key" : "gateway_key";
++  try {
++    return readFileSync(join(dir, file), "utf8").trim() || undefined;
++  } catch {
++    return undefined;
++  }
++}
++
+ export function deploymentModelUsageLookup(): ModelUsageLookup | undefined {
+   const model = resolveDeploymentModel();
+   return model.key ? modelProviderDefinition(model.provider)?.usageLookup?.(model.key) : undefined;
