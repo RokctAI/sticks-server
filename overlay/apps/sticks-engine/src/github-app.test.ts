@@ -6,6 +6,7 @@ import {
   attachedForMember,
   githubCall,
   GithubError,
+  githubStatus,
   InstallationTokens,
   installLink,
   runGithubTool,
@@ -215,5 +216,12 @@ describe("attached repos for the chat", () => {
     expect(await attachedForMember(query, "tok", "stick_1", new Date("2026-12-07T12:00:00Z"))).toEqual([{ repo: "RokctAI/PlatformStack", attached_at: "2026-12-07T10:00:00.000Z" }]);
     expect(seen[0]?.[0]).toBe("tok");
     expect(seen[0]?.[2]).toBe("stick_1");
+  });
+
+  it("status for the app's GitHub row: off without the App, then connected per company", async () => {
+    const q = async (text: string, values: unknown[] = []) => (text.startsWith("SELECT account") && values[0] === "org_A" ? [{ account: "CompanyA" }] : []);
+    expect(await githubStatus(q, "org_A", false)).toEqual({ configured: false, connected: false, account: null });
+    expect(await githubStatus(q, "org_A", true)).toEqual({ configured: true, connected: true, account: "CompanyA" });
+    expect(await githubStatus(q, "org_B", true)).toEqual({ configured: true, connected: false, account: null });
   });
 });

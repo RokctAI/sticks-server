@@ -140,6 +140,14 @@ export async function saveInstallation(query: SqlQuery, fetcher: Fetch, config: 
   return account ?? "";
 }
 
+/** For the app's GitHub row: is the App on this server, and has this company installed it. */
+export async function githubStatus(query: SqlQuery, org: string, configured: boolean): Promise<{ configured: boolean; connected: boolean; account: string | null }> {
+  if (!configured) return { configured: false, connected: false, account: null };
+  await query(GITHUB_INSTALLS_TABLE_SQL, []);
+  const rows = (await query(`SELECT account FROM sticks_github_installs WHERE org_id = $1`, [org])) as { account: string | null }[];
+  return { configured: true, connected: rows.length > 0, account: rows[0]?.account ?? null };
+}
+
 export async function installationForStick(query: SqlQuery, stickId: string): Promise<string | undefined> {
   await query(GITHUB_INSTALLS_TABLE_SQL, []);
   const rows = (await query(
