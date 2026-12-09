@@ -18,14 +18,43 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 export const BRIEF_NAME = "Morning brief";
 /** Weekdays, 07:30 local. */
 export const BRIEF_CRON = "30 7 * * 1-5";
-export const BRIEF_PROMPT = [
-  "Morning brief for the owner. Look at what changed since the last brief: the team board, your inbox and the",
-  "team's asks, and any connected email and calendar. Write one short message with three parts, leaving out a part",
-  "that has nothing: Needs you today (each item one line; when you can do it, draft it and raise an ask so the owner",
-  "only taps yes), Calendar (today's meetings and any clash, with a proposed fix), Money (totals only from Pulsar,",
-  "never worked out yourself). End with one line on what you will keep watching. If nothing needs the owner, say so",
-  "in one line. Never send, pay, sign or delete anything from this brief: ask first.",
+/**
+ * Who the brief is for. Every plan briefs the owner, and every brief says how the business is doing (Ray 2026-12-09:
+ * "the owner wants to know how they are performing"). When a Stick runs the company as operator, there is no owner
+ * at the desk, so the brief goes to the shareholders instead and is about business performance. Operator mode is not
+ * in the engine yet, so the engine asks for "owner" until it is.
+ */
+export type BriefAudience = "owner" | "shareholders";
+
+/** The business performance part, the same on every plan. Numbers only from Pulsar, never worked out by the Stick. */
+const PERFORMANCE = [
+  "How the business is doing (from Pulsar only, never worked out yourself: revenue for yesterday, this month so far",
+  "and the same point last month, money owed to us and overdue, money we owe that is due this week, and cash in the",
+  "bank; one line on what moved and why, if Pulsar shows it; if Pulsar is not connected, say so in one line).",
 ].join(" ");
+
+export function briefPrompt(audience: BriefAudience): string {
+  if (audience === "shareholders") {
+    return [
+      "Morning brief for the shareholders. You run the company as its operator; this brief is how the shareholders",
+      "know how the business is performing. Write one short message with three parts:",
+      PERFORMANCE,
+      "What you did since the last brief (decisions made and work finished, one line each), and Risks and asks",
+      "(anything that needs a shareholder's yes, each one line, with what you propose). If nothing needs them, say so",
+      "in one line. Never send, pay, sign or delete anything from this brief: ask first.",
+    ].join(" ");
+  }
+  return [
+    "Morning brief for the owner. Look at what changed since the last brief: the team board, your inbox and the",
+    "team's asks, Pulsar, and any connected email and calendar. Write one short message with four parts, leaving out a",
+    "part that has nothing except the first:",
+    PERFORMANCE,
+    "Needs you today (each item one line; when you can do it, draft it and raise an ask so the owner only taps yes),",
+    "Calendar (today's meetings and any clash, with a proposed fix). End with one line on what you will keep",
+    "watching. If nothing needs the owner, say so in one line. Never send, pay, sign or delete anything from this",
+    "brief: ask first.",
+  ].join(" ");
+}
 
 /** IANA zone for the tenant: STICKS_TIMEZONE when set, else a fixed zone from the whole-hour offset. Pure; tested. */
 export function tenantTimezone(env: NodeJS.ProcessEnv, offsetMinutes: number): string {
@@ -57,6 +86,7 @@ export async function ensureMorningBrief(
   timezone: string,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
+  audience: BriefAudience = "owner",
 ): Promise<number> {
   let added = 0;
   for (const lead of await leadSticks(query)) {
@@ -67,7 +97,7 @@ export async function ensureMorningBrief(
     await query(
       `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-      [id, lead.spaceId, lead.id, lead.userId, BRIEF_NAME, BRIEF_PROMPT, [BRIEF_CRON], timezone, next, now],
+      [id, lead.spaceId, lead.id, lead.userId, BRIEF_NAME, briefPrompt(audience), [BRIEF_CRON], timezone, next, now],
     );
     // Same as upstream's routine create: queue its first wake-up, so it runs without waiting for a restart.
     await wake(id, next);

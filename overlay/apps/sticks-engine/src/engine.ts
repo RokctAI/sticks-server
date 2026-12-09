@@ -17,6 +17,7 @@ import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
+import { OperatorError, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
@@ -240,7 +241,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // The inbox watch follows once the owner connects Gmail; the 15-minute pass picks that up.
   const ensureBrief = () =>
     Promise.all([
-      ensureMorningBrief(sql, briefZone, wakeRoutine).catch((error) => logger.error("morning brief setup failed", error)),
+      ensureMorningBrief(sql, briefZone, wakeRoutine)
+        .then(() => syncBriefAudience(sql))
+        .catch((error) => logger.error("morning brief setup failed", error)),
       ensureInboxWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("inbox watch setup failed", error)),
     ]);
   await ensureBrief();
@@ -624,7 +627,32 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const site = typeof body.site === "string" ? body.site.trim().toLowerCase() : "";
     const plan = await saveSitePlan(sql, site, body);
+    await syncBriefAudience(sql).catch((error) => logger.error("brief audience sync failed", error));
     return c.json({ features: plan.features, allowed_plugins: plan.allowedPlugins });
+  });
+  // Operator mode (Ray 2026-12-09; operator.ts): Pulsar names the operator Stick and its shareholders for a site,
+  // or bot_id null to stop. The brief switches audience at once, and again whenever the plan changes.
+  handles.app.post("/internal/operator", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const site = typeof body.site === "string" ? body.site.trim().toLowerCase() : "";
+    const rows = (await sql(`SELECT space_id FROM sticks_tenants WHERE site = $1`, [site]).catch(() => [])) as Array<{ space_id: string }>;
+    const spaceId = rows[0]?.space_id;
+    if (!spaceId) return c.json({ error: "unknown site" }, 404);
+    const botId = typeof body.bot_id === "string" ? body.bot_id : null;
+    if (botId) {
+      const own = (await sql(`SELECT 1 FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [botId, spaceId])) as unknown[];
+      if (!own.length) return c.json({ error: "no such Stick in this workspace" }, 404);
+      if (!(await readSitePlan(sql, site)).features.operator) return c.json({ error: NOT_IN_PLAN }, 403);
+    }
+    try {
+      await saveOperator(sql, spaceId, botId, body.shareholders);
+    } catch (error) {
+      if (error instanceof OperatorError) return c.json({ error: error.message }, 400);
+      throw error;
+    }
+    return c.json({ changed: await syncBriefAudience(sql) });
   });
   handles.app.get("/internal/features", async (c) => {
     const secret = engineSecretFrom(dir);
