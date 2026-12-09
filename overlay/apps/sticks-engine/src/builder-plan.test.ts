@@ -15,7 +15,7 @@ describe("builder lead plan (Ray 2026-12-06)", () => {
     const repos = productRepos("RokctAI/sticks", composer);
     expect(repos.map((r) => r.repo)).toEqual(["RokctAI/sticks", "RokctAI/agent", "RokctAI/core"]);
     expect(repos[2]).toMatchObject({ sdks: ["base_sdk", "auth_sdk"], dirs: ["base/dart", "auth/dart"] });
-    expect(repos[1].home).toBe(true);
+    expect(repos[1]?.home).toBe(true);
     expect(repoOf("https://github.com/RokctAI/agent.git")).toBe("RokctAI/agent");
     expect(() => productRepos("RokctAI/sticks", {})).toThrow("no sdks");
   });
@@ -25,7 +25,7 @@ describe("builder lead plan (Ray 2026-12-06)", () => {
     const tasks = splitFeature(product, ["RokctAI/sticks", "RokctAI/core", "RokctAI/agent"]);
     expect(tasks.map((t) => [t.repo, t.order])).toEqual([["RokctAI/core", 0], ["RokctAI/agent", 0], ["RokctAI/sticks", 1]]);
     expect(tasks.every((t) => t.base === "develop")).toBe(true);
-    expect(tasks[2].dependsOn).toEqual(["RokctAI/core", "RokctAI/agent"]);
+    expect(tasks[2]?.dependsOn).toEqual(["RokctAI/core", "RokctAI/agent"]);
     expect(() => splitFeature(product, ["RokctAI/old"])).toThrow("not part of this product");
   });
 
