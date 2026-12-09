@@ -1,7 +1,7 @@
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
-import { isClosedAuthPath, placeholderEmail, sessionTokenFrom, signSessionToken } from "./pulsar-session.js";
+import { isClosedAuthPath, placeholderEmail, sessionTokenFrom, signSessionToken, userIdentity } from "./pulsar-session.js";
 import { privateKeyFromRawBase64, publicKeyFromRawBase64, signEnvelope, type TokenBody } from "@rokct/hub-token";
 import type { NodeEnv } from "./serve.js";
 import { registerTenant } from "./tenants.js";
@@ -124,6 +124,9 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
 
   it("the placeholder email can never receive mail", () => {
     expect(placeholderEmail("U 1", "T_1")).toBe("u-1@t_1.sticks.invalid");
+    expect(userIdentity("Administrator", "hub", { HUB_ADMIN_EMAIL: "Admin@UseSticks.com" })).toEqual({ email: "admin@usesticks.com", name: "Admin" });
+    expect(userIdentity("Administrator", "acme", { HUB_ADMIN_EMAIL: "admin@usesticks.com" }).email).toBe("administrator@acme.sticks.invalid");
+    expect(userIdentity("jane@acme.co", "acme", {}).email).toBe("jane-acme.co@acme.sticks.invalid");
   });
 
   it("two tenants in one engine: each signs in with its own key into its own organization", async () => {
