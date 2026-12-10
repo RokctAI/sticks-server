@@ -1,0 +1,57 @@
+// Plugins repo tools (RokctAI/plugins, patch 0040). scripts/sync_plugins.mjs copies each plugin's Sticks side into
+// plugins/<id>.ts and lists its tools in plugin-tools.generated.ts. A call arrives at /internal/plugin-tools/<tool>
+// (stick-tools.ts) and runs here, in the engine, with:
+// - ctx.connection: the shared connection of the person who asked the Stick, from Pulsar api.connectors.<id>.connection
+//   (core plugin_connections.py). Refreshed there when it expires. Never shown to the model.
+// - ctx.pulsar.call(cmd, args): the Stick's own Pulsar account on the one gateway (Sage keeps its login in Pulsar).
+// Writes never get here unasked: patch 0040 puts every write tool in the owner's approval list.
+import { PLUGIN_TOOLS, type PluginTool } from "./plugin-tools.generated.js";
+
+export const PLUGIN_TOOL_INDEX: ReadonlyMap<string, { plugin: string; tool: PluginTool }> = new Map(
+  Object.entries(PLUGIN_TOOLS).flatMap(([plugin, tools]) => tools.map((tool) => [tool.name, { plugin, tool }] as const)),
+);
+export const PLUGIN_TOOL_NAMES = [...PLUGIN_TOOL_INDEX.keys()];
+
+export class PluginToolError extends Error {
+  constructor(message: string, readonly status: 400 | 403 | 404 | 502) {
+    super(message);
+  }
+}
+
+/** One gateway call as this Stick, for the person who asked. Returns Pulsar's answer (its `message` when wrapped). */
+export type GatewayCall = (cmd: string, payload: Record<string, unknown>) => Promise<unknown>;
+
+function failed(out: unknown): string | undefined {
+  const o = out as { status?: unknown; message?: unknown; error?: unknown } | null;
+  if (o && o.status === "error") return typeof o.message === "string" ? o.message : "the app refused";
+  if (o && typeof o.error === "string") return o.error;
+  return undefined;
+}
+
+/** Runs one plugin tool. The connection is fetched only for plugins that keep one (not Sage, which uses ctx.pulsar). */
+export async function runPluginTool(name: string, input: unknown, call: GatewayCall): Promise<unknown> {
+  const hit = PLUGIN_TOOL_INDEX.get(name);
+  if (!hit) throw new PluginToolError(`unknown tool ${name}`, 404);
+  const args = input && typeof input === "object" && !Array.isArray(input) ? { ...(input as Record<string, unknown>) } : {};
+  for (const key of ["stick", "thread", "stick_id", "thread_id"]) delete args[key];
+  let connection: Record<string, unknown> = {};
+  const got = await call(`api.connectors.${hit.plugin}.connection`, {});
+  const err = failed(got);
+  if (!err) connection = ((got as { connection?: Record<string, unknown> })?.connection ?? {}) as Record<string, unknown>;
+  else if (!/no handler|not found|unknown|not allowed/i.test(err)) throw new PluginToolError(err, 400);
+  const ctx = {
+    connection,
+    pulsar: {
+      call: async (cmd: string, payload: Record<string, unknown>) => {
+        if (!cmd.startsWith(`api.connectors.${hit.plugin}.`)) throw new PluginToolError(`${hit.plugin} may only call its own commands`, 403);
+        return call(cmd, payload);
+      },
+    },
+  };
+  try {
+    return await (hit.tool.run as (i: unknown, c: unknown) => Promise<unknown>)(args, ctx);
+  } catch (error) {
+    if (error instanceof PluginToolError) throw error;
+    throw new PluginToolError(error instanceof Error ? error.message : String(error), 502);
+  }
+}
