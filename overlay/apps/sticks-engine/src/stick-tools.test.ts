@@ -87,7 +87,9 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
 
   it("admin plugins stay off until approved in plugin_draft, and their tools are hidden", () => {
     expect(() => stickToolRequest("email_send", { to: "a@b.c", subject: "s", body: "b" }, ids, none)).toThrow(/not switched on/);
-    expect(hiddenStickTools(none)).toEqual(expect.arrayContaining(["email_send", "tenders_matches", "documents_parse", "pulsar_find"]));
+    expect(hiddenStickTools(none)).toEqual(expect.arrayContaining(["email_send", "tenders_matches", "documents_parse"]));
+    // pulsar_find stays: every Stick reads the Plan On A Page (plan-editor.ts).
+    expect(hiddenStickTools(none)).not.toContain("pulsar_find");
     const on = new Set(["email", "tenders"]);
     expect(hiddenStickTools(on)).not.toContain("email_send");
     expect(stickToolRequest("tenders_matches", { kind: "grant" }, ids, on).path).toBe("/internal/tenders/matches?kind=grant&stick=stick_1&thread=thread_1");

@@ -22,7 +22,8 @@ import { PLUGIN_TOOL_NAMES } from "./plugin-tools.js";
 /** Only used to build the documents; calls never leave the engine. */
 const LOCAL = "https://engine.local";
 
-export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm"] as const;
+// pulsar-plan: every company has its Plan On A Page, so every Stick may read it (writes: plan-editor.ts).
+export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm", "pulsar-plan"] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -124,7 +125,7 @@ export function pluginOn(plugin: string, approved: ReadonlySet<string>): boolean
 /** The tool names a Stick's run should NOT get, given the approved plugins (patch 0027 hides these). */
 export function hiddenStickTools(approved: ReadonlySet<string>, github: { configured: boolean } = { configured: false }): string[] {
   const hidden = [...STICK_TOOLS].filter(([, e]) => !pluginOn(e.plugin, approved)).map(([name]) => name);
-  const anyArea = PULSAR_TOOL_AREAS.some((area) => approved.has(pluginName(area)));
+  const anyArea = PULSAR_TOOL_AREAS.some((area) => pluginOn(pluginName(area), approved));
   if (!anyArea) hidden.push(...PULSAR_TOOL_NAMES);
   // GitHub needs the plugin on and the App's secrets on this server. A company that has not installed the App yet still
   // sees the tools, and a call tells the Stick to ask the owner to connect GitHub.
