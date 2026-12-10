@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { CHIEF_HIRING, ensureHiringRule, HIRE_TOOL, hiringKind, HR_HIRING, OTHERS_HIRING, withHiring } from "./hiring.js";
 
-type Bot = { id: string; spawnKey: string | null; description: string | null; instructions: string | null; disabledBuiltinTools: string[] | null };
+type Bot = { id: string; spawnKey: string | null; description: string | null; instructions: string | null; disabledBuiltinTools: string[] | null; parentBotId?: string | null };
 
 function fakeDb(bots: Bot[]) {
   const updates = new Map<string, unknown[]>();
@@ -46,6 +46,19 @@ describe("hiring goes through the chief of staff (Ray 2026-12-10)", () => {
     const db = fakeDb([{ id: "clerk", spawnKey: null, description: "Clerk", instructions: done, disabledBuiltinTools: [HIRE_TOOL] }]);
     expect(await ensureHiringRule(db.query)).toBe(0);
     expect(withHiring(done, "hr")).toBe(`File.\n\n${HR_HIRING}`);
+  });
+
+  it("no Stick makes its own manager or another Stick that can hire", async () => {
+    const db = fakeDb([
+      { id: "cos", spawnKey: "chief-of-staff:cos", description: null, instructions: withHiring("", "chief"), disabledBuiltinTools: [] },
+      { id: "hr", spawnKey: null, description: "HR", instructions: withHiring("", "hr"), disabledBuiltinTools: [], parentBotId: "cos" },
+      { id: "hr2", spawnKey: null, description: "HR assistant", instructions: "", disabledBuiltinTools: [], parentBotId: "hr" },
+      { id: "boss", spawnKey: null, description: "Chief of Staff", instructions: "", disabledBuiltinTools: [], parentBotId: "hr" },
+    ]);
+    expect(await ensureHiringRule(db.query)).toBe(2);
+    expect(db.updates.has("hr")).toBe(false);
+    expect(db.updates.get("hr2")?.[2]).toEqual([HIRE_TOOL]);
+    expect(db.updates.get("boss")?.[2]).toEqual([HIRE_TOOL]);
   });
 
   it("leaves onboarding and lesson Sticks alone", async () => {
