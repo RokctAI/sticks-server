@@ -13,6 +13,8 @@ export const PULSAR_AREAS: Readonly<Record<string, { title: string; doctypes: re
   manufacturing: { title: "Manufacturing", doctypes: ["BOM", "Work Order", "Job Card", "Subcontracting Order", "Asset"] },
   maintenance: { title: "Maintenance", doctypes: ["Maintenance Schedule", "Maintenance Visit", "Warranty Claim"] },
   quality: { title: "Quality", doctypes: ["Quality Inspection", "Quality Goal", "Non Conformance"] },
+  // The company's Plan On A Page (Ray 2026-12-10): every Stick reads it; only the top Stick changes it (plan-editor.ts).
+  plan: { title: "Plan On A Page", doctypes: ["Plan On A Page", "Vision", "Pillar", "Strategic Objective", "KPI"] },
 };
 
 export const OPS = ["find", "get", "create", "update", "submit"] as const;
