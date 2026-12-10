@@ -3,6 +3,7 @@
 // first sign-in to the hub's organization (it then is that space's lead Stick, lead-stick.ts), and later leads the builder and bug-checker Sticks (roadmap, agent #974).
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureStickSetup } from "./stick-setup.js";
 
 /** The tenant name the hub registers under (core: STICKS_TENANT on the hub, PlatformStack #523). */
 export const HUB_TENANT = "hub";
@@ -25,7 +26,7 @@ export async function ensureLeadStick(query: SqlQuery, spaceId: string, userId: 
     userId: string;
   }>;
   if (found[0]) {
-    await ensureThread(query, found[0].id, found[0].spaceId, found[0].userId, now);
+    await ensureStickSetup(query, found[0], now);
     return found[0].id;
   }
   const id = randomUUID();
@@ -34,15 +35,6 @@ export async function ensureLeadStick(query: SqlQuery, spaceId: string, userId: 
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
     [id, spaceId, userId, LEAD_STICK_NAME, "Leads the hub's Sticks", LEAD_INSTRUCTIONS, LEAD_COLOR, LEAD_SPAWN_KEY, now],
   );
-  await ensureThread(query, id, spaceId, userId, now);
+  await ensureStickSetup(query, { id, spaceId, userId }, now);
   return id;
-}
-
-/** Every Stick needs its chat thread: without one the engine refuses to list the space's Sticks ("Bot is missing
- * its thread"), so every app page failed (2026-12-09). Adds it when missing. */
-async function ensureThread(query: SqlQuery, botId: string, spaceId: string, userId: string, now: Date): Promise<void> {
-  await query(
-    `INSERT INTO threads (id, "spaceId", "botId", "userId", "createdAt") VALUES ($1, $2, $3, $4, $5) ON CONFLICT ("botId") DO NOTHING`,
-    [randomUUID(), spaceId, botId, userId, now],
-  );
 }
