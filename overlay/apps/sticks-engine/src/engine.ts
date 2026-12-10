@@ -19,7 +19,7 @@ import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
 import { ensureHiringRule } from "./hiring.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
-import { OperatorError, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
+import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
@@ -654,7 +654,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     if (botId) {
       const own = (await sql(`SELECT 1 FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [botId, spaceId])) as unknown[];
       if (!own.length) return c.json({ error: "no such Stick in this workspace" }, 404);
-      if (!(await readSitePlan(sql, site)).features.operator) return c.json({ error: NOT_IN_PLAN }, 403);
+      if (!(await operatorAllowed(sql, site))) return c.json({ error: NOT_IN_PLAN }, 403);
     }
     try {
       await saveOperator(sql, spaceId, botId, body.shareholders);
@@ -1105,7 +1105,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const t = await operatorTenant(org);
       if (!t) return c.json({ allowed: false, owner, bot_id: null, shareholders: [] });
       const op = await readOperator(sql, t.space_id);
-      return c.json({ allowed: (await readSitePlan(sql, t.site)).features.operator, owner, bot_id: op?.botId ?? null, shareholders: op?.shareholders ?? [] });
+      return c.json({ allowed: (await operatorAllowed(sql, t.site)), owner, bot_id: op?.botId ?? null, shareholders: op?.shareholders ?? [] });
     });
     handles.app.post("/internal/operator/mine", async (c) => {
       const { org, owner } = await ownerOrgOfSession(c);
@@ -1118,7 +1118,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       if (botId) {
         const own = (await sql(`SELECT 1 FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [botId, t.space_id])) as unknown[];
         if (!own.length) return c.json({ error: "no such Stick in this workspace" }, 404);
-        if (!(await readSitePlan(sql, t.site)).features.operator) return c.json({ error: NOT_IN_PLAN }, 403);
+        if (!(await operatorAllowed(sql, t.site))) return c.json({ error: NOT_IN_PLAN }, 403);
       }
       try {
         await saveOperator(sql, t.space_id, botId, body.shareholders);

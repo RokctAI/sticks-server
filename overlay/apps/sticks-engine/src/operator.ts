@@ -15,6 +15,27 @@ export const OPERATOR_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_operator (
   updated_at timestamptz NOT NULL DEFAULT now()
 )`;
 
+/**
+ * The hub's own Pulsar site (Ray 2026-12-10: "always allow feature for hub"): STICKS_HUB_SITE, else the host of
+ * STICKS_HUB_URL. The platform itself may be run by a Stick, so the hub skips the plan check.
+ */
+export function hubSite(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const named = env.STICKS_HUB_SITE?.trim().toLowerCase();
+  if (named) return named;
+  try {
+    return env.STICKS_HUB_URL ? new URL(env.STICKS_HUB_URL).hostname.toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Operator is allowed on the hub always, and elsewhere when the plan's "operator" switch is on. */
+export async function operatorAllowed(query: SqlQuery, site: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const hub = hubSite(env);
+  if (hub && site.toLowerCase() === hub) return true;
+  return (await readSitePlan(query, site)).features.operator;
+}
+
 export type Shareholder = { name: string; email: string };
 export class OperatorError extends Error {}
 
@@ -67,7 +88,7 @@ export function shareholderBriefPrompt(shareholders: Shareholder[]): string {
  * plan allows it, else the owner. Only a brief whose prompt is still one we wrote is changed, so an owner's own edit
  * stays. Returns how many briefs changed.
  */
-export async function syncBriefAudience(query: SqlQuery): Promise<number> {
+export async function syncBriefAudience(query: SqlQuery, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   await query(OPERATOR_TABLE_SQL, []);
   const ops = (await query(`SELECT o.space_id, o.bot_id, o.shareholders, t.site FROM sticks_operator o LEFT JOIN sticks_tenants t ON t.space_id = o.space_id`, [])) as Array<{
     space_id: string; bot_id: string; shareholders: Shareholder[]; site: string | null;
@@ -77,7 +98,7 @@ export async function syncBriefAudience(query: SqlQuery): Promise<number> {
   for (const lead of await leadSticks(query)) {
     const op = bySpace.get(lead.spaceId);
     let audience: BriefAudience = "owner";
-    if (op && op.bot_id === lead.id && (await readSitePlan(query, op.site ?? "")).features.operator) audience = "shareholders";
+    if (op && op.bot_id === lead.id && (await operatorAllowed(query, op.site ?? "", env))) audience = "shareholders";
     const want = audience === "shareholders" ? shareholderBriefPrompt(op!.shareholders) : briefPrompt("owner");
     const rows = (await query(`SELECT id, prompt FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as Array<{ id: string; prompt: string }>;
     const row = rows[0];
