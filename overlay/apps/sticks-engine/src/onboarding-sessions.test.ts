@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { COMPANY_TEMPLATES_PATH } from "./company-templates.js";
 import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_INSTRUCTIONS, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH } from "./onboarding-sessions.js";
 
 function fakeDb() {
@@ -105,6 +106,14 @@ describe("keepAsChiefOfStaff", () => {
     const upd = calls.find((c) => c.sql.startsWith("UPDATE bots"))!;
     // The onboarding instructions go too: they name tools the chief of staff no longer has.
     expect(upd.p).toEqual(["b1", `${CHIEF_OF_STAFF_SPAWN_KEY}:b1`, [], null, now, CHIEF_OF_STAFF_INSTRUCTIONS]);
+  });
+  it("gives the chief of staff the company templates to offer, never picking one itself", async () => {
+    const { q, calls } = fake();
+    await keepAsChiefOfStaff(q, "b1", true, undefined, new Date("2026-12-10T00:00:00Z"));
+    const doc = calls.find((c) => c.sql.includes("INSERT INTO memory_documents") && c.p.includes(COMPANY_TEMPLATES_PATH))!;
+    expect(String(doc.p[5])).toContain("Influencer business");
+    expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain("Never pick one for them");
+    expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain(COMPANY_TEMPLATES_PATH);
   });
   it("archives, never deletes, on a plan without AI", async () => {
     const { q, calls } = fake();

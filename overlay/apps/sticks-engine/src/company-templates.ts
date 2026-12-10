@@ -60,3 +60,26 @@ export async function applyCompanyTemplate(query: SqlQuery, chiefOfStaffId: stri
   const done = (await query(`UPDATE bots SET instructions = $2, "updatedAt" = now() WHERE id = $1 AND instructions = $3 RETURNING id`, [chiefOfStaffId, next, current])) as unknown[];
   return done.length ? "applied" : "edited_meanwhile";
 }
+
+/** Memory file with every template's full plan, written into the chief of staff's own memory at finish. */
+export const COMPANY_TEMPLATES_PATH = "company-templates.md";
+
+/** Every template as one readable document (the chief of staff reads it when the owner asks about one). */
+export function companyTemplatesDocument(): string {
+  return COMPANY_TEMPLATES.map((t) => companyBlock(t).split("\n").slice(1, -1).join("\n").replace("Company template the owner chose: ", "Template: ")).join("\n\n");
+}
+
+/**
+ * The short offer the chief of staff keeps in its instructions: the owner picks a template in chat, no screen needed.
+ * The pick is the owner's; the chief of staff only follows it as a hiring plan.
+ */
+export function companyOfferText(): string {
+  const names = COMPANY_TEMPLATES.map((t) => t.name).join(", ");
+  return (
+    `Company templates: if this is a business (not a personal "My life" account) and the owner has no team yet, offer ` +
+    `once, in one short message, a ready-made team for their kind of business: ${names}. Full plans are in ` +
+    `${COMPANY_TEMPLATES_PATH} in your memory. Never pick one for them. When the owner chooses one, save the chosen ` +
+    `plan to company-plan.md in your memory and follow it as your hiring plan: HR first, then one role at a time when ` +
+    `there is real work for it. They can say no, or change it later.`
+  );
+}

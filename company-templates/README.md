@@ -5,7 +5,7 @@ It names the roles, who reports to whom, the plugins each role uses and a few st
 
 How it is used (Sticks facts in RokctAI/agent `.rokct/decision_log.md`):
 - The owner picks a template. Nothing creates Sticks on its own.
-- The pick is written into the chief of staff Stick's instructions as a marked block
+- The chief of staff offers the templates once in chat (all plans are in its memory, `company-templates.md`). The owner picks; the chief of staff never picks. `applyCompanyTemplate` can also write the pick the chief of staff Stick's instructions as a marked block
   (`<!-- sticks-company:start -->`, `company-templates.ts`). The chief of staff uses it as a hiring plan: it asks
   HR (or makes HR first) to hire one role at a time, when there is work for it. Only the chief of staff and HR
   make Sticks (sticks-server #215).
