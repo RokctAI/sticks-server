@@ -1,0 +1,73 @@
+// Sticks side for WhatsApp. Sends through the shared hub number.
+// Platform keys come from the engine environment, never from the tenant.
+type Ctx = { connection: Record<string, unknown> };
+
+async function send(body: Record<string, unknown>, ctx: Ctx): Promise<unknown> {
+  const token = process.env.WHATSAPP_ACCESS_TOKEN ?? "";
+  const phoneId = String(ctx.connection.phone_number_id ?? process.env.WHATSAPP_PHONE_NUMBER_ID ?? "");
+  if (!token || !phoneId) throw new Error("WhatsApp is not configured");
+  const res = await fetch(`https://graph.facebook.com/v20.0/${phoneId}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ messaging_product: "whatsapp", ...body }),
+  });
+  if (!res.ok) throw new Error(`WhatsApp ${res.status}: ${await res.text()}`);
+  return { sent: true, ...((await res.json()) as object) };
+}
+
+export const tools = [
+  {
+    name: "whatsapp_send_text",
+    description:
+      "Send a WhatsApp text message to a phone number. Only works inside the 24-hour customer window; otherwise use whatsapp_send_template. Needs owner approval.",
+    input_schema: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: "Recipient number in international format, digits only." },
+        text: { type: "string" },
+      },
+      required: ["to", "text"],
+    },
+    write: true,
+    run: async (input: { to: string; text: string }, ctx: Ctx) =>
+      send({ to: input.to, type: "text", text: { body: input.text } }, ctx),
+  },
+  {
+    name: "whatsapp_send_template",
+    description:
+      "Send an approved WhatsApp message template. Required to contact a customer outside the 24-hour window. Needs owner approval.",
+    input_schema: {
+      type: "object",
+      properties: {
+        to: { type: "string", description: "Recipient number in international format, digits only." },
+        template: { type: "string", description: "Approved template name." },
+        language: { type: "string", description: "Template language code, e.g. en_US." },
+        variables: {
+          type: "array",
+          items: { type: "string" },
+          description: "Body variables in template order.",
+        },
+      },
+      required: ["to", "template", "language"],
+    },
+    write: true,
+    run: async (
+      input: { to: string; template: string; language: string; variables?: string[] },
+      ctx: Ctx,
+    ) =>
+      send(
+        {
+          to: input.to,
+          type: "template",
+          template: {
+            name: input.template,
+            language: { code: input.language },
+            ...(input.variables?.length
+              ? { components: [{ type: "body", parameters: input.variables.map((text) => ({ type: "text", text })) }] }
+              : {}),
+          },
+        },
+        ctx,
+      ),
+  },
+];

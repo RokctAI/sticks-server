@@ -17,6 +17,7 @@ import { goalPluginDocument } from "./keep-going-wiring.js";
 import { areaPluginDocument, DOCUMENTS_AREA, pluginName, PULSAR_AREAS } from "./pulsar-plugin-docs.js";
 import { recordConfirmPluginDocument } from "./record-requests.js";
 import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
+import { PLUGIN_TOOL_NAMES } from "./plugin-tools.js";
 
 /** Only used to build the documents; calls never leave the engine. */
 const LOCAL = "https://engine.local";
@@ -48,7 +49,7 @@ export const PULSAR_TOOL_AREAS = Object.keys(PULSAR_AREAS).filter((area) => area
 export const GITHUB_PLUGIN = "github";
 export const GITHUB_TOOL_NAMES = GITHUB_OPS.map((op) => `github_${op}`);
 
-export const ALL_STICK_TOOL_NAMES = [...STICK_TOOLS.keys(), ...PULSAR_TOOL_NAMES, ...GITHUB_TOOL_NAMES];
+export const ALL_STICK_TOOL_NAMES = [...STICK_TOOLS.keys(), ...PULSAR_TOOL_NAMES, ...GITHUB_TOOL_NAMES, ...PLUGIN_TOOL_NAMES];
 
 export class StickToolError extends Error {
   constructor(message: string, readonly status: 400 | 403 | 404) {
@@ -78,6 +79,12 @@ export function stickToolRequest(
     }
     for (const key of ID_KEYS) delete args[key];
     return { plugin: GITHUB_PLUGIN, method: "POST", path: `/internal/github/${tool.slice("github_".length)}`, body: args };
+  }
+  // Plugins repo tools (plugin-tools.ts, patch 0040): curated by us, so no plugin_draft approval. Each person connects
+  // their own account on the Connectors screen; the tenant's plan is checked on the route.
+  if (PLUGIN_TOOL_NAMES.includes(tool)) {
+    for (const key of ID_KEYS) delete args[key];
+    return { plugin: "plugins", method: "POST", path: `/internal/plugin-tools/${tool}`, body: args };
   }
   let entry = STICK_TOOLS.get(tool);
   if (!entry && PULSAR_TOOL_NAMES.includes(tool)) {

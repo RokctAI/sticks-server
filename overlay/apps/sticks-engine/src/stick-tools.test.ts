@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { STICKS_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { sticksTools as definitions, STICKS_PULSAR_AREAS } from "../../../packages/adapters/src/tools/builtin-sticks.tool-definition.ts";
+import { sticksPluginTools } from "../../../packages/adapters/src/tools/builtin-sticks-plugins.tool-definition.ts";
 import { builtinAgentTools } from "../../../packages/adapters/src/tools/builtin.tool-definition.ts";
 import { isDeferredTool } from "../../../packages/adapters/src/tools/builtin-tool-bridge.ts";
 import { outsideRunToolRequiresApproval, toolRequiresApproval, toolResultTaintsRun } from "../../../packages/core/src/runs/action-approval.ts";
@@ -34,10 +35,18 @@ function documentProperties(doc: unknown, operationId: string): string[] {
 
 describe("Stick tools: the built-in plugins reach Stick runs", () => {
   it("the patch's built-ins, the contract's names and the engine's tools are the same set", () => {
-    expect(definitions.map((d) => d.name).sort()).toEqual([...ALL_STICK_TOOL_NAMES].sort());
+    expect([...definitions, ...sticksPluginTools].map((d) => d.name).sort()).toEqual([...ALL_STICK_TOOL_NAMES].sort());
     expect([...STICKS_TOOL_NAMES].sort()).toEqual([...ALL_STICK_TOOL_NAMES].sort());
     for (const name of ALL_STICK_TOOL_NAMES) expect(builtinAgentTools.some((t) => t.name === name)).toBe(true);
     expect([...STICKS_PULSAR_AREAS].sort()).toEqual([...PULSAR_TOOL_AREAS].sort());
+  });
+
+  it("plugins repo tools go to the plugin route with no approval row, ids stripped; writes ask the owner", () => {
+    const r = stickToolRequest("slack_post_message", { channel: "C1", text: "hi", stick_id: "evil" }, ids, none);
+    expect(r).toEqual({ plugin: "plugins", method: "POST", path: "/internal/plugin-tools/slack_post_message", body: { channel: "C1", text: "hi" } });
+    expect(toolRequiresApproval("slack_post_message", false)).toBe(true);
+    expect(toolRequiresApproval("slack_list_channels", false, true)).toBe(false);
+    expect(hiddenStickTools(none)).not.toContain("slack_list_channels");
   });
 
   it("every tool is an operation of its plugin's document, with the same parameters (ids excepted)", () => {

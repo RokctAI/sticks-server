@@ -28,6 +28,7 @@ import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
+import { PLUGIN_TOOL_INDEX, PluginToolError, runPluginTool } from "./plugin-tools.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -1332,6 +1333,55 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           return new Response(await res.text(), { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
           if (error instanceof EmailProxyError || error instanceof TendersProxyError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      });
+      // Plugins repo tools (plugin-tools.ts, patch 0040). The run sends the Stick and the person who asked; the tool
+      // runs here with that person's shared connection, and its Pulsar calls go out on the Stick's own account.
+      handles.app.post("/internal/plugin-tools/:tool", async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const hit = PLUGIN_TOOL_INDEX.get(c.req.param("tool"));
+        if (!hit) return c.json({ error: "unknown tool" }, 404);
+        const requestedBy = c.req.header("x-sticks-requested-by");
+        let token = await stickToken(sql, stick, secret);
+        if (!token) {
+          try {
+            token = readSecret(`pulsar_token_${stick}`, dir);
+          } catch {
+            return c.json({ error: "This Stick has no Pulsar account yet" }, 503);
+          }
+        }
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
+        const call = async (cmd: string, payload: Record<string, unknown>): Promise<unknown> => {
+          const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: {
+              authorization: `token ${token}`,
+              "content-type": "application/json",
+              ...(requestedBy ? { "x-requested-by": requestedBy.slice(0, 140) } : {}),
+            },
+            body: JSON.stringify({ cmd, payload }),
+          });
+          const text = await res.text();
+          let out: unknown = text;
+          try {
+            out = JSON.parse(text);
+          } catch {
+            // not JSON
+          }
+          const unwrapped = out && typeof out === "object" && "message" in (out as object) && !("status" in (out as object)) ? (out as { message: unknown }).message : out;
+          if (!res.ok) return { status: "error", message: typeof unwrapped === "string" ? unwrapped : `HTTP ${res.status}` };
+          return unwrapped;
+        };
+        try {
+          const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+          return c.json(await runPluginTool(hit.tool.name, body, call));
+        } catch (error) {
+          if (error instanceof PluginToolError) return c.json({ error: error.message }, error.status);
           throw error;
         }
       });
