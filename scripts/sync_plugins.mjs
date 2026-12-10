@@ -10,9 +10,8 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-// Plugins whose service the engine already serves with its own upstream tools under the same names (gmail_send,
-// calendar_list_events). They join when those upstream sign-ins move to the shared connection.
-export const SKIP = new Set(["gmail", "google_calendar"]);
+// Plugins to leave out of the engine (none today).
+export const SKIP = new Set([]);
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = {
