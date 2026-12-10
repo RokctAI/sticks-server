@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { briefPrompt } from "./lead-stick.js";
-import { OperatorError, parseShareholders, shareholderBriefPrompt, syncBriefAudience } from "./operator.js";
+import { OperatorError, hubSite, operatorAllowed, parseShareholders, shareholderBriefPrompt, syncBriefAudience } from "./operator.js";
 
 function fakeDb(opts: { operator?: boolean; op?: { bot_id: string; shareholders: unknown[] }; prompt: string }) {
   const updates: unknown[][] = [];
@@ -43,5 +43,19 @@ describe("operator brief goes to the shareholders (Ray 2026-12-09)", () => {
   it("shareholders need a name and a valid email", () => {
     expect(() => parseShareholders([{ name: "", email: "x@y.z" }])).toThrow(OperatorError);
     expect(parseShareholders([{ name: "A", email: "A@B.co" }, { name: "A2", email: "a@b.co" }])).toEqual([{ name: "A2", email: "a@b.co" }]);
+  });
+});
+
+describe("the hub always allows operator (Ray 2026-12-10)", () => {
+  it("names the hub by STICKS_HUB_SITE, else the host of STICKS_HUB_URL", () => {
+    expect(hubSite({ STICKS_HUB_SITE: "Platform.UseSticks.com" })).toBe("platform.usesticks.com");
+    expect(hubSite({ STICKS_HUB_URL: "https://platform.usesticks.com/x" })).toBe("platform.usesticks.com");
+    expect(hubSite({})).toBeUndefined();
+  });
+
+  it("skips the plan check on the hub only", async () => {
+    const db = fakeDb({ operator: false, prompt: "" });
+    expect(await operatorAllowed(db.query, "platform.usesticks.com", { STICKS_HUB_SITE: "platform.usesticks.com" })).toBe(true);
+    expect(await operatorAllowed(db.query, "acme", { STICKS_HUB_SITE: "platform.usesticks.com" })).toBe(false);
   });
 });

@@ -19,7 +19,7 @@ import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
 import { ensureHiringRule } from "./hiring.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
-import { OperatorError, saveOperator, syncBriefAudience } from "./operator.js";
+import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
@@ -654,7 +654,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     if (botId) {
       const own = (await sql(`SELECT 1 FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [botId, spaceId])) as unknown[];
       if (!own.length) return c.json({ error: "no such Stick in this workspace" }, 404);
-      if (!(await readSitePlan(sql, site)).features.operator) return c.json({ error: NOT_IN_PLAN }, 403);
+      if (!(await operatorAllowed(sql, site))) return c.json({ error: NOT_IN_PLAN }, 403);
     }
     try {
       await saveOperator(sql, spaceId, botId, body.shareholders);
@@ -1090,6 +1090,43 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const kind = c.req.query("kind");
       if (kind !== "photos" && kind !== "files") return c.json({ error: "kind must be photos or files" }, 400);
       return c.json({ items: await storageItems(sql, org, kind, Number(c.req.query("limit") ?? 200)) });
+    });
+    // Operator mode for the owner's app (Ray yes to the render, 2026-12-10): GET /internal/operator/mine says whether
+    // the plan allows it, which Stick is operator and its shareholders; POST {bot_id or null, shareholders} sets it.
+    // Owner only, like paying. The tenant comes from the organization (sticks_tenants.org_id).
+    const operatorTenant = async (org: string | undefined) => {
+      if (!org) return undefined;
+      const rows = (await sql(`SELECT site, space_id FROM sticks_tenants WHERE org_id = $1`, [org]).catch(() => [])) as Array<{ site: string; space_id: string }>;
+      return rows[0];
+    };
+    handles.app.get("/internal/operator/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ allowed: false, owner, bot_id: null, shareholders: [] });
+      const op = await readOperator(sql, t.space_id);
+      return c.json({ allowed: (await operatorAllowed(sql, t.site)), owner, bot_id: op?.botId ?? null, shareholders: op?.shareholders ?? [] });
+    });
+    handles.app.post("/internal/operator/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ error: "unknown workspace" }, 404);
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const botId = typeof body.bot_id === "string" ? body.bot_id : null;
+      if (botId) {
+        const own = (await sql(`SELECT 1 FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [botId, t.space_id])) as unknown[];
+        if (!own.length) return c.json({ error: "no such Stick in this workspace" }, 404);
+        if (!(await operatorAllowed(sql, t.site))) return c.json({ error: NOT_IN_PLAN }, 403);
+      }
+      try {
+        await saveOperator(sql, t.space_id, botId, body.shareholders);
+      } catch (error) {
+        if (error instanceof OperatorError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
+      return c.json({ changed: await syncBriefAudience(sql) });
     });
     // Top-up packs (Ray, 2026-12-01): GET /internal/credits/packs lists them, POST /internal/credits/top_up
     // {product_id, purchase_token} adds a pack bought through Google Play. See topUp() in pulsar-credits.ts.
