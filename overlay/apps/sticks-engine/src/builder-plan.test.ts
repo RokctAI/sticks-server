@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { featureDone, MAX_HELPERS, nextToStart, productRepos, repoOf, splitFeature } from "./builder-plan.js";
+import { featureDone, MAX_HELPERS, nextToStart, planTeam, productRepos, repoOf, splitFeature } from "./builder-plan.js";
 
 const composer = {
   sdks: [
@@ -39,5 +39,32 @@ describe("builder lead plan (Ray 2026-12-06)", () => {
     expect(MAX_HELPERS).toBe(3);
     expect(featureDone(tasks, new Set(["RokctAI/core", "RokctAI/agent"]))).toBe(false);
     expect(featureDone(tasks, new Set(["RokctAI/core", "RokctAI/agent", "RokctAI/sticks"]))).toBe(true);
+  });
+});
+
+describe("lean dev team under the hiring rule (#215, Ray 2026-12-10)", () => {
+  const product = productRepos("RokctAI/sticks", composer);
+  const tasks = splitFeature(product, ["RokctAI/sticks", "RokctAI/core", "RokctAI/agent"]);
+
+  it("asks the chief of staff for helpers only for startable work, on the cheapest model", () => {
+    const plan = planTeam(tasks, new Set(), [], "WhatsApp");
+    expect(plan.assign).toEqual([]);
+    expect(plan.hire.map((h) => h.repo)).toEqual(["RokctAI/core", "RokctAI/agent"]);
+    expect(plan.hire.every((h) => h.to === "chief_of_staff" && h.modelFamily === "haiku")).toBe(true);
+  });
+
+  it("reuses idle helpers before hiring, releases on merge, never goes past 3", () => {
+    const plan = planTeam(tasks, new Set(["RokctAI/core"]), [{ id: "h1", repo: "RokctAI/core" }, { id: "h2" }], "WhatsApp");
+    expect(plan.release).toEqual(["h1"]);
+    expect(plan.assign).toEqual([{ helper: "h2", repo: "RokctAI/agent" }]);
+    expect(plan.hire).toEqual([]);
+    const full = planTeam(tasks, new Set(), [{ id: "a", repo: "x" }, { id: "b", repo: "y" }, { id: "c", repo: "z" }], "f");
+    expect(full.hire).toEqual([]);
+  });
+
+  it("releases idle helpers when nothing can start", () => {
+    const plan = planTeam(tasks, new Set(["RokctAI/core"]), [{ id: "h1" }, { id: "h2", repo: "RokctAI/agent" }], "f");
+    expect(plan.release).toEqual(["h1"]);
+    expect(plan.hire).toEqual([]);
   });
 });
