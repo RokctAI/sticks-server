@@ -162,7 +162,7 @@ index 0000000..4b8cc72
 +const str = (description?: string) => (description ? { type: "string", description } : { type: "string" });
 +const kind = { type: "string", enum: ["tender", "grant"], description: "tender (default) or grant" };
 +const folder = str("Folder, default INBOX");
-+export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects"];
++export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects", "manufacturing", "maintenance", "quality"];
 +const area = { type: "string", enum: STICKS_PULSAR_AREAS, description: "The Pulsar area" };
 +
 +export const sticksTools: ConnectorTool[] = [
