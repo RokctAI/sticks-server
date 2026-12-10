@@ -74,3 +74,48 @@ export function nextToStart(tasks: RepoTask[], merged: Set<string>, running: Set
 export function featureDone(tasks: RepoTask[], merged: Set<string>): boolean {
   return tasks.length > 0 && tasks.every((t) => merged.has(t.repo));
 }
+
+// Hiring (sticks-server #215, Ray 2026-12-10): only the chief of staff and HR Sticks make Sticks. The lead never
+// spawns helpers itself; it asks the chief of staff, who hands the hire to HR. Lean by design (Ray: "make it
+// efficient, we will also depend on it"): a helper is asked for only when a task can start now and no idle helper
+// is free, it works on the cheapest model family, and it is released as soon as its repo's PR has merged.
+
+export const HELPER_ROLE = "Developer (helper)";
+/** The model family a helper starts on; the lead may raise one task to "sonnet" when it is too hard. */
+export const HELPER_MODEL_FAMILY = "haiku";
+
+export type Helper = { id: string; repo?: string };
+export type HireRequest = { to: "chief_of_staff"; role: string; modelFamily: string; repo: string; reason: string };
+export type TeamPlan = { assign: Array<{ helper: string; repo: string }>; hire: HireRequest[]; release: string[] };
+
+/**
+ * One planning step for the lead: give startable tasks to idle helpers first, ask the chief of staff for new
+ * helpers only for what is left (never past MAX_HELPERS in total), and release helpers whose repo merged.
+ */
+export function planTeam(tasks: RepoTask[], merged: Set<string>, helpers: Helper[], feature: string): TeamPlan {
+  const release = helpers.filter((h) => h.repo !== undefined && merged.has(h.repo)).map((h) => h.id);
+  const kept = helpers.filter((h) => !release.includes(h.id));
+  const busy = new Set(kept.filter((h) => h.repo !== undefined).map((h) => h.repo as string));
+  const ready = tasks.filter((t) => !merged.has(t.repo) && !busy.has(t.repo) && t.dependsOn.every((d) => merged.has(d)));
+  const idle = kept.filter((h) => h.repo === undefined);
+  const assign: TeamPlan["assign"] = [];
+  for (const t of ready) {
+    const h = idle.shift();
+    if (!h) break;
+    assign.push({ helper: h.id, repo: t.repo });
+  }
+  const room = Math.max(0, MAX_HELPERS - kept.length);
+  const hire = ready
+    .slice(assign.length)
+    .slice(0, room)
+    .map((t) => ({
+      to: "chief_of_staff" as const,
+      role: HELPER_ROLE,
+      modelFamily: HELPER_MODEL_FAMILY,
+      repo: t.repo,
+      reason: `Roadmap feature "${feature}" needs work in ${t.repo} (base ${t.base}).`,
+    }));
+  // Idle helpers with nothing to start are released too, so none sit waiting on the plan's credits.
+  if (ready.length <= assign.length) release.push(...idle.map((h) => h.id));
+  return { assign, hire, release };
+}
