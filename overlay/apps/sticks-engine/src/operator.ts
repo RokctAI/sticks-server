@@ -49,6 +49,13 @@ export async function saveOperator(query: SqlQuery, spaceId: string, botId: stri
   );
 }
 
+/** The space's operator Stick and shareholders, if one is set. */
+export async function readOperator(query: SqlQuery, spaceId: string): Promise<{ botId: string; shareholders: Shareholder[] } | undefined> {
+  await query(OPERATOR_TABLE_SQL, []);
+  const rows = (await query(`SELECT bot_id, shareholders FROM sticks_operator WHERE space_id = $1`, [spaceId])) as Array<{ bot_id: string; shareholders: Shareholder[] }>;
+  return rows[0] ? { botId: rows[0].bot_id, shareholders: rows[0].shareholders } : undefined;
+}
+
 /** The shareholder brief with who it goes to and how. */
 export function shareholderBriefPrompt(shareholders: Shareholder[]): string {
   const to = shareholders.map((s) => `${s.name} <${s.email}>`).join(", ");
