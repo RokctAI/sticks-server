@@ -5,6 +5,7 @@
 // deletes the organization and the user: every chat, memory and file of that onboarding goes with them (stateless
 // beyond removing the Stick). The Stick's tools (patch 0025) reach the engine with the Stick's id, which finds the
 // session here, so the model never names a session or sees the token. The hub keeps the tenant's answers.
+import { COMPANY_TEMPLATES_PATH, companyOfferText, companyTemplatesDocument } from "./company-templates.js";
 import { randomBytes } from "node:crypto";
 
 import { blocksText } from "./keep-going-wiring.js";
@@ -165,7 +166,8 @@ export const CHIEF_OF_STAFF_INSTRUCTIONS =
   "You are this business's chief of staff, its first Stick. You helped the owner set up the business and you know " +
   "it from that chat (onboarding-summary.md in your memory). You work with the owner: keep the team and the work " +
   "on track, plan, follow up and help with whatever they need. Ask before any change that cannot be undone. You " +
-  "are a Stick, never a bot, and you never name the engine.";
+  "are a Stick, never a bot, and you never name the engine.\n\n" +
+  companyOfferText();
 const MAX_TRANSCRIPT = 40_000;
 
 /**
@@ -204,6 +206,14 @@ export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEna
         console.error(JSON.stringify({ level: "warn", event: "onboarding_summary_failed", error: String(error) }));
       }
     }
+  }
+  if (aiEnabled) {
+    await query(
+      `INSERT INTO memory_documents (id, "spaceId", "userId", "botId", scope, path, content, revision, "createdAt", "updatedAt")
+       VALUES ($1, $2, $3, $4, 'bot', $5, $6, 1, $7, $7)
+       ON CONFLICT ("spaceId", scope, "botId", path) DO UPDATE SET content = EXCLUDED.content, "updatedAt" = EXCLUDED."updatedAt"`,
+      [randomBytes(12).toString("hex"), bot[0].spaceId, bot[0].userId, stickId, COMPANY_TEMPLATES_PATH, companyTemplatesDocument(), now],
+    );
   }
   await query(
     `UPDATE bots SET "spawnKey" = $2, "disabledBuiltinTools" = $3, "archivedAt" = $4, instructions = $6, "updatedAt" = $5 WHERE id = $1`,
