@@ -3,6 +3,7 @@
 // checks that this text still equals the template.
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureStickSetup } from "./stick-setup.js";
 import { STATELESS_DISABLED_TOOLS } from "./stateless-stick.js";
 
 export const ONBOARDING_SPAWN_KEY = "sticks-onboarding";
@@ -24,7 +25,11 @@ export async function ensureOnboardingStick(
 ): Promise<string | undefined> {
   const spawnKey = at?.spawnKey ?? ONBOARDING_SPAWN_KEY;
   const found = (await query(`SELECT id FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [spawnKey])) as Array<{ id: string }>;
-  if (found[0]) return found[0].id;
+  if (found[0]) {
+    const row = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE id = $1`, [found[0].id])) as Array<{ id: string; spaceId: string; userId: string }>;
+    if (row[0]) await ensureStickSetup(query, row[0], now);
+    return found[0].id;
+  }
   const spaces = at
     ? [{ id: at.spaceId }]
     : ((await query(`SELECT id FROM spaces WHERE "deletingAt" IS NULL ORDER BY "isDefault" DESC, "createdAt" ASC LIMIT 1`, [])) as Array<{ id: string }>);
@@ -36,6 +41,7 @@ export async function ensureOnboardingStick(
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)`,
     [id, spaceId, userId, ONBOARDING_STICK_NAME, "Sets up your business profile", ONBOARDING_INSTRUCTIONS, ONBOARDING_COLOR, spawnKey, [...STATELESS_DISABLED_TOOLS], now],
   );
+  await ensureStickSetup(query, { id, spaceId, userId }, now);
   return id;
 }
 

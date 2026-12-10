@@ -47,6 +47,9 @@ ORG_ENTRY = "apps/sticks-engine/src/sticks-org.ts"
 BUNDLE_OUT = "apps/sticks-engine/dist/sticks-engine.mjs"
 # The tenant-move CLI (docs/tasks/org-move.md), bundled the same way next to the engine.
 ORG_BUNDLE_OUT = "apps/sticks-engine/dist/sticks-org.mjs"
+# The sandbox helper (brief task 15), run beside the engine as its own user (STICKS_COMPUTER=helper).
+SANDBOX_ENTRY = "apps/sticks-engine/sandbox/main.ts"
+SANDBOX_BUNDLE_OUT = "apps/sticks-engine/dist/sticks-sandbox.mjs"
 
 EXIT_OK, EXIT_NO_ENGINE, EXIT_ENV = 0, 1, 2
 
@@ -57,7 +60,7 @@ BUNDLER_JS = """\
 // Written by scripts/measure_engine.py into the build checkout. Not part of the repository.
 import * as esbuild from "esbuild";
 const NODE_MODULES = /[\\\\/]node_modules[\\\\/]/;
-for (const [entry, out] of [["%(entry)s", "%(out)s"], ["%(org_entry)s", "%(org_out)s"]]) await esbuild.build({
+for (const [entry, out] of [["%(entry)s", "%(out)s"], ["%(org_entry)s", "%(org_out)s"], ["%(sandbox_entry)s", "%(sandbox_out)s"]]) await esbuild.build({
   entryPoints: [entry],
   outfile: out,
   bundle: true,
@@ -87,7 +90,8 @@ for (const [entry, out] of [["%(entry)s", "%(out)s"], ["%(org_entry)s", "%(org_o
     },
   ],
 });
-""" % {"entry": ENGINE_ENTRY, "out": BUNDLE_OUT, "org_entry": ORG_ENTRY, "org_out": ORG_BUNDLE_OUT}
+""" % {"entry": ENGINE_ENTRY, "out": BUNDLE_OUT, "org_entry": ORG_ENTRY, "org_out": ORG_BUNDLE_OUT,
+       "sandbox_entry": SANDBOX_ENTRY, "sandbox_out": SANDBOX_BUNDLE_OUT}
 
 
 # ---- pure helpers (tested in tests/test_measure_engine.py) ----------------------------------
