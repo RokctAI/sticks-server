@@ -17,6 +17,7 @@ import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
+import { ensureHiringRule } from "./hiring.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { OperatorError, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
@@ -247,7 +248,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         .catch((error) => logger.error("morning brief setup failed", error)),
       ensureInboxWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("inbox watch setup failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
-      ensurePersonalizeOffer(sql, briefZone, wakeRoutine).catch((error) => logger.error("personalise offer failed", error)),
+      // One after the other: both rewrite a Stick's instructions.
+      ensurePersonalizeOffer(sql, briefZone, wakeRoutine)
+        .catch((error) => logger.error("personalise offer failed", error))
+        // Only the chief of staff and HR Sticks make new Sticks (hiring.ts).
+        .then(() => ensureHiringRule(sql))
+        .catch((error) => logger.error("hiring rule failed", error)),
     ]);
   await ensureBrief();
   const briefTimer = setInterval(() => void ensureBrief(), 15 * 60_000);
