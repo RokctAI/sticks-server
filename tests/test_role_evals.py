@@ -286,7 +286,7 @@ def to_messages_api(model, messages, tools=None):
             out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": ""}]})
             continue
         out.append({"role": "user", "content": m["content"]})
-    body = {"model": model, "max_tokens": 4096, "temperature": 0, "system": system, "messages": out}
+    body = {"model": model, "max_tokens": 4096, "system": system, "messages": out}
     if tools:
         body["tools"] = [{"name": t["function"]["name"], "description": t["function"]["description"],
                           "input_schema": t["function"]["parameters"]} for t in tools]
