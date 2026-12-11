@@ -1,0 +1,145 @@
+From d3f65fa238378b2e0abe4df671a2e38f7b5821f8 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 08:38:49 +0000
+Subject: [PATCH] Limit a space member to the Sticks assigned to them
+
+Sticks (Ray 2026-12-06): staff sign in only to work with their assigned Stick.
+---
+ apps/api/src/bots/bot-thread.ts               |  4 +--
+ packages/db/src/bots/bot-repository.ts        |  5 +--
+ .../db/src/bots/sticks-assigned-scope.test.ts | 25 +++++++++++++++
+ packages/db/src/bots/sticks-assigned-scope.ts | 32 +++++++++++++++++++
+ packages/db/src/index.ts                      |  1 +
+ 5 files changed, 63 insertions(+), 4 deletions(-)
+ create mode 100644 packages/db/src/bots/sticks-assigned-scope.test.ts
+ create mode 100644 packages/db/src/bots/sticks-assigned-scope.ts
+
+diff --git a/apps/api/src/bots/bot-thread.ts b/apps/api/src/bots/bot-thread.ts
+index eb500c3..cb7c882 100644
+--- a/apps/api/src/bots/bot-thread.ts
++++ b/apps/api/src/bots/bot-thread.ts
+@@ -1,6 +1,6 @@
+ import type { Actor } from "@rakazo/contracts";
+ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+-import { IsolationError } from "@rakazo/db";
++import { IsolationError, sticksAllowedBotIds, sticksBotIdFilter } from "@rakazo/db";
+ 
+ export type BotThreadDeps = {
+   prisma: PrismaClient;
+@@ -9,7 +9,7 @@ export type BotThreadDeps = {
+ 
+ export async function requireBotThread(deps: BotThreadDeps, actor: Actor, botId: string) {
+   const bot = await deps.prisma.bot.findFirst({
+-    where: { id: botId, spaceId: actor.spaceId },
++    where: { id: sticksBotIdFilter(await sticksAllowedBotIds(deps.prisma, actor), botId), spaceId: actor.spaceId },
+     include: { thread: true },
+   });
+   if (!bot?.thread) throw new IsolationError();
+diff --git a/packages/db/src/bots/bot-repository.ts b/packages/db/src/bots/bot-repository.ts
+index c752d37..149e487 100644
+--- a/packages/db/src/bots/bot-repository.ts
++++ b/packages/db/src/bots/bot-repository.ts
+@@ -1,3 +1,4 @@
++import { sticksAllowedBotIds, sticksBotIdFilter } from "./sticks-assigned-scope.js";
+ import type {
+   Actor,
+   Bot,
+@@ -245,7 +246,7 @@ export function createRepos(
+       prisma,
+       await prisma.bot.findMany({
+         where: {
+-          id: options.botId,
++          id: sticksBotIdFilter(await sticksAllowedBotIds(prisma, actor), options.botId),
+           spaceId: actor.spaceId,
+           archivedAt: options.archived ? { not: null } : null,
+         },
+@@ -438,7 +439,7 @@ export function createRepos(
+     async getBot(actor: Actor, botId: string, options: { includeArchived?: boolean } = {}) {
+       const bot = await prisma.bot.findFirst({
+         where: {
+-          id: botId,
++          id: sticksBotIdFilter(await sticksAllowedBotIds(prisma, actor), botId),
+           spaceId: actor.spaceId,
+           ...(options.includeArchived ? {} : { archivedAt: null }),
+         },
+diff --git a/packages/db/src/bots/sticks-assigned-scope.test.ts b/packages/db/src/bots/sticks-assigned-scope.test.ts
+new file mode 100644
+index 0000000..b3d700a
+--- /dev/null
++++ b/packages/db/src/bots/sticks-assigned-scope.test.ts
+@@ -0,0 +1,25 @@
++import { describe, expect, it } from "vitest";
++import { sticksAllowedBotIds, sticksBotIdFilter } from "./sticks-assigned-scope.js";
++
++function fake(role: string | null, table: boolean, ids: string[]) {
++  return {
++    spaceMember: { findUnique: async () => (role ? { role } : null) },
++    $queryRaw: async (strings: TemplateStringsArray) => (strings.join("").includes("to_regclass") ? [{ ok: table }] : ids.map((bot_id) => ({ bot_id }))),
++  } as never;
++}
++
++describe("Sticks: a member sees only their assigned Sticks", () => {
++  it("owners and spaces without Sticks assignments are not limited", async () => {
++    expect(await sticksAllowedBotIds(fake("owner", true, []), { spaceId: "s", userId: "u" })).toBeNull();
++    expect(await sticksAllowedBotIds(fake("member", false, []), { spaceId: "s", userId: "u" })).toBeNull();
++  });
++  it("a member gets their assigned Sticks only", async () => {
++    expect(await sticksAllowedBotIds(fake("member", true, ["thandi"]), { spaceId: "s", userId: "acme/naledi" })).toEqual(["thandi"]);
++  });
++  it("filters a list and a single Stick", () => {
++    expect(sticksBotIdFilter(null, "x")).toBe("x");
++    expect(sticksBotIdFilter(["thandi"])).toEqual({ in: ["thandi"] });
++    expect(sticksBotIdFilter(["thandi"], "thandi")).toBe("thandi");
++    expect(sticksBotIdFilter(["thandi"], "musa")).toEqual({ in: [] });
++  });
++});
+diff --git a/packages/db/src/bots/sticks-assigned-scope.ts b/packages/db/src/bots/sticks-assigned-scope.ts
+new file mode 100644
+index 0000000..d9334ee
+--- /dev/null
++++ b/packages/db/src/bots/sticks-assigned-scope.ts
+@@ -0,0 +1,32 @@
++import type { PrismaClient } from "../database/client.js";
++
++/**
++ * Sticks (Ray 2026-12-06): a staff member signs in only to work with the Stick assigned to them, so a space member
++ * (not an owner; admins hold the space owner role) sees and uses only their assigned Sticks. The assignments live in
++ * the Sticks overlay's table sticks_assignments (person = the Pulsar user; engine user ids are that name or
++ * "<tenant>/<name>"). Returns the allowed bot ids, or null for no limit (owners, or no Sticks table).
++ */
++export async function sticksAllowedBotIds(
++  prisma: Pick<PrismaClient, "spaceMember" | "$queryRaw">,
++  actor: { spaceId: string; userId: string },
++): Promise<string[] | null> {
++  const membership = await prisma.spaceMember.findUnique({
++    where: { spaceId_userId: { spaceId: actor.spaceId, userId: actor.userId } },
++    select: { role: true },
++  });
++  if (!membership || membership.role === "owner") return null;
++  const [table] = await prisma.$queryRaw<Array<{ ok: boolean }>>`SELECT to_regclass('sticks_assignments') IS NOT NULL AS ok`;
++  if (!table?.ok) return null;
++  const rows = await prisma.$queryRaw<Array<{ bot_id: string }>>`
++    SELECT bot_id FROM sticks_assignments
++    WHERE space_id = ${actor.spaceId} AND (person = ${actor.userId} OR ${actor.userId} LIKE '%/' || person)
++  `;
++  return rows.map((r) => r.bot_id);
++}
++
++/** A Prisma id filter for the allowed bots (one bot when botId is given). */
++export function sticksBotIdFilter(allowed: string[] | null, botId?: string): string | { in: string[] } | undefined {
++  if (allowed === null) return botId;
++  if (botId === undefined) return { in: allowed };
++  return allowed.includes(botId) ? botId : { in: [] };
++}
+diff --git a/packages/db/src/index.ts b/packages/db/src/index.ts
+index 3f6fce7..2ac8c9b 100644
+--- a/packages/db/src/index.ts
++++ b/packages/db/src/index.ts
+@@ -96,3 +96,4 @@ export {
+ export * from "./threads/thread-takeover.js";
+ export * from "./threads/tool-questions.js";
+ export * from "./threads/unread-inbox-chats.js";
++export * from "./bots/sticks-assigned-scope.js";
+-- 
+2.43.0
+
