@@ -68,6 +68,7 @@ import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
+import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } from "./duty.js";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
@@ -828,6 +829,89 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         throw error;
       }
     });
+
+    // "Use this computer" (owner-computer.ts; Hermes idea 2026-12-11). Off by default; the desktop app allows it per
+    // session and keeps it alive by asking for work. The owner (a member of the Stick's organization) allows and stops;
+    // the Stick acts through the built-in plugin with the engine secret.
+    {
+      const oc = new OwnerComputer();
+      if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "this_computer", ownerComputerPluginDocument(dutyUrl));
+      const personOf = async (c: { req: { raw: Request } }) => {
+        const raw = sessionTokenFrom(c.req.raw.headers);
+        if (!raw) return undefined;
+        const rows = (await sql(`SELECT "userId" AS uid FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as Array<{ uid: string }>;
+        return rows[0]?.uid;
+      };
+      const fail = (c: { json: (b: unknown, s: number) => Response }, e: unknown) => {
+        if (e instanceof OwnerComputerError) return c.json({ error: e.message }, e.status);
+        throw e;
+      };
+      type Body = { stick_id?: unknown; thread_id?: unknown; device?: unknown; action_id?: unknown; result?: unknown };
+      handles.app.post("/internal/owner-computer/allow", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Body;
+        const bot = await botOf(body.stick_id, undefined);
+        const uid = await personOf(c);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!uid || !(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        try {
+          oc.allow(bot.id, bot.org, uid, typeof body.device === "string" ? body.device : "");
+          return c.json(oc.status(bot.id));
+        } catch (e) {
+          return fail(c, e);
+        }
+      });
+      handles.app.post("/internal/owner-computer/revoke", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Body;
+        const bot = await botOf(body.stick_id, undefined);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        oc.end(bot.id);
+        return c.json(oc.status(bot.id));
+      });
+      handles.app.get("/internal/owner-computer", async (c) => {
+        const bot = await botOf(c.req.query("stick"), undefined);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        const { in_use, device } = oc.status(bot.id);
+        return c.json({ stick: bot.id, in_use, device });
+      });
+      handles.app.get("/internal/owner-computer/next", async (c) => {
+        const bot = await botOf(c.req.query("stick"), undefined);
+        const uid = await personOf(c);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!uid || !(await mayAct(c, bot.org)) || oc.status(bot.id).user_id !== uid) return c.json({ error: "unauthorized" }, 401);
+        try {
+          return c.json({ action: (await oc.next(bot.id, c.req.query("device") ?? "", 25_000)) ?? null });
+        } catch (e) {
+          return fail(c, e);
+        }
+      });
+      handles.app.post("/internal/owner-computer/result", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Body & { stick?: unknown };
+        const bot = await botOf(body.stick_id, undefined);
+        const uid = await personOf(c);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!uid || oc.status(bot.id).user_id !== uid) return c.json({ error: "unauthorized" }, 401);
+        try {
+          oc.result(bot.id, typeof body.device === "string" ? body.device : "", String(body.action_id ?? ""), (body.result ?? {}) as never);
+          return c.json({ ok: true });
+        } catch (e) {
+          return fail(c, e);
+        }
+      });
+      handles.app.post("/internal/owner-computer/act", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const bot = await botOf(body.stick_id, body.thread_id);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        const secret = engineSecretFrom(dir);
+        if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        try {
+          return c.json(await oc.act(bot.id, body));
+        } catch (e) {
+          return fail(c, e);
+        }
+      });
+    }
 
     // Keep-going and the goal loop (Ray 11-11; keep-going-wiring.ts). Upstream tells us each finalized run
     // (patch 0006); a Stick with open tickets, scratchpad items or an unfinished goal is asked to continue,
