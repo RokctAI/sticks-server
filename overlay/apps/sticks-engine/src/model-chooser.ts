@@ -65,6 +65,8 @@ export type ChooserDeps = {
   /** Choices kept, by chat; bounded. */
   memory?: Map<string, { task: string; chosen: AutoTier }>;
   log?: (msg: string, fields: Record<string, unknown>) => void;
+  /** Writes each choice as a durable route event (harness.ts), so the switch can be measured per role. */
+  record?: (choice: { runId: string; threadId: string; family: string; reason: string }) => void;
 };
 
 /** The chooser upstream calls; undefined keeps the model upstream selected. */
@@ -86,6 +88,7 @@ export function autoModelChooser(d: ChooserDeps) {
         memory.set(input.threadId, { task, chosen });
         while (memory.size > 500) memory.delete(memory.keys().next().value as string);
         d.log?.("auto model chosen", { runId: input.runId, family: chosen.family });
+        d.record?.({ runId: input.runId, threadId: input.threadId, family: chosen.family, reason: chosen === cheap ? "kept cheapest" : "predicted harder task" });
       }
       return chosen === cheap ? undefined : { provider: chosen.provider, id: chosen.id };
     } catch (error) {
