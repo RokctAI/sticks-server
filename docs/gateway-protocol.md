@@ -76,3 +76,8 @@ holds; it never falls back to `gateway_key`. With no builder key the builder eng
 building is off and the platform key is untouched. Every other engine refuses to start if
 `builder_gateway_key` is in its secrets folder, so the key cannot reach a tenant
 (`checkBuilderKey` in `overlay/apps/sticks-engine/src/gateway.ts`; patch 0005 picks the file by the same rule).
+
+
+## Backup models (patch 0046, 2026-12-11)
+
+`STICKS_BACKUP_MODELS` (same spelling as `STICKS_AUTO_MODELS`, comma separated) lists the models a run moves to when its main model fails (overloaded, down). The running model is skipped. A switch loses that conversation's prompt cache, so the next call costs more. A run whose model was picked by hand keeps it (upstream rule).

@@ -1,0 +1,50 @@
+From 22cc4269b0cb9aba53b9560029f9d7b6b83092f3 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 08:51:02 +0000
+Subject: [PATCH] Deployment backup models from STICKS_BACKUP_MODELS
+ (Hermes-style fallback)
+
+---
+ packages/adapters/src/models/model-roles.ts | 26 ++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/models/model-roles.ts b/packages/adapters/src/models/model-roles.ts
+index e3c704f..b56451a 100644
+--- a/packages/adapters/src/models/model-roles.ts
++++ b/packages/adapters/src/models/model-roles.ts
+@@ -57,7 +57,31 @@ export function deploymentModelRole(
+       backups: [],
+     };
+   }
+-  return { primary: provider && modelId ? { provider, modelId } : null, backups: [] };
++  return {
++    primary: provider && modelId ? { provider, modelId } : null,
++    backups: deploymentBackups(defaults.env, provider, modelId),
++  };
++}
++
++/**
++ * Sticks (patch 0046): the deployment's backup models, tried in order when the main model fails (overloaded,
++ * down). STICKS_BACKUP_MODELS="anthropic/claude-sonnet-5-5,anthropic/claude-haiku-5-5" (same spelling as STICKS_AUTO_MODELS); the running model is
++ * left out. Empty when unset, as upstream.
++ */
++export function deploymentBackups(
++  env: NodeJS.ProcessEnv | undefined,
++  provider: string | undefined,
++  modelId: string | undefined,
++): Array<{ provider: string; modelId: string }> {
++  const raw = (env ?? process.env).STICKS_BACKUP_MODELS ?? "";
++  const out: Array<{ provider: string; modelId: string }> = [];
++  for (const part of raw.split(",")) {
++    const [p, ...rest] = part.trim().split("/");
++    const m = rest.join("/").trim();
++    if (!p || !m || (p === provider && m === modelId)) continue;
++    if (!out.some((x) => x.provider === p && x.modelId === m)) out.push({ provider: p, modelId: m });
++  }
++  return out;
+ }
+ 
+ export type EffectiveModelRole = ModelRoleSettings & {
+-- 
+2.43.0
+
