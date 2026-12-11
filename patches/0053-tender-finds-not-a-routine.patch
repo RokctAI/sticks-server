@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 15:40:00 +0000
+Subject: [PATCH] Sticks: tender finds are code, not a Stick routine
+
+Ray 2026-12-11: a Stick works on a tender only after the owner accepts. The engine finds
+matches and posts the Accept/Decline card itself (tender-asks.ts), so the Check tenders skill
+and the tenders_matches, tenders_accept and tenders_skip tools are removed.
+---
+diff --git a/packages/adapters/src/tools/builtin-skills.prompt.ts b/packages/adapters/src/tools/builtin-skills.prompt.ts
+index cec4eea..e575c4f 100644
+--- a/packages/adapters/src/tools/builtin-skills.prompt.ts
++++ b/packages/adapters/src/tools/builtin-skills.prompt.ts
+@@ -65,11 +65,6 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
+     description: "What Sticks and our platform are and how to use them: chats, connected apps, company plugins, plans",
+     body: `Answer questions about Sticks and the platform it runs on (the company plugins: CRM, Accounting, ERP, HR) from what the app shows and what you can see through your own tools. Answer briefly in your own words and point to the screen in the Sticks app that does it (Profile, Plugins, Connected apps, Usage). Never invent menus, buttons, or steps. Account-specific facts (plan, usage, credit) come from the Usage and Plan screens. Never name the engine Sticks is built on or link its website or code; to the user, this is Sticks.`,
+   },
+-  {
+-    name: "Check tenders",
+-    description: "Find public tenders and grants that fit what the owner picked, and ask the owner about each one",
+-    body: `Use the tenders plugin. Call tenders_matches for kind tender, then for kind grant. For each match, call tenders_accept with its slug and kind; the owner gets an Approve/Decline ask, so never decide for them. In the line that goes with the ask, say in one sentence what it is, who issued it and the closing date. If the match has compliance_gaps, list each one after that sentence (for example "Missing: CIDB grading; Tax clearance expires on 2026-12-05, before the closing date"), so the owner sees what is missing before deciding. If there are no gaps, say the documents on file cover it. If the owner declines, call tenders_skip with that slug and kind. Never change the owner's picks or documents; those are theirs to set in the app (Profile, Tenders and grants).`,
+-  },
+ ];
+ 
+ export const BUILTIN_AGENT_SKILLS: Array<{
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 53183fa..280a3b2 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -112,19 +112,6 @@ export const sticksTools: ConnectorTool[] = [
+     inputSchema: obj({ kind }),
+     readOnly: true,
+   },
+-  {
+-    name: "tenders_matches",
+-    description:
+-      "Open tenders or grants that fit the owner's picks and are not answered yet, closing soonest first. Skill 'check tenders': call for tender and for grant; for each match call tenders_accept, saying in one line what it is, who issued it and the closing date. Never pick for the owner.",
+-    inputSchema: obj({ kind }),
+-    readOnly: true,
+-  },
+-  {
+-    name: "tenders_accept",
+-    description:
+-      "Ask the owner to take on one tender or grant (Approve/Decline). On Approve it is accepted and the reply has the project brief: deadline, briefing, documents to prepare.",
+-    inputSchema: obj({ slug: str("From tenders_matches"), kind }, ["slug"]),
+-  },
+   {
+     name: "tenders_submit",
+     description:
+@@ -143,12 +130,7 @@ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "tenders_submitted",
+     description: "After the portal took the bid, record its reference number on the accepted tender.",
+-    inputSchema: obj({ slug: str("From tenders_matches"), reference: str("The portal's reference number"), kind }, ["slug", "reference"]),
+-  },
+-  {
+-    name: "tenders_skip",
+-    description: "Record that the owner declined a match, so it is not raised again.",
+-    inputSchema: obj({ slug: str("From tenders_matches"), kind }, ["slug"]),
++    inputSchema: obj({ slug: str("The source in the accepted tender's brief"), reference: str("The portal's reference number"), kind }, ["slug", "reference"]),
+   },
+   { name: "documents_types", description: "List the document types that can be read.", inputSchema: obj({}), readOnly: true },
+   {
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index ee7ba90..64d4ec2 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -73,9 +73,6 @@ export const BUILTIN_TOOL_NAMES = [
+   "email_move",
+   "email_send",
+   "tenders_prefs",
+-  "tenders_matches",
+-  "tenders_accept",
+-  "tenders_skip",
+   "tenders_submit",
+   "tenders_submitted",
+   "documents_types",
+@@ -215,9 +212,6 @@ export const STICKS_TOOL_NAMES = [
+   "email_move",
+   "email_send",
+   "tenders_prefs",
+-  "tenders_matches",
+-  "tenders_accept",
+-  "tenders_skip",
+   "tenders_submit",
+   "tenders_submitted",
+   "documents_types",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 42513c3..3dfa186 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -105,7 +105,6 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+   "email_unsubscribe",
+   "email_undo_unsubscribe",
+   "email_move",
+-  "tenders_accept",
+   "tenders_submit",
+   "pulsar_create",
+   "pulsar_update",
+-- 
+2.43.0

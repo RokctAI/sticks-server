@@ -50,7 +50,9 @@ export function briefPrompt(audience: BriefAudience): string {
     "part that has nothing except the first:",
     PERFORMANCE,
     "Needs you today (each item one line; when you can do it, draft it and raise an ask so the owner only taps yes),",
-    "Calendar (today's meetings and any clash, with a proposed fix). End with one line on what you will keep",
+    "Calendar (today's meetings and any clash, with a proposed fix). If you raised tender or grant cards this week",
+    "(the 'I found a tender' cards in your chat), say how many in one line, such as 'Found 3 tenders this week, 1",
+    "accepted'. End with one line on what you will keep",
     "watching. If nothing needs the owner, say so in one line. Never send, pay, sign or delete anything from this",
     "brief: ask first.",
   ].join(" ");
@@ -90,8 +92,18 @@ export async function ensureMorningBrief(
 ): Promise<number> {
   let added = 0;
   for (const lead of await leadSticks(query)) {
-    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as unknown[];
-    if (existing.length) continue;
+    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as Array<{ id: string }>;
+    if (existing.length) {
+      // An owner brief made before tender finds were counted gets the new wording; one the owner edited is left alone.
+      if (audience === "owner") {
+        await query(
+          `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%' AND prompt NOT LIKE '%tender or grant cards%'
+             AND prompt LIKE '%End with one line on what you will keep watching.%'`,
+          [existing[0]!.id, briefPrompt(audience)],
+        );
+      }
+      continue;
+    }
     const next = nextCronDate(BRIEF_CRON, now, timezone);
     const id = randomUUID();
     await query(

@@ -5,39 +5,31 @@ import { seedTendersPlugin, tendersGatewayRequest, tendersPluginDocument, Tender
 const repoOver = (store: Map<string, any>) => ({ get: async (n: string) => store.get(n), put: async (p: { name: string }) => void store.set(p.name, p) }) as never;
 
 describe("tenders plugin", () => {
-  it("only accept and submit are writes, so only they ask the owner", () => {
+  it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit and submitted; submit asks the owner", () => {
     const d = draftFromOpenApi("tenders", tendersPluginDocument("https://e.example"));
     expect(d.status).toBe("draft");
-    const posts = d.operations.filter((o) => o.method === "POST");
-    expect(posts).toHaveLength(2);
-    expect(d.operations).toHaveLength(6);
+    expect(d.operations.map((o) => o.operationId).sort()).toEqual(["tenders_prefs", "tenders_submit", "tenders_submitted"]);
+    expect(d.operations.filter((o) => o.method === "POST").map((o) => o.operationId)).toEqual(["tenders_submit"]);
   });
 
   it("seeds once and keeps an approved copy approved", async () => {
     const store = new Map<string, any>();
     expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(true);
     expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(false);
-    store.set("tenders", { name: "tenders", status: "approved", operations: [1] });
+    store.set("tenders", { name: "tenders", status: "approved", operations: [{ operationId: "tenders_matches" }] });
     expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(true);
     expect(store.get("tenders").status).toBe("approved");
   });
 
-  it("maps reads to the gateway and passes only kind", () => {
-    expect(tendersGatewayRequest("matches", "GET", new URLSearchParams({ kind: "grant", x: "1" }), {})).toEqual({ cmd: "api.sticks.tenders.matches", payload: { kind: "grant" } });
-    expect(tendersGatewayRequest("prefs", "GET", new URLSearchParams(), {})).toEqual({ cmd: "api.sticks.tenders.prefs_get", payload: {} });
+  it("maps prefs to the gateway and passes only kind", () => {
+    expect(tendersGatewayRequest("prefs", "GET", new URLSearchParams({ kind: "grant", x: "1" }), {})).toEqual({ cmd: "api.sticks.tenders.prefs_get", payload: { kind: "grant" } });
   });
 
-  it("fixes the answer by the op, never from the Stick", () => {
-    expect(tendersGatewayRequest("accept", "POST", new URLSearchParams(), { slug: "t1", answer: "decline" })).toEqual({ cmd: "api.sticks.tenders.answer", payload: { slug: "t1", answer: "accept" } });
-    expect(tendersGatewayRequest("skip", "GET", new URLSearchParams({ slug: "t1", answer: "accept", kind: "tender" }), {})).toEqual({ cmd: "api.sticks.tenders.answer", payload: { kind: "tender", slug: "t1", answer: "decline" } });
-  });
-
-  it("refuses an accept by GET, prefs_set, bad kind and a missing slug", () => {
-    expect(() => tendersGatewayRequest("accept", "GET", new URLSearchParams({ slug: "t1" }), {})).toThrow(TendersProxyError);
-    expect(() => tendersGatewayRequest("answer", "POST", new URLSearchParams(), { slug: "t1" })).toThrow(TendersProxyError);
-    expect(() => tendersGatewayRequest("prefs_set", "POST", new URLSearchParams(), {})).toThrow(TendersProxyError);
-    expect(() => tendersGatewayRequest("matches", "GET", new URLSearchParams({ kind: "loan" }), {})).toThrow(TendersProxyError);
-    expect(() => tendersGatewayRequest("skip", "GET", new URLSearchParams(), {})).toThrow(TendersProxyError);
+  it("refuses the removed find and answer ops, prefs_set and a bad kind", () => {
+    for (const op of ["matches", "accept", "skip", "answer", "prefs_set"]) {
+      expect(() => tendersGatewayRequest(op, "GET", new URLSearchParams({ slug: "t1" }), {})).toThrow(TendersProxyError);
+    }
+    expect(() => tendersGatewayRequest("prefs", "GET", new URLSearchParams({ kind: "loan" }), {})).toThrow(TendersProxyError);
   });
 
   it("submitted records the portal reference (Ray 2026-12-07)", () => {

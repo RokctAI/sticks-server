@@ -18,7 +18,7 @@ import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
-import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
+import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
@@ -67,6 +67,9 @@ import { liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
+import { answerTenderAsk, raiseTenderAsks, TENDER_ASK_EVERY_MS, type TenderAskDeps } from "./tender-asks.js";
+import { tenderAskStore } from "./tender-ask-store.js";
+import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError } from "./reactions.js";
@@ -146,11 +149,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   const logger = createServiceLogger({ service: SERVICE_NAMES.api });
   const sandbox = helperSandboxFromEnv(env);
   const tenderLock = new TenderSubmitLock();
+  const realtime = new InMemoryRealtimeFanout();
   const handles = await createApp({
     databaseUrl,
     encryptionKey: contentKey,
     // Events go to this process only: no Postgres LISTEN connection (spec 4.3, 11.1).
-    realtime: new InMemoryRealtimeFanout(),
+    realtime,
     // The memory job driver is the supported single-process mode (spec 11.1).
     wakeupDriver: "memory",
     // The ticket board moved behind Labs upstream (v0.12); Sticks keeps it on for every account.
@@ -1637,6 +1641,46 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           throw error;
         }
       });
+      // Tender finds with no model (tender-asks.ts, Ray 2026-12-11): an hourly look posts the daily round of the best
+      // matches as each lead Stick's own cards; the Stick starts only when the owner taps Accept.
+      {
+        const tenderSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks tender finds", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const tenderDeps: TenderAskDeps = {
+          query: sql,
+          leads: () => leadSticks(sql),
+          allowed: async (botId) => {
+            const site = await pulsarSiteForStick(sql, botId);
+            if (!site && (await hasSharedTenants(sql))) return false;
+            const draft = await sqlDraftRepository(sql).get(TENDERS_PLUGIN_NAME);
+            return draft?.status === "approved" && pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME);
+          },
+          pulsar: async (botId, cmd, payload) => {
+            const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
+            const site = await pulsarSiteForStick(sql, botId);
+            const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
+              method: "POST",
+              headers: { authorization: `token ${token}`, "content-type": "application/json" },
+              body: JSON.stringify({ cmd, payload }),
+            });
+            const out = (await res.json().catch(() => ({}))) as { message?: unknown };
+            if (!res.ok) throw new Error(`tenders: Pulsar answered ${res.status}`);
+            return out.message;
+          },
+          postAsk: (lead, text, detail) => tenderSys(() => store.postAsk(lead, text, detail)),
+          postNote: (lead, text) => tenderSys(() => store.postNote(lead, text)),
+          closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
+          startStick: (lead, prompt) => tenderSys(() => store.startStick(lead, prompt)),
+        };
+        askAnswerHooks.push((input) => answerTenderAsk(tenderDeps, input));
+        const look = () => {
+          const local = new Date(Date.now() + offset * 60_000);
+          return raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() })
+            .catch((error) => logger.error("tender finds failed", error));
+        };
+        setTimeout(() => void look(), 60_000).unref();
+        setInterval(() => void look(), TENDER_ASK_EVERY_MS).unref();
+      }
       // Plugins repo tools (plugin-tools.ts, patch 0040). The run sends the Stick and the person who asked; the tool
       // runs here with that person's shared connection, and its Pulsar calls go out on the Stick's own account.
       handles.app.post("/internal/plugin-tools/:tool", async (c) => {

@@ -8,6 +8,7 @@ function fakeDb(
   gmailSpaces: string[] = [],
 ) {
   const inserted: unknown[][] = [];
+  const updated: unknown[][] = [];
   const query = async (text: string, values: unknown[] = []) => {
     if (text.includes("FROM bots")) {
       const first = new Map<string, (typeof bots)[number]>();
@@ -22,9 +23,13 @@ function fakeDb(
       inserted.push(values);
       return [];
     }
+    if (text.includes("UPDATE routines SET prompt")) {
+      updated.push(values);
+      return [];
+    }
     throw new Error(`unexpected query: ${text}`);
   };
-  return { query, inserted };
+  return { query, inserted, updated };
 }
 
 const team = [
@@ -50,6 +55,9 @@ describe("lead Stick morning brief (owner's ruling 27 Nov: the top Stick is proa
     const db = fakeDb(team, [{ id: "r1", botId: "kabelo", name: BRIEF_NAME }]);
     expect(await ensureMorningBrief(db.query, "UTC", async () => {})).toBe(0);
     expect(db.inserted).toEqual([]);
+    // An unedited owner brief gets the tender-finds line (the SQL only touches the old default wording).
+    expect(db.updated).toEqual([["r1", briefPrompt("owner")]]);
+    expect(briefPrompt("owner")).toContain("Found 3 tenders this week");
   });
 
   it("each tenant's space gets its own lead and brief, and nothing of another's", async () => {
