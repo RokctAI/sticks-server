@@ -62,4 +62,8 @@ describe("default block content limits", () => {
     expect(DEFAULT_BLOCK).toContain("Adult and indecent content: never write, generate");
     expect(DEFAULT_BLOCK.indexOf("Adult and indecent")).toBeLessThan(DEFAULT_BLOCK.indexOf(END));
   });
+  it("asks for a step checklist on longer tasks and a new approach after a failed step", () => {
+    expect(DEFAULT_BLOCK).toContain("For a task of three or more steps, before you start write the steps as a short numbered checklist");
+    expect(DEFAULT_BLOCK).toContain("change the plan rather than repeating the same step the same way");
+  });
 });
