@@ -20,6 +20,7 @@ import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-sti
 import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
+import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
@@ -1128,6 +1129,28 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         throw error;
       }
       return c.json({ changed: await syncBriefAudience(sql) });
+    });
+    // Approval limits (Ray 2026-12-11; approval-limits.ts): GET /internal/limits/mine reads the space's limits,
+    // POST {limits} sets them. Owner only, like the operator. The tenant comes from the organization.
+    handles.app.get("/internal/limits/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const t = await operatorTenant(org);
+      return c.json({ owner, limits: t ? await readLimits(sql, t.space_id) : {} });
+    });
+    handles.app.post("/internal/limits/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ error: "unknown workspace" }, 404);
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      try {
+        return c.json({ limits: await saveLimits(sql, t.space_id, body.limits) });
+      } catch (error) {
+        if (error instanceof LimitsError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
     });
     // Top-up packs (Ray, 2026-12-01): GET /internal/credits/packs lists them, POST /internal/credits/top_up
     // {product_id, purchase_token} adds a pack bought through Google Play. See topUp() in pulsar-credits.ts.
