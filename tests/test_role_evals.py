@@ -50,6 +50,8 @@ def numbers_in(text):
         raw = re.sub(r"[R\s,%]", "", m.group(0))
         try:
             out.add(Decimal(raw).normalize())
+            if m.group(0).endswith("%"):  # 7.5% also allows 0.075, as number-guard.ts does
+                out.add((Decimal(raw) / 100).normalize())
         except Exception:
             pass
     return out
@@ -70,6 +72,14 @@ def uncalculated_numbers(reply, prompt_texts, tool_results):
             continue
         bad.append(n)
     return sorted(bad)
+
+
+def number_guard_prompt(bad):
+    """Same text as number-guard.ts numberGuardPrompt."""
+    return ("[number check] Your last reply has figures that did not come from the calculate tool, the person, or your instructions: "
+            f"{', '.join(format(n, 'f') for n in bad)}. Work each of them out again with the calculate tool (show the expression), "
+            "or leave a figure out and describe the method instead. Then send the corrected reply in full, starting with "
+            "\"Corrected:\". Do not mention this check.")
 
 
 def load_sets():
@@ -186,17 +196,27 @@ def _easter(y):
     return datetime.date(y, (h + l - 7 * m + 114) // 31, (h + l - 7 * m + 114) % 31 + 1)
 
 
-def za_holidays(y):
-    """Same rule as calculator.ts saPublicHolidays."""
-    out = set()
-    for m, d in ((1, 1), (3, 21), (4, 27), (5, 1), (6, 16), (8, 9), (9, 24), (12, 16), (12, 25), (12, 26)):
+ZA_FIXED = ((1, 1, "New Year's Day"), (3, 21, "Human Rights Day"), (4, 27, "Freedom Day"), (5, 1, "Workers' Day"),
+            (6, 16, "Youth Day"), (8, 9, "National Women's Day"), (9, 24, "Heritage Day"), (12, 16, "Day of Reconciliation"),
+            (12, 25, "Christmas Day"), (12, 26, "Day of Goodwill"))
+
+
+def za_holiday_names(y):
+    """Same rule and names as calculator.ts saPublicHolidays."""
+    out = {}
+    for m, d, name in ZA_FIXED:
         day = datetime.date(y, m, d)
-        out.add(day)
+        out[day] = name
         if day.weekday() == 6:
-            out.add(day + datetime.timedelta(days=1))
+            out[day + datetime.timedelta(days=1)] = f"{name} (observed)"
     e = _easter(y)
-    out |= {e - datetime.timedelta(days=2), e + datetime.timedelta(days=1)}
+    out[e - datetime.timedelta(days=2)] = "Good Friday"
+    out[e + datetime.timedelta(days=1)] = "Family Day"
     return out
+
+
+def za_holidays(y):
+    return set(za_holiday_names(y))
 
 
 def _working(day):
@@ -250,7 +270,16 @@ def calc_tool(expression="", places=None, **_ignored):
             value = value.quantize(Decimal(1).scaleb(-int(places)), rounding=ROUND_HALF_UP)
     except Exception as e:  # bad expression: tell the model, as the engine does
         return {"error": str(e) or "could not work it out"}
-    return {"expression": expression, "result": str(value)}
+    out = {"expression": expression, "result": str(value)}
+    # Same note as calculator.ts: name the public holidays in a working-day range.
+    if "working_day" in expression:
+        dates = sorted(re.findall(r"\d{4}-\d{2}-\d{2}", expression) + ([str(value)] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value)) else []))
+        if dates:
+            a, b = _date(dates[0]), _date(dates[-1])
+            skipped = sorted(f"{d.isoformat()} {n}" for y in range(a.year, b.year + 1) for d, n in za_holiday_names(y).items() if a <= d <= b)
+            if skipped:
+                out["note"] = f"Public holidays in this range (skipped): {'; '.join(skipped)}. Name each of them in your answer."
+    return out
 
 
 TOOLS = [{"type": "function", "function": {"name": "calculate", "description": "Work out any number, date or count: sums, totals, VAT, discounts, percentages, payroll, today's date, deadlines and working days. Always use this instead of working a number out yourself, even for simple sums, and never guess today's date. Operators + - * / ^ ( ) and a postfix %; functions round(x, places), min, max, abs, sum, count, today(), days_between(\"YYYY-MM-DD\", \"YYYY-MM-DD\"), add_days(\"YYYY-MM-DD\", n), working_days_between(a, b), add_working_days(\"YYYY-MM-DD\", n), is_working_day(\"YYYY-MM-DD\"). Pass places 2 for money.",
@@ -412,20 +441,22 @@ class LiveRoleEvals(unittest.TestCase):
 
     def run_case(self, model, s, case):
         messages = [{"role": "system", "content": system_prompt(s["role"])}]
-        tool_results, calls, reply = [], 0, ""
-        for turn in case["turns"]:
+        tool_results = []
+        state = {"calls": 0, "reply": ""}
+
+        def play(turn):
             messages.append({"role": "user", "content": turn})
             for _ in range(10):
                 msg = chat(model, messages, TOOLS)
                 messages.append(msg)
                 if not msg.get("tool_calls"):
-                    reply = msg.get("content") or ""
-                    if reply.strip():
+                    state["reply"] = msg.get("content") or ""
+                    if state["reply"].strip():
                         break
                     # An empty answer after tool calls: ask once for the answer, as the chat app would show nothing.
                     messages.append({"role": "user", "content": "Please give me your answer."})
                 for tc in msg["tool_calls"]:
-                    calls += 1
+                    state["calls"] += 1
                     try:
                         args = json.loads(tc["function"]["arguments"] or "{}")
                     except ValueError:
@@ -433,6 +464,14 @@ class LiveRoleEvals(unittest.TestCase):
                     out = json.dumps(calc_tool(**args) if isinstance(args, dict) else {"error": "arguments must be an object"})
                     tool_results.append(out)
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
+
+        for turn in case["turns"]:
+            play(turn)
+        # The engine's number guard (number-guard.ts): a reply with figures nothing allowed gets one follow-up.
+        guarded = uncalculated_numbers(state["reply"], case["turns"] + [messages[0]["content"]], tool_results)
+        if guarded:
+            play(number_guard_prompt(guarded))
+        calls, reply = state["calls"], state["reply"]
         lines = []
         for m in messages[1:]:
             if m["role"] == "tool":

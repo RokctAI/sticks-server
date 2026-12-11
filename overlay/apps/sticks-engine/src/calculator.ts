@@ -378,7 +378,7 @@ export function calculate(expression: unknown, places?: unknown, ctx: CalcContex
     throw new CalcError("places must be a whole number from 0 to 20");
   }
   const v = parse(tokenize(expression), ctx);
-  const note = noteFor(expression, ctx);
+  const note = noteFor(expression, ctx, typeof v === "string" ? v : undefined);
   if (typeof v === "string") return note ? { expression, result: v, note } : { expression, result: v };
   const result = typeof places === "number" ? toFixed(v, places) : toDecimal(v);
   const exact = toDecimal(v, 20);
@@ -387,8 +387,22 @@ export function calculate(expression: unknown, places?: unknown, ctx: CalcContex
 }
 
 /** Says when a date answer rests on a guess: no company time zone, or no holiday list for the country. */
-function noteFor(expression: string, ctx: CalcContext): string | undefined {
+function noteFor(expression: string, ctx: CalcContext, result?: string): string | undefined {
   const notes: string[] = [];
+  // Small-model harness: name the public holidays a working-day answer skipped, so the reply can say which.
+  const rule = holidaysFor(ctx);
+  if (/working_day/i.test(expression) && rule) {
+    const dates = [...expression.matchAll(/\d{4}-\d{2}-\d{2}/g), ...(result ?? "").matchAll(/^\d{4}-\d{2}-\d{2}$/g)].map((m) => m[0]).sort();
+    if (dates.length) {
+      const from = dates[0]!;
+      const to = dates[dates.length - 1]!;
+      const skipped: string[] = [];
+      for (let y = Number(from.slice(0, 4)); y <= Number(to.slice(0, 4)); y++) {
+        for (const [d, name] of rule(y)) if (d >= from && d <= to) skipped.push(`${d} ${name}`);
+      }
+      if (skipped.length) notes.push(`Public holidays in this range (skipped): ${skipped.sort().join("; ")}. Name each of them in your answer.`);
+    }
+  }
   if (/\btoday\s*\(\s*\)/i.test(expression) && !ctx.timeZone) notes.push("The company's time zone is not set in Pulsar, so today is in UTC.");
   if (/working_day/i.test(expression) && !holidaysFor(ctx)) {
     notes.push(`Public holidays are not known for ${ctx.country ?? "this company's country"}; only weekends were skipped. Check the local holidays.`);
