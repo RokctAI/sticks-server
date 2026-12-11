@@ -64,7 +64,7 @@ import { fetchLocale, LOCALE_TABLE_SQL, readLocale, saveLocale } from "./company
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
-import { DrainState, SiteDrainState, drainFlag, drainingOrgs } from "./drain.js";
+import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } from "./duty.js";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
@@ -678,6 +678,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const site = bySecret ? (c.req.query("site") ?? "").trim().toLowerCase() : ((raw && (await pulsarSiteForSession(sql, raw))) ?? "");
     const plan = await readSitePlan(sql, site);
     return c.json({ features: plan.features, allowed_plugins: plan.allowedPlugins });
+  });
+
+  // Updating (Hermes idea, 2026-12-11): the app reads this to show "Updating, carries on in a moment" on working
+  // Sticks while the engine drains for an update (or this tenant is being moved). Signed-in people only; no detail.
+  handles.app.get("/internal/updating", async (c) => {
+    const raw = sessionTokenFrom(c.req.raw.headers);
+    const signed = raw ? ((await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[]).length > 0 : false;
+    if (!signed || !raw) return c.json({ error: "unauthorized" }, 401);
+    if (drainFlag.draining) return c.json({ updating: true });
+    const org = drainingOrgs.size ? await sessionOrg(sql, raw) : undefined;
+    return c.json({ updating: org !== undefined && drainingOrgs.has(org) });
   });
 
   // Curated app catalog (Ray 11-28): hidden until the hub pushes the apps it has listed with every need satisfied.
