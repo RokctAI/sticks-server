@@ -54,8 +54,8 @@ export function outageReport(down: boolean, site: string): Record<string, unknow
   return {
     app: "sticks-engine",
     platform: "server",
-    kind: "api",
-    where: "model gateway anthropic",
+    kind: down ? "provider_down" : "provider_up",
+    where: "gateway/anthropic", // core #1889 error watch emails the admin for "gateway/" rows
     error_type: down ? "ProviderOutage" : "ProviderRecovered",
     message: down
       ? "Anthropic is down: Sticks moved to the backup models (Groq last); routines and keep-going wait"
