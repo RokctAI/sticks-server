@@ -20,6 +20,7 @@ import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-sti
 import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
+import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
@@ -1140,6 +1141,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const t = await operatorTenant(org);
       if (!t) return c.json({ allowed: false, assignments: [] });
       return c.json({ allowed: (await readSitePlan(sql, t.site)).features.assign_people, assignments: await listAssignments(sql, t.space_id) });
+    });
+    // GET /internal/assignments/overview: the owner's "Assigned Sticks" view (assigned-credits.ts assignedOverview).
+    handles.app.get("/internal/assignments/overview", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ since: null, sticks: [] });
+      const work: WorkShareTransport | undefined =
+        meterRuns ? { call: (path, body) => creditsTransport(org)!.call(path as never, body) as never } : undefined;
+      return c.json({ sticks: await assignedOverview(sql, t.space_id, work) });
     });
     handles.app.post("/internal/assignments/mine", async (c) => {
       const { org, owner } = await ownerOrgOfSession(c);
