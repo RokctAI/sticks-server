@@ -121,7 +121,14 @@ export const INBOX_WATCH = {
   loud: false,
 } as const;
 export const INBOX_WATCH_PROMPT = [
-  "New email arrived in the owner's inbox. For each new message decide one of four, and stay silent unless it is",
+  "New email arrived in the owner's inbox. First apply the owner's email rules: plain-English rules the owner gave",
+  "you (such as 'invoices get the Invoices label' or 'archive mail from the gym'), kept in your memory under 'Email",
+  "rules'. When the owner tells you a new rule, or corrects how you sorted something, save it there. Sort with",
+  "gmail_sort (label, archive, mark read; nothing is deleted). Cold email: a first-time sender selling something the",
+  "owner never asked for (sales pitches, agencies, lead lists, SEO offers) gets the 'Cold email' label and is",
+  "archived; never reply to it, and count it in the morning brief so the owner can say 'not cold' (then save that",
+  "sender as a rule). Customers, suppliers, staff, banks, tax and tenders are never cold. Then for each message decide",
+  "one of four, and stay silent unless it is",
   "the last two: ignore (newsletters, receipts, anything that needs nothing); keep for the morning brief; tell the",
   "owner now (one short message, only when it cannot wait for the brief, such as something due today or a clash);",
   "or offer to do it (draft the reply, form or booking, then raise an ask so the owner only taps yes). Hand work that",
