@@ -15,7 +15,7 @@ describe("use this computer", () => {
 
   it("an action goes to the app holding the grant and its result comes back to the Stick", async () => {
     const oc = new OwnerComputer();
-    oc.grant("s1", "org", "u1", "pc-1");
+    oc.allow("s1", "org", "u1", "pc-1");
     const asked = oc.act("s1", { action: "screenshot" });
     const a = await oc.next("s1", "pc-1", 1000);
     expect(a?.kind).toBe("screenshot");
@@ -26,7 +26,7 @@ describe("use this computer", () => {
 
   it("Stop fails what was waiting and ends the grant", async () => {
     const oc = new OwnerComputer();
-    oc.grant("s1", "org", "u1", "pc-1");
+    oc.allow("s1", "org", "u1", "pc-1");
     const asked = oc.act("s1", { action: "type", text: "hi" });
     oc.end("s1");
     await expect(asked).resolves.toMatchObject({ ok: false });
@@ -36,7 +36,7 @@ describe("use this computer", () => {
   it("closing the app (no heartbeat) ends the grant", async () => {
     let now = 0;
     const oc = new OwnerComputer(() => now);
-    oc.grant("s1", "org", "u1", "pc-1");
+    oc.allow("s1", "org", "u1", "pc-1");
     expect(oc.status("s1").in_use).toBe(true);
     now = HEARTBEAT_MS + 1;
     expect(oc.status("s1").in_use).toBe(false);

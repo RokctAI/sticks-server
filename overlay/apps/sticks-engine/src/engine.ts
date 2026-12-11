@@ -825,8 +825,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       }
     });
 
-    // "Use this computer" (owner-computer.ts; Hermes idea 2026-12-11). Off by default; the desktop app grants it per
-    // session and keeps it alive by asking for work. The owner (a member of the Stick's organization) grants and stops;
+    // "Use this computer" (owner-computer.ts; Hermes idea 2026-12-11). Off by default; the desktop app allows it per
+    // session and keeps it alive by asking for work. The owner (a member of the Stick's organization) allows and stops;
     // the Stick acts through the built-in plugin with the engine secret.
     {
       const oc = new OwnerComputer();
@@ -842,14 +842,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         throw e;
       };
       type Body = { stick_id?: unknown; thread_id?: unknown; device?: unknown; action_id?: unknown; result?: unknown };
-      handles.app.post("/internal/owner-computer/grant", async (c) => {
+      handles.app.post("/internal/owner-computer/allow", async (c) => {
         const body = (await c.req.json().catch(() => ({}))) as Body;
         const bot = await botOf(body.stick_id, undefined);
         const uid = await personOf(c);
         if (!bot) return c.json({ error: "unknown Stick" }, 404);
         if (!uid || !(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
         try {
-          oc.grant(bot.id, bot.org, uid, typeof body.device === "string" ? body.device : "");
+          oc.allow(bot.id, bot.org, uid, typeof body.device === "string" ? body.device : "");
           return c.json(oc.status(bot.id));
         } catch (e) {
           return fail(c, e);

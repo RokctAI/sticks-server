@@ -73,7 +73,7 @@ export class OwnerComputer {
     return g;
   }
 
-  grant(stickId: string, org: string, userId: string, device: string): void {
+  allow(stickId: string, org: string, userId: string, device: string): void {
     if (!device) throw new OwnerComputerError(400, "device is required");
     const old = this.grants.get(stickId);
     if (old && old.device !== device) this.end(stickId);
