@@ -118,9 +118,11 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(body["messages"][1]["content"][0], {"type": "tool_use", "id": "t1", "name": "calculate", "input": {"expression": "1+1"}})
         self.assertEqual(body["messages"][2]["content"][0]["type"], "tool_result")
         self.assertEqual(body["tools"][0]["name"], "calculate")
-        back = from_messages_api({"content": [{"type": "text", "text": "ok"}, {"type": "tool_use", "id": "t2", "name": "calculate", "input": {"expression": "2"}}]})
+        back = from_messages_api({"model": "claude-haiku-5-5", "content": [{"type": "text", "text": "ok"}, {"type": "tool_use", "id": "t2", "name": "calculate", "input": {"expression": "2"}}]})
         self.assertEqual(back["content"], "ok")
         self.assertEqual(json.loads(back["tool_calls"][0]["function"]["arguments"]), {"expression": "2"})
+        with self.assertRaises(RuntimeError):
+            from_messages_api({"model": "openai/gpt-oss-120b", "content": []})
 
     def test_uncalculated_number_check(self):
         self.assertEqual(uncalculated_numbers("The VAT is R1,035.00.", ["R7,935 incl VAT"], []), [Decimal("1035")])
@@ -290,6 +292,9 @@ class QuotaError(RuntimeError):
     """Groq's per-day (or long) limit is reached: the run stops and reports what it got through."""
 
 
+ANSWERED = set()  # model ids the gateway really answered with during the run
+
+
 def to_messages_api(model, messages, tools=None):
     """OpenAI-shaped chat (as the loop keeps it) to an Anthropic Messages request."""
     system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
@@ -328,6 +333,12 @@ def from_messages_api(reply):
     calls = [{"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {})}}
              for b in reply.get("content", []) if b.get("type") == "tool_use"]
     msg = {"role": "assistant", "content": text}
+    # The model that really answered, from the response, not from what was asked for. The gateway falls back to Groq
+    # when Anthropic is down; a Haiku eval must never be scored on that, so a non-Claude answer stops the run.
+    answered = str(reply.get("model") or "")
+    if not answered.startswith("claude"):
+        raise RuntimeError(f"the gateway answered with {answered or 'an unnamed model'}, not Claude: the Haiku eval stops here")
+    ANSWERED.add(answered)
     if calls:
         msg["tool_calls"] = calls
     return msg
@@ -410,6 +421,11 @@ class LiveRoleEvals(unittest.TestCase):
                         model = models.pop(0)
                         used.setdefault(model, [0, 0])
                         print(f"MODEL {model} (previous model hit its limit)", flush=True)
+                    except RuntimeError as e:
+                        if "not Claude" in str(e):
+                            raise
+                        passed, why = False, f"error: {e}"
+                        break
                     except Exception as e:  # one broken call fails that case, not the whole run
                         passed, why = False, f"error: {e}"
                         break
@@ -429,6 +445,8 @@ class LiveRoleEvals(unittest.TestCase):
         print(f"SUMMARY {passed_count}/{total} passed ({per_model})" + (f" (stopped early: {stopped})" if stopped else ""), flush=True)
         roles_line = ", ".join(f"{r} {p}/{t} ({round(100 * p / t)}%)" for r, (p, t) in sorted(per_role.items()))
         print(f"ROLES [{PROVIDER}] {roles_line}", flush=True)
+        if PROVIDER == "gateway":
+            print(f"ANSWERED BY {', '.join(sorted(ANSWERED)) or 'nothing'}", flush=True)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as f:
