@@ -87,13 +87,17 @@ export function safeHiddenRead(name: string, bytes: Buffer): string {
 
 /**
  * Commands that name a secret-holding hidden path are refused. Best effort: the helper has no
- * mount namespace to hide these files, so this catches the plain cases (cat .env, cp -r .ssh).
+ * mount namespace to hide these files, so this catches the common spellings (cat .env, cp -r .ssh).
+ * Quotes and backslashes are dropped first so split spellings still match, and matching ignores case.
  */
 const SECRET_HIDDEN =
-  /(^|[\s'"=\/<>|;&(`$])\.(env(?!\.example)[\w.-]*|ssh|aws|gnupg|git(?:\/|\s|$|config|-credentials)|netrc|npmrc|pypirc|docker|kube|config|bash_history|zsh_history|pgpass|my\.cnf|gitconfig)/;
+  /(^|[\s'"=\/<>|;&(`$\\])\.(env(?!\.example)[\w.-]*|ssh|aws|gnupg|git(?:\/|\s|$|config|-credentials)|netrc|npmrc|pypirc|docker|kube|config|bash_history|zsh_history|pgpass|my\.cnf|gitconfig)/i;
+/** A hidden name written with a glob (.e*, .en?, .{env}): it can match a secret file, so it is refused too. */
+const HIDDEN_GLOB = /(^|[\s'"=\/<>|;&(`$\\])\.[\w.-]*[*?[{]/;
 
 export function commandTouchesSecrets(command: string): boolean {
-  return SECRET_HIDDEN.test(command);
+  const plain = command.replace(/["'\\]/g, "");
+  return SECRET_HIDDEN.test(plain) || HIDDEN_GLOB.test(plain);
 }
 
 /** Output a command may return: the first `limit` bytes, and whether more was cut. */

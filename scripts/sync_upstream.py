@@ -349,8 +349,20 @@ def format_changes(summary: dict[str, dict], subjects: dict[str, list[str]] | No
 # ---- git and network ------------------------------------------------------------------------
 
 
-def run(cmd: list[str], cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check)
+def run(cmd: list[str], cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, check=check, env=env)
+
+
+# Credentials the overlay build must not see. Its pnpm install runs the upstream's and our install scripts, so an
+# org token in their environment would be readable by any of them. The token is still used above, to read the app's
+# version.json; the build gets a copy of the environment without it.
+CREDENTIAL_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "MONOREPO_PAT")
+
+
+def build_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment for a build: everything except credentials, and git config that carries one."""
+    source = dict(os.environ if environ is None else environ)
+    return {k: v for k, v in source.items() if k not in CREDENTIAL_ENV and not k.startswith("GIT_CONFIG_")}
 
 
 def ls_remote_tags(url: str) -> str:
@@ -537,7 +549,7 @@ def build_overlay(tag: str, workdir: Path, skip: list[str] | None = None) -> tup
     cmd = [sys.executable, str(script), "--workdir", str(workdir), "--tag", tag]
     for name in skip or []:
         cmd += ["--skip-patch", name]
-    r = run(cmd, check=False)
+    r = run(cmd, check=False, env=build_env())
     lines = (r.stdout + r.stderr).strip().splitlines()
     tail = "\n".join(lines[-60:]) or "(no output)"
     return r.returncode, f"The build of `{tag}` exited {r.returncode} (0 = builds, typechecks and overlay tests pass).\n\n```\n{tail}\n```"
