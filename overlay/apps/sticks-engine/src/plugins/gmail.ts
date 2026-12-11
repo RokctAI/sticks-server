@@ -57,6 +57,19 @@ async function labelId(name: string, ctx: Ctx): Promise<string> {
   return made.id;
 }
 
+/**
+ * Hard rule (Ray 2026-12-11, after another assistant unsubscribed him when he only asked it to organise his mail):
+ * unsubscribing happens only when the owner's own words ask for it. A general ask ("organise", "clean up", "sort",
+ * "tidy") never unsubscribes. The Stick passes the owner's words; the tool checks them, and each sender is still
+ * its own approval card.
+ */
+export function asksToUnsubscribe(ownerWords: string): boolean {
+  return /\bunsubscrib|\bopt[ -]?out\b|\bstop (getting|receiving|sending)\b|\btake me off\b|\bremove me from\b/i.test(ownerWords ?? "");
+}
+
+/** Every unsubscribe is kept under this label, with sender and date, so the owner can see and undo it. */
+export const UNSUBSCRIBED_LABEL = "Unsubscribed by Stick";
+
 export const tools = [
   {
     name: "gmail_search",
@@ -177,18 +190,26 @@ export const tools = [
   {
     name: "gmail_unsubscribe",
     description:
-      "Unsubscribe from the list one email came from (one call per sender the owner picked). Uses the sender's " +
-      "one-click unsubscribe when offered; otherwise returns the link or address to give the owner. Needs owner approval.",
+      "Unsubscribe from the list one email came from, ONLY when the owner explicitly asked to unsubscribe (never for " +
+      "'organise', 'clean up' or 'sort'). One call per sender the owner picked; each needs the owner's approval. " +
+      "Uses one-click unsubscribe when offered, otherwise returns the link or address. Kept on the undo list.",
     input_schema: {
       type: "object",
       properties: {
         message_id: { type: "string" },
+        owner_words: { type: "string", description: "The owner's own message asking to unsubscribe, quoted exactly." },
         archive_all: { type: "boolean", description: "Also archive this sender's mail in the inbox (not deleted)." },
       },
-      required: ["message_id"],
+      required: ["message_id", "owner_words"],
     },
     write: true,
-    run: async (input: { message_id: string; archive_all?: boolean }, ctx: Ctx) => {
+    run: async (input: { message_id: string; owner_words: string; archive_all?: boolean }, ctx: Ctx) => {
+      if (!asksToUnsubscribe(input.owner_words)) {
+        throw new Error(
+          "The owner did not ask to unsubscribe. Organising or cleaning up mail never unsubscribes: sort or archive " +
+            "instead, or ask the owner whether to unsubscribe from this sender.",
+        );
+      }
       const m = await metadata(input.message_id, ctx, ["From", "List-Unsubscribe", "List-Unsubscribe-Post"]);
       const sender = address(header(m, "From"));
       const opt = unsubscribeOptions(header(m, "List-Unsubscribe"), header(m, "List-Unsubscribe-Post"));
@@ -206,6 +227,13 @@ export const tools = [
         result = { status: "send_email", sender, mailto: opt.mailto };
       } else {
         result = { status: "no_unsubscribe", sender, hint: "No unsubscribe offered: offer a rule that archives this sender instead." };
+      }
+      if (result.status === "unsubscribed") {
+        // The undo list: the sender's email carries the label, so Gmail shows who and when.
+        await gmail("/messages/batchModify", ctx, {
+          method: "POST",
+          body: JSON.stringify({ ids: [input.message_id], addLabelIds: [await labelId(UNSUBSCRIBED_LABEL, ctx)] }),
+        });
       }
       if (input.archive_all && sender) {
         const q = new URLSearchParams({ q: `from:${sender} in:inbox`, maxResults: "500" });
@@ -251,6 +279,43 @@ export const tools = [
         out.push({ thread_id: threadId, message_id: last.id, to: header(last, "To"), subject: header(last, "Subject"), sent: header(last, "Date") });
       }
       return out;
+    },
+  },
+  {
+    name: "gmail_unsubscribed",
+    description: "The undo list: every sender a Stick unsubscribed the owner from, with the date. Show it when the owner asks.",
+    input_schema: { type: "object", properties: {} },
+    write: false,
+    run: async (_input: Record<string, never>, ctx: Ctx) => {
+      const q = new URLSearchParams({ q: `label:"${UNSUBSCRIBED_LABEL}"`, maxResults: "100" });
+      const list = (await gmail(`/messages?${q}`, ctx)) as { messages?: Array<{ id: string }> };
+      const out: Array<{ message_id: string; sender: string; date: string }> = [];
+      for (const { id } of list.messages ?? []) {
+        const m = await metadata(id, ctx, ["From", "Date"]);
+        out.push({ message_id: id, sender: address(header(m, "From")), date: header(m, "Date") });
+      }
+      return out;
+    },
+  },
+  {
+    name: "gmail_undo_unsubscribe",
+    description:
+      "Undo an unsubscribe from the undo list: brings that sender's archived mail back to the inbox and takes it off " +
+      "the list. Tell the owner to sign up again on the sender's site; a list can't be re-joined from Gmail.",
+    input_schema: { type: "object", properties: { message_id: { type: "string" } }, required: ["message_id"] },
+    write: false,
+    run: async (input: { message_id: string }, ctx: Ctx) => {
+      const m = await metadata(input.message_id, ctx, ["From"]);
+      const sender = address(header(m, "From"));
+      const label = await labelId(UNSUBSCRIBED_LABEL, ctx);
+      const q = new URLSearchParams({ q: `from:${sender} -in:inbox -in:trash -in:spam`, maxResults: "500" });
+      const list = (await gmail(`/messages?${q}`, ctx)) as { messages?: Array<{ id: string }> };
+      const ids = [...new Set([input.message_id, ...(list.messages ?? []).map((x) => x.id)])];
+      await gmail("/messages/batchModify", ctx, {
+        method: "POST",
+        body: JSON.stringify({ ids, addLabelIds: ["INBOX"], removeLabelIds: [label] }),
+      });
+      return { sender, restored: ids.length, resubscribe: "Sign up again on the sender's site to get their mail again." };
     },
   },
 ];

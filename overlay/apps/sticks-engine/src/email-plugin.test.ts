@@ -63,3 +63,15 @@ describe("email attachments (Ray 2026-12-07)", () => {
     await expect(loadAttachments(["missing.pdf"], async () => { throw new Error("nope"); })).rejects.toThrow(/could not read missing.pdf/);
   });
 });
+
+describe("unsubscribe only on the owner's explicit ask (Ray 2026-12-11)", () => {
+  it("'organize my inbox' never reaches Pulsar's unsubscribe", () => {
+    for (const words of ["organize my inbox", "clean up my email", "sort my mail", ""]) {
+      expect(() => emailGatewayRequest("unsubscribe", "POST", new URLSearchParams(), { uid: "7", owner_words: words })).toThrow(/did not ask to unsubscribe/);
+    }
+  });
+  it("an explicit ask passes, and the owner's words are not sent on", () => {
+    const r = emailGatewayRequest("unsubscribe", "POST", new URLSearchParams(), { uid: "7", owner_words: "Unsubscribe me from the gym mails" });
+    expect(r).toEqual({ cmd: "api.connectors.email.unsubscribe", payload: { uid: "7" } });
+  });
+});

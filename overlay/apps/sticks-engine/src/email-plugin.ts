@@ -7,6 +7,7 @@
 import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 import { cleanOutgoing } from "./swear-filter.js";
+import { asksToUnsubscribe } from "./plugins/gmail.js";
 
 export const EMAIL_PLUGIN_NAME = "email";
 export const EMAIL_OPS = ["search", "read", "send", "folders", "senders", "unsubscribe", "move"] as const;
@@ -58,10 +59,10 @@ export function emailPluginDocument(engineUrl: string): unknown {
         post: {
           operationId: "email_unsubscribe",
           summary:
-            "Skill 'bulk unsubscribe': unsubscribe from the list one email (uid) came from. One call per sender the person picked; each asks for approval. If the reply is open_link, give the person the link.",
+            "Skill 'bulk unsubscribe', ONLY when the person explicitly asked to unsubscribe (never for 'organise', 'clean up' or 'sort'): unsubscribe from the list one email (uid) came from. Pass owner_words, the person's own message quoted exactly. One call per sender the person picked; each asks for approval. If the reply is open_link, give the person the link.",
           requestBody: {
             required: true,
-            content: { "application/json": { schema: { type: "object", required: ["uid"], properties: { uid: { type: "string" }, folder: { type: "string" } } } } },
+            content: { "application/json": { schema: { type: "object", required: ["uid", "owner_words"], properties: { uid: { type: "string" }, folder: { type: "string" }, owner_words: { type: "string", description: "The person's own message asking to unsubscribe, quoted exactly" } } } } },
           },
           responses: { "200": { description: "Unsubscribed, or a link to open" } },
         },
@@ -150,6 +151,10 @@ export function emailGatewayRequest(op: string, method: string, q: URLSearchPara
   const spec = (ALLOWED as Record<string, (typeof ALLOWED)["search"]>)[op];
   if (!spec) throw new EmailProxyError("unknown operation", 404);
   if (method !== spec.method) throw new EmailProxyError(`${op} takes ${spec.method}`, 405);
+  // Hard rule (Ray 2026-12-11): a general ask to organise mail never unsubscribes; only the owner's own words can.
+  if (op === "unsubscribe" && !asksToUnsubscribe(String(body.owner_words ?? ""))) {
+    throw new EmailProxyError("The person did not ask to unsubscribe. Organising mail never unsubscribes: move it instead, or ask them.", 400);
+  }
   const payload: Record<string, unknown> = {};
   for (const f of spec.fields) {
     const v = spec.method === "GET" ? q.get(f) : body[f];
