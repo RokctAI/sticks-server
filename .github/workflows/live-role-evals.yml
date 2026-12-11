@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       provider:
-        description: "groq or anthropic (Haiku, the model Sticks ship on)"
+        description: "groq, or gateway (Haiku through our model gateway, the model Sticks ship on)"
         required: false
         default: "groq"
       model:
@@ -41,15 +41,16 @@ jobs:
       - name: Run the role evals
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          STICKS_GATEWAY_URL: ${{ vars.STICKS_GATEWAY_URL }}
+          STICKS_GATEWAY_KEY: ${{ secrets.STICKS_GATEWAY_KEY }}
           ROLE_EVAL_PROVIDER: ${{ inputs.provider || 'groq' }}
           ROLE_EVAL_MODEL: ${{ inputs.model }}
           ROLE_EVAL_ROLES: ${{ inputs.roles }}
           PYTHONUNBUFFERED: "1"
         run: |
-          if [ "$ROLE_EVAL_PROVIDER" = anthropic ] && [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "ANTHROPIC_API_KEY is not set; the Haiku role evals are skipped." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$ROLE_EVAL_PROVIDER" != anthropic ] && [ -z "$GROQ_API_KEY" ]; then
+          if [ "$ROLE_EVAL_PROVIDER" = gateway ] && { [ -z "$STICKS_GATEWAY_KEY" ] || [ -z "$STICKS_GATEWAY_URL" ]; }; then
+            echo "STICKS_GATEWAY_KEY or STICKS_GATEWAY_URL is not set; the Haiku role evals are skipped." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$ROLE_EVAL_PROVIDER" != gateway ] && [ -z "$GROQ_API_KEY" ]; then
             echo "GROQ_API_KEY is not set; the live role evals are skipped." >> "$GITHUB_STEP_SUMMARY"
           fi
           python -m unittest tests.test_role_evals.LiveRoleEvals -v

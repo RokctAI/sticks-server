@@ -110,17 +110,22 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(uncalculated_numbers("The R400,000 journal stays in.", ["the R400k journal"], []), [])
 
 
-# ROLE_EVAL_PROVIDER picks where the model runs: groq (default, free tier for testing) or anthropic (the model Sticks
-# ship on, Haiku; Ray 2026-12-11: make the harness good enough that Haiku does the work). Anthropic is called through
-# its OpenAI-compatible endpoint so the loop below is the same for both.
+# ROLE_EVAL_PROVIDER picks where the model runs: groq (default, free tier for testing) or gateway (the model Sticks
+# ship on, Haiku, through our own model gateway with the existing gateway key, as the engine reaches models; no model
+# key of its own). Ray 2026-12-11: make the harness good enough that Haiku does the work. The gateway forwards to
+# Anthropic's OpenAI-compatible endpoint, so the loop below is the same for both.
 PROVIDER = os.environ.get("ROLE_EVAL_PROVIDER", "groq").strip().lower() or "groq"
-if PROVIDER == "anthropic":
-    KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    BASE = "https://api.anthropic.com/v1"
+if PROVIDER == "gateway":
+    KEY = os.environ.get("STICKS_GATEWAY_KEY", "").strip()
+    BASE = os.environ.get("STICKS_GATEWAY_URL", "").strip().rstrip("/") + "/anthropic/v1"
+    if not os.environ.get("STICKS_GATEWAY_URL", "").strip():
+        KEY = ""
 else:
     KEY = os.environ.get("GROQ_API_KEY", "").strip()
     BASE = "https://api.groq.com/openai/v1"
 HEADERS = {"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"}
+if PROVIDER == "gateway":  # the gateway takes its key in Anthropic's own header (gateway.ts gatewayHeaders)
+    HEADERS = {"x-api-key": KEY, "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"}
 # Tried in order when ROLE_EVAL_MODEL is not set; Groq's list changes, so the first one it still serves is used.
 # The judge model; empty means the model that answered judges its own case.
 JUDGE = os.environ.get("ROLE_EVAL_JUDGE", "").strip()
@@ -136,7 +141,7 @@ def pick_models():
     chosen = os.environ.get("ROLE_EVAL_MODEL", "").strip()
     if chosen or not KEY:
         return [chosen] if chosen else []
-    if PROVIDER == "anthropic":
+    if PROVIDER == "gateway":
         return list(ANTHROPIC_PREFERRED)
     req = urllib.request.Request(f"{BASE}/models", headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -267,7 +272,7 @@ def system_prompt(role):
             f"Money is in ZAR.\n{pack['base']}{local}")
 
 
-@unittest.skipUnless(KEY, "set GROQ_API_KEY (or ROLE_EVAL_PROVIDER=anthropic and ANTHROPIC_API_KEY) to run the live role evals")
+@unittest.skipUnless(KEY, "set GROQ_API_KEY (or ROLE_EVAL_PROVIDER=gateway with STICKS_GATEWAY_URL and STICKS_GATEWAY_KEY) to run the live role evals")
 class LiveRoleEvals(unittest.TestCase):
     def test_roles(self):
         models = pick_models()
