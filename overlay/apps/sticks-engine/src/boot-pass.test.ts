@@ -116,6 +116,19 @@ describe("boot pass against the database (brief task 7)", () => {
     expect(runJobsFor(jobs, runId).length).toBe(1);
   });
 
+  it("while draining for an update, queued work is held; once lifted, the same pass enqueues it", async () => {
+    await handles.prisma.run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
+    let draining = true;
+    const held = recorder();
+    const result = await bootPass({ prisma: handles.prisma, jobs: held.publisher, held: () => draining });
+    expect(result).toEqual({ leasesRecovered: 0, queuedRecovered: 0, routinesDue: 0, nextDueAt: null });
+    expect(runJobsFor(held.jobs, runId).length).toBe(0);
+    draining = false;
+    const lifted = recorder();
+    await bootPass({ prisma: handles.prisma, jobs: lifted.publisher, held: () => draining });
+    expect(runJobsFor(lifted.jobs, runId).length).toBe(1);
+  });
+
   it("crash in the middle of a run: an expired lease is recovered, a live lease is left alone", async () => {
     const now = Date.now();
     await handles.prisma.run.update({

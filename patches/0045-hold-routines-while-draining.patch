@@ -1,0 +1,33 @@
+From c702a68ee0ce887f8f926e04b4b388d5042cb9a2 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 08:36:08 +0000
+Subject: [PATCH] Hold routine wakeups while the engine drains for an update
+ (Hermes-style idle-wait)
+
+---
+ packages/adapters/src/runs/assembly/run-routines.ts | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/packages/adapters/src/runs/assembly/run-routines.ts b/packages/adapters/src/runs/assembly/run-routines.ts
+index b4e300b..50bcd4a 100644
+--- a/packages/adapters/src/runs/assembly/run-routines.ts
++++ b/packages/adapters/src/runs/assembly/run-routines.ts
+@@ -177,7 +177,15 @@ async function gatesAllow(routine: { id: string; botId: string; spaceId: string
+   return true;
+ }
+ 
++/**
++ * Sticks (patch 0045): holds asked before a routine occurrence runs. Unlike a gate, a hold neither runs nor
++ * skips the occurrence: nextRunAt is left as it is, so the engine's boot pass enqueues it again once the hold
++ * lifts (after a deploy, on the new engine; or on resume). Used while the engine drains before an update.
++ */
++export const routineHolds: Array<() => boolean> = [];
++
+ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, scheduledFor: string) {
++  if (routineHolds.some((held) => held())) return;
+   const scheduledAt = new Date(scheduledFor);
+   if (!Number.isFinite(scheduledAt.getTime())) return;
+   const routine = await deps.prisma.routine.findUnique({
+-- 
+2.43.0
+

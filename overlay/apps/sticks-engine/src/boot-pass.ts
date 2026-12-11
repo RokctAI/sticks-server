@@ -46,6 +46,9 @@ type BootDeps = {
   now?: () => Date;
   /** The daily end-of-day job (end-of-day-wiring.ts). Optional: without it the scheduler holds no such time. */
   endOfDay?: { nextAt(now: Date): Date; run(endAt: Date): Promise<void> };
+  /** True while the whole engine drains before an update (drain.ts): nothing is enqueued, the timer is not armed,
+   *  and resume calls kick() so the held work starts. A deploy that restarts instead picks it up on the new engine. */
+  held?: () => boolean;
 };
 
 /**
@@ -61,6 +64,7 @@ type BootDeps = {
 export async function bootPass(deps: BootDeps): Promise<BootPassResult> {
   const now = deps.now ? deps.now() : new Date();
   const { prisma, jobs } = deps;
+  if (deps.held?.()) return { leasesRecovered: 0, queuedRecovered: 0, routinesDue: 0, nextDueAt: null };
 
   const expired = await prisma.run.findMany({
     where: { status: { in: ["leased", "running"] }, leaseExpiresAt: { lte: now } },
@@ -116,6 +120,8 @@ export type BootScheduler = {
   ready: Promise<BootPassResult>;
   /** Clears the one timer. Safe to call twice. */
   stop(): void;
+  /** Runs a pass now (after a drain is lifted) and re-arms. */
+  kick(): Promise<BootPassResult | undefined>;
 };
 
 /**
@@ -174,6 +180,7 @@ export function startBootScheduler(deps: BootDeps & { onError?: (error: unknown)
       if (!result) throw new Error("the boot pass failed; see onError");
       return result;
     }),
+    kick: () => run(),
     stop() {
       stopped = true;
       if (timer) clearTimeout(timer);

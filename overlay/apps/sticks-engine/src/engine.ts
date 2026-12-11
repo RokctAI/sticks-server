@@ -66,7 +66,7 @@ import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs } from "./drain.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } from "./duty.js";
-import { routineGates } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
+import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
@@ -226,9 +226,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         select: { nextMessageSeq: true, historyCompactedUpToSeq: true, historyCompactionSummary: true },
       }),
   });
+  // Hold queued work and routines while the whole engine drains before an update (Hermes-style "wait until idle").
+  routineHolds.push(() => drainFlag.draining);
   const scheduler = startBootScheduler({
     prisma: handles.prisma,
     jobs: handles.jobs,
+    held: () => drainFlag.draining,
     endOfDay: endOfDayHookFromEnv(
       env,
       endOfDayDeps,
@@ -756,6 +759,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         return c.json({ draining: false, site: s.site });
       }
       await drain.set(false);
+      await scheduler.kick(); // start what was held while draining
       return c.json({ draining: false });
     });
   }
