@@ -21,6 +21,7 @@ import { ensureWeeklyReview } from "./weekly-review.js";
 import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
+import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
@@ -1147,6 +1148,28 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         throw error;
       }
       return c.json({ changed: await syncBriefAudience(sql) });
+    });
+    // Approval limits (Ray 2026-12-11; approval-limits.ts): GET /internal/limits/mine reads the space's limits,
+    // POST {limits} sets them. Owner only, like the operator. The tenant comes from the organization.
+    handles.app.get("/internal/limits/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const t = await operatorTenant(org);
+      return c.json({ owner, limits: t ? await readLimits(sql, t.space_id) : {} });
+    });
+    handles.app.post("/internal/limits/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ error: "unknown workspace" }, 404);
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      try {
+        return c.json({ limits: await saveLimits(sql, t.space_id, body.limits) });
+      } catch (error) {
+        if (error instanceof LimitsError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
     });
     // Assign a Stick to a person (Ray 2026-12-06; assigned-people.ts): GET /internal/assignments/mine lists the
     // workspace's assignments and whether the plan allows it; POST {bot_id, person, person_name, kind, credit_cap} assigns,
