@@ -29,12 +29,14 @@ function bearerFor(role: string, nonce: string): string {
 }
 
 /** A fake database: records each statement and answers the few reads the session layer makes. */
-function fakeDb(opts: { org?: string; space?: string; guestTokens?: string[] } = {}) {
+/** `assigned` (default true): the signing-in member has an assigned Stick. */
+function fakeDb(opts: { org?: string; space?: string; guestTokens?: string[]; assigned?: boolean } = {}) {
   const calls: Array<{ sql: string; values: unknown[] }> = [];
   const query = async (sql: string, values: unknown[] = []) => {
     calls.push({ sql, values });
     if (sql.includes("FROM organization")) return opts.org ? [{ id: opts.org }] : [];
     if (sql.includes("FROM spaces")) return opts.space ? [{ id: opts.space }] : [];
+    if (sql.includes("FROM sticks_assignments")) return opts.assigned === false ? [] : [{}];
     if (sql.includes("JOIN sticks_guest")) return (opts.guestTokens ?? []).includes(values[0] as string) ? [{}] : [];
     return [];
   };
@@ -91,6 +93,15 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
     expect(await replay.json()).toEqual({ error: "replay" });
     expect(db.calls.length).toBe(calls);
     expect((await front(db, "").fetch(post(SIGN_IN_PATH, { authorization: once }), env)).status).toBe(401);
+  });
+
+  it("a member or guest with no assigned Stick is refused; the owner is not (Ray 2026-12-06)", async () => {
+    const db = fakeDb({ org: "org-1", assigned: false });
+    const res = await front(db).fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Member", "n9") }), env);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "no_stick_assigned" });
+    expect((await front(db).fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Guest", "n10") }), env)).status).toBe(403);
+    expect((await front(db).fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Owner", "n11") }), env)).status).toBe(200);
   });
 
   it("other sign-in routes are closed; reading the session and signing out stay open", async () => {
