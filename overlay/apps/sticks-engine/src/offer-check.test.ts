@@ -21,6 +21,6 @@ describe("offer only what works now", () => {
     expect(onlyDoable(offers, ["mail"]).map((o) => o.label)).toEqual(["Remind me at 7 PM", "Reply to Lowveld"]);
   });
   it("every Stick is told to offer only what it can do now", () => {
-    expect(ROLE_STANCE).toMatch(/Offer only what you can do now; reminders never need a calendar/);
+    expect(ROLE_STANCE).toMatch(/Offer only what you can do now; reminders need no calendar/);
   });
 });
