@@ -10,7 +10,7 @@ import { cleanOutgoing } from "./swear-filter.js";
 import { asksToUnsubscribe } from "./plugins/gmail.js";
 
 export const EMAIL_PLUGIN_NAME = "email";
-export const EMAIL_OPS = ["search", "read", "send", "folders", "senders", "unsubscribe", "move"] as const;
+export const EMAIL_OPS = ["search", "read", "send", "folders", "senders", "unsubscribe", "unsubscribed", "undo_unsubscribe", "move"] as const;
 
 export function emailPluginDocument(engineUrl: string): unknown {
   const q = (name: string, type: string, description: string, required = false) => ({ name, in: "query", required, schema: { type }, description });
@@ -65,6 +65,25 @@ export function emailPluginDocument(engineUrl: string): unknown {
             content: { "application/json": { schema: { type: "object", required: ["uid", "owner_words"], properties: { uid: { type: "string" }, folder: { type: "string" }, owner_words: { type: "string", description: "The person's own message asking to unsubscribe, quoted exactly" } } } } },
           },
           responses: { "200": { description: "Unsubscribed, or a link to open" } },
+        },
+      },
+      "/internal/email/unsubscribed": {
+        get: {
+          operationId: "email_unsubscribed",
+          summary: "The undo list: every sender the person was unsubscribed from, with how and when. Show it when they ask.",
+          responses: { "200": { description: "Unsubscribed senders" } },
+        },
+      },
+      "/internal/email/undo_unsubscribe": {
+        post: {
+          operationId: "email_undo_unsubscribe",
+          summary:
+            "Take a sender off the undo list. Then tell the person to sign up again on the sender's site, and offer to move that sender's mail back from Archive with email_move.",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { type: "object", required: ["sender"], properties: { sender: { type: "string" } } } } },
+          },
+          responses: { "200": { description: "Taken off the list" } },
         },
       },
       "/internal/email/move": {
@@ -136,7 +155,9 @@ const ALLOWED: Record<(typeof EMAIL_OPS)[number], { method: "GET" | "POST"; fiel
   send: { method: "POST", fields: ["to", "subject", "body", "cc", "in_reply_to", "attachments"] },
   folders: { method: "GET", fields: [] },
   senders: { method: "GET", fields: ["folder", "limit"] },
-  unsubscribe: { method: "POST", fields: ["uid", "folder"] },
+  unsubscribe: { method: "POST", fields: ["uid", "owner_words", "folder"] },
+  unsubscribed: { method: "GET", fields: [] },
+  undo_unsubscribe: { method: "POST", fields: ["sender"] },
   move: { method: "POST", fields: ["uids", "to_folder", "folder"] },
 };
 

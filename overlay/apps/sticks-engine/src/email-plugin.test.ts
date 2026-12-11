@@ -6,7 +6,7 @@ describe("email plugin", () => {
   it("reads run free and send asks", () => {
     const d = draftFromOpenApi("email", emailPluginDocument("https://e.example"));
     expect(d.status).toBe("draft");
-    expect(d.operations.map((o) => o.method).sort()).toEqual(["GET", "GET", "GET", "GET", "POST", "POST", "POST"]);
+    expect(d.operations.map((o) => o.method).sort()).toEqual(["GET", "GET", "GET", "GET", "GET", "POST", "POST", "POST", "POST"]);
   });
 
   it("seeds once as a draft", async () => {
@@ -22,7 +22,7 @@ describe("email plugin", () => {
     const repo = { get: async (n: string) => store.get(n) as never, put: async (p: { name: string }) => void store.set(p.name, p as never) } as never;
     expect(await seedEmailPlugin(repo, "https://e.example")).toBe(true);
     expect(store.get("email")!.status).toBe("approved");
-    expect(store.get("email")!.operations).toHaveLength(7);
+    expect(store.get("email")!.operations).toHaveLength(9);
     expect(await seedEmailPlugin(repo, "https://e.example")).toBe(false);
   });
 
@@ -70,8 +70,12 @@ describe("unsubscribe only on the owner's explicit ask (Ray 2026-12-11)", () => 
       expect(() => emailGatewayRequest("unsubscribe", "POST", new URLSearchParams(), { uid: "7", owner_words: words })).toThrow(/did not ask to unsubscribe/);
     }
   });
-  it("an explicit ask passes, and the owner's words are not sent on", () => {
+  it("an explicit ask passes, and Pulsar checks the owner's words again", () => {
     const r = emailGatewayRequest("unsubscribe", "POST", new URLSearchParams(), { uid: "7", owner_words: "Unsubscribe me from the gym mails" });
-    expect(r).toEqual({ cmd: "api.connectors.email.unsubscribe", payload: { uid: "7" } });
+    expect(r).toEqual({ cmd: "api.connectors.email.unsubscribe", payload: { uid: "7", owner_words: "Unsubscribe me from the gym mails" } });
+  });
+  it("the undo list and undo go to Pulsar", () => {
+    expect(emailGatewayRequest("unsubscribed", "GET", new URLSearchParams(), {}).cmd).toBe("api.connectors.email.unsubscribed");
+    expect(emailGatewayRequest("undo_unsubscribe", "POST", new URLSearchParams(), { sender: "n@shop.co" }).payload).toEqual({ sender: "n@shop.co" });
   });
 });
