@@ -1,6 +1,6 @@
-// Hub bug-checker Stick (Ray 2026-12-09: "On hub stick should create a stick that checks bugs").
-// The lead creates it; it watches the hub Error Log, the status page and thumbs-down replies, and files each
-// problem once as a Bug on the product's roadmap. Fixes go to builders (develop only).
+// Hub bug fixer Stick (Ray 2026-12-09; renamed 2026-12-11: code watches; the Stick only fixes). The hub's code
+// (core pulsar/error_watch.py) watches the Error Log and wakes the Stick only for a new kind of error; these helpers
+// file each problem once as a Bug on the product's roadmap. Fixes go to builders (develop only).
 
 export type BugSignal =
   | { source: "error_log"; method: string; error: string; site?: string }
@@ -59,7 +59,7 @@ export function bugsToFile(signals: BugSignal[], alreadyFiled: Set<string>): Roa
     feature: title(first),
     type: "Bug",
     status: "Bugs",
-    explanation: `Found by the hub bug-checker Stick (${first.source}), seen ${count} time(s). Fingerprint: ${fp}`,
+    explanation: `Found by the hub bug-fixer Stick (${first.source}), seen ${count} time(s). Fingerprint: ${fp}`,
     fingerprint: fp,
   }));
 }

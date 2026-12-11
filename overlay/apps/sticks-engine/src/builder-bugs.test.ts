@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bugsToFile, fingerprint } from "./builder-bugs.js";
 
-describe("hub bug-checker Stick (Ray 2026-12-09)", () => {
+describe("hub bug-fixer Stick (Ray 2026-12-09)", () => {
   it("groups repeats of one error, ignoring ids and numbers", () => {
     const a = { source: "error_log" as const, method: "api.sticks.chat", error: "Traceback\nKeyError: 'abc123'" };
     const b = { source: "error_log" as const, method: "api.sticks.chat", error: "Traceback\nKeyError: 'zzz999'" };
