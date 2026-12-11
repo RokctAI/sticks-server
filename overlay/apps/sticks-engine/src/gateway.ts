@@ -7,6 +7,7 @@ import { readSecret, SECRETS_DIR } from "./config.js";
 export const PROVIDER_AUTH: Readonly<Record<string, "x-api-key" | "bearer">> = {
   anthropic: "x-api-key",
   openai: "bearer",
+  groq: "bearer",
 };
 
 /**

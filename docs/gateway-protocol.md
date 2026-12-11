@@ -81,3 +81,5 @@ building is off and the platform key is untouched. Every other engine refuses to
 ## Backup models (patch 0046, 2026-12-11)
 
 `STICKS_BACKUP_MODELS` (same spelling as `STICKS_AUTO_MODELS`, comma separated) lists the models a run moves to when its main model fails (overloaded, down). The running model is skipped. A switch loses that conversation's prompt cache, so the next call costs more. A run whose model was picked by hand keeps it (upstream rule).
+
+Order (Ray 2026-12-11): the other Claude models first, for when one model is overloaded, then Groq (`groq/openai/gpt-oss-120b`) last, for a full Anthropic outage. Providers named here are hosted by the gateway (the hub's wallet pays); the gateway holds the Groq key (`STICKS_GATEWAY_GROQ_KEY`), never the engine. With no Groq key the gateway answers 503 at `/groq/` and that backup is skipped.
