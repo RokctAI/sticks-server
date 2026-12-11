@@ -40,6 +40,7 @@ import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/ru
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
+import { claudeStatus, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
@@ -228,6 +229,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   });
   // Hold queued work and routines while the whole engine drains before an update (Hermes-style "wait until idle").
   routineHolds.push(() => drainFlag.draining);
+  // Backup mode (claude-status.ts): while all of Anthropic is down, routines wait too (held, not skipped).
+  routineHolds.push(() => claudeStatus.down);
+  {
+    const probeGateway = env.STICKS_GATEWAY_URL?.trim();
+    if (probeGateway && (env.STICKS_BACKUP_MODELS ?? "").includes("groq/")) {
+      const stopProbe = startClaudeProbe(probeGateway, () => readGatewayKey(dir, env), (down) => {
+        logger.info(down ? "Anthropic down: backup mode on" : "Anthropic back: backup mode off");
+        if (!down) void scheduler.kick(); // start the routines that waited
+      });
+      void stopProbe;
+    }
+  }
   const scheduler = startBootScheduler({
     prisma: handles.prisma,
     jobs: handles.jobs,
@@ -686,9 +699,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const raw = sessionTokenFrom(c.req.raw.headers);
     const signed = raw ? ((await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[]).length > 0 : false;
     if (!signed || !raw) return c.json({ error: "unauthorized" }, 401);
-    if (drainFlag.draining) return c.json({ updating: true });
+    const backup = claudeStatus.down;
+    if (drainFlag.draining) return c.json({ updating: true, backup });
     const org = drainingOrgs.size ? await sessionOrg(sql, raw) : undefined;
-    return c.json({ updating: org !== undefined && drainingOrgs.has(org) });
+    return c.json({ updating: org !== undefined && drainingOrgs.has(org), backup });
   });
 
   // Curated app catalog (Ray 11-28): hidden until the hub pushes the apps it has listed with every need satisfied.
@@ -860,7 +874,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           }),
         ),
       enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined),
-      draining: (e) => drainFlag.draining || drainingOrgs.has(orgOfSpace.get(e.spaceId) ?? ""),
+      draining: (e) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(e.spaceId) ?? ""),
       schedule: (fn, ms) => setTimeout(fn, ms).unref(),
       now: () => new Date(),
     };
@@ -932,7 +946,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           read,
           settings: () => settings.get().keepGoing,
           onDuty: async (botId, at) => dutyState(await duty.get(botId), at).on_duty,
-          draining: (ev) => drainFlag.draining || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
+          draining: (ev) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
           queueFollowUp,
         },
         e,
