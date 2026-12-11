@@ -68,6 +68,10 @@ describe("calculator", () => {
     expect(r('is_working_day("2026-04-06")')).toBe("no: Family Day");
     expect(r('is_working_day("2027-03-22")')).toBe("no: Human Rights Day (observed)");
     expect(r('is_working_day("2026-12-07")')).toBe("yes");
+    // The holidays a working-day answer skipped are named, so the reply can say which (small-model harness).
+    const note = calculate('add_working_days("2026-12-14", 10)', undefined, { country: "ZA", timeZone: "Africa/Johannesburg" }).note ?? "";
+    expect(note).toContain("2026-12-16 Day of Reconciliation");
+    expect(note).toContain("2026-12-26 Day of Goodwill");
     expect(saPublicHolidays(2026).size).toBe(13); // 12 days plus Women's Day observed on Monday 10 August
   });
   it("sums, counts and measures text exactly", () => {
