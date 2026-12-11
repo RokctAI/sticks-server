@@ -18,26 +18,32 @@
 // fixed role cards (same names and roles every time) and archives them when the sitting closes. MINUTES are kept: the
 // chair writes them to its memory, plain code stores them and feeds the last minutes to the next sitting.
 //
-// THE CHIEF OF STAFF NEVER SITS ITSELF (Ray 2026-12-11): each sitting gets a fresh "Chief of staff (delegate)" made
-// with the other members. Its brief is the permanent chief of staff's memory note BRIEF_FOR_BOARD_PATH (positions,
-// numbers, what it asks for), which the chief of staff keeps current in the turns it already runs. The delegate holds
-// the chief of staff's proxy (Ray): when something comes up that the brief does not cover, it asks the permanent chief
-// of staff right then in a line or two, never forwarding the board's discussion. It writes a short private report (decisions, actions given
-// to the chief of staff, concerns, how the board leaned) to its own memory; plain code appends that report to the
-// permanent chief of staff's memory note BOARD_REPORTS_PATH, separate from the minutes, and the delegate is archived
-// with the rest. The permanent chief of staff's context stays small and free of board chatter.
+// PERMANENT STICKS NEVER SIT THEMSELVES (Ray 2026-12-11, standing rule for every meeting): a permanent Stick that
+// attends (the chief of staff at both boards, Market watch at the advisory board) sends a fresh proxy of itself, made
+// with the other members and archived with them. The proxy speaks from the permanent Stick's memory note
+// BRIEF_FOR_BOARD_PATH, asks the permanent Stick live in a line or two when something is not covered (never forwarding
+// the discussion), and writes a short private report to its own memory. Plain code adds that report to the permanent
+// Stick's memory note BOARD_REPORTS_PATH, separate from the minutes. Permanent Sticks keep small, clean contexts.
+//
+// AGENDA FIRST (Ray 2026-12-11): each sitting opens with an agenda drawn up in plain code (open actions from the last
+// minutes, what called the sitting, the board's standing items; a special sitting gets a short agenda around its
+// decision). Every permanent Stick that sends a proxy gets the agenda and rewrites its brief for those items only; the
+// board is seated once the briefs are in (or after an hour), and the minutes follow the agenda item by item.
 //
 // Credits: deciding when to sit, opening and closing a sitting, and reading calls are plain code. Model turns run only
 // while a board sits. A call is a line the chief of staff writes to its memory note BOARD_CALLS_PATH (the brief and the
 // review already read the numbers, so spotting a shift costs no extra turn).
 import { randomUUID } from "node:crypto";
 
+import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
+import { ensureMarketWatch, marketWatchId } from "./market-watch.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
 
 export type BoardKind = "advisory" | "directors";
-export type Seat = { key: string; name: string; card: string };
-export type Lead = { id: string; spaceId: string; userId: string };
+/** A seat is either made fresh from its role card, or is the proxy of a permanent Stick ("chief" or "market"). */
+export type Permanent = "chief" | "market";
+export type Seat = { key: string; name: string; card: string; proxyOf?: Permanent };
 
 const NEVER =
   "You never contact customers, suppliers or anyone outside the company, change company records, buy, pay, sign or send " +
@@ -52,15 +58,7 @@ export const ADVISORY_SEATS: Seat[] = [
       "decide. Run the sitting: ask each member for their view with message_bot, keep it short, and agree at most three " +
       "pieces of advice.",
   },
-  {
-    key: "market",
-    name: "Market watch",
-    card:
-      "You watch the market so the company is never surprised: customers' demand, competitors (prices, new offers, " +
-      "openings and closings), suppliers and input prices, the economy that touches this business (interest rate, fuel, " +
-      "exchange rate, power cuts) and sector rules. Use public sources only and give each fact its source and date. When " +
-      "a number moved, say whether the market explains it or whether it is the company itself.",
-  },
+  { key: "market", name: "Market watch (proxy)", card: "", proxyOf: "market" },
   {
     key: "sales",
     name: "Customers & sales",
@@ -113,22 +111,26 @@ export const DIRECTOR_SEATS: Seat[] = [
   },
 ];
 
-/** The chief of staff's stand-in at one sitting. Its card is completed with the permanent chief of staff's brief. */
-export const DELEGATE_SEAT: Seat = {
-  key: "delegate",
-  name: "Chief of staff (delegate)",
-  card:
-    "You attend this board sitting holding the proxy of the company's chief of staff, who does not attend. Speak from " +
-    "the brief below: give its positions and numbers, ask for what it asks for, and answer the board's questions from " +
-    "it. When something comes up that the brief does not cover, ask the chief of staff right then with message_bot in " +
-    "one or two short lines (the question and the options), and use its answer; never send it the board's discussion. " +
-    "When the sitting ends, write a private report for the chief of staff to your memory note report.md: decisions " +
-    "taken, actions given to the chief of staff, concerns raised and how the board leaned. At most 12 lines. The report " +
-    "is not the minutes.",
-};
-export const DELEGATE_REPORT_PATH = "report.md";
+export const CHIEF_PROXY_SEAT: Seat = { key: "chief", name: "Chief of staff (proxy)", card: "", proxyOf: "chief" };
+export const PERMANENT_NAME: Record<Permanent, string> = { chief: "the chief of staff", market: "Market watch" };
+/** The proxy's memory note its private report goes in. */
+export const PROXY_REPORT_PATH = "report.md";
 
-export const SEATS: Record<BoardKind, Seat[]> = { advisory: [...ADVISORY_SEATS, DELEGATE_SEAT], directors: [...DIRECTOR_SEATS, DELEGATE_SEAT] };
+/** The card of a proxy for a permanent Stick at one sitting. Pure; tested. */
+export function proxyCard(of: Permanent, permanentId: string, brief: string): string {
+  const who = PERMANENT_NAME[of];
+  return [
+    `You attend this board sitting holding the proxy of ${who} (Stick ${permanentId}), which never attends itself.`,
+    "Speak from the brief below: give its positions and findings, ask for what it asks for, and answer the board's",
+    `questions from it. When something comes up that the brief does not cover, ask ${who} right then with message_bot in`,
+    "one or two short lines (the question and the options) and use its answer; never send it the board's discussion.",
+    `When the sitting ends, write a private report for ${who} to your memory note ${PROXY_REPORT_PATH}: decisions taken,`,
+    `actions given to ${who}, concerns raised and how the board leaned. At most 12 lines. The report is not the minutes.`,
+    `\nBrief:\n${brief || "(no brief: commit to nothing, listen and report)"}`,
+  ].join(" ");
+}
+
+export const SEATS: Record<BoardKind, Seat[]> = { advisory: [...ADVISORY_SEATS, CHIEF_PROXY_SEAT], directors: [...DIRECTOR_SEATS, CHIEF_PROXY_SEAT] };
 export const BOARD_TITLE: Record<BoardKind, string> = { advisory: "Advisory board", directors: "Board of directors" };
 
 /** Board Sticks are made per sitting: `sticks-board:<sitting id>:<seat>`. */
@@ -140,13 +142,11 @@ export const BOARD_COLOR = "#8A7FD4";
 export const MINUTES_PATH = "minutes.md";
 /** The chief of staff's memory note for calling a sitting. One call per line: "advisory: <why>" or "directors: <why>". */
 export const BOARD_CALLS_PATH = "board-calls.md";
-/** The chief of staff's brief for its delegate: positions, numbers, what it asks the boards for. */
-export const BRIEF_FOR_BOARD_PATH = "brief-for-board.md";
-/** Where the delegates' private reports land in the chief of staff's memory (newest first, last 10 kept). */
-export const BOARD_REPORTS_PATH = "board-reports.md";
 
 /** Extra sittings: at most one advisory every 3 days and one special directors' sitting a day. */
 export const EXTRA_GAP_MS: Record<BoardKind, number> = { advisory: 3 * 86_400_000, directors: 86_400_000 };
+/** Permanent Sticks get this long to brief their proxies on the agenda before the board is seated anyway. */
+export const BRIEFING_MAX_MS = 3_600_000;
 /** A sitting closes once its chair has written minutes, or after this long whatever happened. */
 export const SITTING_MAX_MS = 3 * 3_600_000;
 /** The thresholds the chief of staff uses to call the advisory board. */
@@ -159,7 +159,11 @@ export const BOARDS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_board_sitting
   reason text NOT NULL,
   regular boolean NOT NULL,
   seats jsonb NOT NULL DEFAULT '{}'::jsonb,
+  proxies jsonb NOT NULL DEFAULT '{}'::jsonb,
+  agenda text NOT NULL DEFAULT '',
+  phase text NOT NULL DEFAULT 'briefing',
   opened_at timestamptz NOT NULL DEFAULT now(),
+  seated_at timestamptz,
   closed_at timestamptz,
   minutes text
 )`;
@@ -171,9 +175,9 @@ export function boardCallRule(): string {
     "or more against the same point last month, or a scorecard number turned Behind or Off track, add a line",
     `'advisory: <what moved>' to your memory note ${BOARD_CALLS_PATH}. Before you go ahead with a decision above the`,
     `approval limits, or when the owner asks for a board meeting, add 'directors: <the decision>' to ${BOARD_CALLS_PATH}`,
-    `and wait for the board's minutes. You never sit on a board yourself: a delegate goes for you. Keep your memory note`,
+    `and wait for the board's minutes. You never sit on a board yourself: a proxy of you goes. Keep your memory note`,
     `${BRIEF_FOR_BOARD_PATH} current in a few lines (your positions, the key numbers, what you ask the boards for); the`,
-    `delegate holds your proxy and asks you in a line or two when something is not covered: answer it briefly. Its private reports arrive in ${BOARD_REPORTS_PATH}: act on what it says you owe.`,
+    `proxy asks you in a line or two when something is not covered: answer it briefly. Its private reports arrive in ${BOARD_REPORTS_PATH}: act on what it says you owe.`,
     "If the board blocks a decision, do not go ahead unless the owner or the",
     "shareholders overrule it. Share each board's advice and decisions in your next brief in one or two lines.",
   ].join(" ");
@@ -220,25 +224,27 @@ export function regularDue(board: BoardKind, lastRegular: Date | undefined, now:
 export function sittingPrompt(args: {
   board: BoardKind;
   reason: string;
+  agenda: string;
   operator: boolean;
   members: Array<{ id: string; seat: Seat }>;
   lastMinutes?: string;
 }): string {
-  const { board, reason, operator, members, lastMinutes } = args;
+  const { board, reason, agenda, operator, members, lastMinutes } = args;
   const runner = operator ? "the chief of staff, who runs the company as its operator" : "the owner, who runs the company";
-  const who = members.filter((m) => m.seat.key !== "chair" && m.seat.key !== DELEGATE_SEAT.key).map((m) => `${m.seat.name} (Stick ${m.id})`).join(", ");
-  const delegate = members.find((m) => m.seat.key === DELEGATE_SEAT.key);
-  const cos = delegate ? ` The chief of staff is represented by its delegate (Stick ${delegate.id}); ask the delegate for its report and positions, and tell it when the sitting ends so it writes its report.` : "";
+  const who = members.filter((m) => m.seat.key !== "chair").map((m) => `${m.seat.name} (Stick ${m.id})`).join(", ");
+  const proxies = members.filter((m) => m.seat.proxyOf);
+  const cos = proxies.length ? ` ${proxies.map((m) => m.seat.name).join(" and ")} hold proxies; when the sitting ends, tell each of them so they write their reports.` : "";
   const people =
     board === "directors"
-      ? `The owner is one director. ${operator ? "The chief of staff is the executive director and reports to the board; its delegate reports for it." : "The owner runs the company and reports to the board."}${cos}`
+      ? `The owner is one director. ${operator ? "The chief of staff is the executive director and reports to the board; its proxy reports for it." : "The owner runs the company and reports to the board."}${cos}`
       : `The board advises ${runner}.${cos}`;
   return [
     `${BOARD_TITLE[board]} sitting. Why it sits: ${reason}.`,
+    `Agenda (take the items in order; the proxies were briefed on it):\n${agenda}\n`,
     `Members you can ask with message_bot: ${who}. ${people}`,
     lastMinutes ? `Minutes of the last sitting (check what was agreed and follow up open actions):\n${lastMinutes}\n` : "This is the board's first sitting.",
     "Use today's numbers from Pulsar only.",
-    `When done, write the minutes to your memory note ${MINUTES_PATH}: date, who sat, each item with the advice or`,
+    `When done, write the minutes to your memory note ${MINUTES_PATH}, following the agenda item by item: date, who sat, for each item the advice or`,
     "decision (approve, push back or block, with the reason), and open actions with who does them. Keep it under 25",
     "lines. Then reply with the minutes. The board's members are made for this sitting only; what is not in the",
     "minutes is forgotten.",
@@ -256,14 +262,14 @@ export type BoardDeps = {
   timezone: string;
 };
 
-type SittingRow = { id: string; space_id: string; board: BoardKind; reason: string; regular: boolean; seats: Record<string, string>; opened_at: Date; closed_at: Date | null; minutes: string | null };
+type SittingRow = { id: string; space_id: string; board: BoardKind; reason: string; regular: boolean; seats: Record<string, string>; proxies?: Record<string, string>; agenda?: string; phase?: string; opened_at: Date; seated_at?: Date | null; closed_at: Date | null; minutes: string | null };
 
 async function memoryNote(query: SqlQuery, botId: string, path: string): Promise<string> {
   const rows = (await query(`SELECT content FROM memory_documents WHERE "botId" = $1 AND scope = 'bot' AND path = $2 LIMIT 1`, [botId, path])) as Array<{ content: string }>;
   return rows[0]?.content ?? "";
 }
 
-/** Puts a delegate's report first in the chief of staff's reports note, keeping the last 10. */
+/** Puts a proxy's report first in its permanent Stick's reports note, keeping the last 10. */
 export async function appendReport(query: SqlQuery, lead: Lead, report: string, now: Date): Promise<void> {
   const old = await memoryNote(query, lead.id, BOARD_REPORTS_PATH);
   const parts = [report, ...old.split("\n---\n").filter((x) => x.trim())].slice(0, 10);
@@ -275,54 +281,138 @@ export async function appendReport(query: SqlQuery, lead: Lead, report: string, 
   );
 }
 
-/** Makes the seat Sticks for a sitting, owned by the space's owner. */
-async function seatSticks(query: SqlQuery, lead: Lead, sittingId: string, board: BoardKind, now: Date, brief: string): Promise<Array<{ id: string; seat: Seat }>> {
-  const out: Array<{ id: string; seat: Seat }> = [];
+/** The permanent Stick behind a proxy seat, made when missing. */
+async function permanentId(query: SqlQuery, lead: Lead, of: Permanent, now: Date): Promise<string> {
+  if (of === "chief") return lead.id;
+  return (await marketWatchId(query, lead.spaceId)) ?? (await ensureMarketWatch(query, lead, now));
+}
+
+/** Makes the seat Sticks for a sitting, owned by the space's owner. Proxies carry their permanent Stick's brief. */
+async function seatSticks(query: SqlQuery, lead: Lead, sittingId: string, board: BoardKind, now: Date): Promise<Array<{ id: string; seat: Seat; permanent?: string }>> {
+  const out: Array<{ id: string; seat: Seat; permanent?: string }> = [];
   for (const seat of SEATS[board]) {
     const id = randomUUID();
+    let card = seat.card;
+    let permanent: string | undefined;
+    if (seat.proxyOf) {
+      permanent = await permanentId(query, lead, seat.proxyOf, now);
+      card = proxyCard(seat.proxyOf, permanent, (await memoryNote(query, permanent, BRIEF_FOR_BOARD_PATH)).trim().slice(0, 4000));
+    }
     await query(
       `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
-      [id, lead.spaceId, lead.userId, seat.name, BOARD_TITLE[board], seat.key === DELEGATE_SEAT.key ? `${seat.card}\nThe chief of staff to ask: Stick ${lead.id}.\nBrief from the chief of staff:\n${brief || "(no brief: commit to nothing, listen and report)"}\n${NEVER}` : `${seat.card} ${NEVER}`, BOARD_COLOR, boardSpawnKey(sittingId, seat.key), now],
+      [id, lead.spaceId, lead.userId, seat.name, BOARD_TITLE[board], `${card} ${NEVER}`, BOARD_COLOR, boardSpawnKey(sittingId, seat.key), now],
     );
     await ensureStickSetup(query, { id, spaceId: lead.spaceId, userId: lead.userId }, now);
-    out.push({ id, seat });
+    out.push({ id, seat, permanent });
   }
   return out;
 }
 
 /** Opens a sitting: seats the board and starts the chair. Returns the sitting id. */
-export async function openSitting(deps: BoardDeps, lead: Lead, board: BoardKind, reason: string, regular: boolean, now: Date = new Date()): Promise<string> {
+/** Standing items each board covers at a regular sitting. */
+export const STANDING_ITEMS: Record<BoardKind, string[]> = {
+  advisory: ["The market since the last sitting", "Customers and sales", "Funding, grants and tenders worth going for", "How companies in this sector are doing it better"],
+  directors: ["Performance against the quarter's goals", "Cash, books and audit", "Risks, compliance and tax", "The chief of staff's plans for next quarter"],
+};
+
+/**
+ * The chair's agenda (Ray 2026-12-11: "board meetings need agenda"), drawn up in plain code before the sitting: open
+ * actions from the last minutes, what called the sitting, then the board's standing items. A special sitting gets a
+ * short agenda around the decision that called it. Pure; tested.
+ */
+export function buildAgenda(board: BoardKind, regular: boolean, reasons: string[], lastMinutes?: string): string[] {
+  const items: string[] = [];
+  if (lastMinutes) items.push("Open actions from the last minutes");
+  for (const r of reasons) items.push(regular ? `Raised: ${r}` : `Decision: ${r}`);
+  if (regular) items.push(...STANDING_ITEMS[board]);
+  else if (board === "directors") items.push("Risks and cost of the decision", "Approve, push back or block");
+  else items.push("Is it the market or the company?", "Advice to whoever runs the company");
+  return items;
+}
+
+export const agendaText = (items: string[]) => items.map((x, i) => `${i + 1}. ${x}`).join("\n");
+
+/** What a permanent Stick gets before a sitting, so its proxy carries only what the agenda needs. Pure; tested. */
+export function briefingPrompt(board: BoardKind, agenda: string): string {
+  return [
+    `The ${BOARD_TITLE[board].toLowerCase()} sits soon. Agenda:\n${agenda}\n`,
+    `A proxy of you will attend. Rewrite your memory note ${BRIEF_FOR_BOARD_PATH} for this agenda only, item by item, in at`,
+    "most 12 lines: your position, the facts or numbers behind it, and what you ask for. Leave out anything not on the",
+    "agenda. Do not reply with the brief; just save it.",
+  ].join(" ");
+}
+
+async function noteUpdatedAt(query: SqlQuery, botId: string, path: string): Promise<Date | undefined> {
+  const rows = (await query(`SELECT "updatedAt" FROM memory_documents WHERE "botId" = $1 AND scope = 'bot' AND path = $2 LIMIT 1`, [botId, path])) as Array<{ updatedAt: Date }>;
+  return rows[0] ? new Date(rows[0].updatedAt) : undefined;
+}
+
+/** The permanent Sticks that send a proxy to a board. */
+async function permanentsFor(query: SqlQuery, lead: Lead, board: BoardKind, now: Date): Promise<string[]> {
+  const out: string[] = [];
+  for (const seat of SEATS[board]) if (seat.proxyOf) out.push(await permanentId(query, lead, seat.proxyOf, now));
+  return out;
+}
+
+/** Opens a sitting: draws up the agenda and asks each permanent Stick to brief its proxy. Returns the sitting id. */
+export async function openSitting(deps: BoardDeps, lead: Lead, board: BoardKind, reasons: string[], regular: boolean, now: Date = new Date()): Promise<string> {
   const { query } = deps;
   const id = randomUUID();
   const last = (await query(
     `SELECT minutes FROM sticks_board_sittings WHERE space_id = $1 AND board = $2 AND minutes IS NOT NULL ORDER BY opened_at DESC LIMIT 1`,
     [lead.spaceId, board],
   )) as Array<{ minutes: string }>;
-  const brief = (await memoryNote(query, lead.id, BRIEF_FOR_BOARD_PATH)).trim().slice(0, 4000);
-  const members = await seatSticks(query, lead, id, board, now, brief);
-  const seats = Object.fromEntries(members.map((m) => [m.seat.key, m.id]));
-  await query(`INSERT INTO sticks_board_sittings (id, space_id, board, reason, regular, seats, opened_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [
-    id, lead.spaceId, board, reason, regular, JSON.stringify(seats), now,
+  const agenda = agendaText(buildAgenda(board, regular, reasons, last[0]?.minutes));
+  const reason = reasons.length ? reasons.join("; ") : regular ? (board === "advisory" ? "the weekly sitting" : "the quarterly sitting") : "called";
+  await query(`INSERT INTO sticks_board_sittings (id, space_id, board, reason, regular, agenda, phase, opened_at) VALUES ($1, $2, $3, $4, $5, $6, 'briefing', $7)`, [
+    id, lead.spaceId, board, reason, regular, agenda, now,
   ]);
-  const chair = members.find((m) => m.seat.key === "chair")!;
-  const prompt = sittingPrompt({ board, reason, operator: await deps.isOperator(lead), members, lastMinutes: last[0]?.minutes });
-  await deps.startStick({ id: chair.id, spaceId: lead.spaceId, userId: lead.userId }, prompt);
+  for (const p of await permanentsFor(query, lead, board, now)) await deps.startStick({ ...lead, id: p }, briefingPrompt(board, agenda));
   return id;
+}
+
+/** Seats the board once its permanent Sticks have briefed their proxies (or the briefing time is up). */
+export async function seatSitting(deps: BoardDeps, lead: Lead, s: SittingRow, now: Date = new Date()): Promise<boolean> {
+  const { query } = deps;
+  const opened = new Date(s.opened_at).getTime();
+  if (now.getTime() - opened < BRIEFING_MAX_MS) {
+    for (const p of await permanentsFor(query, lead, s.board, now)) {
+      const at = await noteUpdatedAt(query, p, BRIEF_FOR_BOARD_PATH);
+      if (!at || at.getTime() < opened) return false;
+    }
+  }
+  const last = (await query(
+    `SELECT minutes FROM sticks_board_sittings WHERE space_id = $1 AND board = $2 AND minutes IS NOT NULL ORDER BY opened_at DESC LIMIT 1`,
+    [lead.spaceId, s.board],
+  )) as Array<{ minutes: string }>;
+  const members = await seatSticks(query, lead, s.id, s.board, now);
+  const seats = Object.fromEntries(members.map((m) => [m.seat.key, m.id]));
+  const proxies = Object.fromEntries(members.filter((m) => m.permanent).map((m) => [m.seat.key, m.permanent]));
+  await query(`UPDATE sticks_board_sittings SET seats = $2, proxies = $3, phase = 'sitting', seated_at = $4 WHERE id = $1`, [s.id, JSON.stringify(seats), JSON.stringify(proxies), now]);
+  const chair = members.find((m) => m.seat.key === "chair")!;
+  const prompt = sittingPrompt({ board: s.board, reason: s.reason, agenda: s.agenda ?? "", operator: await deps.isOperator(lead), members, lastMinutes: last[0]?.minutes });
+  await deps.startStick({ id: chair.id, spaceId: lead.spaceId, userId: lead.userId }, prompt);
+  return true;
 }
 
 /** Closes a sitting: keeps the minutes, hands them to whoever runs the company, and archives the members. */
 export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, now: Date = new Date()): Promise<boolean> {
   const { query } = deps;
   const minutes = (await memoryNote(query, s.seats.chair ?? "", MINUTES_PATH)).trim();
-  const report = s.seats.delegate ? (await memoryNote(query, s.seats.delegate, DELEGATE_REPORT_PATH)).trim() : "";
-  const waiting = !minutes || (!!s.seats.delegate && !report);
-  if (waiting && now.getTime() - new Date(s.opened_at).getTime() < SITTING_MAX_MS) return false;
+  const reports: Array<{ permanent: string; text: string }> = [];
+  for (const [seat, permanent] of Object.entries(s.proxies ?? {})) {
+    reports.push({ permanent, text: (await memoryNote(query, s.seats[seat] ?? "", PROXY_REPORT_PATH)).trim() });
+  }
+  const waiting = !minutes || reports.some((r) => !r.text);
+  if (waiting && now.getTime() - new Date(s.seated_at ?? s.opened_at).getTime() < SITTING_MAX_MS) return false;
   const kept = minutes || `${BOARD_TITLE[s.board]} sat for: ${s.reason}. No minutes were written.`;
   await query(`UPDATE sticks_board_sittings SET closed_at = $2, minutes = $3 WHERE id = $1`, [s.id, now, kept]);
   await deps.postNote(lead, `${BOARD_TITLE[s.board]} minutes\n${kept}`);
-  // The delegate's private report goes to the permanent chief of staff's memory only, never into the minutes.
-  if (report) await appendReport(query, lead, `${now.toISOString().slice(0, 10)} ${BOARD_TITLE[s.board]}\n${report}`, now);
+  // Each proxy's private report goes to its permanent Stick's memory only, never into the minutes.
+  for (const r of reports) {
+    if (r.text) await appendReport(query, { ...lead, id: r.permanent }, `${now.toISOString().slice(0, 10)} ${BOARD_TITLE[s.board]}\n${r.text}`, now);
+  }
   const ids = Object.values(s.seats);
   if (ids.length) await query(`UPDATE bots SET "archivedAt" = $2, "updatedAt" = $2 WHERE id = ANY($1) AND "archivedAt" IS NULL`, [ids, now]);
   return true;
@@ -341,7 +431,10 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
     const rows = (await query(`SELECT * FROM sticks_board_sittings WHERE space_id = $1 ORDER BY opened_at DESC LIMIT 50`, [lead.spaceId])) as SittingRow[];
     const open = new Set<BoardKind>();
     for (const s of rows.filter((r) => !r.closed_at)) {
-      if (await closeSitting(deps, lead, s, now)) closed++;
+      if (s.phase === "briefing") {
+        await seatSitting(deps, lead, s, now);
+        open.add(s.board);
+      } else if (await closeSitting(deps, lead, s, now)) closed++;
       else open.add(s.board);
     }
     const note = await memoryNote(query, lead.id, BOARD_CALLS_PATH);
@@ -354,11 +447,10 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
       const lastExtra = mine.find((r) => !r.regular)?.opened_at;
       const call = calls.filter((c) => c.board === board);
       if (regularDue(board, lastRegular ? new Date(lastRegular) : undefined, now, deps.timezone)) {
-        const why = board === "advisory" ? "the weekly sitting" : "the quarterly sitting";
-        await openSitting(deps, lead, board, call.length ? `${why}; also asked: ${call.map((c) => c.reason).join("; ")}` : why, true, now);
+        await openSitting(deps, lead, board, call.map((c) => c.reason), true, now);
         opened++;
       } else if (call.length && (!lastExtra || now.getTime() - new Date(lastExtra).getTime() >= EXTRA_GAP_MS[board])) {
-        await openSitting(deps, lead, board, call.map((c) => c.reason).join("; "), false, now);
+        await openSitting(deps, lead, board, call.map((c) => c.reason), false, now);
         opened++;
       }
     }
