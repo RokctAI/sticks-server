@@ -5,6 +5,7 @@
 // to the owner. Shareholders are reached by email from the tenant's own connected mailbox (never our platform email).
 
 import { readSitePlan } from "./features.js";
+import { ensureOwnerPa } from "./owner-pa.js";
 import { BRIEF_NAME, briefPrompt, leadSticks, type BriefAudience } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -68,6 +69,9 @@ export async function saveOperator(query: SqlQuery, spaceId: string, botId: stri
      ON CONFLICT (space_id) DO UPDATE SET bot_id = EXCLUDED.bot_id, shareholders = EXCLUDED.shareholders, updated_at = now()`,
     [spaceId, botId, JSON.stringify(list)],
   );
+  // Turning Operator on gives the owner their own PA (Ray 2026-12-11), owned by the operator Stick's owner.
+  const owner = (await query(`SELECT "userId" FROM bots WHERE id = $1 LIMIT 1`, [botId])) as Array<{ userId: string }>;
+  if (owner[0]) await ensureOwnerPa(query, spaceId, owner[0].userId);
 }
 
 /** The space's operator Stick and shareholders, if one is set. */
