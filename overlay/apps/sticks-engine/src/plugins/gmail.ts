@@ -29,12 +29,12 @@ function header(m: Meta, name: string): string {
 /** "Ann <ann@x.co>" -> "ann@x.co". */
 export function address(from: string): string {
   const m = from.match(/<([^>]+)>/);
-  return (m ? m[1] : from).trim().toLowerCase();
+  return (m?.[1] ?? from).trim().toLowerCase();
 }
 
 /** The ways a List-Unsubscribe header offers: an https link and/or a mailto address. */
 export function unsubscribeOptions(listUnsubscribe: string, listUnsubscribePost = ""): { url?: string; mailto?: string; oneClick: boolean } {
-  const parts = [...listUnsubscribe.matchAll(/<([^>]+)>/g)].map((m) => m[1].trim());
+  const parts = [...listUnsubscribe.matchAll(/<([^>]+)>/g)].map((m) => (m[1] ?? "").trim());
   const url = parts.find((p) => /^https:\/\//i.test(p));
   const mailto = parts.find((p) => /^mailto:/i.test(p));
   return { url, mailto, oneClick: !!url && /List-Unsubscribe=One-Click/i.test(listUnsubscribePost) };

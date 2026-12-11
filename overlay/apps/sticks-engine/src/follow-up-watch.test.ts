@@ -22,9 +22,9 @@ describe("waiting on replies (Inbox Zero idea: track mail the owner is waiting o
     const db = fakeDb(true);
     const woken: string[] = [];
     expect(await ensureFollowUpWatch(db.query, "Africa/Johannesburg", async (id) => woken.push(id), new Date("2026-12-11T06:00:00Z"))).toBe(1);
-    expect(db.inserted[0][4]).toBe(FOLLOW_UP_NAME);
-    expect(db.inserted[0][6]).toEqual([FOLLOW_UP_CRON]);
-    expect(woken).toEqual([db.inserted[0][0]]);
+    expect(db.inserted[0]![4]).toBe(FOLLOW_UP_NAME);
+    expect(db.inserted[0]![6]).toEqual([FOLLOW_UP_CRON]);
+    expect(woken).toEqual([db.inserted[0]![0]]);
   });
 
   it("waits for Gmail, and never re-adds one the owner paused", async () => {
