@@ -20,6 +20,7 @@ import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass } from "./boards.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
+import { syncRhythm } from "./rhythm.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
@@ -291,6 +292,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       leadSticks(sql)
         .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
         .catch((error) => logger.error("market watch setup failed", error)),
+      // Meetings that grow with headcount: Friday report always, Monday team meeting from 3 people, huddle from 6.
+      leadSticks(sql)
+        .then((leads) => syncRhythm(sql, leads, briefZone, wakeRoutine))
+        .catch((error) => logger.error("meeting rhythm failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
