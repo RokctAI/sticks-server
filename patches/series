@@ -49,3 +49,5 @@
 0047-skill-use-hooks.patch
 0048-assigned-stick-credit-cap-message.patch
 0049-member-sees-only-assigned-sticks.patch
+0050-test-stand-ins-know-assigned-sticks.patch
+0051-outage-test-starts-past-log-window.patch

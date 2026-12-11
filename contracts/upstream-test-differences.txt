@@ -1,0 +1,29 @@
+# Upstream tests that fail on our engine ON PURPOSE. One line each: patch | file | test name | reason.
+# scripts/upstream_suite.py fails CI on any other upstream test that fails, and on any line here that now passes (remove it).
+# Add a line only in the same PR as the patch that causes it.
+
+0001 | infra/updater/src/compose-env.test.ts | api and worker environment allowlists docker-compose.images.yml passes each process exactly the settings it reads | we pass 6 extra env settings (pool idle timeout and Sticks settings)
+0001 | infra/updater/src/compose-env.test.ts | api and worker environment allowlists docker-compose.prod.yml + docker-compose.prod.docker.yml passes each process exactly the settings it reads | we pass 6 extra env settings (pool idle timeout and Sticks settings)
+0001 | infra/updater/src/compose-env.test.ts | api and worker environment allowlists docker-compose.prod.yml passes each process exactly the settings it reads | we pass 6 extra env settings (pool idle timeout and Sticks settings)
+0001 | infra/updater/src/compose-env.test.ts | api and worker environment allowlists docker-compose.yml passes each process exactly the settings it reads | we pass 6 extra env settings (pool idle timeout and Sticks settings)
+0008 | packages/db/src/history/history-retrieval.test.ts | local history retrieval says an empty search ruled out only the words it searched | turn time stamp on replies changes the history search query
+0010 | packages/adapters/src/runs/executor/executor-readonly-approval.test.ts | Auto Review of targets only outside content named counts the task of a run the owner started as their words, with no stored message | prompt-injection guard handles these before auto-review
+0010 | packages/adapters/src/runs/executor/executor-readonly-approval.test.ts | Auto Review of targets only outside content named keeps a routine's watch note out of the owner's words | prompt-injection guard handles these before auto-review
+0010 | packages/adapters/src/runs/executor/executor-readonly-approval.test.ts | Auto Review of targets only outside content named says nothing when the owner wrote the address | prompt-injection guard handles these before auto-review
+0010 | packages/adapters/src/runs/executor/executor-readonly-approval.test.ts | Auto Review of targets only outside content named tells the judge an address came only from a result the run read | prompt-injection guard handles these before auto-review
+0010 | packages/adapters/src/runs/executor/executor-readonly-approval.test.ts | connector read-only metadata and approval enforcement catalog = false runs demo_send_message in a webhook run when it is always allowed | prompt-injection guard handles these before auto-review
+0010 | packages/adapters/src/runs/executor/executor-readonly-approval.test.ts | connector read-only metadata and approval enforcement catalog = true runs demo_send_message in a webhook run when it is always allowed | prompt-injection guard handles these before auto-review
+0014 | packages/adapters/src/runs/executor/executor-effect-idempotency.test.ts | add_mcp_server never adds a local (stdio) server | Sticks cannot add tool servers
+0016 | packages/adapters/src/runs/executor/executor-team-chat-sender.test.ts | private skills in shared-channel prompts keeps private catalogs and expanded bodies out while retaining built-in skills | Sticks platform skill replaces upstream product skill
+0016 | packages/adapters/src/tools/builtin-skills.test.ts | Rakazo skill links only to published docs pages | Sticks platform skill replaces upstream product skill
+0016 | packages/adapters/src/tools/builtin-skills.test.ts | built-in skills lists each skill with the description the model reads every turn | Sticks platform skill replaces upstream product skill
+0016 | packages/adapters/src/tools/builtin-skills.test.ts | built-in skills opens each skill body with its instructions | Sticks platform skill replaces upstream product skill
+0016 | packages/adapters/src/tools/skill-tools.test.ts | skill tools ships builtin skills as valid, readable, read-only SKILL.md records | Sticks platform skill replaces upstream product skill
+0021 | packages/adapters/src/tools/builtin-tool-bridge.test.ts | built-in tool bridge lists a pinned tool set within a byte budget on an owner chat run | react tool adds to the pinned tool list
+0022 | packages/adapters/src/runs/executor/executor.test.ts | userTurnInstructions ends with the untrusted-content block when no optional context exists | claim-only-what-tools-did guidance changes prompt order
+0022 | packages/adapters/src/runs/executor/executor.test.ts | userTurnInstructions inserts task catalog guidance after the computer line | claim-only-what-tools-did guidance changes prompt order
+0022 | packages/adapters/src/runs/executor/executor.test.ts | userTurnInstructions places stable guidance before volatile context when every optional context is present | claim-only-what-tools-did guidance changes prompt order
+0027 | packages/adapters/src/models/model-context.test.ts | model context budget fits a typical bot's instructions and tools in a 32k window | plugin tools make a typical prompt exceed 32k; our models have 128k+
+0028 | packages/adapters/src/runs/executor/executor-recent-turn-images.test.ts | recent turn images follow model vision attaches an earlier turn's image for a model that can see it | earlier pictures are swapped for notes plus view_image
+0043 | packages/testkit/src/history/history-context.test.ts | structured results through real Pi context selection preserves valid history JSON and follows a shortened original-text cursor | request_secret is deferred and reached through use_tool
+0043 | packages/testkit/src/runtime/pi-runtime-checkpoint.test.ts | paused turn context restores earlier evidence and the pending request_secret result before the first model call | request_secret is deferred and reached through use_tool
