@@ -889,7 +889,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     // the Stick acts through the built-in plugin with the engine secret.
     {
       const oc = new OwnerComputer();
-      if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "this_computer", ownerComputerPluginDocument(dutyUrl));
+      if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "this-computer", ownerComputerPluginDocument(dutyUrl));
       const personOf = async (c: { req: { raw: Request } }) => {
         const raw = sessionTokenFrom(c.req.raw.headers);
         if (!raw) return undefined;
