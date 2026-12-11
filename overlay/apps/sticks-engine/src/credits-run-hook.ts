@@ -6,6 +6,7 @@
 //     chat (onCreditsRefused), so the renewal wakes the Stick in the same chat.
 // Calls with no run id (not part of a chat run) pass through unmetered, as before.
 import type { ModelCallObserver } from "../../../packages/adapter-kit/src/index.ts";
+import { creditCapReached, recordRunBot } from "./assigned-credits.js";
 import { CreditsRefused, onCreditsRefused, RunCredits, type CreditsTransport, type PausedRun } from "./pulsar-credits.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -20,7 +21,13 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
   const credits = (runId: string, userId: string): Promise<RunCredits> => {
     let started = runs.get(runId);
     if (!started) {
-      started = botOfRun(runId).then((stickId) => RunCredits.start(t, query, { runId, stickId: stickId ?? "", userId }));
+      started = botOfRun(runId).then(async (stickId) => {
+        // An assigned Stick over its share of the plan's credits stops here (assigned-credits.ts).
+        if (await creditCapReached(query, t, stickId ?? "")) throw new CreditsRefused("stick_credit_cap");
+        const rc = await RunCredits.start(t, query, { runId, stickId: stickId ?? "", userId });
+        await recordRunBot(query, runId, stickId ?? "");
+        return rc;
+      });
       runs.set(runId, started);
     }
     return started;

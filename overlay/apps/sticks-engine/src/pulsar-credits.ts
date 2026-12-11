@@ -8,7 +8,7 @@
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
 // The texts live in upstream's run-error.ts (patch 0018) so the web and mobile apps show them as the summary too.
-import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
+import { STICKS_CREDIT_CAP_ERROR, STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
 
 export const MICROS_PER_CREDIT = 10_000;
 export const EXTEND_BELOW = 0.2;
@@ -26,7 +26,7 @@ export const CREDIT_RUNS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_r
  * Reason codes Pulsar sends with a refusal. The person never sees the code or our own balance: they see a
  * friendly message (friendlyCreditsMessage). Work done before the refusal is kept; settle charges only what ran.
  */
-export type RefusalCode = "tenant_credits_exhausted" | "stick_daily_cap" | "service_unavailable";
+export type RefusalCode = "tenant_credits_exhausted" | "stick_daily_cap" | "stick_credit_cap" | "service_unavailable";
 
 export function friendlyCreditsMessage(reason: string): string {
   switch (reason) {
@@ -35,6 +35,9 @@ export function friendlyCreditsMessage(reason: string): string {
       return STICKS_CREDITS_OUT_ERROR;
     case "stick_daily_cap":
       return STICKS_DAILY_CAP_ERROR;
+    case "stick_credit_cap":
+      // An assigned Stick's share of the plan's credits (assigned-credits.ts); the engine refuses it, not Pulsar.
+      return STICKS_CREDIT_CAP_ERROR;
     default:
       // service_unavailable (our platform balance or a model provider is down), or anything unknown.
       return STICKS_UNAVAILABLE_ERROR;
