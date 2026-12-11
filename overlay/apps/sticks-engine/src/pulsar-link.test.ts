@@ -72,7 +72,7 @@ describe("where each tenant's Pulsar listens (shared engine docker)", () => {
       await pulsarCall({ url: `http://127.0.0.1:${port}`, site: "acme.usesticks.com" }, "/credits/balance", "s3cret", { a: 1 });
       const m = /^t=(\d+),n=([0-9a-f]{24}),v1=([0-9a-f]{64})$/.exec(signature ?? "");
       expect(m).not.toBeNull();
-      expect(siteSignature("s3cret", "acme.usesticks.com", "/credits/balance", '{"a":1}', Number(m![1]), m![2])).toBe(signature);
+      expect(siteSignature("s3cret", "acme.usesticks.com", "/credits/balance", '{"a":1}', Number(m![1]), m![2]!)).toBe(signature);
     } finally {
       server.close();
     }
