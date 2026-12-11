@@ -48,3 +48,34 @@ export function startClaudeProbe(gatewayBase: string, gatewayKey: () => string, 
   void probe();
   return () => clearInterval(t);
 }
+
+/** The hub's Error Log row for an outage or a recovery (Ray 2026-12-11: "We must know about the down provider"). */
+export function outageReport(down: boolean, site: string): Record<string, unknown> {
+  return {
+    app: "sticks-engine",
+    platform: "server",
+    kind: "api",
+    where: "model gateway anthropic",
+    error_type: down ? "ProviderOutage" : "ProviderRecovered",
+    message: down
+      ? "Anthropic is down: Sticks moved to the backup models (Groq last); routines and keep-going wait"
+      : "Anthropic is back: backup mode off, waiting routines started",
+    site,
+  };
+}
+
+/** Sends it to the hub (best effort; a failed report never stops the engine). */
+export async function reportOutage(hubUrl: string | undefined, down: boolean, site: string): Promise<void> {
+  const base = hubUrl?.trim().replace(/\/+$/, "");
+  if (!base || !/^https?:\/\//.test(base)) return;
+  try {
+    await fetch(`${base}/api/method/api.errors.report_app`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(outageReport(down, site)),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    // The engine log line still records it.
+  }
+}

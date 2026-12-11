@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isOutage, nextStatus } from "./claude-status.js";
+import { isOutage, nextStatus, outageReport } from "./claude-status.js";
 
 describe("backup mode", () => {
   it("switches on after two failures and off after one success", () => {
@@ -17,5 +17,12 @@ describe("backup mode", () => {
     expect(isOutage(undefined)).toBe(true);
     expect(isOutage(401)).toBe(false);
     expect(isOutage(200)).toBe(false);
+  });
+});
+
+describe("the hub hears about it", () => {
+  it("logs an outage and a recovery as different errors", () => {
+    expect(outageReport(true, "hub").error_type).toBe("ProviderOutage");
+    expect(outageReport(false, "hub").error_type).toBe("ProviderRecovered");
   });
 });

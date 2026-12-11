@@ -40,7 +40,7 @@ import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/ru
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
-import { claudeStatus, startClaudeProbe } from "./claude-status.js";
+import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
@@ -236,6 +236,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     if (probeGateway && (env.STICKS_BACKUP_MODELS ?? "").includes("groq/")) {
       const stopProbe = startClaudeProbe(probeGateway, () => readGatewayKey(dir, env), (down) => {
         logger.info(down ? "Anthropic down: backup mode on" : "Anthropic back: backup mode off");
+        void reportOutage(env.STICKS_HUB_URL, down, env.STICKS_HUB_SITE?.trim() || "engine");
         if (!down) void scheduler.kick(); // start the routines that waited
       });
       void stopProbe;
