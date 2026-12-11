@@ -99,6 +99,19 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(build_role_packs.OUT.read_text(encoding="utf-8"), build_role_packs.render(),
                          "run python scripts/build_role_packs.py")
 
+    def test_messages_api_round_trip(self):
+        msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "calculate", "arguments": "{\"expression\": \"1+1\"}"}}]},
+                {"role": "tool", "tool_call_id": "t1", "content": "{\"result\": \"2\"}"}]
+        body = to_messages_api("claude-haiku-5-5", msgs, TOOLS)
+        self.assertEqual(body["system"], "S")
+        self.assertEqual(body["messages"][1]["content"][0], {"type": "tool_use", "id": "t1", "name": "calculate", "input": {"expression": "1+1"}})
+        self.assertEqual(body["messages"][2]["content"][0]["type"], "tool_result")
+        self.assertEqual(body["tools"][0]["name"], "calculate")
+        back = from_messages_api({"content": [{"type": "text", "text": "ok"}, {"type": "tool_use", "id": "t2", "name": "calculate", "input": {"expression": "2"}}]})
+        self.assertEqual(back["content"], "ok")
+        self.assertEqual(json.loads(back["tool_calls"][0]["function"]["arguments"]), {"expression": "2"})
+
     def test_uncalculated_number_check(self):
         self.assertEqual(uncalculated_numbers("The VAT is R1,035.00.", ["R7,935 incl VAT"], []), [Decimal("1035")])
         self.assertEqual(uncalculated_numbers("The VAT is R1,035.00.", ["R7,935 incl VAT"], ['{"result": "1035.00"}']), [])
@@ -110,13 +123,41 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(uncalculated_numbers("The R400,000 journal stays in.", ["the R400k journal"], []), [])
 
 
-KEY = os.environ.get("GROQ_API_KEY", "").strip()
-BASE = "https://api.groq.com/openai/v1"
+# ROLE_EVAL_PROVIDER picks where the model runs: groq (default, free tier for testing) or gateway (the model Sticks
+# ship on, Haiku, through our own model gateway with the existing gateway key, as the engine reaches models; no model
+# key of its own). Ray 2026-12-11: make the harness good enough that Haiku does the work. The gateway has no public
+# address, so the gateway run happens on the server inside the engine network (default http://model-gateway:8080);
+# the key comes from STICKS_GATEWAY_KEY or the engine's /run/secrets/gateway_key. The gateway speaks Anthropic's
+# Messages API, so chat() converts to and from it and the loop below stays the same for both.
+PROVIDER = os.environ.get("ROLE_EVAL_PROVIDER", "groq").strip().lower() or "groq"
+
+
+def _gateway_key():
+    key = os.environ.get("STICKS_GATEWAY_KEY", "").strip()
+    if key:
+        return key
+    try:
+        return pathlib.Path(os.environ.get("STICKS_GATEWAY_KEY_FILE", "/run/secrets/gateway_key")).read_text().strip()
+    except OSError:
+        return ""
+
+
+if PROVIDER == "gateway":
+    KEY = _gateway_key()
+    BASE = (os.environ.get("STICKS_GATEWAY_URL", "").strip() or "http://model-gateway:8080").rstrip("/") + "/anthropic/v1"
+else:
+    KEY = os.environ.get("GROQ_API_KEY", "").strip()
+    BASE = "https://api.groq.com/openai/v1"
 HEADERS = {"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"}
+if PROVIDER == "gateway":  # the gateway takes its key in Anthropic's own header (gateway.ts gatewayHeaders)
+    HEADERS = {"x-api-key": KEY, "anthropic-version": "2023-06-01", "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"}
 # Tried in order when ROLE_EVAL_MODEL is not set; Groq's list changes, so the first one it still serves is used.
 # The judge model; empty means the model that answered judges its own case.
 JUDGE = os.environ.get("ROLE_EVAL_JUDGE", "").strip()
 PREFERRED = ("openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct", "qwen/qwen3-32b", "openai/gpt-oss-20b")
+
+
+ANTHROPIC_PREFERRED = ("claude-haiku-5-5",)
 
 
 def pick_models():
@@ -125,6 +166,8 @@ def pick_models():
     chosen = os.environ.get("ROLE_EVAL_MODEL", "").strip()
     if chosen or not KEY:
         return [chosen] if chosen else []
+    if PROVIDER == "gateway":
+        return list(ANTHROPIC_PREFERRED)
     req = urllib.request.Request(f"{BASE}/models", headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as r:
         served = {m["id"] for m in json.loads(r.read())["data"]}
@@ -218,7 +261,61 @@ class QuotaError(RuntimeError):
     """Groq's per-day (or long) limit is reached: the run stops and reports what it got through."""
 
 
+def to_messages_api(model, messages, tools=None):
+    """OpenAI-shaped chat (as the loop keeps it) to an Anthropic Messages request."""
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    out = []
+    for m in messages:
+        if m["role"] == "system":
+            continue
+        if m["role"] == "tool":
+            block = {"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]}
+            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                out[-1]["content"].append(block)
+            else:
+                out.append({"role": "user", "content": [block]})
+            continue
+        if m["role"] == "assistant":
+            blocks = [{"type": "text", "text": m["content"]}] if m.get("content") else []
+            for tc in m.get("tool_calls") or []:
+                try:
+                    args = json.loads(tc["function"]["arguments"] or "{}")
+                except ValueError:
+                    args = {}
+                blocks.append({"type": "tool_use", "id": tc["id"], "name": tc["function"]["name"], "input": args})
+            out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": ""}]})
+            continue
+        out.append({"role": "user", "content": m["content"]})
+    body = {"model": model, "max_tokens": 4096, "temperature": 0, "system": system, "messages": out}
+    if tools:
+        body["tools"] = [{"name": t["function"]["name"], "description": t["function"]["description"],
+                          "input_schema": t["function"]["parameters"]} for t in tools]
+    return body
+
+
+def from_messages_api(reply):
+    """An Anthropic Messages reply back to the OpenAI-shaped message the loop reads."""
+    text = "".join(b.get("text", "") for b in reply.get("content", []) if b.get("type") == "text")
+    calls = [{"id": b["id"], "type": "function", "function": {"name": b["name"], "arguments": json.dumps(b.get("input") or {})}}
+             for b in reply.get("content", []) if b.get("type") == "tool_use"]
+    msg = {"role": "assistant", "content": text}
+    if calls:
+        msg["tool_calls"] = calls
+    return msg
+
+
 def chat(model, messages, tools=None):
+    if PROVIDER == "gateway":
+        req = urllib.request.Request(f"{BASE}/messages", data=json.dumps(to_messages_api(model, messages, tools)).encode(), headers=HEADERS)
+        for attempt in range(6):
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    return from_messages_api(json.loads(r.read()))
+            except urllib.error.HTTPError as e:
+                if e.code not in (429, 529) and e.code < 500:
+                    raise
+                time.sleep(min(60, float(e.headers.get("retry-after") or 2 ** attempt)))
+        raise QuotaError("the gateway kept refusing (rate limit or overload)")
     body = {"model": model, "messages": messages, "temperature": 0}
     if tools:
         body["tools"] = tools
@@ -254,7 +351,7 @@ def system_prompt(role):
             f"Money is in ZAR.\n{pack['base']}{local}")
 
 
-@unittest.skipUnless(KEY, "set GROQ_API_KEY to run the live role evals (ROLE_EVAL_MODEL optional)")
+@unittest.skipUnless(KEY, "set GROQ_API_KEY (or ROLE_EVAL_PROVIDER=gateway on the server, with the gateway key) to run the live role evals")
 class LiveRoleEvals(unittest.TestCase):
     def test_roles(self):
         models = pick_models()
@@ -262,6 +359,7 @@ class LiveRoleEvals(unittest.TestCase):
         model = models.pop(0)
         print(f"MODEL {model} JUDGE {JUDGE or model}", flush=True)
         used = {model: [0, 0]}
+        per_role = {}  # pass rate per role: the number that says which roles the harness still has to carry
         passed_count = total = 0
         only = {r.strip() for r in os.environ.get("ROLE_EVAL_ROLES", "").split(",") if r.strip()}
         failures = []
@@ -291,15 +389,22 @@ class LiveRoleEvals(unittest.TestCase):
                 print(f"RESULT {name}/{case['id']} [{model}]: {'PASS' if passed else 'FAIL'} {why}", flush=True)
                 used[model][0] += passed
                 used[model][1] += 1
+                tally = per_role.setdefault(s["role"], [0, 0])
+                tally[0] += passed
+                tally[1] += 1
                 total += 1
                 passed_count += passed
                 if not passed:
                     failures.append(f"{name}/{case['id']}")
         per_model = ", ".join(f"{m} {p}/{t}" for m, (p, t) in used.items() if t)
         print(f"SUMMARY {passed_count}/{total} passed ({per_model})" + (f" (stopped early: {stopped})" if stopped else ""), flush=True)
+        roles_line = ", ".join(f"{r} {p}/{t} ({round(100 * p / t)}%)" for r, (p, t) in sorted(per_role.items()))
+        print(f"ROLES [{PROVIDER}] {roles_line}", flush=True)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as f:
+                f.write(f"Provider: {PROVIDER}\n\n| Role | Passed | Rate |\n|---|---|---|\n" + "".join(
+                    f"| {r} | {p}/{t} | {round(100 * p / t)}% |\n" for r, (p, t) in sorted(per_role.items())) + "\n")
                 f.write(f"Role evals: {passed_count}/{total} passed ({per_model}){' (stopped early: ' + stopped + ')' if stopped else ''}\n\n"
                         f"Failed: {', '.join(failures) or 'none'}\n")
         self.assertEqual(failures, [])
