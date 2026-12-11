@@ -18,7 +18,7 @@ export function useSiteOrigins(lookup: ((site: string) => Promise<string | undef
 
 /** A fetch-like call that sends `Host: site` when a site is given; plain fetch otherwise. */
 export function fetchForSite(site: string | undefined, timeoutMs = 30_000): SiteFetch {
-  if (!site) return (url, init) => fetch(url, init);
+  if (!site) return (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   return async (url, init) => {
     const origin = siteOrigin ? await siteOrigin(site) : undefined;
     return send(origin ? new URL(url.replace(/^https?:\/\/[^/]+/, origin)) : new URL(url), init);
@@ -45,6 +45,10 @@ export function fetchForSite(site: string | undefined, timeoutMs = 30_000): Site
           res.on("error", reject);
         },
       );
+      // `timeout` is idle-only: a reply that trickles in never trips it, so a total deadline backs it up.
+      const deadline = setTimeout(() => req.destroy(new Error("Pulsar did not answer in time")), timeoutMs);
+      deadline.unref?.();
+      req.on("close", () => clearTimeout(deadline));
       req.on("timeout", () => req.destroy(new Error("Pulsar did not answer in time")));
       req.on("error", reject);
       if (init.body !== undefined) req.write(init.body);

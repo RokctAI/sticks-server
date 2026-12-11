@@ -33,7 +33,7 @@ export function validPulsarUrl(value: unknown): string {
 /** Stores (or moves, when the tenant changed docker) where a tenant's Pulsar listens. */
 export async function setTenantPulsar(query: SqlQuery, tenant: string, url: unknown): Promise<string> {
   const clean = validPulsarUrl(url);
-  await query(TENANT_PULSAR_TABLE_SQL, []);
+  await ensureTable(query, TENANT_PULSAR_TABLE_SQL);
   await query(
     `INSERT INTO sticks_tenant_pulsar (tenant, url) VALUES ($1, $2)
      ON CONFLICT (tenant) DO UPDATE SET url = EXCLUDED.url, updated_at = now()`,
@@ -44,7 +44,7 @@ export async function setTenantPulsar(query: SqlQuery, tenant: string, url: unkn
 
 /** Where a tenant's Pulsar listens, or undefined (then the bundled unix socket, if any). */
 export async function tenantPulsar(query: SqlQuery, tenant: string): Promise<string | undefined> {
-  await query(TENANT_PULSAR_TABLE_SQL, []);
+  await ensureTable(query, TENANT_PULSAR_TABLE_SQL);
   const rows = (await query(`SELECT url FROM sticks_tenant_pulsar WHERE tenant = $1`, [tenant])) as Array<{ url: string }>;
   return rows[0]?.url;
 }
@@ -88,14 +88,31 @@ export function pulsarCall(target: PulsarTarget, path: string, secret: string, b
   });
 }
 
+// Per-call DDL cost a round trip on every Pulsar and credits call. Each CREATE TABLE IF NOT EXISTS now runs once per
+// query function (one per engine process); a failed run is retried on the next call.
+const ensured = new WeakMap<SqlQuery, Map<string, Promise<unknown>>>();
+export function ensureTable(query: SqlQuery, sql: string): Promise<unknown> {
+  let done = ensured.get(query);
+  if (!done) ensured.set(query, (done = new Map()));
+  let p = done.get(sql);
+  if (!p) {
+    p = query(sql, []).catch((err) => {
+      done!.delete(sql);
+      throw err;
+    });
+    done.set(sql, p);
+  }
+  return p;
+}
+
 // Per-tenant routing (shared engine). A shared engine serves many tenants, so every Pulsar call must reach the
 // tenant whose Stick or person it is about. The bundled unix socket stays the fallback for a single-tenant engine.
 
 /** The target of a tenant (by its engine organization): its Pulsar on the network, else the bundled socket. */
 export async function targetForOrg(query: SqlQuery, org: string | undefined, socketPath?: string): Promise<PulsarTarget | undefined> {
   if (org) {
-    await query(TENANT_PULSAR_TABLE_SQL, []);
-    await query(TENANTS_TABLE_SQL, []);
+    await ensureTable(query, TENANT_PULSAR_TABLE_SQL);
+    await ensureTable(query, TENANTS_TABLE_SQL);
     const pulsarOf = async (o: string) =>
       (await query(
         `SELECT p.url, t.site FROM sticks_tenants t JOIN sticks_tenant_pulsar p ON p.tenant = t.tenant WHERE t.org_id = $1`,
@@ -118,8 +135,8 @@ export async function targetForOrg(query: SqlQuery, org: string | undefined, soc
 
 /** The school's organization for a lesson host's own organization, or undefined. */
 export async function schoolOfLessonOrg(query: SqlQuery, org: string): Promise<string | undefined> {
-  await query(LESSON_RUNS_TABLE_SQL, []);
-  await query(LESSON_RUNS_HOST_SPACE_SQL, []);
+  await ensureTable(query, LESSON_RUNS_TABLE_SQL);
+  await ensureTable(query, LESSON_RUNS_HOST_SPACE_SQL);
   const rows = (await query(
     `SELECT ss."organizationId" AS org FROM sticks_lesson_runs r
        JOIN spaces hs ON hs.id = r.host_space_id JOIN spaces ss ON ss.id = r.space_id
@@ -165,7 +182,7 @@ export function orgCreditsTransport(query: SqlQuery, secret: string, org: string
 export function runCreditsTransport(query: SqlQuery, secret: string, socketPath?: string): CreditsTransport {
   return {
     call: async (path, body) => {
-      await query(CREDIT_RUN_ORG_TABLE_SQL, []);
+      await ensureTable(query, CREDIT_RUN_ORG_TABLE_SQL);
       const run = typeof body.run === "string" ? body.run : undefined;
       let org: string | undefined;
       if (path === "/credits/reserve") {
@@ -187,8 +204,8 @@ export function runCreditsTransport(query: SqlQuery, secret: string, socketPath?
  * port (STICKS_PULSAR_WEB_PORT, default 8000). Undefined when the site has no registered Pulsar.
  */
 export async function siteWebOrigin(query: SqlQuery, site: string, webPort = 8000): Promise<string | undefined> {
-  await query(TENANT_PULSAR_TABLE_SQL, []);
-  await query(TENANTS_TABLE_SQL, []);
+  await ensureTable(query, TENANT_PULSAR_TABLE_SQL);
+  await ensureTable(query, TENANTS_TABLE_SQL);
   const rows = (await query(
     `SELECT p.url FROM sticks_tenants t JOIN sticks_tenant_pulsar p ON p.tenant = t.tenant WHERE t.site = $1`,
     [site],
