@@ -9,6 +9,8 @@ import { deployMigrations } from "../../../packages/db/src/index.ts";
 import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/src/index.ts";
 import { databaseUrlWithPassword, readSecret, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
+import { SkillCurator } from "./skill-curator.js";
+import { skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
 import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
@@ -721,6 +723,31 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     if (drainFlag.draining) return c.json({ updating: true, backup });
     const org = drainingOrgs.size ? await sessionOrg(sql, raw) : undefined;
     return c.json({ updating: org !== undefined && drainingOrgs.has(org), backup });
+  });
+
+  // Skill tidy-up (Hermes 1.0 idea, 2026-12-11): skills a Stick made itself go stale after 30 unused days and are
+  // archived (not lost) after 90. Any use brings a stale skill back. Daily pass; members list and restore archived ones.
+  const curator = new SkillCurator(sql);
+  await curator.ensure();
+  skillUseHooks.push((use) => void curator.used(use).catch((err) => console.error("skill curator", err)));
+  const curate = () => void curator.pass().then((r) => (r.stale || r.archived) && console.log("skill curator", r)).catch((err) => console.error("skill curator", err));
+  setInterval(curate, 24 * 60 * 60 * 1000).unref();
+  curate();
+  const memberSpace = async (raw: string | undefined, spaceId: string) => {
+    if (!raw || !spaceId) return false;
+    const org = await sessionOrg(sql, raw);
+    if (!org) return false;
+    return ((await sql(`SELECT 1 FROM spaces WHERE id = $1 AND "organizationId" = $2 LIMIT 1`, [spaceId, org])) as unknown[]).length > 0;
+  };
+  handles.app.get("/internal/skills/archived", async (c) => {
+    const space = c.req.query("space") ?? "";
+    if (!(await memberSpace(sessionTokenFrom(c.req.raw.headers), space))) return c.json({ error: "unauthorized" }, 401);
+    return c.json({ skills: await curator.listArchived(space) });
+  });
+  handles.app.post("/internal/skills/restore", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { id?: string; space?: string };
+    if (!body.id || !(await memberSpace(sessionTokenFrom(c.req.raw.headers), body.space ?? ""))) return c.json({ error: "unauthorized" }, 401);
+    return c.json({ restored: await curator.restore(body.id, body.space!) });
   });
 
   // Curated app catalog (Ray 11-28): hidden until the hub pushes the apps it has listed with every need satisfied.
