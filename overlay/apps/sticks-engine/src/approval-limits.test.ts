@@ -42,6 +42,6 @@ describe("shareLimits", () => {
     expect(n).toBe(2);
     const writes = calls.filter(([sql]) => sql.includes("memory_documents"));
     expect(writes.map(([, p]) => p[3])).toEqual(["b1", "b2"]);
-    expect(String(writes[0][1][5])).toContain("go ahead up to R5");
+    expect(String(writes[0]?.[1][5])).toContain("go ahead up to R5");
   });
 });
