@@ -31,8 +31,9 @@ export const HARNESS_EVENTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_harne
 
 /** route: Auto picked a model before the run (a prediction). tool_failure: Pulsar refused the input.
  *  unverified_write: Pulsar saved something other than what was sent. would_escalate: the harness gave up on the
- *  small model (shadow: no switch happens yet). big_job: a call fans out past the job threshold (tool facts). */
-export type HarnessKind = "route" | "tool_failure" | "unverified_write" | "would_escalate" | "big_job";
+ *  small model (shadow: no switch happens yet). big_job: a call fans out past the job threshold (tool facts).
+ *  number_guard: a reply held figures not from the calculator, and the Stick was asked to redo them. */
+export type HarnessKind = "route" | "tool_failure" | "unverified_write" | "would_escalate" | "big_job" | "number_guard";
 
 export type HarnessEvent = {
   kind: HarnessKind;
