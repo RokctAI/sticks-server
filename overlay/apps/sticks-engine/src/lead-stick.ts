@@ -9,6 +9,7 @@
 // and to take money totals from Pulsar, never to work them out. The routine gate (duty.ts) still skips it when the
 // Stick is off duty. Nothing here polls: it runs with the 15-minute defaults pass in engine.ts, after the boot pass.
 
+import { boardCallRule } from "./boards.js";
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
@@ -42,6 +43,7 @@ export function briefPrompt(audience: BriefAudience): string {
       "What you did since the last brief (decisions made and work finished, one line each), and Risks and asks",
       "(anything that needs a shareholder's yes, each one line, with what you propose). If nothing needs them, say so",
       "in one line. Never send, pay, sign or delete anything from this brief: ask first.",
+      boardCallRule(),
     ].join(" ");
   }
   return [
@@ -55,6 +57,7 @@ export function briefPrompt(audience: BriefAudience): string {
     "accepted'. End with one line on what you will keep",
     "watching. If nothing needs the owner, say so in one line. Never send, pay, sign or delete anything from this",
     "brief: ask first.",
+    boardCallRule(),
   ].join(" ");
 }
 

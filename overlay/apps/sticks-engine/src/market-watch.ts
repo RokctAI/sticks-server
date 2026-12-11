@@ -1,0 +1,93 @@
+// Market watch (Ray 2026-12-11): a permanent Stick in every company that checks the state of the market from time to
+// time and keeps what it learns between checks. The owner is assumed not to know how to watch a market, so it decides
+// what to watch itself and nothing is set up by hand. It checks every Monday at 06:00 local, before the advisory board
+// sits at 06:30. Like every permanent Stick it never sits on a board itself: a proxy of it sits on the advisory board
+// (boards.ts), speaks from its brief note, asks it live when needed, and reports back privately.
+import { randomUUID } from "node:crypto";
+
+import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
+import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
+import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureStickSetup } from "./stick-setup.js";
+
+/** One Market watch per space: `sticks-market-watch:<space id>`. */
+export const MARKET_WATCH_SPAWN_PREFIX = "sticks-market-watch:";
+export const marketWatchSpawnKey = (spaceId: string) => `${MARKET_WATCH_SPAWN_PREFIX}${spaceId}`;
+export const MARKET_WATCH_NAME = "Market watch";
+export const MARKET_WATCH_COLOR = "#F4B860";
+
+export const MARKET_WATCH_INSTRUCTIONS = [
+  "You are the company's market watch. Successful companies keep an eye on their market so they are never surprised;",
+  "the owner may not know how to do that, so you decide what to watch and you keep the rhythm yourself.",
+  "Learn the business first from Pulsar and the plan (what it sells, to whom, where, its main suppliers and costs) and",
+  "keep a short list in your memory under 'What I watch': customers' demand, competitors (prices, new offers, openings",
+  "and closings), suppliers and input prices, the economy that touches this business (interest rate, fuel, exchange",
+  "rate, power cuts) and rules or tenders in its sector. Refresh that list each quarter.",
+  "Use public sources only (news, official statistics, competitors' public pages and prices), and keep only what could",
+  "change a decision, each fact with its source and date, under 'Market notes'.",
+  `You never sit on a board yourself: a proxy of you sits on the advisory board. Keep your memory note ${BRIEF_FOR_BOARD_PATH}`,
+  "current in at most 10 lines (what changed, what it means for the business, what you propose); your proxy speaks from",
+  `it and may ask you a short question during a sitting: answer briefly. Its private reports arrive in ${BOARD_REPORTS_PATH}.`,
+  "When the chief of staff asks why a number moved, say whether the market explains it or whether it is the company.",
+  "You never contact customers, competitors or suppliers, change company records, give work to other Sticks, buy",
+  "anything, or run the company. You are a Stick, never a bot, and you never name the engine.",
+].join(" ");
+
+export const MARKET_WATCH_ROUTINE = "Market check";
+/** Mondays, 06:00 local: before the advisory board (06:30), the weekly review (07:00) and the morning brief (07:30). */
+export const MARKET_WATCH_CRON = "0 6 * * 1";
+export const MARKET_WATCH_PROMPT =
+  "Weekly market check. Check what you watch (your 'What I watch' list; make it first if it is empty), compare with " +
+  `your last 'Market notes', save what matters, and bring ${BRIEF_FOR_BOARD_PATH} up to date for the advisory board.`;
+
+export async function marketWatchId(query: SqlQuery, spaceId: string): Promise<string | undefined> {
+  const rows = (await query(`SELECT id FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [marketWatchSpawnKey(spaceId)])) as Array<{ id: string }>;
+  return rows[0]?.id;
+}
+
+/** Makes the space's Market watch once, owned by the owner. An archived one is brought back. Returns its id. */
+export async function ensureMarketWatch(query: SqlQuery, lead: Lead, now: Date = new Date()): Promise<string> {
+  const found = await marketWatchId(query, lead.spaceId);
+  if (found) {
+    await query(`UPDATE bots SET "archivedAt" = NULL, "updatedAt" = $2 WHERE id = $1 AND "archivedAt" IS NOT NULL`, [found, now]);
+    await ensureStickSetup(query, { id: found, spaceId: lead.spaceId, userId: lead.userId }, now);
+    return found;
+  }
+  const id = randomUUID();
+  await query(
+    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
+    [id, lead.spaceId, lead.userId, MARKET_WATCH_NAME, "Keeps an eye on the market", MARKET_WATCH_INSTRUCTIONS, MARKET_WATCH_COLOR, marketWatchSpawnKey(lead.spaceId), now],
+  );
+  await ensureStickSetup(query, { id, spaceId: lead.spaceId, userId: lead.userId }, now);
+  return id;
+}
+
+/**
+ * Every company with a chief of staff gets its Market watch and the weekly check once. A routine that exists (even
+ * paused) is left alone. Returns how many routines were added.
+ */
+export async function ensureMarketWatchRoutines(
+  query: SqlQuery,
+  leads: Lead[],
+  timezone: string,
+  wake: (routineId: string, at: Date) => Promise<unknown>,
+  now: Date = new Date(),
+): Promise<number> {
+  let added = 0;
+  for (const lead of leads) {
+    const id = await ensureMarketWatch(query, lead, now);
+    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [id, MARKET_WATCH_ROUTINE])) as unknown[];
+    if (existing.length) continue;
+    const next = nextCronDate(MARKET_WATCH_CRON, now, timezone);
+    const rid = randomUUID();
+    await query(
+      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, false, $9, $10, $10)`,
+      [rid, lead.spaceId, id, lead.userId, MARKET_WATCH_ROUTINE, MARKET_WATCH_PROMPT, [MARKET_WATCH_CRON], timezone, next, now],
+    );
+    await wake(rid, next);
+    added++;
+  }
+  return added;
+}

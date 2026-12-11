@@ -18,6 +18,9 @@ import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
+import { boardsPass } from "./boards.js";
+import { ensureMarketWatchRoutines } from "./market-watch.js";
+import { syncRhythm } from "./rhythm.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
@@ -285,6 +288,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       ensureInboxWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("inbox watch setup failed", error)),
       // Emails the owner is still waiting on (follow-up-watch.ts), also once Gmail is connected.
       ensureFollowUpWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("follow-up watch setup failed", error)),
+      // Every company's permanent Market watch and its Monday check (market-watch.ts).
+      leadSticks(sql)
+        .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
+        .catch((error) => logger.error("market watch setup failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
@@ -1680,6 +1687,49 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         };
         setTimeout(() => void look(), 60_000).unref();
         setInterval(() => void look(), TENDER_ASK_EVERY_MS).unref();
+      }
+      // The two boards (boards.ts, Ray 2026-12-11): plain code decides when each board sits, seats fresh members from
+      // their role cards, closes the sitting when the minutes are written, and archives the members. Model turns run
+      // only while a board sits.
+      {
+        const boardSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks boards", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const sit = () =>
+          boardsPass({
+            query: sql,
+            leads: () => leadSticks(sql),
+            isOperator: async (lead) => {
+              const op = await readOperator(sql, lead.spaceId);
+              if (op?.botId !== lead.id) return false;
+              const t = (await sql(`SELECT site FROM sticks_tenants WHERE space_id = $1 LIMIT 1`, [lead.spaceId])) as Array<{ site: string }>;
+              return operatorAllowed(sql, t[0]?.site ?? "");
+            },
+            startStick: (stick, prompt) => boardSys(() => store.startStick(stick, prompt)),
+            postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
+            timezone: tenantTimezone(env, offset),
+          }).catch((error) => logger.error("boards pass failed", error));
+        setTimeout(() => void sit(), 90_000).unref();
+        setInterval(() => void sit(), 15 * 60_000).unref();
+        // Meetings that grow with headcount (rhythm.ts): Friday report always, Monday team meeting from 3 people,
+        // huddle from 6. Headcount is Pulsar's count of people (api.sticks.headcount), asked with the lead's account.
+        const people = async (lead: { id: string }) => {
+          const token = (await stickToken(sql, lead.id, secret)) ?? readSecret(`pulsar_token_${lead.id}`, dir);
+          if (!token) return undefined;
+          const res = await fetchForSite(await pulsarSiteForStick(sql, lead.id))(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ cmd: "api.sticks.headcount", payload: {} }),
+          });
+          if (!res.ok) return undefined;
+          const out = ((await res.json().catch(() => ({}))) as { message?: { people?: unknown } }).message;
+          return typeof out?.people === "number" ? out.people : undefined;
+        };
+        const rhythm = () =>
+          leadSticks(sql)
+            .then((leads) => syncRhythm(sql, leads, people, tenantTimezone(env, offset), (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
+            .catch((error) => logger.error("meeting rhythm failed", error));
+        setTimeout(() => void rhythm(), 120_000).unref();
+        setInterval(() => void rhythm(), 15 * 60_000).unref();
       }
       // Plugins repo tools (plugin-tools.ts, patch 0040). The run sends the Stick and the person who asked; the tool
       // runs here with that person's shared connection, and its Pulsar calls go out on the Stick's own account.
