@@ -1,0 +1,78 @@
+From 260c1c7f5c4cd0024142689cebc965dbc88969e6 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 08:51:02 +0000
+Subject: [PATCH] Deployment backup models from STICKS_BACKUP_MODELS, hosted by
+ the gateway
+
+---
+ packages/adapters/src/models/model-roles.ts   | 26 ++++++++++++++++++-
+ .../adapters/src/models/model-selection.ts    | 12 ++++++++-
+ 2 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/packages/adapters/src/models/model-roles.ts b/packages/adapters/src/models/model-roles.ts
+index e3c704f..b56451a 100644
+--- a/packages/adapters/src/models/model-roles.ts
++++ b/packages/adapters/src/models/model-roles.ts
+@@ -57,7 +57,31 @@ export function deploymentModelRole(
+       backups: [],
+     };
+   }
+-  return { primary: provider && modelId ? { provider, modelId } : null, backups: [] };
++  return {
++    primary: provider && modelId ? { provider, modelId } : null,
++    backups: deploymentBackups(defaults.env, provider, modelId),
++  };
++}
++
++/**
++ * Sticks (patch 0046): the deployment's backup models, tried in order when the main model fails (overloaded,
++ * down). STICKS_BACKUP_MODELS="anthropic/claude-sonnet-5-5,anthropic/claude-haiku-5-5" (same spelling as STICKS_AUTO_MODELS); the running model is
++ * left out. Empty when unset, as upstream.
++ */
++export function deploymentBackups(
++  env: NodeJS.ProcessEnv | undefined,
++  provider: string | null | undefined,
++  modelId: string | null | undefined,
++): Array<{ provider: string; modelId: string }> {
++  const raw = (env ?? process.env).STICKS_BACKUP_MODELS ?? "";
++  const out: Array<{ provider: string; modelId: string }> = [];
++  for (const part of raw.split(",")) {
++    const [p, ...rest] = part.trim().split("/");
++    const m = rest.join("/").trim();
++    if (!p || !m || (p === provider && m === modelId)) continue;
++    if (!out.some((x) => x.provider === p && x.modelId === m)) out.push({ provider: p, modelId: m });
++  }
++  return out;
+ }
+ 
+ export type EffectiveModelRole = ModelRoleSettings & {
+diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
+index 060bc0d..471f84d 100644
+--- a/packages/adapters/src/models/model-selection.ts
++++ b/packages/adapters/src/models/model-selection.ts
+@@ -251,7 +251,7 @@ export async function modelCredentialAuthKindsForSpace(
+   const allowlist = modelProviderAllowlist();
+   const providers =
+     modelCreditOfferings()?.offerings.map((entry) => entry.provider) ??
+-    (hostedProvider ? [hostedProvider] : []);
++    (hostedProvider ? [hostedProvider, ...sticksBackupProviders()] : []);
+   const managedProviders = hostedProvider
+     ? (
+         await Promise.all(
+@@ -1237,3 +1237,13 @@ export async function validateCreditOfferingChoice(
+     (await availableModelCreditOfferings(prisma, secrets, { offeringId, reads })).length > 0
+   );
+ }
++
++/**
++ * Sticks (patch 0046): providers named in STICKS_BACKUP_MODELS are hosted by the gateway too (the gateway holds
++ * their key, the hub's wallet pays), so a backup on another provider (Groq, for a full Anthropic outage) can start.
++ */
++export function sticksBackupProviders(): string[] {
++  if (!process.env.STICKS_GATEWAY_URL) return [];
++  const raw = process.env.STICKS_BACKUP_MODELS ?? "";
++  return [...new Set(raw.split(",").map((part) => part.trim().split("/")[0]?.trim() ?? "").filter(Boolean))];
++}
+-- 
+2.43.0
+
