@@ -1,0 +1,70 @@
+From 578a69ea988036956e84dcd3c84f259337c256af Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 14:34:40 +0000
+Subject: [PATCH] Sticks: coding-job GitHub tools (get_branch, create_branch,
+ list_files, get_checks)
+
+---
+ .../src/tools/builtin-sticks.tool-definition.ts        |  5 +++++
+ packages/contracts/src/bots/builtin-tools.ts           | 10 ++++++++++
+ packages/core/src/runs/action-approval.ts              |  1 +
+ 3 files changed, 16 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 875aed1..cd55840 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -213,5 +213,10 @@ export const sticksTools: ConnectorTool[] = [
+   { name: "github_list_pull_requests", description: "GitHub: list pull requests.", inputSchema: obj({ owner: str(), repo: str(), state: { type: "string", enum: ["open", "closed", "all"] } }, ["owner", "repo"]), readOnly: true },
+   { name: "github_create_pull_request", description: "GitHub: open a pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), title: str(), head: str("Branch with the changes"), base: str("Branch to merge into"), body: str() }, ["owner", "repo", "title", "head", "base"]) },
+   { name: "github_get_pull_request", description: "GitHub: one pull request.", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]), readOnly: true },
++  // Sticks (patch 0052): coding jobs. A Stick codes with these only: no builds on its computer; GitHub CI runs them.
++  { name: "github_get_branch", description: "GitHub: a branch and the sha of its latest commit.", inputSchema: obj({ owner: str(), repo: str(), branch: str() }, ["owner", "repo", "branch"]), readOnly: true },
++  { name: "github_create_branch", description: "GitHub: make a branch from a commit sha for a coding job (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), branch: str("New branch name"), sha: str("Commit to branch from (github_get_branch)") }, ["owner", "repo", "branch", "sha"]) },
++  { name: "github_list_files", description: "GitHub: every file path at a branch or sha (paths only), to find what to read.", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha") }, ["owner", "repo", "ref"]), readOnly: true },
++  { name: "github_get_checks", description: "GitHub: CI checks on a branch or sha (name, status, conclusion, summary).", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha") }, ["owner", "repo", "ref"]), readOnly: true },
+   { name: "github_merge_pull_request", description: "GitHub: merge a pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
+ ];
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index e6d7e95..fce64c9 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -99,6 +99,11 @@ export const BUILTIN_TOOL_NAMES = [
+   "github_create_pull_request",
+   "github_get_pull_request",
+   "github_merge_pull_request",
++  // Sticks (patch 0052): coding-job tools.
++  "github_get_branch",
++  "github_create_branch",
++  "github_list_files",
++  "github_get_checks",
+   // Sticks (patch 0040): tools from the plugins repo (sticks-server scripts/sync_plugins.mjs).
+   ...STICKS_PLUGIN_TOOL_NAMES,
+   "request_secret",
+@@ -239,6 +244,11 @@ export const STICKS_TOOL_NAMES = [
+   "github_create_pull_request",
+   "github_get_pull_request",
+   "github_merge_pull_request",
++  // Sticks (patch 0052): coding-job tools.
++  "github_get_branch",
++  "github_create_branch",
++  "github_list_files",
++  "github_get_checks",
+   // Sticks (patch 0040): tools from the plugins repo (sticks-server scripts/sync_plugins.mjs).
+   ...STICKS_PLUGIN_TOOL_NAMES,
+ ] as const;
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 0cd010d..ee399dd 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -115,6 +115,7 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+   "github_comment_on_issue",
+   "github_create_pull_request",
+   "github_merge_pull_request",
++  "github_create_branch",
+   // Sticks (patch 0040): plugin tools that send, post or change data ask the owner each time.
+   ...STICKS_PLUGIN_WRITE_TOOLS,
+ ]);
+-- 
+2.43.0
+
