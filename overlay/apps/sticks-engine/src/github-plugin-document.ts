@@ -123,7 +123,7 @@ export const GITHUB_PLUGIN_DOCUMENT: unknown = {
                   },
                   "content": {
                     "type": "string",
-                    "description": "Base64 of the new file content."
+                    "description": "The whole new file content as plain text (the server encodes it)."
                   },
                   "sha": {
                     "type": "string",
@@ -435,6 +435,170 @@ export const GITHUB_PLUGIN_DOCUMENT: unknown = {
         "responses": {
           "200": {
             "description": "Merged."
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/branches/{branch}": {
+      "parameters": [
+        {
+          "name": "owner",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "branch",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "get_branch",
+        "summary": "Get a branch and the sha of its latest commit.",
+        "responses": {
+          "200": {
+            "description": "The branch name and sha."
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/git/refs": {
+      "parameters": [
+        {
+          "name": "owner",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "create_branch",
+        "summary": "Create a branch for a coding job from a commit sha (get it with get_branch on the base branch). Builder Sticks branch from develop; others from the default branch.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "branch",
+                  "sha"
+                ],
+                "properties": {
+                  "branch": {
+                    "type": "string",
+                    "description": "The new branch name, e.g. stick/fix-login."
+                  },
+                  "sha": {
+                    "type": "string",
+                    "description": "The commit to branch from."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created."
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/git/trees/{ref}": {
+      "parameters": [
+        {
+          "name": "owner",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "ref",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "list_files",
+        "summary": "List every file path in the repository at a branch or sha (paths only, up to 3000), to find what to read without reading the whole code.",
+        "responses": {
+          "200": {
+            "description": "The file paths."
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/commits/{ref}/check-runs": {
+      "parameters": [
+        {
+          "name": "owner",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "repo",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "ref",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "get_checks",
+        "summary": "The CI checks on a branch or sha: name, status, conclusion and a short summary. CI runs the builds and tests; read this after pushing and fix what fails.",
+        "responses": {
+          "200": {
+            "description": "The checks."
           }
         }
       }

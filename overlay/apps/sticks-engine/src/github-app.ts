@@ -162,6 +162,9 @@ export async function installationForStick(query: SqlQuery, stickId: string): Pr
 export const GITHUB_OPS = [
   "list_repos", "attach_repo", "detach_repo", "get_repo", "read_file", "write_file", "list_issues", "create_issue",
   "get_issue", "comment_on_issue", "list_pull_requests", "create_pull_request", "get_pull_request", "merge_pull_request",
+  // Coding jobs (Ray 2026-12-11): a Stick codes with these tools only; no IDE and no builds on its computer. It
+  // branches, writes files, opens a PR, then reads CI (GitHub runs builds and tests) and fixes what fails.
+  "get_branch", "create_branch", "list_files", "get_checks",
 ] as const;
 export type GithubOp = (typeof GITHUB_OPS)[number];
 
@@ -169,6 +172,9 @@ type Call = { method: "GET" | "POST" | "PUT"; path: string; body?: Record<string
 
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const NUM = /^\d{1,10}$/;
+const BRANCH = /^(?!.*\.\.)[\w./-]{1,200}$/;
+const SHA = /^[0-9a-f]{40}$/;
+export const LIST_FILES_MAX = 3000;
 
 function need(args: Record<string, unknown>, key: string, re: RegExp): string {
   const v = String(args[key] ?? "").trim();
@@ -228,6 +234,14 @@ export function githubCall(op: string, args: Record<string, unknown>): Call {
       return { method: "PUT", path: `${repo}/pulls/${need(args, "pull_number", NUM)}/merge`, body: {} };
     case "detach_repo":
       return { method: "GET", path: repo };
+    case "get_branch":
+      return { method: "GET", path: `${repo}/branches/${encodeURIComponent(need(args, "branch", BRANCH))}` };
+    case "create_branch":
+      return { method: "POST", path: `${repo}/git/refs`, body: { ref: `refs/heads/${need(args, "branch", BRANCH)}`, sha: need(args, "sha", SHA) } };
+    case "list_files":
+      return { method: "GET", path: `${repo}/git/trees/${encodeURIComponent(need(args, "ref", BRANCH))}?recursive=1` };
+    case "get_checks":
+      return { method: "GET", path: `${repo}/commits/${encodeURIComponent(need(args, "ref", BRANCH))}/check-runs?per_page=50` };
     default:
       throw new GithubError("unknown GitHub operation", 404);
   }
@@ -240,6 +254,19 @@ export function shapeReply(op: string, body: unknown): unknown {
     return { path: f.path, sha: f.sha, size: f.size, text: Buffer.from(f.content, "base64").toString("utf8") };
   }
   if (op === "read_file" && Array.isArray(body)) return body.map((e: { name: string; path: string; type: string }) => ({ name: e.name, path: e.path, type: e.type }));
+  if (op === "get_branch") {
+    const b = body as { name?: string; commit?: { sha?: string } };
+    return { name: b.name, sha: b.commit?.sha };
+  }
+  if (op === "list_files") {
+    const t = body as { tree?: { path: string; type: string }[]; truncated?: boolean };
+    const files = (t.tree ?? []).filter((e) => e.type === "blob").map((e) => e.path);
+    return { files: files.slice(0, LIST_FILES_MAX), truncated: Boolean(t.truncated) || files.length > LIST_FILES_MAX };
+  }
+  if (op === "get_checks") {
+    const runs = (body as { check_runs?: { name: string; status: string; conclusion: string | null; details_url?: string; output?: { title?: string | null; summary?: string | null } }[] }).check_runs ?? [];
+    return runs.map((r) => ({ name: r.name, status: r.status, conclusion: r.conclusion, details_url: r.details_url, summary: [r.output?.title, r.output?.summary].filter(Boolean).join(": ").slice(0, 800) }));
+  }
   if (op === "list_repos") return ((body as { repositories?: { full_name: string; private: boolean; description: string | null }[] }).repositories ?? []).map((r) => ({ full_name: r.full_name, private: r.private, description: r.description }));
   return body;
 }
