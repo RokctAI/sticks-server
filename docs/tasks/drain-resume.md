@@ -6,4 +6,8 @@ Caller: control's move_runner (Paramount thread).
 2. Poll `GET /internal/idle` (engine secret) until `idle: true`, then freeze and snapshot.
 3. After the switch (or on rollback): `POST /internal/resume` → `{draining: false}`.
 
-Not covered here: per-org export/import of the Rakazo rows (next PR), and routines/wakes queued inside the engine while draining (not yet checked; a routine that fires during drain may still start a run).
+The app reads `GET /internal/updating` (signed in) → `{updating}` to show "Updating, carries on in a moment" on working Sticks.
+
+Not covered here: per-org export/import of the Rakazo rows (next PR).
+
+Whole-engine drain (deploys) also holds routines and queued work (patch 0045 + boot-pass `held`): a routine due during the drain is neither run nor skipped, and `/internal/resume` (or the new engine's boot pass) starts it. Per-site drain does not hold routines yet.
