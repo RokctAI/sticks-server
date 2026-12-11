@@ -1,7 +1,7 @@
 // The company's meeting rhythm grows with its headcount (Ray 2026-12-11: "Do we need to activate all or when we have
 // humans? Can't have two people meeting multiple times"). Nothing is set up by hand; plain code switches meetings on
-// and off as people join or leave. Headcount is the owner plus each distinct person with an assigned Stick (staff
-// with their own login and Stick, assigned-people.ts).
+// and off as people join or leave. Headcount is the number of people at the company as Pulsar knows them: enabled
+// human users (is_stick not set), the owner included, staff with or without a Stick (core api.sticks.headcount).
 //   - Always (Sticks only, or the owner plus one person): no people meetings. Sticks keep their own sittings
 //     (boards.ts) and the owner gets the morning brief plus a FRIDAY REPORT (done, numbers, what slipped).
 //   - 3 or more people: a MONDAY TEAM MEETING at office start + 1 hour (after the Stick sittings and the weekly
@@ -91,12 +91,6 @@ export const RHYTHM_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_rhythm_paused
   paused_at timestamptz NOT NULL DEFAULT now()
 )`;
 
-/** The owner plus each distinct person with an assigned Stick in the space. */
-export async function headcount(query: SqlQuery, spaceId: string): Promise<number> {
-  const rows = (await query(`SELECT COUNT(DISTINCT person)::int AS n FROM sticks_assignments WHERE space_id = $1`, [spaceId]).catch(() => [])) as Array<{ n: number }>;
-  return 1 + (rows[0]?.n ?? 0);
-}
-
 /**
  * Brings each space's meetings in line with its headcount: adds the meetings it now needs to the chief of staff,
  * pauses the ones it no longer needs (marking them as paused by headcount), and resumes only those it paused itself.
@@ -104,6 +98,8 @@ export async function headcount(query: SqlQuery, spaceId: string): Promise<numbe
 export async function syncRhythm(
   query: SqlQuery,
   leads: Lead[],
+  /** People at the company, from Pulsar; undefined when Pulsar cannot be asked (the space is left as it is). */
+  people: (lead: Lead) => Promise<number | undefined>,
   timezone: string,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
@@ -111,7 +107,9 @@ export async function syncRhythm(
   await query(RHYTHM_TABLE_SQL, []);
   const out = { added: 0, paused: 0, resumed: 0 };
   for (const lead of leads) {
-    const want = new Set(meetingsFor(await headcount(query, lead.spaceId)));
+    const count = await people(lead).catch(() => undefined);
+    if (count === undefined) continue;
+    const want = new Set(meetingsFor(Math.max(1, count)));
     const duty = (await query(`SELECT hours FROM sticks_duty WHERE bot_id = $1`, [lead.id]).catch(() => [])) as Array<{ hours: Hours | null }>;
     const office = officeHours(duty[0]?.hours);
     for (const m of MEETINGS) {

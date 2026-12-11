@@ -8,7 +8,6 @@ function fakeDb(people: number) {
   const paused = new Set<string>();
   let n = people;
   const query = async (text: string, v: unknown[] = []) => {
-    if (text.includes("COUNT(DISTINCT person)")) return [{ n: n - 1 }];
     if (text.startsWith("SELECT hours FROM sticks_duty")) return [];
     if (text.startsWith("SELECT id, active FROM routines")) return routines.filter((r) => r.name === v[1]);
     if (text.startsWith("INSERT INTO routines")) { routines.push({ id: String(v[0]), name: String(v[4]), active: true, crons: v[6] as string[] }); return []; }
@@ -18,7 +17,7 @@ function fakeDb(people: number) {
     if (text.startsWith("DELETE FROM sticks_rhythm_paused")) return paused.delete(String(v[0])) ? [{ routine_id: v[0] }] : [];
     return [];
   };
-  return { query, routines, setPeople: (x: number) => { n = x; } };
+  return { query, routines, people: async () => n, setPeople: (x: number) => { n = x; } };
 }
 
 const wake = async () => 0;
@@ -42,15 +41,20 @@ describe("meeting rhythm grows with headcount (Ray 2026-12-11)", () => {
 
   it("switches meetings on and off as people join and leave, and leaves an owner's pause alone", async () => {
     const db = fakeDb(6);
-    expect((await syncRhythm(db.query, [lead], TZ, wake)).added).toBe(3);
+    expect((await syncRhythm(db.query, [lead], db.people, TZ, wake)).added).toBe(3);
     db.setPeople(2);
-    expect((await syncRhythm(db.query, [lead], TZ, wake)).paused).toBe(2);
+    expect((await syncRhythm(db.query, [lead], db.people, TZ, wake)).paused).toBe(2);
     expect(db.routines.filter((r) => r.active).map((r) => r.name)).toEqual(["Friday report"]);
     db.routines.find((r) => r.name === "Friday report")!.active = false; // the owner pauses it
     db.setPeople(6);
-    const back = await syncRhythm(db.query, [lead], TZ, wake);
+    const back = await syncRhythm(db.query, [lead], db.people, TZ, wake);
     expect(back.resumed).toBe(2);
     expect(db.routines.find((r) => r.name === "Friday report")!.active).toBe(false);
+  });
+
+  it("leaves a space alone when Pulsar cannot be asked", async () => {
+    const db = fakeDb(6);
+    expect(await syncRhythm(db.query, [lead], async () => undefined, TZ, wake)).toEqual({ added: 0, paused: 0, resumed: 0 });
   });
 
   it("people are not pulled into chat: assigned Sticks attend by proxy", () => {

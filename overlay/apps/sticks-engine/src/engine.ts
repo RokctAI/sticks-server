@@ -292,10 +292,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       leadSticks(sql)
         .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
         .catch((error) => logger.error("market watch setup failed", error)),
-      // Meetings that grow with headcount: Friday report always, Monday team meeting from 3 people, huddle from 6.
-      leadSticks(sql)
-        .then((leads) => syncRhythm(sql, leads, briefZone, wakeRoutine))
-        .catch((error) => logger.error("meeting rhythm failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
@@ -1714,6 +1710,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           }).catch((error) => logger.error("boards pass failed", error));
         setTimeout(() => void sit(), 90_000).unref();
         setInterval(() => void sit(), 15 * 60_000).unref();
+        // Meetings that grow with headcount (rhythm.ts): Friday report always, Monday team meeting from 3 people,
+        // huddle from 6. Headcount is Pulsar's count of people (api.sticks.headcount), asked with the lead's account.
+        const people = async (lead: { id: string }) => {
+          const token = (await stickToken(sql, lead.id, secret)) ?? readSecret(`pulsar_token_${lead.id}`, dir);
+          if (!token) return undefined;
+          const res = await fetchForSite(await pulsarSiteForStick(sql, lead.id))(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ cmd: "api.sticks.headcount", payload: {} }),
+          });
+          if (!res.ok) return undefined;
+          const out = ((await res.json().catch(() => ({}))) as { message?: { people?: unknown } }).message;
+          return typeof out?.people === "number" ? out.people : undefined;
+        };
+        const rhythm = () =>
+          leadSticks(sql)
+            .then((leads) => syncRhythm(sql, leads, people, tenantTimezone(env, offset), (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
+            .catch((error) => logger.error("meeting rhythm failed", error));
+        setTimeout(() => void rhythm(), 120_000).unref();
+        setInterval(() => void rhythm(), 15 * 60_000).unref();
       }
       // Plugins repo tools (plugin-tools.ts, patch 0040). The run sends the Stick and the person who asked; the tool
       // runs here with that person's shared connection, and its Pulsar calls go out on the Stick's own account.
