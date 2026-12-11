@@ -46,6 +46,8 @@ import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
+import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
@@ -392,6 +394,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           },
           ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)) }),
           log: (msg, data) => console.log(JSON.stringify({ msg, ...data })),
+          record: (choice) => {
+            void (async () => {
+              await sql(HARNESS_EVENTS_TABLE_SQL, []);
+              const owner = (await sql(`SELECT "botId" FROM threads WHERE id = $1`, [choice.threadId])) as { botId?: string }[];
+              await safeRecorder(sql)({ kind: "route", stick: owner[0]?.botId ?? "", thread: choice.threadId, run: choice.runId, family: choice.family, reason: choice.reason });
+            })().catch(() => {});
+          },
         }),
       );
     }
@@ -1490,6 +1499,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       await seedPulsarPlugins(sqlDraftRepository(sql), engineUrl);
       await sql(STICK_TOKENS_TABLE_SQL, []);
       await sql(LOCALE_TABLE_SQL, []);
+      await sql(HARNESS_EVENTS_TABLE_SQL, []);
+      const fixTries = new FixTries();
+      const recordHarness = safeRecorder(sql, (msg, f) => console.log(JSON.stringify({ msg, ...f })));
       // Stick account setup (core#1627): a signed-in tenant admin sends their own Pulsar token once in
       // X-Pulsar-Token; Pulsar refuses anyone without System Manager. Body {displayName, role, directors?}.
       // Hand-off from Pulsar's first start (Ray 11-22 "Agreed"): Pulsar creates the Stick's account itself and posts
@@ -1695,7 +1707,39 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             },
             ...(r.body !== undefined ? { body: JSON.stringify(r.body) } : {}),
           });
-          return new Response(await res.text(), { status: res.status, headers: { "content-type": "application/json" } });
+          // Small-model harness (harness.ts): Pulsar's fix-it errors go back with the tries left, and a write Pulsar
+          // did not confirm is answered as not done.
+          const text = await res.text();
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            parsed = undefined;
+          }
+          const tool = `${c.req.param("area")}/${c.req.param("op")}`;
+          const thread = (c.req.header("x-sticks-thread") ?? "").slice(0, 64);
+          const tryKey = fixTries.key(stick, thread, tool);
+          const invalid = res.status === 417 ? validationIn(parsed) : undefined;
+          if (invalid) {
+            const tries = fixTries.fail(tryKey);
+            const reply = fixItReply(invalid, tries);
+            void recordHarness({ kind: "tool_failure", stick, thread, tool, reason: `${invalid.kind ?? "validation"}: ${invalid.field ?? ""}`, detail: { tries } });
+            if (reply.body.tries_left === 0) {
+              void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "retry cap on invalid input", shadow: true, detail: { tries } });
+            }
+            return c.json(reply.body, reply.status as 422);
+          }
+          if (res.ok) {
+            fixTries.clear(tryKey);
+            const verified = verifiedIn(parsed);
+            if (verified && !verified.ok) {
+              void recordHarness({ kind: "unverified_write", stick, thread, tool, reason: (verified.mismatches ?? []).map((m) => m.field).join(",") || "not confirmed" });
+              void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "failed read-back", shadow: true });
+              const reply = unverifiedReply(parsed as Record<string, unknown>, verified);
+              return c.json(reply.body, reply.status as 409);
+            }
+          }
+          return new Response(text, { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
           if (error instanceof PulsarProxyError) return c.json({ error: error.message }, error.status);
           throw error;
@@ -1716,6 +1760,27 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const owns = (await sql(`SELECT 1 FROM threads WHERE id = $1 AND "botId" = $2`, [threadId, stickId])) as unknown[];
     if (!owns.length) return c.json({ error: "this chat is not this Stick's" }, 403);
     try {
+      // Tool facts (tool-facts.ts): a read that fans out past the job size needs an OK on the cost before it runs.
+      {
+        const tool = String(body.tool ?? "");
+        const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
+        const m = await runAsSystem("tool facts: latest user task", () =>
+          handles.prisma.message.findFirst({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, select: { blocks: true } }),
+        );
+        const randPerCall = Number(env.STICKS_RAND_PER_CALL);
+        const est = m ? estimate(blocksText(m.blocks), tool, args, Number.isFinite(randPerCall) && randPerCall > 0 ? randPerCall : undefined) : undefined;
+        if (est?.big) {
+          const space = ((await sql(`SELECT "spaceId" FROM bots WHERE id = $1`, [stickId])) as { spaceId?: string }[])[0]?.spaceId ?? "";
+          const op = space ? await readOperator(sql, space).catch(() => undefined) : undefined;
+          const operator = !!op && op.botId === stickId;
+          const limits = operator ? await readLimits(sql, space).catch(() => ({})) : {};
+          const allowedCard = await hasAllowedJobCard(sql, threadId).catch(() => false);
+          const decision = jobApproval(est, { operator, buyLimit: (limits as { buy?: number }).buy, allowedCard });
+          await sql(HARNESS_EVENTS_TABLE_SQL, []);
+          void safeRecorder(sql)({ kind: "big_job", stick: stickId, thread: threadId, tool, reason: decision.ok ? `allowed by ${decision.by}` : `asking ${decision.ask}`, detail: { ...est } });
+          if (!decision.ok) return c.json({ error: decision.reply, estimate: est }, 409);
+        }
+      }
       const r = stickToolRequest(String(body.tool ?? ""), body.args, { stickId, threadId }, await approvedPlugins(sql));
       const requestedBy = typeof body.requested_by === "string" ? body.requested_by.slice(0, 140) : "";
       const res = await handles.app.request(r.path, {
@@ -1723,6 +1788,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         headers: {
           authorization: `Bearer ${secret}`,
           "x-sticks-stick": stickId,
+          "x-sticks-thread": threadId,
           ...(requestedBy ? { "x-sticks-requested-by": requestedBy } : {}),
           ...(r.body ? { "content-type": "application/json" } : {}),
         },
