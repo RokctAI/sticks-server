@@ -67,6 +67,7 @@ export type CreditsAnswer = {
   reason?: string | undefined;
   balance_micros?: number | undefined;
   low?: boolean | undefined;
+  used_percent?: number | undefined;
   renews_at?: string | undefined;
   added_micros?: number | undefined;
   packs?: Array<{ product_id: string; credits: number; web_price_zar?: string }> | undefined;
@@ -311,7 +312,7 @@ const pausedOf = (org: string | undefined) =>
   org === undefined ? "" : ` WHERE bot_id IN (SELECT b.id FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE s."organizationId" = $1)`;
 const orgArgs = (org: string | undefined) => (org === undefined ? [] : [org]);
 
-export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: string; balance?: number };
+export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: string; balance?: number; percent?: number };
 
 /** Micro-dollars to whole credits (10,000 micros make one credit). */
 export const microsToCredits = (m: number): number => Math.floor(m / 10_000);
@@ -331,6 +332,8 @@ export async function creditsView(query: SqlQuery, t?: CreditsTransport, org?: s
       state: view.state === "ok" && r.low === true ? "low" : view.state,
       ...(r.renews_at ? { renews_at: r.renews_at } : {}),
       ...(typeof r.balance_micros === "number" ? { balance: microsToCredits(r.balance_micros) } : {}),
+      // How much of the plan's pool is used, for the app's battery fill (Ray 2026-12-11).
+      ...(typeof r.used_percent === "number" ? { percent: r.used_percent } : {}),
     };
   } catch {
     return view;

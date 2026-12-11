@@ -189,6 +189,7 @@ describe("credits view with Pulsar's balance", () => {
   it("is low when Pulsar says so and nothing is paused, and gives renews_at", async () => {
     const { query } = memoryDb();
     expect(await creditsView(query, answering({ ok: true, low: true, renews_at: "2026-12-15T00:00:00Z" }))).toEqual({ state: "low", renews_at: "2026-12-15T00:00:00Z" });
+    expect(await creditsView(query, answering({ ok: true, low: true, used_percent: 85 }))).toEqual({ state: "low", percent: 85 });
   });
 
   it("gives renews_at but stays ok when the balance is fine", async () => {
