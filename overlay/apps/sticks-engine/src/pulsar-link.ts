@@ -10,6 +10,7 @@ import { TENANTS_TABLE_SQL } from "./tenants.js";
 import { siteKey } from "./caller-keys.js";
 import { LESSON_RUNS_HOST_SPACE_SQL, LESSON_RUNS_TABLE_SQL } from "./lesson-runs.js";
 import type { CreditsAnswer, CreditsTransport } from "./pulsar-credits.js";
+import { SITE_SIGNATURE_HEADER, signSiteCall } from "./pulsar-signing.js";
 
 export const TENANT_PULSAR_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tenant_pulsar (
   tenant text PRIMARY KEY,
@@ -68,6 +69,8 @@ export function pulsarCall(target: PulsarTarget, path: string, secret: string, b
       const u = new URL(target.url);
       where = { host: u.hostname, port: Number(u.port) };
       headers["x-sticks-site"] = target.site;
+      // The network listener checks this signature (core engine_socket.py): the site's key, the path and the exact body.
+      if (secret) headers[SITE_SIGNATURE_HEADER] = signSiteCall(secret, target.site, path, payload);
     }
     const req = request({ ...where, path, method: "POST", headers, timeout: timeoutMs }, (res) => {
       let text = "";

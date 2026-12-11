@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, tenantPulsar, validPulsarUrl } from "./pulsar-link.js";
+import { siteSignature } from "./pulsar-signing.js";
 
 function db() {
   const rows = new Map<string, string>();
@@ -50,6 +51,28 @@ describe("where each tenant's Pulsar listens (shared engine docker)", () => {
       const answer = await pulsarCall({ url: `http://127.0.0.1:${port}`, site: "acme.usesticks.com" }, "/credits/balance", "s3cret", { a: 1 });
       expect(answer).toEqual({ ok: true });
       expect(seen).toEqual({ auth: "Bearer s3cret", site: "acme.usesticks.com", path: "/credits/balance", body: '{"a":1}' });
+    } finally {
+      server.close();
+    }
+  });
+
+  it("signs each network call for its site, path and exact body", async () => {
+    let signature: string | undefined;
+    const server = createServer((req: IncomingMessage, res) => {
+      signature = req.headers["x-sticks-signature"] as string | undefined;
+      req.resume();
+      req.on("end", () => {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      await pulsarCall({ url: `http://127.0.0.1:${port}`, site: "acme.usesticks.com" }, "/credits/balance", "s3cret", { a: 1 });
+      const m = /^t=(\d+),n=([0-9a-f]{24}),v1=([0-9a-f]{64})$/.exec(signature ?? "");
+      expect(m).not.toBeNull();
+      expect(siteSignature("s3cret", "acme.usesticks.com", "/credits/balance", '{"a":1}', Number(m![1]), m![2]!)).toBe(signature);
     } finally {
       server.close();
     }

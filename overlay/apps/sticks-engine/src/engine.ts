@@ -2,6 +2,7 @@
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite } from "./caller-keys.js";
 import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
+import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
 import { createApp, type AppHandles } from "../../api/src/app.js";
@@ -1667,7 +1668,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             headers: {
               authorization: `token ${token}`,
               "content-type": "application/json",
-              ...(requestedBy ? { "x-requested-by": requestedBy.slice(0, 140) } : {}),
+              ...requesterHeaders(secret, stick, requestedBy),
             },
             body: JSON.stringify(r),
           });
@@ -1789,7 +1790,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             headers: {
               authorization: `token ${token}`,
               "content-type": "application/json",
-              ...(requestedBy ? { "x-requested-by": requestedBy.slice(0, 140) } : {}),
+              ...requesterHeaders(secret, stick, requestedBy),
             },
             body: JSON.stringify({ cmd, payload }),
           });
@@ -1855,7 +1856,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             method: r.method,
             headers: {
               authorization: `token ${token}`,
-              ...(requestedBy ? { "x-requested-by": requestedBy.slice(0, 140) } : {}),
+              ...requesterHeaders(secret, stick, requestedBy),
               ...(r.body !== undefined ? { "content-type": "application/json" } : {}),
             },
             ...(r.body !== undefined ? { body: JSON.stringify(r.body) } : {}),
