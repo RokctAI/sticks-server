@@ -24,6 +24,7 @@ jobs:
         id: sync
         env:
           # Reads "upstream" from the Sticks app's version.json (private repo); without it the pin never moves.
+          # scripts/sync_upstream.py runs the overlay build without this token (build_env), so install scripts never see it.
           GH_TOKEN: ${{ secrets.MONOREPO_PAT }}
         run: |
           set +e

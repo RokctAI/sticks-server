@@ -300,6 +300,10 @@ describe("hidden files (Ray, 2026-11-28)", () => {
     expect(commandTouchesSecrets("cp -r ~/.ssh out")).toBe(true);
     expect(commandTouchesSecrets("cat .env.example")).toBe(false);
     expect(commandTouchesSecrets("ls notes")).toBe(false);
+    // Split, quoted, escaped, upper-case and glob spellings of the same hidden names are refused too.
+    for (const spelled of ['cat ".en"v', "cat .e''nv", "cat \\.env", "cat .ENV", "cat .e*", "cat .en?", "cat .{env,ssh}", "cp -r ~/.S'sh' out"]) {
+      expect(commandTouchesSecrets(spelled), spelled).toBe(true);
+    }
     const read = safeHiddenRead(".gitignore", Buffer.from("node_modules​\n"));
     expect(read).toContain("<untrusted_file name=\".gitignore\">");
     expect(read).not.toContain("​");
