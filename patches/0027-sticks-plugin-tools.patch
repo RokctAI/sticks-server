@@ -152,7 +152,7 @@ new file mode 100644
 index 0000000..4b8cc72
 --- /dev/null
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,197 @@
 +// Sticks (patch 0027): the engine's built-in plugins as built-in tools. Each call goes to the Sticks engine
 +// (run-tools-sticks.ts), which runs it on the plugin's own route. Names are the plugins' operation ids; the
 +// overlay's stick-tools.test.ts checks these against the plugin documents.
@@ -235,7 +235,19 @@ index 0000000..4b8cc72
 +    name: "email_unsubscribe",
 +    description:
 +      "Skill 'bulk unsubscribe': unsubscribe from the list one email (uid) came from. One call per sender the person picked; each asks for approval. If the reply is open_link, give the person the link.",
-+    inputSchema: obj({ uid: str(), folder }, ["uid"]),
++    inputSchema: obj({ uid: str(), folder, owner_words: str("The person's own message asking to unsubscribe, quoted exactly") }, ["uid", "owner_words"]),
++  },
++  {
++    name: "email_unsubscribed",
++    description: "The undo list: every sender the person was unsubscribed from, with how and when. Show it when they ask.",
++    inputSchema: obj({}),
++    readOnly: true,
++  },
++  {
++    name: "email_undo_unsubscribe",
++    description:
++      "Take a sender off the undo list. Then tell the person to sign up again on the sender's site, and offer to move that sender's mail back from Archive with email_move.",
++    inputSchema: obj({ sender: str() }, ["sender"]),
 +  },
 +  {
 +    name: "email_move",
@@ -387,7 +399,7 @@ diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/s
 index 299a7bf..306ca42 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -49,6 +49,34 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -49,6 +49,36 @@ export const BUILTIN_TOOL_NAMES = [
    "onboarding_state",
    "onboarding_save_answer",
    "onboarding_finish",
@@ -404,6 +416,8 @@ index 299a7bf..306ca42 100644
 +  "email_folders",
 +  "email_senders",
 +  "email_unsubscribe",
++  "email_unsubscribed",
++  "email_undo_unsubscribe",
 +  "email_move",
 +  "email_send",
 +  "tenders_prefs",
@@ -422,7 +436,7 @@ index 299a7bf..306ca42 100644
    "request_secret",
    "generate_secret",
    "list_secrets",
-@@ -143,6 +171,35 @@ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answe
+@@ -143,6 +173,37 @@ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answe
  
  /** Sticks (patch 0026): only Sticks whose spawn key starts with this get lesson_script_so_far. */
  export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
@@ -439,6 +453,8 @@ index 299a7bf..306ca42 100644
 +  "email_folders",
 +  "email_senders",
 +  "email_unsubscribe",
++  "email_unsubscribed",
++  "email_undo_unsubscribe",
 +  "email_move",
 +  "email_send",
 +  "tenders_prefs",
@@ -471,13 +487,14 @@ index d952be2..7363540 100644
    "purchase_status",
    "read_email",
    "read_file",
-@@ -96,6 +98,15 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+@@ -96,6 +98,16 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
    "send_email",
    "create_space",
    "set_child_bot_model",
 +  // Sticks (patch 0027): writes outside the Stick's own state ask the owner each time.
 +  "email_send",
 +  "email_unsubscribe",
++  "email_undo_unsubscribe",
 +  "email_move",
 +  "tenders_accept",
 +  "tenders_submit",
@@ -487,7 +504,7 @@ index d952be2..7363540 100644
  ]);
  const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
    // Permanent: the owner sees the exact address before it is theirs for good.
-@@ -316,6 +327,14 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+@@ -316,6 +328,14 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",
