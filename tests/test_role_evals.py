@@ -110,13 +110,24 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(uncalculated_numbers("The R400,000 journal stays in.", ["the R400k journal"], []), [])
 
 
-KEY = os.environ.get("GROQ_API_KEY", "").strip()
-BASE = "https://api.groq.com/openai/v1"
+# ROLE_EVAL_PROVIDER picks where the model runs: groq (default, free tier for testing) or anthropic (the model Sticks
+# ship on, Haiku; Ray 2026-12-11: make the harness good enough that Haiku does the work). Anthropic is called through
+# its OpenAI-compatible endpoint so the loop below is the same for both.
+PROVIDER = os.environ.get("ROLE_EVAL_PROVIDER", "groq").strip().lower() or "groq"
+if PROVIDER == "anthropic":
+    KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    BASE = "https://api.anthropic.com/v1"
+else:
+    KEY = os.environ.get("GROQ_API_KEY", "").strip()
+    BASE = "https://api.groq.com/openai/v1"
 HEADERS = {"authorization": f"Bearer {KEY}", "content-type": "application/json", "user-agent": "sticks-role-eval/1.0"}
 # Tried in order when ROLE_EVAL_MODEL is not set; Groq's list changes, so the first one it still serves is used.
 # The judge model; empty means the model that answered judges its own case.
 JUDGE = os.environ.get("ROLE_EVAL_JUDGE", "").strip()
 PREFERRED = ("openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct", "qwen/qwen3-32b", "openai/gpt-oss-20b")
+
+
+ANTHROPIC_PREFERRED = ("claude-haiku-5-5",)
 
 
 def pick_models():
@@ -125,6 +136,8 @@ def pick_models():
     chosen = os.environ.get("ROLE_EVAL_MODEL", "").strip()
     if chosen or not KEY:
         return [chosen] if chosen else []
+    if PROVIDER == "anthropic":
+        return list(ANTHROPIC_PREFERRED)
     req = urllib.request.Request(f"{BASE}/models", headers=HEADERS)
     with urllib.request.urlopen(req, timeout=30) as r:
         served = {m["id"] for m in json.loads(r.read())["data"]}
@@ -254,7 +267,7 @@ def system_prompt(role):
             f"Money is in ZAR.\n{pack['base']}{local}")
 
 
-@unittest.skipUnless(KEY, "set GROQ_API_KEY to run the live role evals (ROLE_EVAL_MODEL optional)")
+@unittest.skipUnless(KEY, "set GROQ_API_KEY (or ROLE_EVAL_PROVIDER=anthropic and ANTHROPIC_API_KEY) to run the live role evals")
 class LiveRoleEvals(unittest.TestCase):
     def test_roles(self):
         models = pick_models()
@@ -262,6 +275,7 @@ class LiveRoleEvals(unittest.TestCase):
         model = models.pop(0)
         print(f"MODEL {model} JUDGE {JUDGE or model}", flush=True)
         used = {model: [0, 0]}
+        per_role = {}  # pass rate per role: the number that says which roles the harness still has to carry
         passed_count = total = 0
         only = {r.strip() for r in os.environ.get("ROLE_EVAL_ROLES", "").split(",") if r.strip()}
         failures = []
@@ -291,15 +305,22 @@ class LiveRoleEvals(unittest.TestCase):
                 print(f"RESULT {name}/{case['id']} [{model}]: {'PASS' if passed else 'FAIL'} {why}", flush=True)
                 used[model][0] += passed
                 used[model][1] += 1
+                tally = per_role.setdefault(s["role"], [0, 0])
+                tally[0] += passed
+                tally[1] += 1
                 total += 1
                 passed_count += passed
                 if not passed:
                     failures.append(f"{name}/{case['id']}")
         per_model = ", ".join(f"{m} {p}/{t}" for m, (p, t) in used.items() if t)
         print(f"SUMMARY {passed_count}/{total} passed ({per_model})" + (f" (stopped early: {stopped})" if stopped else ""), flush=True)
+        roles_line = ", ".join(f"{r} {p}/{t} ({round(100 * p / t)}%)" for r, (p, t) in sorted(per_role.items()))
+        print(f"ROLES [{PROVIDER}] {roles_line}", flush=True)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as f:
+                f.write(f"Provider: {PROVIDER}\n\n| Role | Passed | Rate |\n|---|---|---|\n" + "".join(
+                    f"| {r} | {p}/{t} | {round(100 * p / t)}% |\n" for r, (p, t) in sorted(per_role.items())) + "\n")
                 f.write(f"Role evals: {passed_count}/{total} passed ({per_model}){' (stopped early: ' + stopped + ')' if stopped else ''}\n\n"
                         f"Failed: {', '.join(failures) or 'none'}\n")
         self.assertEqual(failures, [])
