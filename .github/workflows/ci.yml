@@ -76,6 +76,30 @@ jobs:
       - if: steps.has.outputs.run != 'true'
         run: echo "scripts/build_engine.py does not exist yet; nothing to build."
 
+  upstream-suite:
+    name: Upstream's own tests still pass on our engine
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.MONOREPO_PAT }}@github.com/RokctAI/users.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/RokctAI/users
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: corepack enable
+      - name: Upstream suite on plain upstream and on our engine
+        run: python scripts/upstream_suite.py --workdir "$RUNNER_TEMP/suite" --report "$RUNNER_TEMP/upstream-suite.md"
+      - if: always()
+        run: cat "$RUNNER_TEMP/upstream-suite.md" >> "$GITHUB_STEP_SUMMARY" || true
+
   measure:
     name: Measurements
     env:
