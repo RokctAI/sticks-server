@@ -1,0 +1,49 @@
+From 3fce06ec00d5241bd42c81b48bc2b447a0dee3e9 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 08:57:54 +0000
+Subject: [PATCH] Skill use hooks for the skill curator
+
+---
+ packages/adapters/src/tools/skill-tools.ts | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/packages/adapters/src/tools/skill-tools.ts b/packages/adapters/src/tools/skill-tools.ts
+index dc63345..9213045 100644
+--- a/packages/adapters/src/tools/skill-tools.ts
++++ b/packages/adapters/src/tools/skill-tools.ts
+@@ -180,6 +180,16 @@ export function skillFiles(value: unknown): Record<string, string> {
+   );
+ }
+ 
++/**
++ * Sticks (patch 0047): told when a Stick reads or makes a skill, so the skill curator can tell used skills from
++ * forgotten ones (Hermes v1.0.0 idea). A failing hook never affects the tool.
++ */
++export const skillUseHooks: Array<(event: { kind: "read" | "create"; skillId: string; spaceId: string }) => unknown> = [];
++
++function tellSkillUse(event: { kind: "read" | "create"; skillId: string; spaceId: string }): void {
++  for (const hook of skillUseHooks) void Promise.resolve().then(() => hook(event)).catch(() => {});
++}
++
+ export async function skillReadFromTool(
+   prisma: PrismaClient,
+   owner: SkillOwner,
+@@ -218,6 +228,7 @@ export async function skillReadFromTool(
+       });
+   const skill = builtin ?? (row && toRecord(row));
+   if (!skill) return { error: "Skill not found." };
++  if (row) tellSkillUse({ kind: "read", skillId: row.id, spaceId: owner.spaceId });
+   const files = skillFiles(row?.files);
+   const paths = Object.keys(files).sort();
+   const wanted = input.file?.trim().replace(/^\.\//, "");
+@@ -282,6 +293,7 @@ export async function skillCreateFromTool(
+         source: "user",
+       },
+     });
++    tellSkillUse({ kind: "create", skillId: row.id, spaceId: owner.spaceId });
+     return {
+       ok: true,
+       id: row.id,
+-- 
+2.43.0
+
