@@ -1,8 +1,10 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
+import { forwardVoice, VOICE_TOKEN_MINUTES, voiceProxyToken, voiceTokenWho } from "./voice-proxy.js";
 
 const secret = "s3cret";
-const auth = { authorization: `Bearer ${voiceProxyToken(secret)}` };
+const now = new Date("2026-12-11T10:00:00Z");
+const auth = { authorization: `Bearer ${voiceProxyToken(secret, { org: "org-a", user: "acme/Thandi" }).token}` };
 
 function deps(reserve: { ok: boolean; block_micros?: number; reason?: string } = { ok: true, block_micros: 100_000 }) {
   const calls: string[] = [];
@@ -42,6 +44,33 @@ describe("voice proxy", () => {
   it("lists models without charging", async () => {
     const t = deps();
     await forwardVoice(t.d, "models", new Request("http://e/x", { headers: auth }));
+    expect(t.calls).toEqual([]);
+  });
+});
+
+describe("voice proxy tokens (per tenant, per person, short-lived)", () => {
+  const issued = voiceProxyToken(secret, { org: "org-a", user: "acme/Thandi" }, now);
+
+  it("names the organization and person it was issued for, until it expires", () => {
+    expect(voiceTokenWho(`Bearer ${issued.token}`, secret, now)).toEqual({ org: "org-a", user: "acme/Thandi" });
+    expect(issued.expiresAt).toBe(new Date(now.getTime() + VOICE_TOKEN_MINUTES * 60_000).toISOString());
+    const late = new Date(now.getTime() + VOICE_TOKEN_MINUTES * 60_000);
+    expect(voiceTokenWho(`Bearer ${issued.token}`, secret, late)).toBeUndefined();
+  });
+
+  it("refuses a token signed with another secret, a changed claim, and the old fixed token", () => {
+    expect(voiceTokenWho(`Bearer ${issued.token}`, "other-secret", now)).toBeUndefined();
+    const sig = issued.token.split(".")[1];
+    const forged = Buffer.from(JSON.stringify({ o: "org-b", u: "acme/Thandi", e: 9_999_999_999 })).toString("base64url");
+    expect(voiceTokenWho(`Bearer ${forged}.${sig}`, secret, now)).toBeUndefined();
+    const oldStyle = createHmac("sha256", secret).update("sticks-voice-proxy").digest("hex");
+    expect(voiceTokenWho(`Bearer ${oldStyle}`, secret, now)).toBeUndefined();
+  });
+
+  it("a proxy request with another person's token is refused before any credits are charged", async () => {
+    const t = deps();
+    const r = await forwardVoice(t.d, "audio/speech", new Request("http://e/x", { method: "POST", headers: { authorization: "Bearer nope" }, body: "{}" }));
+    expect(r.status).toBe(401);
     expect(t.calls).toEqual([]);
   });
 });

@@ -31,11 +31,12 @@ import { ensurePersonalizeOffer } from "./personalize.js";
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
+import { mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
-import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
+import { callHub, maySetOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
@@ -181,6 +182,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // default block in every active Stick. The block is re-applied every 15 minutes, so a new Stick or one
   // whose block was edited away gets it back (scripts/apply_stick_defaults.py ran nightly before).
   const sql = async (text: string, values: unknown[] = []) => handles.prisma.$queryRawUnsafe<unknown[]>(text, ...values);
+  // The Stick and organization behind a Stick id or a thread id (stick-access.ts).
+  const botOf = (stick: unknown, thread: unknown) => stickRef(sql, stick, thread);
+  // Whether the signed-in person may act for a thread's Stick. An unknown thread is refused.
+  const mayActOnThread = async (c: { req: { raw: Request } }, threadId: string) => {
+    const bot = await botOf(undefined, threadId);
+    return bot !== undefined && (await mayActForStick(sql, sessionTokenFrom(c.req.raw.headers), bot));
+  };
   const company = env.STICKS_COMPANY_NAME?.trim();
   await loadTenants(sql);
   if (company) {
@@ -495,11 +503,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     };
     handles.app.post("/internal/onboarding/token", async (c) => {
       if (!(await signedIn(c.req.raw.headers))) return c.json({ error: "sign in first" }, 401);
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      const person = raw ? await signedPersonOf(sql, raw) : undefined;
+      if (!(await maySetOnboardingToken(sql, person?.org))) return c.json({ error: "only the hub may set the onboarding token" }, 403);
       try {
         const body = (await c.req.json()) as { onboarding_token?: unknown };
         await saveOnboardingToken(sql, body?.onboarding_token);
         // The Onboarding Stick is made here, not at boot: a Stick needs an owner, and at boot nobody has signed in.
-        const raw = sessionTokenFrom(c.req.raw.headers);
         const owner = (await sql(`SELECT "userId" FROM session WHERE token = $1 LIMIT 1`, [raw])) as Array<{ userId: string }>;
         const stickId = owner[0] ? await ensureOnboardingStick(sql, owner[0].userId) : undefined;
         return c.json({ ok: true, stickId: stickId ?? null });
@@ -868,31 +878,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const duty = new DutyStore(sql);
     await duty.ensure();
     routineGates.push(async (routine, at) => dutyState(await duty.get(routine.botId), at).on_duty);
-    const botOf = async (stick: unknown, thread: unknown): Promise<{ id: string; org: string } | undefined> => {
-      const rows = (typeof stick === "string" && stick
-        ? await sql(`SELECT b.id, s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])
-        : typeof thread === "string" && thread
-          ? await sql(`SELECT b.id, s."organizationId" AS org FROM threads t JOIN bots b ON b.id = t."botId" JOIN spaces s ON s.id = b."spaceId" WHERE t.id = $1`, [thread])
-          : []) as Array<{ id: string; org: string }>;
-      return rows[0];
-    };
-    const mayAct = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }, org: string) => {
+    // A Stick's routes: the engine secret, or a signed-in person who may act for this Stick (owner, admin, or the
+    // person it is assigned to; stick-access.ts). Membership of the organization alone is not enough.
+    const mayAct = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }, stick: StickRef) => {
       const secret = engineSecretFrom(dir);
       if (secret !== undefined && bearerMatches(c.req.header("authorization"), secret)) return true;
-      const raw = sessionTokenFrom(c.req.raw.headers);
-      if (!raw) return false;
-      const rows = (await sql(
-        `SELECT 1 FROM session se JOIN member m ON m."userId" = se."userId" WHERE se.token = $1 AND se."expiresAt" > $2 AND m."organizationId" = $3 LIMIT 1`,
-        [raw, new Date(), org],
-      )) as unknown[];
-      return rows.length > 0;
+      return mayActForStick(sql, sessionTokenFrom(c.req.raw.headers), stick);
     };
     const dutyUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
     if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.duty, dutyPluginDocument(dutyUrl));
     handles.app.get("/internal/duty", async (c) => {
       const bot = await botOf(c.req.query("stick"), c.req.query("thread"));
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
-      if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+      if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
       const d = await duty.get(bot.id);
       return c.json({ stick: bot.id, hours: d.hours, ...dutyState(d, new Date()) });
     });
@@ -900,7 +898,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown };
       const bot = await botOf(body.stick_id, body.thread_id);
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
-      if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+      if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
       try {
         return c.json({ stick: bot.id, ...(await applyDutyChange(duty, bot.id, body, new Date())) });
       } catch (error) {
@@ -931,7 +929,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         const bot = await botOf(body.stick_id, undefined);
         const uid = await personOf(c);
         if (!bot) return c.json({ error: "unknown Stick" }, 404);
-        if (!uid || !(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        if (!uid || !(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
         try {
           oc.allow(bot.id, bot.org, uid, typeof body.device === "string" ? body.device : "");
           return c.json(oc.status(bot.id));
@@ -943,14 +941,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         const body = (await c.req.json().catch(() => ({}))) as Body;
         const bot = await botOf(body.stick_id, undefined);
         if (!bot) return c.json({ error: "unknown Stick" }, 404);
-        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
         oc.end(bot.id);
         return c.json(oc.status(bot.id));
       });
       handles.app.get("/internal/owner-computer", async (c) => {
         const bot = await botOf(c.req.query("stick"), undefined);
         if (!bot) return c.json({ error: "unknown Stick" }, 404);
-        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
         const { in_use, device } = oc.status(bot.id);
         return c.json({ stick: bot.id, in_use, device });
       });
@@ -958,7 +956,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         const bot = await botOf(c.req.query("stick"), undefined);
         const uid = await personOf(c);
         if (!bot) return c.json({ error: "unknown Stick" }, 404);
-        if (!uid || !(await mayAct(c, bot.org)) || oc.status(bot.id).user_id !== uid) return c.json({ error: "unauthorized" }, 401);
+        if (!uid || !(await mayAct(c, bot)) || oc.status(bot.id).user_id !== uid) return c.json({ error: "unauthorized" }, 401);
         try {
           return c.json({ action: (await oc.next(bot.id, c.req.query("device") ?? "", 25_000)) ?? null });
         } catch (e) {
@@ -1050,7 +1048,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown };
         const bot = await botOf(body.stick_id, undefined);
         if (!bot) return c.json({ error: "unknown Stick" }, 404);
-        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
         const raw = sessionTokenFrom(c.req.raw.headers);
         const owner = raw ? ((await sql(`SELECT "userId" FROM session WHERE token = $1 LIMIT 1`, [raw])) as Array<{ userId: string }>)[0] : undefined;
         if (!owner) return c.json({ error: "sign in to make a teach link" }, 401);
@@ -1136,7 +1134,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; expression?: unknown; places?: unknown };
       const bot = await botOf(body.stick_id, body.thread_id);
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
-      if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+      if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
       try {
         const locale = await readLocale(sql, bot.id).catch(() => undefined);
         return c.json(calculate(body.expression, body.places, { country: locale?.country, timeZone: locale?.timeZone }));
@@ -1150,14 +1148,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     handles.app.get("/internal/goal", async (c) => {
       const bot = await botOf(undefined, c.req.query("thread"));
       if (!bot) return c.json({ error: "unknown chat" }, 404);
-      if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+      if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
       return c.json({ goal: (await readGoal(sql, String(c.req.query("thread")))) ?? null });
     });
     handles.app.post("/internal/goal", async (c) => {
       const body = (await c.req.json().catch(() => ({}))) as { thread_id?: unknown; goal?: unknown };
       const bot = await botOf(undefined, body.thread_id);
       if (!bot) return c.json({ error: "unknown chat" }, 404);
-      if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+      if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
       try {
         return c.json(await setGoal(sql, String(body.thread_id), body.goal));
       } catch (error) {
@@ -1169,7 +1167,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const body = (await c.req.json().catch(() => ({}))) as { thread_id?: unknown; note?: unknown };
       const bot = await botOf(undefined, body.thread_id);
       if (!bot) return c.json({ error: "unknown chat" }, 404);
-      if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+      if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
       return c.json({ done: await completeGoal(sql, String(body.thread_id), body.note) });
     });
   }
@@ -1177,19 +1175,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // Stick reactions (Ray 11-21). A Stick reacts through the built-in "reactions" plugin (needs STICKS_ENGINE_URL
   // https); the app reads GET /internal/reactions?thread=ID[&since=ISO] and buzzes on a new one while the chat is open.
   {
-    const allowed = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }) => {
+    // Reactions, wrong marks, feedback and handoff are per thread or per message: the engine secret, or a person who may
+    // act for that message's Stick (stick-access.ts). A message or thread of another organization is refused.
+    type Caller = { req: { header: (n: string) => string | undefined; raw: Request } };
+    const secretCaller = (c: Caller) => {
       const secret = engineSecretFrom(dir);
-      if (secret !== undefined && bearerMatches(c.req.header("authorization"), secret)) return true;
-      const raw = sessionTokenFrom(c.req.raw.headers);
-      if (!raw) return false;
-      const rows = (await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[];
-      return rows.length > 0;
+      return secret !== undefined && bearerMatches(c.req.header("authorization"), secret);
+    };
+    const threadAllowed = async (c: Caller, thread: string) => secretCaller(c) || (await mayActOnThread(c, thread));
+    const messageAllowed = async (c: Caller, messageId: unknown) => {
+      if (secretCaller(c)) return true;
+      if (typeof messageId !== "string" || !messageId) return true; // the route answers 400 for it
+      const thread = await threadOfMessage(sql, messageId);
+      return thread === undefined || (await mayActOnThread(c, thread)); // an unknown message is answered 404 by the route
     };
     // A Stick reacts with the built-in react tool (patch 0021); this route stays for the app.
     const engineUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
     handles.app.post("/internal/reactions", async (c) => {
-      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as { message_id?: unknown; emoji?: unknown };
+      if (!(await messageAllowed(c, body.message_id))) return c.json({ error: "unauthorized" }, 401);
       try {
         return c.json({ reaction: await addReaction(sql, body.message_id, body.emoji) });
       } catch (error) {
@@ -1198,9 +1202,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       }
     });
     handles.app.get("/internal/reactions", async (c) => {
-      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
       const thread = c.req.query("thread");
       if (!thread) return c.json({ error: "thread is required" }, 400);
+      if (!(await threadAllowed(c, thread))) return c.json({ error: "unauthorized" }, 401);
       return c.json({ reactions: await listReactions(sql, thread, c.req.query("since") || undefined) });
     });
 
@@ -1208,8 +1212,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     // owner taps the pill, and reads GET /internal/handoff?thread=ID; offer=true means show "Try another Stick" or
     // "Ask a person".
     handles.app.post("/internal/wrong-marks", async (c) => {
-      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as { message_id?: unknown };
+      if (!(await messageAllowed(c, body.message_id))) return c.json({ error: "unauthorized" }, 401);
       try {
         return c.json({ handoff: await markWrong(sql, body.message_id) });
       } catch (error) {
@@ -1219,8 +1223,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     });
     // Thumbs up/down on a Stick's reply, per Stick and language (Ray, 2026-12-06); the summary feeds the role evals.
     handles.app.post("/internal/reply-feedback", async (c) => {
-      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!(await messageAllowed(c, body.message_id))) return c.json({ error: "unauthorized" }, 401);
       try {
         return c.json({ feedback: await rateReply(sql, body) });
       } catch (error) {
@@ -1228,14 +1232,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         throw error;
       }
     });
+    // The engine secret sees every organization (the role evals); a signed-in person sees their own organization's Sticks.
     handles.app.get("/internal/reply-feedback/summary", async (c) => {
-      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ feedback: await feedbackSummary(sql) });
+      if (secretCaller(c)) return c.json({ feedback: await feedbackSummary(sql) });
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      const person = raw ? await signedPersonOf(sql, raw) : undefined;
+      if (!person) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ feedback: await feedbackSummary(sql, person.org) });
     });
     handles.app.get("/internal/handoff", async (c) => {
-      if (!(await allowed(c))) return c.json({ error: "unauthorized" }, 401);
       const thread = c.req.query("thread");
       if (!thread) return c.json({ error: "thread is required" }, 400);
+      if (!(await threadAllowed(c, thread))) return c.json({ error: "unauthorized" }, 401);
       return c.json({ handoff: await handoff(sql, thread) });
     });
 
@@ -1450,21 +1458,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const r = await topUp(creditsTransport(org), String(body.product_id ?? ""), String(body.purchase_token ?? ""), user);
       return c.json(r, r.ok ? 200 : r.reason === "bad_request" ? 400 : 402);
     });
-    // Record content (customer names, totals) is for the engine secret or a non-guest member, never a guest.
-    const recordReader = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }) => {
+    // Record content (customer names, totals) is for the engine secret or the people who may act for the request's
+    // Stick: its organization's owner or admin, or the person it is assigned to. Never a guest, never another tenant.
+    const recordAllowed = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }, threadId: string) => {
       const secret = engineSecretFrom(dir);
       if (secret !== undefined && bearerMatches(c.req.header("authorization"), secret)) return true;
-      return (await sessionUser(c)) !== undefined;
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      if (!raw || (await isGuestSession(sql, raw))) return false;
+      return mayActOnThread(c, threadId);
     };
     const recordError = (error: unknown) => {
       if (error instanceof RecordRequestError) return { body: { error: error.message }, status: error.status };
       throw error;
     };
     handles.app.post("/internal/record-requests/answer", async (c) => {
-      const user = await sessionUser(c);
-      if (!user) return c.json({ error: "unauthorized" }, 401);
       const body = (await c.req.json().catch(() => ({}))) as { requestId?: unknown; decision?: unknown };
       try {
+        if (typeof body.requestId !== "string" || !body.requestId) throw new RecordRequestError("requestId is required", 400);
+        const asked = await getRecordRequest(sql, body.requestId);
+        const user = await sessionUser(c);
+        if (!user || !(await mayActOnThread(c, asked.threadId))) return c.json({ error: "unauthorized" }, 401);
         return c.json({ ok: true, request: await answerRecordRequest(sql, body.requestId, body.decision, user) });
       } catch (error) {
         const e = recordError(error);
@@ -1482,20 +1495,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       }
     });
     handles.app.get("/internal/record-requests/:requestId", async (c) => {
-      if (!(await recordReader(c))) return c.json({ error: "unauthorized" }, 401);
       try {
-        return c.json({ request: await getRecordRequest(sql, c.req.param("requestId")) });
+        const found = await getRecordRequest(sql, c.req.param("requestId"));
+        if (!(await recordAllowed(c, found.threadId))) return c.json({ error: "unauthorized" }, 401);
+        return c.json({ request: found });
       } catch (error) {
         const e = recordError(error);
         return c.json(e.body, e.status);
       }
     });
     handles.app.get("/internal/record-requests", async (c) => {
-      if (!(await recordReader(c))) return c.json({ error: "unauthorized" }, 401);
       const thread = c.req.query("thread");
       if (!thread) return c.json({ error: "thread is required" }, 400);
       const since = c.req.query("since");
       if (since && Number.isNaN(Date.parse(since))) return c.json({ error: "since must be a date" }, 400);
+      if (!(await recordAllowed(c, thread))) return c.json({ error: "unauthorized" }, 401);
       return c.json({ requests: await listRecordRequests(sql, thread, c.req.query("since") || undefined) });
     });
   }
@@ -1508,11 +1522,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const gatewayUrl = env.STICKS_GATEWAY_URL?.trim();
     const secret = engineSecretFrom(dir);
     if (engineUrl && /^https:\/\//.test(engineUrl) && gatewayUrl && secret) {
+      // The proxy token names this person and their organization, and lasts VOICE_TOKEN_MINUTES. Guests get none.
       handles.app.get("/internal/voice/setup", async (c) => {
         const raw = sessionTokenFrom(c.req.raw.headers);
-        const ok = raw ? ((await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[]).length > 0 : false;
-        if (!ok) return c.json({ error: "unauthorized" }, 401);
-        return c.json({ baseUrl: `${engineUrl}/internal/voice/v1`, apiKey: voiceProxyToken(secret) });
+        const person = raw ? await signedPersonOf(sql, raw) : undefined;
+        if (!person) return c.json({ error: "unauthorized" }, 401);
+        const issued = voiceProxyToken(secret, { org: person.org, user: person.userId });
+        return c.json({ baseUrl: `${engineUrl}/internal/voice/v1`, apiKey: issued.token, expiresAt: issued.expiresAt });
       });
       handles.app.all("/internal/voice/v1/*", async (c) => {
         const path = new URL(c.req.url).pathname.replace(/^\/internal\/voice\/v1\//, "");
