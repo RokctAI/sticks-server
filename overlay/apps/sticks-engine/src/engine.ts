@@ -9,6 +9,8 @@ import { deployMigrations } from "../../../packages/db/src/index.ts";
 import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/src/index.ts";
 import { databaseUrlWithPassword, readSecret, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
+import { SkillCurator } from "./skill-curator.js";
+import { skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
 import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
@@ -18,10 +20,12 @@ import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
+import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
+import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
@@ -43,6 +47,7 @@ import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/ru
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
+import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
@@ -68,6 +73,7 @@ import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
+import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } from "./duty.js";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
@@ -231,6 +237,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   });
   // Hold queued work and routines while the whole engine drains before an update (Hermes-style "wait until idle").
   routineHolds.push(() => drainFlag.draining);
+  // Backup mode (claude-status.ts): while all of Anthropic is down, routines wait too (held, not skipped).
+  routineHolds.push(() => claudeStatus.down);
+  {
+    const probeGateway = env.STICKS_GATEWAY_URL?.trim();
+    if (probeGateway && (env.STICKS_BACKUP_MODELS ?? "").includes("groq/")) {
+      const stopProbe = startClaudeProbe(probeGateway, () => readGatewayKey(dir, env), (down) => {
+        logger.info(down ? "Anthropic down: backup mode on" : "Anthropic back: backup mode off");
+        void reportOutage(env.STICKS_HUB_URL, down, env.STICKS_HUB_SITE?.trim() || "engine");
+        if (!down) void scheduler.kick(); // start the routines that waited
+      });
+      void stopProbe;
+    }
+  }
   const scheduler = startBootScheduler({
     prisma: handles.prisma,
     jobs: handles.jobs,
@@ -673,6 +692,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     }
     return c.json({ changed: await syncBriefAudience(sql) });
   });
+  // A new kind of error reached the hub's Error Log (core pulsar/error_watch.py, engine secret only): wake the hub's
+  // reliability engineer once to find the cause (reliability-engineer-stick.ts). Seeing errors needs no Stick; only acting does.
+  handles.app.post("/internal/bugs/new", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const signals = signalsFrom(await c.req.json().catch(() => ({})));
+    if (!signals.length) return c.json({ error: "no signals" }, 400);
+    const run = await wakeReliabilityEngineer(sql, signals, briefZone, wakeRoutine);
+    return c.json({ woken: run !== undefined, run: run ?? null });
+  });
   handles.app.get("/internal/features", async (c) => {
     const secret = engineSecretFrom(dir);
     const bySecret = secret !== undefined && bearerMatches(c.req.header("authorization"), secret);
@@ -691,9 +720,35 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const raw = sessionTokenFrom(c.req.raw.headers);
     const signed = raw ? ((await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[]).length > 0 : false;
     if (!signed || !raw) return c.json({ error: "unauthorized" }, 401);
-    if (drainFlag.draining) return c.json({ updating: true });
+    const backup = claudeStatus.down;
+    if (drainFlag.draining) return c.json({ updating: true, backup });
     const org = drainingOrgs.size ? await sessionOrg(sql, raw) : undefined;
-    return c.json({ updating: org !== undefined && drainingOrgs.has(org) });
+    return c.json({ updating: org !== undefined && drainingOrgs.has(org), backup });
+  });
+
+  // Skill tidy-up (Hermes 1.0 idea, 2026-12-11): skills a Stick made itself go stale after 30 unused days and are
+  // archived (not lost) after 90. Any use brings a stale skill back. Daily pass; members list and restore archived ones.
+  const curator = new SkillCurator(sql);
+  await curator.ensure();
+  skillUseHooks.push((use) => void curator.used(use).catch((err) => console.error("skill curator", err)));
+  const curate = () => void curator.pass().then((r) => (r.stale || r.archived) && console.log("skill curator", r)).catch((err) => console.error("skill curator", err));
+  setInterval(curate, 24 * 60 * 60 * 1000).unref();
+  curate();
+  const memberSpace = async (raw: string | undefined, spaceId: string) => {
+    if (!raw || !spaceId) return false;
+    const org = await sessionOrg(sql, raw);
+    if (!org) return false;
+    return ((await sql(`SELECT 1 FROM spaces WHERE id = $1 AND "organizationId" = $2 LIMIT 1`, [spaceId, org])) as unknown[]).length > 0;
+  };
+  handles.app.get("/internal/skills/archived", async (c) => {
+    const space = c.req.query("space") ?? "";
+    if (!(await memberSpace(sessionTokenFrom(c.req.raw.headers), space))) return c.json({ error: "unauthorized" }, 401);
+    return c.json({ skills: await curator.listArchived(space) });
+  });
+  handles.app.post("/internal/skills/restore", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { id?: string; space?: string };
+    if (!body.id || !(await memberSpace(sessionTokenFrom(c.req.raw.headers), body.space ?? ""))) return c.json({ error: "unauthorized" }, 401);
+    return c.json({ restored: await curator.restore(body.id, body.space!) });
   });
 
   // Curated app catalog (Ray 11-28): hidden until the hub pushes the apps it has listed with every need satisfied.
@@ -829,6 +884,89 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       }
     });
 
+    // "Use this computer" (owner-computer.ts; Hermes idea 2026-12-11). Off by default; the desktop app allows it per
+    // session and keeps it alive by asking for work. The owner (a member of the Stick's organization) allows and stops;
+    // the Stick acts through the built-in plugin with the engine secret.
+    {
+      const oc = new OwnerComputer();
+      if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "this_computer", ownerComputerPluginDocument(dutyUrl));
+      const personOf = async (c: { req: { raw: Request } }) => {
+        const raw = sessionTokenFrom(c.req.raw.headers);
+        if (!raw) return undefined;
+        const rows = (await sql(`SELECT "userId" AS uid FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as Array<{ uid: string }>;
+        return rows[0]?.uid;
+      };
+      const fail = (c: { json: (b: unknown, s: number) => Response }, e: unknown) => {
+        if (e instanceof OwnerComputerError) return c.json({ error: e.message }, e.status);
+        throw e;
+      };
+      type Body = { stick_id?: unknown; thread_id?: unknown; device?: unknown; action_id?: unknown; result?: unknown };
+      handles.app.post("/internal/owner-computer/allow", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Body;
+        const bot = await botOf(body.stick_id, undefined);
+        const uid = await personOf(c);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!uid || !(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        try {
+          oc.allow(bot.id, bot.org, uid, typeof body.device === "string" ? body.device : "");
+          return c.json(oc.status(bot.id));
+        } catch (e) {
+          return fail(c, e);
+        }
+      });
+      handles.app.post("/internal/owner-computer/revoke", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Body;
+        const bot = await botOf(body.stick_id, undefined);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        oc.end(bot.id);
+        return c.json(oc.status(bot.id));
+      });
+      handles.app.get("/internal/owner-computer", async (c) => {
+        const bot = await botOf(c.req.query("stick"), undefined);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!(await mayAct(c, bot.org))) return c.json({ error: "unauthorized" }, 401);
+        const { in_use, device } = oc.status(bot.id);
+        return c.json({ stick: bot.id, in_use, device });
+      });
+      handles.app.get("/internal/owner-computer/next", async (c) => {
+        const bot = await botOf(c.req.query("stick"), undefined);
+        const uid = await personOf(c);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!uid || !(await mayAct(c, bot.org)) || oc.status(bot.id).user_id !== uid) return c.json({ error: "unauthorized" }, 401);
+        try {
+          return c.json({ action: (await oc.next(bot.id, c.req.query("device") ?? "", 25_000)) ?? null });
+        } catch (e) {
+          return fail(c, e);
+        }
+      });
+      handles.app.post("/internal/owner-computer/result", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Body & { stick?: unknown };
+        const bot = await botOf(body.stick_id, undefined);
+        const uid = await personOf(c);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!uid || oc.status(bot.id).user_id !== uid) return c.json({ error: "unauthorized" }, 401);
+        try {
+          oc.result(bot.id, typeof body.device === "string" ? body.device : "", String(body.action_id ?? ""), (body.result ?? {}) as never);
+          return c.json({ ok: true });
+        } catch (e) {
+          return fail(c, e);
+        }
+      });
+      handles.app.post("/internal/owner-computer/act", async (c) => {
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const bot = await botOf(body.stick_id, body.thread_id);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        const secret = engineSecretFrom(dir);
+        if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        try {
+          return c.json(await oc.act(bot.id, body));
+        } catch (e) {
+          return fail(c, e);
+        }
+      });
+    }
+
     // Keep-going and the goal loop (Ray 11-11; keep-going-wiring.ts). Upstream tells us each finalized run
     // (patch 0006); a Stick with open tickets, scratchpad items or an unfinished goal is asked to continue,
     // within keep-going's caps and only while on duty.
@@ -865,7 +1003,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           }),
         ),
       enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined),
-      draining: (e) => drainFlag.draining || drainingOrgs.has(orgOfSpace.get(e.spaceId) ?? ""),
+      draining: (e) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(e.spaceId) ?? ""),
       schedule: (fn, ms) => setTimeout(fn, ms).unref(),
       now: () => new Date(),
     };
@@ -937,7 +1075,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           read,
           settings: () => settings.get().keepGoing,
           onDuty: async (botId, at) => dutyState(await duty.get(botId), at).on_duty,
-          draining: (ev) => drainFlag.draining || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
+          draining: (ev) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
           queueFollowUp,
         },
         e,
@@ -1148,6 +1286,28 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         throw error;
       }
       return c.json({ changed: await syncBriefAudience(sql) });
+    });
+    // Approval limits (Ray 2026-12-11; approval-limits.ts): GET /internal/limits/mine reads the space's limits,
+    // POST {limits} sets them. Owner only, like the operator. The tenant comes from the organization.
+    handles.app.get("/internal/limits/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const t = await operatorTenant(org);
+      return c.json({ owner, limits: t ? await readLimits(sql, t.space_id) : {} });
+    });
+    handles.app.post("/internal/limits/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ error: "unknown workspace" }, 404);
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      try {
+        return c.json({ limits: await saveLimits(sql, t.space_id, body.limits) });
+      } catch (error) {
+        if (error instanceof LimitsError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
     });
     // Assign a Stick to a person (Ray 2026-12-06; assigned-people.ts): GET /internal/assignments/mine lists the
     // workspace's assignments and whether the plan allows it; POST {bot_id, person, person_name, kind, credit_cap} assigns,
