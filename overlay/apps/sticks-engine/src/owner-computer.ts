@@ -3,7 +3,7 @@
 // Off by default. A grant lives only while the app keeps asking for work (heartbeat): closing the app ends it, and
 // nothing is stored, so a restart of the engine also ends every grant.
 //
-// Flow: the desktop app POSTs /grant, then long-polls GET /next for actions; the Stick's built-in "this-computer"
+// Flow: the desktop app POSTs /allow, then long-polls GET /next for actions; the Stick's built-in "this-computer"
 // plugin POSTs /act, which queues one action for that grant and waits for the app's POST /result. Stop = /revoke.
 
 export const HEARTBEAT_MS = 90_000;

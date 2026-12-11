@@ -34,6 +34,7 @@ import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
+import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { PLUGIN_TOOL_INDEX, PluginToolError, runPluginTool } from "./plugin-tools.js";
@@ -462,7 +463,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
               timeoutMs: 30_000,
             })(summaryTier, prompt)
         : undefined;
-    await seedBuiltinPlugin(sqlDraftRepository(sql), "hub-onboarding", onboardingPluginDocument(onboarding.engineUrl));
+    await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.hubOnboarding, onboardingPluginDocument(onboarding.engineUrl));
     const fail = (c: { json: (b: unknown, s: number) => Response }, error: unknown) => {
       if (error instanceof OnboardingError) return c.json({ error: error.message }, error.status);
       if (error instanceof SyntaxError) return c.json({ error: "body must be JSON" }, 400);
@@ -863,7 +864,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       return rows.length > 0;
     };
     const dutyUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
-    if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "duty", dutyPluginDocument(dutyUrl));
+    if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.duty, dutyPluginDocument(dutyUrl));
     handles.app.get("/internal/duty", async (c) => {
       const bot = await botOf(c.req.query("stick"), c.req.query("thread"));
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
@@ -889,7 +890,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     // the Stick acts through the built-in plugin with the engine secret.
     {
       const oc = new OwnerComputer();
-      if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "this-computer", ownerComputerPluginDocument(dutyUrl));
+      if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.thisComputer, ownerComputerPluginDocument(dutyUrl));
       const personOf = async (c: { req: { raw: Request } }) => {
         const raw = sessionTokenFrom(c.req.raw.headers);
         if (!raw) return undefined;
@@ -1084,7 +1085,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     // Calculator (Ray 2026-12-04: a Stick never does maths in its head; calculator.ts). Stateless and exact; the
     // caller must still belong to the Stick's organization, like the duty plugin.
     const calcUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
-    if (calcUrl && /^https:\/\//.test(calcUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "calculator", calculatorPluginDocument(calcUrl));
+    if (calcUrl && /^https:\/\//.test(calcUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.calculator, calculatorPluginDocument(calcUrl));
     handles.app.post("/internal/calc", async (c) => {
       const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; expression?: unknown; places?: unknown };
       const bot = await botOf(body.stick_id, body.thread_id);
@@ -1099,7 +1100,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       }
     });
     const goalUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
-    if (goalUrl && /^https:\/\//.test(goalUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "goal", goalPluginDocument(goalUrl));
+    if (goalUrl && /^https:\/\//.test(goalUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.goal, goalPluginDocument(goalUrl));
     handles.app.get("/internal/goal", async (c) => {
       const bot = await botOf(undefined, c.req.query("thread"));
       if (!bot) return c.json({ error: "unknown chat" }, 404);
@@ -1195,7 +1196,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     // Record cards (Ray 11-21). The Stick asks with the engine secret (built-in "record-confirm" plugin); the app
     // lists GET /internal/record-requests?thread=ID[&since=ISO] and answers POST /internal/record-requests/answer
     // {requestId, decision} as the signed-in person. Answering twice is a no-op.
-    if (engineUrl && /^https:\/\//.test(engineUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), "record-confirm", recordConfirmPluginDocument(engineUrl));
+    if (engineUrl && /^https:\/\//.test(engineUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.recordConfirm, recordConfirmPluginDocument(engineUrl));
     const sessionUser = async (c: { req: { raw: Request } }) => {
       const raw = sessionTokenFrom(c.req.raw.headers);
       if (!raw) return undefined;
