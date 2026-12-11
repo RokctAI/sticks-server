@@ -48,3 +48,4 @@
 0046-deployment-backup-models.patch
 0047-skill-use-hooks.patch
 0048-assigned-stick-credit-cap-message.patch
+0049-member-sees-only-assigned-sticks.patch
