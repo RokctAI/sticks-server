@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 15:30:00 +0000
+Subject: [PATCH] Sticks: answer hooks for cards posted without a model turn
+
+A tender Accept/Decline card is posted by code (tender-asks.ts); its answer is taken
+here so a Decline never starts a turn.
+---
+diff --git a/packages/db/src/threads/thread-ask.ts b/packages/db/src/threads/thread-ask.ts
+index 18fba57..f86ba08 100644
+--- a/packages/db/src/threads/thread-ask.ts
++++ b/packages/db/src/threads/thread-ask.ts
+@@ -568,12 +568,19 @@ async function commitAnswerRunInput(
+   };
+ }
+ 
++/**
++ * Sticks: answers some cards itself before the run would resume (a hook returns true when it took the answer). A card
++ * code posted without a model turn, such as a tender's Accept/Decline, is answered here so a Decline costs no turn.
++ */
++export const askAnswerHooks: Array<(input: AnswerRunInput) => Promise<boolean>> = [];
++
+ export async function answerRunInput(
+   prisma: PrismaClient,
+   input: AnswerRunInput,
+   realtime?: RealtimeFanout,
+   runSecretWriter?: RunSecretWriter,
+ ): Promise<boolean> {
++  for (const hook of askAnswerHooks) if (await hook(input)) return true;
+   const commit = (writer = runSecretWriter) =>
+     prisma.$transaction(
+       async (tx: Prisma.TransactionClient) => commitAnswerRunInput(tx, input, writer),
+-- 
+2.43.0

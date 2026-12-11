@@ -52,3 +52,5 @@
 0050-test-stand-ins-know-assigned-sticks.patch
 0051-outage-test-starts-past-log-window.patch
 0052-sticks-github-coding-tools.patch
+0053-ask-answer-hooks.patch
+0054-tender-finds-not-a-routine.patch

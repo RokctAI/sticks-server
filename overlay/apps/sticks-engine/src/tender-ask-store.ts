@@ -1,0 +1,99 @@
+// The chat side of tender-asks.ts: the Stick's cards and lines are written straight to its chat, as the Stick,
+// with no model turn. A card is a waiting run (trigger "tender_find") holding one Accept/Decline ask, so the app shows
+// it with its buttons like any other card; the ask-answer hook (patch 0052) takes the answer.
+import type { RealtimeFanout } from "../../../packages/adapter-kit/src/index.ts";
+import type { PrismaClient } from "../../../packages/db/src/index.ts";
+import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
+import { notifyRealtime } from "../../../packages/db/src/threads/event-stream.ts";
+import { appendEventInTransaction } from "../../../packages/db/src/threads/events.ts";
+import { changeMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
+import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
+import { TENDER_ACTIONS, type Lead, type PostedAsk } from "./tender-asks.js";
+
+export const TENDER_FIND_TRIGGER = "tender_find";
+
+type Deps = { prisma: PrismaClient; realtime: RealtimeFanout; enqueue: (runId: string) => Promise<void> };
+
+async function threadOf(prisma: PrismaClient, botId: string): Promise<string | undefined> {
+  const t = await prisma.thread.findFirst({ where: { botId }, select: { id: true } });
+  return t?.id;
+}
+
+export function tenderAskStore(deps: Deps) {
+  const { prisma, realtime } = deps;
+  const keys = (spaceId: string) => contentEncryptionOf(prisma)?.ring.all(spaceId);
+
+  async function postMessage(lead: Lead, blocks: unknown[], waiting: boolean): Promise<PostedAsk | undefined> {
+    const threadId = await threadOf(prisma, lead.id);
+    if (!threadId) return undefined;
+    await keys(lead.spaceId);
+    const done = await prisma.$transaction(async (tx) => {
+      let runId: string | undefined;
+      if (waiting) {
+        const task = await tx.task.create({
+          data: { spaceId: lead.spaceId, botId: lead.id, threadId, userId: lead.userId, prompt: "Tender find (posted without a model turn)", status: "waiting_input" },
+        });
+        const run = await tx.run.create({
+          data: { spaceId: lead.spaceId, botId: lead.id, threadId, taskId: task.id, userId: lead.userId, status: "waiting_input", trigger: TENDER_FIND_TRIGGER },
+          select: { id: true },
+        });
+        runId = run.id;
+      }
+      const message = await createThreadMessageInTransaction(tx, { threadId, role: "bot", blocks: blocks as never, botId: lead.id, ...(runId ? { runId } : {}) });
+      const ev = await appendEventInTransaction(tx, {
+        spaceId: lead.spaceId,
+        threadId,
+        botId: lead.id,
+        type: "thread.message.created",
+        ...(runId ? { runId } : {}),
+        payload: { messageId: message.id, role: "bot", blocks },
+      } as never);
+      return { runId: runId ?? "", messageId: message.id, seq: ev.seq, threadId };
+    });
+    await notifyRealtime(realtime, done.threadId, done.seq);
+    return { runId: done.runId, messageId: done.messageId };
+  }
+
+  return {
+    postAsk: (lead: Lead, text: string, detail: string) =>
+      postMessage(lead, [{ kind: "ask", text, detail, status: "pending", actions: TENDER_ACTIONS.map((a) => ({ ...a })) }], true),
+    postNote: async (lead: Lead, text: string) => {
+      await postMessage(lead, [{ kind: "text", text }], false);
+    },
+    closeAsk: async (a: { runId: string; messageId: string; answer: string }) => {
+      const message = await prisma.message.findUnique({ where: { id: a.messageId } });
+      const run = await prisma.run.findUnique({ where: { id: a.runId }, select: { spaceId: true, botId: true, threadId: true } });
+      if (!message || !run) return;
+      await keys(run.spaceId);
+      const seq = await prisma.$transaction(async (tx) => {
+        const edited = changeMessageBlocks(message as never, (b) => (b.kind === "ask" && b.status !== "answered" ? { ...b, status: "answered", answer: a.answer } : b));
+        await tx.run.updateMany({ where: { id: a.runId, status: "waiting_input" }, data: { status: "completed", completedAt: new Date() } });
+        if (!edited) return undefined;
+        await tx.message.update({ where: { id: a.messageId }, data: { blocks: edited.stored } });
+        const ev = await appendEventInTransaction(tx, {
+          spaceId: run.spaceId,
+          threadId: run.threadId,
+          botId: run.botId,
+          type: "thread.message.updated",
+          runId: a.runId,
+          payload: { messageId: a.messageId, role: "bot", blocks: edited.blocks },
+        } as never);
+        return ev.seq;
+      });
+      if (seq !== undefined) await notifyRealtime(realtime, run.threadId, seq);
+    },
+    startStick: async (lead: Lead, prompt: string) => {
+      const threadId = await threadOf(prisma, lead.id);
+      if (!threadId) return;
+      const runId = await prisma.$transaction(async (tx) => {
+        const task = await tx.task.create({ data: { spaceId: lead.spaceId, botId: lead.id, threadId, userId: lead.userId, prompt, status: "queued" } });
+        const run = await tx.run.create({
+          data: { spaceId: lead.spaceId, botId: lead.id, threadId, taskId: task.id, userId: lead.userId, status: "queued", trigger: "follow_up" },
+          select: { id: true },
+        });
+        return run.id;
+      });
+      await deps.enqueue(runId);
+    },
+  };
+}

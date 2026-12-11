@@ -31,7 +31,6 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   email_unsubscribed: { perCall: 50, readOnly: true },
   email_undo_unsubscribe: { perCall: 1, readOnly: false },
   email_unsubscribe: { perCall: 1, readOnly: false, irreversible: true },
-  tenders_matches: { perCall: 20, readOnly: true },
   tenders_submit: { perCall: 1, readOnly: false, irreversible: true },
 };
 
