@@ -1949,7 +1949,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     }
   })();
   // A hung GitHub connection must not hold a Stick's run forever.
-  const githubFetch: GithubFetch = (url, init) => fetch(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(30_000) });
+  const githubFetch: GithubFetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
   const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
   const orgAdminOf = async (headers: Headers): Promise<string | undefined> => {
     const raw = sessionTokenFrom(headers);
