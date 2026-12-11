@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, rebindSite, siteKey } from "./caller-keys.js";
+import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, siteKey } from "./caller-keys.js";
 import { bearerMatches } from "./idle.js";
 
 function db() {
@@ -33,6 +33,7 @@ describe("caller keys for tenant dockers (shared engine)", () => {
     expect(await callerOfKey(q, a)).toBe("docker-a");
     expect(await callerOfKey(q, "sck_nope")).toBeUndefined();
     const stick = async () => "a.usesticks.com";
+    await preBindSite(q, "docker-a", "a.usesticks.com");
     await authorizeCaller(q, "docker-a", req("POST", "/internal/tenants", { site: "a.usesticks.com" }), stick);
     await authorizeCaller(q, "docker-a", req("POST", "/internal/credits/renewed", { site: "a.usesticks.com" }), stick);
     await authorizeCaller(q, "docker-a", req("POST", "/internal/sticks/s1/pulsar-token"), stick);
@@ -57,10 +58,37 @@ describe("caller keys for tenant dockers (shared engine)", () => {
     }
   });
 
+  it("a docker cannot claim a site that was not set up for it", async () => {
+    const { q, sites } = db();
+    await mintCaller(q, "docker-a");
+    await mintCaller(q, "docker-b");
+    const none = async () => undefined;
+    // Nothing pre-bound: the registration is refused, and nothing is bound from the request.
+    await expect(authorizeCaller(q, "docker-a", req("POST", "/internal/tenants", { site: "new.usesticks.com" }), none)).rejects.toThrow(/not set up/);
+    expect(sites.has("new.usesticks.com")).toBe(false);
+    // A site set up for docker-b is refused to docker-a.
+    await preBindSite(q, "docker-b", "b.usesticks.com");
+    await expect(authorizeCaller(q, "docker-a", req("POST", "/internal/tenants", { site: "b.usesticks.com" }), none)).rejects.toThrow(CallerKeyError);
+    expect(sites.get("b.usesticks.com")).toBe("docker-b");
+  });
+
+  it("the engine pre-binds a site to a docker, and cannot hand one held by another docker away", async () => {
+    const { q, sites } = db();
+    await mintCaller(q, "docker-a");
+    await mintCaller(q, "docker-b");
+    await preBindSite(q, "docker-a", " A.usesticks.com ");
+    expect(sites.get("a.usesticks.com")).toBe("docker-a");
+    await preBindSite(q, "docker-a", "a.usesticks.com"); // the same docker again: no change
+    await expect(preBindSite(q, "docker-b", "a.usesticks.com")).rejects.toThrow(/another docker/);
+    await expect(preBindSite(q, "ghost", "c.usesticks.com")).rejects.toThrow(/unknown caller/);
+    await expect(preBindSite(q, "docker-a", "")).rejects.toThrow(/site is required/);
+  });
+
   it("a move rebinds the site to the new docker's key", async () => {
     const { q, sites } = db();
     await mintCaller(q, "docker-a");
     const b = await mintCaller(q, "docker-b");
+    await preBindSite(q, "docker-a", "a.usesticks.com");
     await authorizeCaller(q, "docker-a", req("POST", "/internal/tenants", { site: "a.usesticks.com" }), async () => undefined);
     await rebindSite(q, "docker-b", "a.usesticks.com");
     expect(sites.get("a.usesticks.com")).toBe("docker-b");

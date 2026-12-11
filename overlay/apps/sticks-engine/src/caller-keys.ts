@@ -2,8 +2,8 @@
 // secret or any of its other secrets. The server agent mints one caller key per tenant docker (POST
 // /internal/callers, engine secret) and gives it to that docker only. A caller key:
 // - may call only the routes a tenant's Pulsar needs (CALLER_ROUTES), and only for a site bound to it;
-// - binds a site the first time that docker registers it (POST /internal/tenants); a site bound to another key is
-//   refused, so one docker can never act for another docker's site;
+// - registers a site only where the engine pre-bound it to that docker (POST /internal/callers/sites, engine secret):
+//   a docker cannot claim a site that is not set up for it, and a site bound to another key is refused;
 // - is what the engine sends back when it calls that site's Pulsar (siteKey), so each docker checks the engine with
 //   its own key, not a shared one.
 // Keys are stored hashed for lookup and in full for the engine's calls out (the engine's database is the engine's
@@ -66,11 +66,19 @@ export async function callerOfSite(query: SqlQuery, site: string): Promise<strin
   return rows[0]?.caller;
 }
 
-/** Binds a site to a caller unless another caller holds it. */
-export async function bindSite(query: SqlQuery, caller: string, site: string): Promise<void> {
-  const held = await callerOfSite(query, site);
+/**
+ * Pre-binds a site to a caller (engine secret only, before the docker registers it). A site another caller holds is
+ * refused; binding it again to the same caller changes nothing.
+ */
+export async function preBindSite(query: SqlQuery, caller: unknown, site: unknown): Promise<void> {
+  if (typeof caller !== "string" || !NAME_RE.test(caller)) throw new CallerKeyError("caller is invalid", 400);
+  if (typeof site !== "string" || !site.trim()) throw new CallerKeyError("site is required", 400);
+  await ensure(query);
+  const known = (await query(`SELECT 1 FROM sticks_callers WHERE name = $1`, [caller])) as unknown[];
+  if (!known.length) throw new CallerKeyError("unknown caller", 404);
+  const held = await callerOfSite(query, site.trim().toLowerCase());
   if (held !== undefined && held !== caller) throw new CallerKeyError("this site belongs to another docker", 403);
-  if (held === undefined) await query(`INSERT INTO sticks_caller_sites (site, caller) VALUES ($1, $2) ON CONFLICT (site) DO NOTHING`, [site, caller]);
+  if (held === undefined) await query(`INSERT INTO sticks_caller_sites (site, caller) VALUES ($1, $2) ON CONFLICT (site) DO NOTHING`, [site.trim().toLowerCase(), caller]);
 }
 
 /** Moves a site to another caller (the server agent, after a move restore; engine secret only). */
@@ -126,8 +134,10 @@ export async function authorizeCaller(
   const named = route.site(req) ?? {};
   const site = named.stick !== undefined ? await siteOfStick(named.stick) : named.site;
   if (!site) throw new CallerKeyError("a caller key must name its site", 403);
-  if (named.bind) return bindSite(query, caller, site);
-  if ((await callerOfSite(query, site)) !== caller) throw new CallerKeyError("this site belongs to another docker", 403);
+  // Registration: only a site pre-bound to this docker. Nothing is bound from the caller's own request.
+  if ((await callerOfSite(query, site)) !== caller) {
+    throw new CallerKeyError(named.bind ? "this site is not set up for this docker" : "this site belongs to another docker", 403);
+  }
 }
 
 /** The request a caller key was let in for: bearerMatches accepts that bearer for that request only. */
