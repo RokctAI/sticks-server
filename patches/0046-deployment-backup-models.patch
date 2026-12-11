@@ -31,8 +31,8 @@ index e3c704f..b56451a 100644
 + */
 +export function deploymentBackups(
 +  env: NodeJS.ProcessEnv | undefined,
-+  provider: string | undefined,
-+  modelId: string | undefined,
++  provider: string | null | undefined,
++  modelId: string | null | undefined,
 +): Array<{ provider: string; modelId: string }> {
 +  const raw = (env ?? process.env).STICKS_BACKUP_MODELS ?? "";
 +  const out: Array<{ provider: string; modelId: string }> = [];
