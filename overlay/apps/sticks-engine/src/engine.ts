@@ -18,6 +18,7 @@ import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
+import { ensureMarketWatchRoutine } from "./market-watch.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
@@ -285,6 +286,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       ensureInboxWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("inbox watch setup failed", error)),
       // Emails the owner is still waiting on (follow-up-watch.ts), also once Gmail is connected.
       ensureFollowUpWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("follow-up watch setup failed", error)),
+      // Operator mode's market-watch Stick checks the market every Monday before the review (market-watch.ts).
+      ensureMarketWatchRoutine(sql, briefZone, wakeRoutine).catch((error) => logger.error("market watch setup failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
