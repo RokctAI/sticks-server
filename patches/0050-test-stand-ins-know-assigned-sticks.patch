@@ -1,0 +1,343 @@
+From: x <x@x>
+Subject: [PATCH] Teach upstream test stand-in databases the assigned-Sticks check
+
+Patch 0049 asks the database whether the actor is a member limited to assigned Sticks.
+Upstream tests use stand-in databases without that lookup; withStickAssignments adds it
+(actor is the owner, no assignments), which is what those tests assume. Test files only.
+---
+diff --git a/apps/api/src/account/onboarding.test.ts b/apps/api/src/account/onboarding.test.ts
+index f56408c..4ee66f7 100644
+--- a/apps/api/src/account/onboarding.test.ts
++++ b/apps/api/src/account/onboarding.test.ts
+@@ -2,6 +2,7 @@ import type * as db from "@rakazo/db";
+ import { appendEventInTransaction } from "@rakazo/db";
+ import { describe, expect, it, vi } from "vitest";
+ import { chooseFocus, dismissFocus, markAppConnected, promptFocus } from "./onboarding.js";
++import { withStickAssignments } from "../../../../packages/db/src/bots/sticks-assigned-scope.test-support.js";
+ 
+ const posted = vi.hoisted(() => [] as Array<{ blocks: unknown[]; markUnread?: boolean }>);
+ vi.mock("@rakazo/db", async (original) => ({
+@@ -35,6 +36,7 @@ function fixture(catalog: unknown[]) {
+       managed: vi.fn(() => ({ catalog: async () => catalog })),
+     },
+   } as unknown as Parameters<typeof chooseFocus>[0];
++  withStickAssignments(deps.prisma);
+   const actor = {
+     userId: "user",
+     spaceId: "space",
+diff --git a/apps/api/src/bots/bot-secrets-router.test.ts b/apps/api/src/bots/bot-secrets-router.test.ts
+index 0acd5ca..533199e 100644
+--- a/apps/api/src/bots/bot-secrets-router.test.ts
++++ b/apps/api/src/bots/bot-secrets-router.test.ts
+@@ -11,7 +11,13 @@ import {
+ import type { PrismaClient } from "@rakazo/db";
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import type { RouterDeps } from "../router.js";
+-import { createRouter } from "../router.js";
++import { createRouter as createUpstreamRouter } from "../router.js";
++import { withStickAssignments } from "../../../../packages/db/src/bots/sticks-assigned-scope.test-support.js";
++// Sticks: the stand-in database answers the assigned-Sticks check (owner, no assignments).
++const createRouter = (deps: Parameters<typeof createUpstreamRouter>[0]) => {
++  withStickAssignments(deps.prisma);
++  return createUpstreamRouter(deps);
++};
+ import { handleRpcError } from "../rpc-errors.js";
+ 
+ // RFC 6238's test key, written in pieces so it never reads as a saved secret.
+diff --git a/apps/api/src/computers/computer-boot.test.ts b/apps/api/src/computers/computer-boot.test.ts
+index 3d7e596..53fe2ef 100644
+--- a/apps/api/src/computers/computer-boot.test.ts
++++ b/apps/api/src/computers/computer-boot.test.ts
+@@ -8,7 +8,13 @@ import type { PrismaClient } from "@rakazo/db";
+ import { Prisma } from "@rakazo/db";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ import type { RouterDeps } from "../router.js";
+-import { createRouter } from "../router.js";
++import { createRouter as createUpstreamRouter } from "../router.js";
++import { withStickAssignments } from "../../../../packages/db/src/bots/sticks-assigned-scope.test-support.js";
++// Sticks: the stand-in database answers the assigned-Sticks check (owner, no assignments).
++const createRouter = (deps: Parameters<typeof createUpstreamRouter>[0]) => {
++  withStickAssignments(deps.prisma);
++  return createUpstreamRouter(deps);
++};
+ import { handleRpcError } from "../rpc-errors.js";
+ 
+ const lifecycle = vi.hoisted(() => ({
+diff --git a/apps/api/src/computers/computer-stop.test.ts b/apps/api/src/computers/computer-stop.test.ts
+index 97d1512..d7fff03 100644
+--- a/apps/api/src/computers/computer-stop.test.ts
++++ b/apps/api/src/computers/computer-stop.test.ts
+@@ -14,7 +14,13 @@ import type * as Db from "@rakazo/db";
+ import type { PrismaClient } from "@rakazo/db";
+ import { describe, expect, it, vi } from "vitest";
+ import type { RouterDeps } from "../router.js";
+-import { createRouter } from "../router.js";
++import { createRouter as createUpstreamRouter } from "../router.js";
++import { withStickAssignments } from "../../../../packages/db/src/bots/sticks-assigned-scope.test-support.js";
++// Sticks: the stand-in database answers the assigned-Sticks check (owner, no assignments).
++const createRouter = (deps: Parameters<typeof createUpstreamRouter>[0]) => {
++  withStickAssignments(deps.prisma);
++  return createUpstreamRouter(deps);
++};
+ 
+ // The plan's size is read from billing, which these Prisma doubles do not model.
+ vi.mock("@rakazo/db", async (importOriginal) => ({
+diff --git a/apps/api/src/integrations/mcp-approval.test.ts b/apps/api/src/integrations/mcp-approval.test.ts
+index e77ac5f..6239757 100644
+--- a/apps/api/src/integrations/mcp-approval.test.ts
++++ b/apps/api/src/integrations/mcp-approval.test.ts
+@@ -5,6 +5,7 @@ import {
+   resolveMcpApprovalCards,
+   revertConnectedMcpApprovals,
+ } from "./mcp-approval.js";
++import { withStickAssignments } from "../../../../packages/db/src/bots/sticks-assigned-scope.test-support.js";
+ 
+ vi.mock("@rakazo/db", async (original) => ({
+   ...(await original<typeof db>()),
+@@ -33,6 +34,7 @@ function fixture(blocks: unknown[]) {
+     },
+     events: { notify: vi.fn() },
+   } as unknown as Parameters<typeof resolveMcpApprovalCards>[0];
++  withStickAssignments(deps.prisma);
+   const actor = {
+     userId: "user",
+     spaceId: "space",
+diff --git a/apps/api/src/router-test-support.ts b/apps/api/src/router-test-support.ts
+index a54e918..69e0ca4 100644
+--- a/apps/api/src/router-test-support.ts
++++ b/apps/api/src/router-test-support.ts
+@@ -3,6 +3,7 @@ import { onError } from "@orpc/server";
+ import { RPCHandler } from "@orpc/server/fetch";
+ import type { Actor, Bot } from "@rakazo/contracts";
+ import { withModelRoles } from "../../../packages/adapters/src/models/model-roles.test-support.js";
++import { withStickAssignments } from "../../../packages/db/src/bots/sticks-assigned-scope.test-support.js";
+ import type { RouterDeps } from "./router.js";
+ import {
+   createRouter as createRouterWith,
+@@ -17,6 +18,7 @@ export {
+ 
+ const withRoleDeps = (deps: RouterDeps) => {
+   withModelRoles(deps.prisma);
++  withStickAssignments(deps.prisma);
+   return deps;
+ };
+ export const createRouter = (deps: RouterDeps) => createRouterWith(withRoleDeps(deps));
+diff --git a/apps/api/src/threads/archived-thread-reads.test.ts b/apps/api/src/threads/archived-thread-reads.test.ts
+index 3501090..a07708a 100644
+--- a/apps/api/src/threads/archived-thread-reads.test.ts
++++ b/apps/api/src/threads/archived-thread-reads.test.ts
+@@ -3,7 +3,13 @@ import type { Actor } from "@rakazo/contracts";
+ import type { PrismaClient } from "@rakazo/db";
+ import { describe, expect, it, vi } from "vitest";
+ import type { RouterDeps } from "../router.js";
+-import { createRouter } from "../router.js";
++import { createRouter as createUpstreamRouter } from "../router.js";
++import { withStickAssignments } from "../../../../packages/db/src/bots/sticks-assigned-scope.test-support.js";
++// Sticks: the stand-in database answers the assigned-Sticks check (owner, no assignments).
++const createRouter = (deps: Parameters<typeof createUpstreamRouter>[0]) => {
++  withStickAssignments(deps.prisma);
++  return createUpstreamRouter(deps);
++};
+ 
+ function fixture() {
+   const actor = {
+diff --git a/packages/db/src/bots/bot-repository.test.ts b/packages/db/src/bots/bot-repository.test.ts
+index e888bb8..6dd61ec 100644
+--- a/packages/db/src/bots/bot-repository.test.ts
++++ b/packages/db/src/bots/bot-repository.test.ts
+@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
+ import type { PrismaClient } from "../database/client.js";
+ import { IsolationError } from "../database/scope.js";
+ import { createRepos } from "./bot-repository.js";
++import { withStickAssignments } from "./sticks-assigned-scope.test-support.js";
+ 
+ const actor: Actor = {
+   userId: "user-1",
+@@ -44,7 +45,7 @@ function reposFor(memoryScope: string | null) {
+     },
+     $queryRaw: vi.fn(async () => []),
+   };
+-  return createRepos(prisma as unknown as PrismaClient);
++  return createRepos(withStickAssignments(prisma as unknown as PrismaClient));
+ }
+ 
+ describe("createRepos.listBots", () => {
+@@ -59,7 +60,7 @@ describe("createRepos.listBots", () => {
+         run: { findMany: vi.fn(async () => []) },
+         $queryRaw: vi.fn(async () => []),
+       };
+-      const bots = await createRepos(prisma as unknown as PrismaClient).listBots(actor);
++      const bots = await createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor);
+       expect(
+         bots.map((bot) => ({ id: bot.id, color: bot.color, avatarSet: bot.avatarSet })),
+       ).toEqual(
+@@ -72,10 +73,10 @@ describe("createRepos.listBots", () => {
+     const findMany = vi.fn(async () => [baseBot]);
+     const queryRaw = vi.fn(async () => [] as unknown[]);
+     queryRaw.mockResolvedValueOnce([{ id: "run-failed", threadId: "thread-1", status: "failed" }]);
+-    const repos = createRepos({
++    const repos = createRepos(withStickAssignments({
+       bot: { findMany },
+       $queryRaw: queryRaw,
+-    } as unknown as PrismaClient);
++    } as unknown as PrismaClient));
+     const failed = await repos.listBots(actor);
+     expect(failed[0]).toMatchObject({ status: "idle", runErrorId: "run-failed" });
+     queryRaw.mockResolvedValueOnce([
+@@ -108,7 +109,7 @@ describe("createRepos.listBots", () => {
+       ),
+     };
+ 
+-    const bots = await createRepos(prisma as unknown as PrismaClient).listBots(actor);
++    const bots = await createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor);
+ 
+     expect(bots.map((bot) => bot.preview)).toEqual(["Answer one", "Answer two"]);
+     expect(prisma.run.findMany).toHaveBeenCalledExactlyOnceWith({
+@@ -170,7 +171,7 @@ describe("createRepos.listBots", () => {
+         ]),
+     };
+ 
+-    const bots = await createRepos(prisma as unknown as PrismaClient).listBots(actor);
++    const bots = await createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor);
+ 
+     expect(bots[0]?.preview).toBe("Visible answer");
+     expect(prisma.run.findMany).toHaveBeenCalledTimes(2);
+@@ -230,7 +231,7 @@ describe("createRepos.listBots", () => {
+       ]),
+     };
+ 
+-    await expect(createRepos(prisma as unknown as PrismaClient).listBots(actor)).resolves.toEqual([
++    await expect(createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor)).resolves.toEqual([
+       expect.objectContaining({ preview: "Visible answer" }),
+     ]);
+   });
+@@ -269,7 +270,7 @@ describe("createRepos.listBots", () => {
+       },
+     };
+ 
+-    await expect(createRepos(prisma as unknown as PrismaClient).listBots(actor)).resolves.toEqual([
++    await expect(createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor)).resolves.toEqual([
+       expect.objectContaining({ preview: "Visible answer" }),
+     ]);
+   });
+@@ -319,7 +320,7 @@ describe("createRepos.listBots", () => {
+       message: { findMany: messageFindMany },
+     };
+ 
+-    await expect(createRepos(prisma as unknown as PrismaClient).listBots(actor)).resolves.toEqual([
++    await expect(createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor)).resolves.toEqual([
+       expect.objectContaining({ preview: "Current-window answer" }),
+     ]);
+     expect(messageFindMany).not.toHaveBeenCalled();
+@@ -352,7 +353,7 @@ describe("createRepos.listBots", () => {
+       $queryRaw: queryRaw,
+     };
+ 
+-    await expect(createRepos(prisma as unknown as PrismaClient).listBots(actor)).resolves.toEqual([
++    await expect(createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor)).resolves.toEqual([
+       expect.objectContaining({ preview: "Older visible answer" }),
+     ]);
+     expect(queryRaw.mock.calls[2]?.[0].values).toEqual([["thread-1"], [20], 16]);
+@@ -383,7 +384,7 @@ describe("createRepos.listBots", () => {
+       $queryRaw: queryRaw,
+     };
+ 
+-    await expect(createRepos(prisma as unknown as PrismaClient).listBots(actor)).resolves.toEqual([
++    await expect(createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor)).resolves.toEqual([
+       expect.objectContaining({ preview: "Fourth-window answer" }),
+     ]);
+     expect(queryRaw).toHaveBeenCalledTimes(6);
+@@ -424,7 +425,7 @@ describe("createRepos.listBots", () => {
+       message: { findMany: messageFindMany },
+     };
+ 
+-    await expect(createRepos(prisma as unknown as PrismaClient).listBots(actor)).resolves.toEqual([
++    await expect(createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor)).resolves.toEqual([
+       expect.objectContaining({ preview: "Answer" }),
+     ]);
+     expect(messageFindMany.mock.calls.map(([args]) => args.where.id.in)).toEqual([
+@@ -461,7 +462,7 @@ describe("createRepos.listBots", () => {
+       ]),
+     };
+ 
+-    await expect(createRepos(prisma as unknown as PrismaClient).listBots(actor)).resolves.toEqual([
++    await expect(createRepos(withStickAssignments(prisma as unknown as PrismaClient)).listBots(actor)).resolves.toEqual([
+       expect.objectContaining({ updatedAt: "2026-08-20T10:30:00.000Z" }),
+     ]);
+   });
+@@ -495,7 +496,7 @@ describe("createRepos.listSpaceBotsForSpaces", () => {
+         runs: [{ status: "running", threadId: "group-thread" }],
+       },
+     ]);
+-    const repos = createRepos({
++    const repos = createRepos(withStickAssignments({
+       bot: { findMany },
+       $queryRaw: vi
+         .fn()
+@@ -515,7 +516,7 @@ describe("createRepos.listSpaceBotsForSpaces", () => {
+             createdAt: new Date("2026-08-19T12:00:00.000Z"),
+           },
+         ]),
+-    } as unknown as PrismaClient);
++    } as unknown as PrismaClient));
+ 
+     await expect(repos.listSpaceBotsForSpaces(["ws-2"], "user-1")).resolves.toEqual([
+       {
+@@ -565,7 +566,7 @@ describe("createRepos.reorderBots", () => {
+     const prisma = {
+       $transaction: vi.fn((run: (client: typeof tx) => Promise<void>) => run(tx)),
+     };
+-    return { repos: createRepos(prisma as unknown as PrismaClient), update };
++    return { repos: createRepos(withStickAssignments(prisma as unknown as PrismaClient)), update };
+   }
+ 
+   it("writes each owned bot's requested position", async () => {
+@@ -614,7 +615,7 @@ it("finds incoming calls independently of the sidebar message window", async ()
+     $queryRaw: vi.fn(async () => []),
+   } as unknown as PrismaClient;
+   const now = Date.now();
+-  const bots = await createRepos(prisma, {
++  const bots = await createRepos(withStickAssignments(prisma), {
+     phoneCallsEnabled: true,
+     phoneCallRingSeconds: 90,
+   }).listBots(actor);
+@@ -638,7 +639,7 @@ it("finds incoming calls independently of the sidebar message window", async ()
+   expect(messageQuery).toHaveBeenCalledOnce();
+   expect(bots[1]?.incomingCall).toBeNull();
+   messageQuery.mockClear();
+-  expect((await createRepos(prisma).listBots(actor))[0]?.incomingCall).toBeNull();
++  expect((await createRepos(withStickAssignments(prisma)).listBots(actor))[0]?.incomingCall).toBeNull();
+   expect(messageQuery).not.toHaveBeenCalled();
+ });
+ 
+@@ -686,7 +687,7 @@ describe("createRepos.createBot computer", () => {
+     vi.stubEnv("COMPUTER_DEFAULT_MODE", env);
+     try {
+       const { prisma, upserts } = createFakePrisma();
+-      const bot = await createRepos(prisma).createBot(actor, { ...input, computerMode });
++      const bot = await createRepos(withStickAssignments(prisma)).createBot(actor, { ...input, computerMode });
+       return { bot, upserts };
+     } finally {
+       vi.unstubAllEnvs();
+diff --git a/packages/db/src/bots/sticks-assigned-scope.test-support.ts b/packages/db/src/bots/sticks-assigned-scope.test-support.ts
+new file mode 100644
+index 0000000..d50650d
+--- /dev/null
++++ b/packages/db/src/bots/sticks-assigned-scope.test-support.ts
+@@ -0,0 +1,16 @@
++/**
++ * Sticks: teach a test's stand-in database about the assigned-Sticks check (sticks-assigned-scope.ts).
++ * Adds only what the stand-in lacks: the actor is the space owner and the space has no Sticks
++ * assignments, which is what every upstream test assumes. A test that sets its own lookup keeps it.
++ */
++export function withStickAssignments<T>(prisma: T): T {
++  const client = prisma as Record<string, unknown> | null;
++  if (!client || typeof client !== "object") return prisma;
++  const member = (client.spaceMember ?? {}) as Record<string, unknown>;
++  if (typeof member.findUnique !== "function") {
++    member.findUnique = async () => ({ role: "owner" });
++    client.spaceMember = member;
++  }
++  if (typeof client.$queryRaw !== "function") client.$queryRaw = async () => [{ ok: false }];
++  return prisma;
++}
