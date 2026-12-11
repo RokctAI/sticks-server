@@ -1685,8 +1685,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           return raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() })
             .catch((error) => logger.error("tender finds failed", error));
         };
-        setTimeout(() => void look(), 60_000).unref();
-        setInterval(() => void look(), TENDER_ASK_EVERY_MS).unref();
+        const lookOnce = once(look);
+        setTimeout(() => void lookOnce(), 60_000).unref();
+        setInterval(() => void lookOnce(), TENDER_ASK_EVERY_MS).unref();
       }
       // The two boards (boards.ts, Ray 2026-12-11): plain code decides when each board sits, seats fresh members from
       // their role cards, closes the sitting when the minutes are written, and archives the members. Model turns run
@@ -1708,8 +1709,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
-        setTimeout(() => void sit(), 90_000).unref();
-        setInterval(() => void sit(), 15 * 60_000).unref();
+        const sitOnce = once(sit);
+        setTimeout(() => void sitOnce(), 90_000).unref();
+        setInterval(() => void sitOnce(), 15 * 60_000).unref();
         // Meetings that grow with headcount (rhythm.ts): Friday report always, Monday team meeting from 3 people,
         // huddle from 6. Headcount is Pulsar's count of people (api.sticks.headcount), asked with the lead's account.
         const people = async (lead: { id: string }) => {
@@ -1728,8 +1730,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           leadSticks(sql)
             .then((leads) => syncRhythm(sql, leads, people, tenantTimezone(env, offset), (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
             .catch((error) => logger.error("meeting rhythm failed", error));
-        setTimeout(() => void rhythm(), 120_000).unref();
-        setInterval(() => void rhythm(), 15 * 60_000).unref();
+        const rhythmOnce = once(rhythm);
+        setTimeout(() => void rhythmOnce(), 120_000).unref();
+        setInterval(() => void rhythmOnce(), 15 * 60_000).unref();
       }
       // Plugins repo tools (plugin-tools.ts, patch 0040). The run sends the Stick and the person who asked; the tool
       // runs here with that person's shared connection, and its Pulsar calls go out on the Stick's own account.
@@ -1945,7 +1948,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       return undefined;
     }
   })();
-  const githubFetch: GithubFetch = (url, init) => fetch(url, init);
+  // A hung GitHub connection must not hold a Stick's run forever.
+  const githubFetch: GithubFetch = (url, init) => fetch(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(30_000) });
   const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
   const orgAdminOf = async (headers: Headers): Promise<string | undefined> => {
     const raw = sessionTokenFrom(headers);
@@ -2081,5 +2085,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       offScripts();
       await stopUpstream();
     },
+  };
+}
+
+/** Wraps a timer pass so a tick is skipped while the last pass still runs (a slow tenant must not pile passes up). */
+function once(pass: () => Promise<unknown>): () => Promise<unknown> {
+  let running: Promise<unknown> | undefined;
+  return () => {
+    if (running) return running;
+    running = pass().finally(() => {
+      running = undefined;
+    });
+    return running;
   };
 }
