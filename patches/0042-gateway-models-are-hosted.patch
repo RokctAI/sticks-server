@@ -1,0 +1,43 @@
+diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
+index e02c55e..060bc0d 100644
+--- a/packages/adapters/src/models/model-selection.ts
++++ b/packages/adapters/src/models/model-selection.ts
+@@ -246,6 +246,8 @@ export async function modelCredentialAuthKindsForSpace(
+   scope: Pick<Actor, "userId" | "spaceId">,
+   hostedProvider?: string,
+ ): Promise<SpaceCatalogAuth> {
++  // Sticks: the hub's Pulsar wallet pays for gateway models, so the deployment's provider is hosted.
++  hostedProvider ??= sticksHostedProvider();
+   const allowlist = modelProviderAllowlist();
+   const providers =
+     modelCreditOfferings()?.offerings.map((entry) => entry.provider) ??
+@@ -1162,6 +1164,13 @@ export function pinnedModelCredentialError(
+  * A server key is available only to a funded organization and only for its configured provider.
+  * A personal connection takes precedence over hosted credits in every funding mode.
+  */
++/** Sticks: the deployment's provider when the model gateway runs it (the hub pays), else undefined. */
++export function sticksHostedProvider(): string | undefined {
++  if (!process.env.STICKS_GATEWAY_URL) return undefined;
++  const deployment = resolveDeploymentModel();
++  return deployment.configured ? deployment.provider : undefined;
++}
++
+ export async function hasHostedModelCredits(
+   prisma: PrismaClient,
+   scope: { userId: string; spaceId: string },
+@@ -1176,6 +1185,15 @@ export async function hasHostedModelCredits(
+       : deployment.provider !== provider)
+   )
+     return false;
++  // Sticks: credits live in the hub's Pulsar wallet (checked on every run), not in the engine's tables.
++  if (process.env.STICKS_GATEWAY_URL)
++    return (
++      allowPersonal ||
++      !(await prisma.userModelCredential.findFirst({
++        where: { userId: scope.userId, provider: modelCredentialProviderFilter(provider) },
++        select: { id: true },
++      }))
++    );
+   const space = await prisma.space.findFirst({
+     where: {
+       id: scope.spaceId,
