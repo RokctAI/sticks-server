@@ -17,6 +17,7 @@ import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
+import { ensureWeeklyReview } from "./weekly-review.js";
 import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
@@ -66,9 +67,9 @@ import { fetchLocale, LOCALE_TABLE_SQL, readLocale, saveLocale } from "./company
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
 import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
-import { DrainState, SiteDrainState, drainFlag, drainingOrgs } from "./drain.js";
+import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } from "./duty.js";
-import { routineGates } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
+import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
@@ -228,9 +229,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         select: { nextMessageSeq: true, historyCompactedUpToSeq: true, historyCompactionSummary: true },
       }),
   });
+  // Hold queued work and routines while the whole engine drains before an update (Hermes-style "wait until idle").
+  routineHolds.push(() => drainFlag.draining);
   const scheduler = startBootScheduler({
     prisma: handles.prisma,
     jobs: handles.jobs,
+    held: () => drainFlag.draining,
     endOfDay: endOfDayHookFromEnv(
       env,
       endOfDayDeps,
@@ -251,6 +255,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         .then(() => syncBriefAudience(sql))
         .catch((error) => logger.error("morning brief setup failed", error)),
       ensureInboxWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("inbox watch setup failed", error)),
+      // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
+      ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
       // One after the other: both rewrite a Stick's instructions.
       ensurePersonalizeOffer(sql, briefZone, wakeRoutine)
@@ -679,6 +685,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     return c.json({ features: plan.features, allowed_plugins: plan.allowedPlugins });
   });
 
+  // Updating (Hermes idea, 2026-12-11): the app reads this to show "Updating, carries on in a moment" on working
+  // Sticks while the engine drains for an update (or this tenant is being moved). Signed-in people only; no detail.
+  handles.app.get("/internal/updating", async (c) => {
+    const raw = sessionTokenFrom(c.req.raw.headers);
+    const signed = raw ? ((await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[]).length > 0 : false;
+    if (!signed || !raw) return c.json({ error: "unauthorized" }, 401);
+    if (drainFlag.draining) return c.json({ updating: true });
+    const org = drainingOrgs.size ? await sessionOrg(sql, raw) : undefined;
+    return c.json({ updating: org !== undefined && drainingOrgs.has(org) });
+  });
+
   // Curated app catalog (Ray 11-28): hidden until the hub pushes the apps it has listed with every need satisfied.
   // No secrets travel here. Pulsar posts with the engine secret; signed-in people read the list.
   await sql(CATALOG_TABLE_SQL, []);
@@ -758,6 +775,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         return c.json({ draining: false, site: s.site });
       }
       await drain.set(false);
+      await scheduler.kick(); // start what was held while draining
       return c.json({ draining: false });
     });
   }
