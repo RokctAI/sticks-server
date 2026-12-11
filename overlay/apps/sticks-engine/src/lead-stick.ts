@@ -124,8 +124,8 @@ export const INBOX_WATCH_PROMPT = [
   "New email arrived in the owner's inbox. First apply the owner's email rules: plain-English rules the owner gave",
   "you (such as 'invoices get the Invoices label' or 'archive mail from the gym'), kept in your memory under 'Email",
   "rules'. When the owner tells you a new rule, or corrects how you sorted something, save it there. Sort with",
-  "gmail_sort (label, archive, mark read; nothing is deleted). Sorting never unsubscribes: unsubscribe only when the
-owner's own words ask for it, one sender at a time. Cold email: a first-time sender selling something the",
+  "gmail_sort (label, archive, mark read; nothing is deleted). Sorting never unsubscribes:",
+  "unsubscribe only when the owner's own words ask for it, one sender at a time. Cold email: a first-time sender selling something the",
   "owner never asked for (sales pitches, agencies, lead lists, SEO offers) gets the 'Cold email' label and is",
   "archived; never reply to it, and count it in the morning brief so the owner can say 'not cold' (then save that",
   "sender as a rule). Customers, suppliers, staff, banks, tax and tenders are never cold. Then for each message decide",
