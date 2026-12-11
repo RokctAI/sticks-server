@@ -17,10 +17,12 @@ import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
+import { ensureWeeklyReview } from "./weekly-review.js";
 import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
+import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
@@ -250,6 +252,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         .then(() => syncBriefAudience(sql))
         .catch((error) => logger.error("morning brief setup failed", error)),
       ensureInboxWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("inbox watch setup failed", error)),
+      // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
+      ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
       // One after the other: both rewrite a Stick's instructions.
       ensurePersonalizeOffer(sql, briefZone, wakeRoutine)
@@ -1149,6 +1153,39 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         return c.json({ limits: await saveLimits(sql, t.space_id, body.limits) });
       } catch (error) {
         if (error instanceof LimitsError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
+    });
+    // Assign a Stick to a person (Ray 2026-12-06; assigned-people.ts): GET /internal/assignments/mine lists the
+    // workspace's assignments and whether the plan allows it; POST {bot_id, person, person_name, kind, credit_cap} assigns,
+    // {bot_id, clear: true} unassigns. Owner only. The screens wait on Ray's yes to the render.
+    handles.app.get("/internal/assignments/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ allowed: false, assignments: [] });
+      return c.json({ allowed: (await readSitePlan(sql, t.site)).features.assign_people, assignments: await listAssignments(sql, t.space_id) });
+    });
+    handles.app.post("/internal/assignments/mine", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ error: "unknown workspace" }, 404);
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const botId = typeof body.bot_id === "string" ? body.bot_id : "";
+      const own = (await sql(`SELECT 1 FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [botId, t.space_id])) as unknown[];
+      if (!own.length) return c.json({ error: "no such Stick in this workspace" }, 404);
+      if (body.clear === true) {
+        await clearAssignment(sql, botId);
+        return c.json({ ok: true });
+      }
+      if (!(await readSitePlan(sql, t.site)).features.assign_people) return c.json({ error: NOT_IN_PLAN }, 403);
+      try {
+        return c.json({ assignment: await saveAssignment(sql, t.space_id, botId, body) });
+      } catch (error) {
+        if (error instanceof AssignError) return c.json({ error: error.message }, 400);
         throw error;
       }
     });

@@ -2,6 +2,7 @@
 // - POST /internal/pulsar/sign-in turns a verified Pulsar token into a session;
 // - every other upstream sign-in route (password, emailed code, passkey, SSO, sign-up) answers 404;
 // - a guest session may only read.
+import { NO_STICK_ASSIGNED, hasAssignedStick, signInAllowed } from "./assigned-people.js";
 import { envelopeFromAuthorization, HubTokenError, NonceCache, publicKeyFromRawBase64, verifyHubToken } from "@rokct/hub-token";
 import { GUEST_ROLE, STICKS_ROLE_MAP } from "./sticks-roles.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -64,6 +65,10 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         // land on another tenant's user id. Refused for every tenant.
         if (verified.user.includes("/")) return json(401, { error: "unauthorized" });
         if (registered && drainingOrgs.has(registered.orgId)) return json(503, { error: "moving", retry: true });
+        // Only the owner, admins and people with an assigned Stick sign in (Ray 2026-12-06; assigned-people.ts).
+        if (!signInAllowed(verified.role, verified.role === "owner" || verified.role === "admin" ? false : await hasAssignedStick(deps.query, verified.user, registered?.spaceId))) {
+          return json(403, { error: NO_STICK_ASSIGNED });
+        }
         const session = await openPulsarSession(
           deps.query, verified, deps.authSecret, at,
           registered ? { orgId: registered.orgId, spaceId: registered.spaceId, userId: engineUserId(registered, verified.user) } : undefined,
