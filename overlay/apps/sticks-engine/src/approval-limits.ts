@@ -2,7 +2,11 @@
 // companies write down who may spend or sign what. The owner sets once how much the Sticks may do without asking:
 // inside a limit a Stick goes ahead and tells the owner in the next brief; above it the owner gets an Approve card.
 // Tenders (tender-submit-lock.ts) and anything that deletes data always ask, whatever is set here.
+import { randomBytes } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+
+/** Memory note every Stick in the space reads, so it knows what it may do alone. */
+export const LIMITS_MEMORY_PATH = "approval-limits.md";
 
 export const LIMITS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_approval_limits (
   space_id text PRIMARY KEY,
@@ -61,6 +65,7 @@ export async function saveLimits(query: SqlQuery, spaceId: string, limits: unkno
      ON CONFLICT (space_id) DO UPDATE SET limits = EXCLUDED.limits, updated_at = now()`,
     [spaceId, JSON.stringify(parsed)],
   );
+  await shareLimits(query, spaceId, parsed);
   return parsed;
 }
 
@@ -74,4 +79,20 @@ export function limitsPrompt(limits: Limits): string {
     return `- ${label}: go ahead up to ${amount}, then tell the owner in the next brief; above that, ask.`;
   });
   return ["Approval limits the owner set:", ...lines, "- Tenders and anything that deletes data: always ask."].join("\n");
+}
+
+/** Writes [limitsPrompt] into each working Stick's memory in the space, so every run reads it. */
+export async function shareLimits(query: SqlQuery, spaceId: string, limits: Limits): Promise<number> {
+  const bots = (await query(`SELECT id, "userId" FROM bots WHERE "spaceId" = $1 AND "archivedAt" IS NULL`, [spaceId])) as Array<{ id: string; userId: string }>;
+  const text = limitsPrompt(limits);
+  const now = new Date();
+  for (const b of bots) {
+    await query(
+      `INSERT INTO memory_documents (id, "spaceId", "userId", "botId", scope, path, content, revision, "createdAt", "updatedAt")
+       VALUES ($1, $2, $3, $4, 'bot', $5, $6, 1, $7, $7)
+       ON CONFLICT ("spaceId", scope, "botId", path) DO UPDATE SET content = EXCLUDED.content, "updatedAt" = EXCLUDED."updatedAt"`,
+      [randomBytes(12).toString("hex"), spaceId, b.userId, b.id, LIMITS_MEMORY_PATH, text, now],
+    );
+  }
+  return bots.length;
 }
