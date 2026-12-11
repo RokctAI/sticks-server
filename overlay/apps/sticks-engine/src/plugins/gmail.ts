@@ -1,4 +1,7 @@
 // Sticks side for Gmail. Uses the shared Google connection stored by Pulsar.
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
+
 type Ctx = { connection: Record<string, unknown> };
 
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -24,6 +27,63 @@ type Meta = { id: string; threadId?: string; labelIds?: string[]; payload?: { he
 function header(m: Meta, name: string): string {
   const h = m.payload?.headers?.find((x) => x.name.toLowerCase() === name.toLowerCase());
   return h ? h.value : "";
+}
+
+/** A header value is one line: a line break in it would start a header of its own (a hidden Bcc, say). */
+function oneLine(field: string, value: string): string {
+  if (/[\r\n]/.test(value)) throw new Error(`${field} must be on one line`);
+  return value;
+}
+
+type Resolver = (host: string) => Promise<string[]>;
+let resolveHost: Resolver = async (host) => (await lookup(host, { all: true, verbatim: true })).map((a) => a.address);
+
+/** Test seam: the address lookup used to check unsubscribe links. */
+export function setHostResolver(resolver: Resolver): void {
+  resolveHost = resolver;
+}
+
+/** True for a globally routable address; private, loopback, link-local, shared, multicast and reserved ranges are not. */
+export function isPublicIp(ip: string): boolean {
+  const v4 = isIP(ip) === 4 ? ip.split(".").map(Number) : null;
+  if (v4) {
+    const [a, b] = v4 as [number, number];
+    return !(
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19))
+    );
+  }
+  if (isIP(ip) === 6) {
+    const v = ip.toLowerCase();
+    if (v.startsWith("::ffff:")) return isPublicIp(v.slice(7));
+    return !(v === "::" || v === "::1" || /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || v.startsWith("ff"));
+  }
+  return false;
+}
+
+/** An unsubscribe link comes from the email itself, so only public https hosts on the default port are called. */
+export async function assertPublicHttps(raw: string): Promise<void> {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error("the unsubscribe link is not a valid URL");
+  }
+  if (u.protocol !== "https:") throw new Error("the unsubscribe link must be https");
+  if (u.username || u.password) throw new Error("the unsubscribe link must not carry credentials");
+  if (u.port && u.port !== "443") throw new Error("the unsubscribe link must use the default https port");
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) === 0 && (!host.includes(".") || /\.(localhost|local|internal|lan)$/i.test(host))) {
+    throw new Error("the unsubscribe link points at a private host");
+  }
+  const addresses = isIP(host) ? [host] : await resolveHost(host);
+  if (!addresses.length || !addresses.every(isPublicIp)) {
+    throw new Error("the unsubscribe link points at a private or unknown address");
+  }
 }
 
 /** "Ann <ann@x.co>" -> "ann@x.co". */
@@ -137,12 +197,17 @@ export const tools = [
     },
     write: true,
     run: async (input: { to: string; subject: string; body: string; from?: string }, ctx: Ctx) => {
-      const headers = [`To: ${input.to}`, `Subject: ${input.subject}`, "Content-Type: text/plain; charset=UTF-8"];
+      const headers = [
+        `To: ${oneLine("To", input.to)}`,
+        `Subject: ${oneLine("Subject", input.subject)}`,
+        "Content-Type: text/plain; charset=UTF-8",
+      ];
       if (input.from) {
         const wanted = address(input.from);
         const match = (await sendAsAddresses(ctx)).find((a) => a.email === wanted);
         if (!match) throw new Error(`${wanted} is not a verified send-as address of this Gmail account`);
-        headers.unshift(`From: ${match.name ? `"${match.name.replace(/"/g, "")}" <${match.email}>` : match.email}`);
+        const name = match.name ? oneLine("From name", match.name).replace(/"/g, "") : "";
+        headers.unshift(`From: ${name ? `"${name}" <${match.email}>` : match.email}`);
       }
       const raw = [...headers, "", input.body].join("\r\n");
       return gmail("/messages/send", ctx, {
@@ -166,7 +231,7 @@ export const tools = [
       },
       required: ["message_ids"],
     },
-    write: false,
+    write: true,
     run: async (input: { message_ids: string[]; label?: string; archive?: boolean; mark_read?: boolean }, ctx: Ctx) => {
       const ids = (input.message_ids ?? []).slice(0, 50);
       if (!ids.length) throw new Error("message_ids is empty");
@@ -240,8 +305,10 @@ export const tools = [
       const opt = unsubscribeOptions(header(m, "List-Unsubscribe"), header(m, "List-Unsubscribe-Post"));
       let result: Record<string, unknown>;
       if (opt.oneClick && opt.url) {
+        await assertPublicHttps(opt.url);
         const res = await fetch(opt.url, {
           method: "POST",
+          redirect: "manual",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: "List-Unsubscribe=One-Click",
         });
@@ -328,7 +395,7 @@ export const tools = [
       "Undo an unsubscribe from the undo list: brings that sender's archived mail back to the inbox and takes it off " +
       "the list. Tell the owner to sign up again on the sender's site; a list can't be re-joined from Gmail.",
     input_schema: { type: "object", properties: { message_id: { type: "string" } }, required: ["message_id"] },
-    write: false,
+    write: true,
     run: async (input: { message_id: string }, ctx: Ctx) => {
       const m = await metadata(input.message_id, ctx, ["From"]);
       const sender = address(header(m, "From"));
