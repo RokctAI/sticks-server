@@ -54,7 +54,7 @@
                 "required": ["message", "content"],
                 "properties": {
                   "message": { "type": "string" },
-                  "content": { "type": "string", "description": "Base64 of the new file content." },
+                  "content": { "type": "string", "description": "The whole new file content as plain text (the server encodes it)." },
                   "sha": { "type": "string", "description": "The current blob sha, when updating." },
                   "branch": { "type": "string" }
                 }

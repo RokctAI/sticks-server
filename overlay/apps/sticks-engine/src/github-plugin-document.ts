@@ -123,7 +123,7 @@ export const GITHUB_PLUGIN_DOCUMENT: unknown = {
                   },
                   "content": {
                     "type": "string",
-                    "description": "Base64 of the new file content."
+                    "description": "The whole new file content as plain text (the server encodes it)."
                   },
                   "sha": {
                     "type": "string",
