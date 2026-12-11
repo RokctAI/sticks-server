@@ -1,6 +1,6 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
-import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, rebindSite } from "./caller-keys.js";
+import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite } from "./caller-keys.js";
 import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
@@ -353,6 +353,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
     try {
       return c.json({ key: await mintCaller(sql, body.name) });
+    } catch (error) {
+      if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
+  // A site set up for a docker, before the docker registers it (caller-keys.ts): {caller, site}, engine secret only.
+  handles.app.post("/internal/callers/sites", async (c) => {
+    const s = engineSecretFrom(dir);
+    if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { caller?: unknown; site?: unknown };
+    try {
+      await preBindSite(sql, body.caller, body.site);
+      return c.json({ ok: true });
     } catch (error) {
       if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
       throw error;
