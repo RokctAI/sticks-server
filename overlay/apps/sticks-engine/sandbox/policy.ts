@@ -109,3 +109,29 @@ export const COMMAND_LIMITS = {
   outputBytes: 256 * 1024,
   fileBytes: 1024 * 1024,
 } as const;
+
+/**
+ * Kernel limits for a command run under a Stick's own uid (applied with prlimit). The process count is per uid,
+ * so it caps everything that Stick runs at once. Memory is an address-space cap, the closest per-process limit
+ * without a delegated cgroup.
+ */
+export const STICK_PROCESS_LIMITS = {
+  processes: 256,
+  addressBytes: 4 * 1024 ** 3,
+  cpuSeconds: 900,
+  fileBytes: 1024 ** 3,
+  openFiles: 1024,
+} as const;
+
+/** prlimit arguments for STICK_PROCESS_LIMITS: soft and hard limits are the same, so a command cannot raise them. */
+export function stickLimitArgs(): string[] {
+  const l = STICK_PROCESS_LIMITS;
+  return [
+    `--nproc=${l.processes}:${l.processes}`,
+    `--as=${l.addressBytes}:${l.addressBytes}`,
+    `--cpu=${l.cpuSeconds}:${l.cpuSeconds}`,
+    `--fsize=${l.fileBytes}:${l.fileBytes}`,
+    `--nofile=${l.openFiles}:${l.openFiles}`,
+    "--core=0:0",
+  ];
+}

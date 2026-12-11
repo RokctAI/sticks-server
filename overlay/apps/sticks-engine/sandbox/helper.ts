@@ -1,15 +1,22 @@
-// The sandbox helper (spec 4.6, 8.1; brief task 15). A small process that runs as user `sticks`. The
-// engine sends it commands and file operations over a unix socket; it runs them inside a Stick's own
-// folder, /data/home/sticks/<stick id>, with a minimal environment.
+// The sandbox helper (spec 4.6, 8.1; brief task 15). A small process that the engine talks to over a unix socket.
+// It runs a Stick's shell commands and file operations inside that Stick's own folder, /data/home/sticks/<stick id>,
+// with a minimal environment.
+//
+// Isolation. Run as root (the container entrypoint does this), every Stick gets a uid of its own (uids.ts). Its
+// folder is owned by that uid with mode 0700, its commands run under that uid with kernel limits (policy.ts), and
+// its file operations run in a child process under that uid (fileop-child.ts). When a command ends, every process
+// that uid still has is killed, so a background job cannot outlive the command. Run without root (tests, a
+// developer machine) the helper runs everything as its own user and only kills the command's process group.
 //
 // Protocol: one JSON request per line, one JSON reply per line, matched by `id`.
 // Upstream's 0.9.0 fixes this keeps: it never loads code from a Stick's home (it has no import or require
 // of anything there), and it never passes on a control token (commands get only policy.minimalEnv).
 import { spawn, type ChildProcess } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, readFile, realpath, stat, unlink } from "node:fs/promises";
+import { chmod, lchown, lstat, mkdir, readdir, unlink } from "node:fs/promises";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { dirname, join, sep } from "node:path";
+import { dirname, join } from "node:path";
+import { FILEOP_CHILD_SOURCE } from "./fileop-child.js";
 import {
   COMMAND_LIMITS,
   assertNotHidden,
@@ -20,7 +27,9 @@ import {
   minimalEnv,
   safeHiddenRead,
   stickHome,
+  stickLimitArgs,
 } from "./policy.js";
+import { registryFor, type StickUids } from "./uids.js";
 
 export type SandboxRequest =
   | { id: string; op: "exec"; stickId: string; command: string; timeoutMs?: number }
@@ -42,31 +51,79 @@ export type CommandResult = {
   timedOut: boolean;
 };
 
-const MAX_COMMAND_CHARS = 10_000;
-/** After a kill, the reply goes out after this long even if a background job still holds the pipes. */
-export const KILL_GRACE_MS = 200;
+/** Who a Stick runs as. Undefined when the helper is not root: everything runs as the helper's own user. */
+export type Isolation = { uids: StickUids } | undefined;
 
+const MAX_COMMAND_CHARS = 10_000;
+/** After a command ends or is killed, the reply goes out after this long even if a job still holds the pipes. */
+export const KILL_GRACE_MS = 200;
+/** A file operation child that takes longer than this is killed. */
+const FILE_OP_TIMEOUT_MS = 30_000;
+
+/** The default isolation for a helper root: per-Stick uids when the helper runs as root, none otherwise. */
+export function defaultIsolation(root: string): Isolation {
+  if (process.getuid?.() !== 0) return undefined;
+  return { uids: registryFor(`${root}.uids.json`) };
+}
+
+/** Kills the process group a command was started in. Its leader is the shell, so this reaches every job in it. */
 function killGroup(child: ChildProcess): void {
   try {
     if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
   } catch {
-    child.kill("SIGKILL");
+    // The group is already gone.
   }
 }
 
-/**
- * Runs one shell command in the Stick's folder with the minimal environment, under a wall-clock limit.
- * On timeout the command's process group is killed, and the reply goes out after KILL_GRACE_MS without
- * waiting for the pipes to close: a `setsid` background job leaves its own session and keeps them open.
- */
-function runCommand(home: string, command: string, timeoutMs: number) {
+/** Every pid whose real uid is `uid`, zombies left out. Reads /proc, so it is Linux-only. */
+export function processesOwnedBy(uid: number): number[] {
+  const pids: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const status = readFileSync(`/proc/${entry}/status`, "utf8");
+      if (/^State:\s+Z/m.test(status)) continue;
+      const match = /^Uid:\s+(\d+)/m.exec(status);
+      if (match && Number(match[1]) === uid) pids.push(Number(entry));
+    } catch {
+      // The process ended while it was being read.
+    }
+  }
+  return pids;
+}
+
+/** File operation children in flight. A command ending must not kill another request's file operation. */
+const fileOpPids = new Set<number>();
+
+/** Kills every process the uid has, whatever session or group it is in. Never the helper: it runs as root. */
+export function killProcessesOwnedBy(uid: number): number {
+  let killed = 0;
+  for (const pid of processesOwnedBy(uid)) {
+    if (pid === process.pid || fileOpPids.has(pid)) continue;
+    try {
+      process.kill(pid, "SIGKILL");
+      killed += 1;
+    } catch {
+      // Gone already.
+    }
+  }
+  return killed;
+}
+
+/** Runs one shell command in the Stick's folder with the minimal environment, under a wall-clock limit. */
+function runCommand(home: string, command: string, timeoutMs: number, uid: number | undefined) {
   return new Promise<CommandResult>((resolve, reject) => {
-    // detached: the shell leads its own process group, so a timeout can kill every process it started.
-    const child = spawn("/bin/sh", ["-c", command], {
+    const argv =
+      uid === undefined
+        ? ["/bin/sh", "-c", command]
+        : ["/usr/bin/prlimit", ...stickLimitArgs(), "--", "/bin/sh", "-c", command];
+    // detached: the shell leads its own process group, so the group can be killed as a whole.
+    const child = spawn(argv[0]!, argv.slice(1), {
       cwd: home,
       env: minimalEnv(home),
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
+      ...(uid === undefined ? {} : { uid, gid: uid }),
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
@@ -80,29 +137,40 @@ function runCommand(home: string, command: string, timeoutMs: number) {
 
     let settled = false;
     let timedOut = false;
-    const finish = (code: number | null) => {
+    let exitCode: number | null = null;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       const stdout = capOutput(Buffer.concat(out).toString("utf8"));
       const stderr = capOutput(Buffer.concat(err).toString("utf8"));
       resolve({
-        code,
+        code: exitCode,
         stdout: stdout.text,
         stderr: stderr.text,
         truncated: stdout.truncated || stderr.truncated,
         timedOut,
       });
     };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killGroup(child);
-      setTimeout(() => {
+    // Gives the pipes a moment to drain after everything is killed, then replies with what was read.
+    const finishSoon = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
-        finish(null);
+        finish();
       }, KILL_GRACE_MS);
+    };
+    const stopEverything = () => {
+      killGroup(child);
+      if (uid !== undefined) killProcessesOwnedBy(uid);
+    };
+
+    timer = setTimeout(() => {
+      timedOut = true;
+      stopEverything();
+      finishSoon();
     }, timeoutMs);
 
     child.on("error", (error) => {
@@ -111,86 +179,121 @@ function runCommand(home: string, command: string, timeoutMs: number) {
       clearTimeout(timer);
       reject(error);
     });
-    child.on("close", (code) => finish(code));
+    // The shell has exited. Jobs it left behind (background, setsid, or in its group) end now, not later.
+    child.on("exit", (code) => {
+      exitCode = code;
+      stopEverything();
+      finishSoon();
+    });
+    child.on("close", (code) => {
+      exitCode = exitCode ?? code;
+      finish();
+    });
   });
 }
 
-/** True when a real (symlink-free) path lies inside the real home folder. */
-function isInside(realHome: string, real: string): boolean {
-  return real === realHome || real.startsWith(realHome + sep);
+/** Runs a file operation in a child process: as the Stick's uid when isolated, otherwise as the helper's user. */
+function runFileOp(
+  home: string,
+  uid: number | undefined,
+  body: { op: "read" | "write" | "list"; path?: string; base64?: string },
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["-e", FILEOP_CHILD_SOURCE], {
+      cwd: home,
+      env: minimalEnv(home),
+      stdio: ["pipe", "pipe", "pipe"],
+      ...(uid === undefined ? {} : { uid, gid: uid }),
+    });
+    const out: Buffer[] = [];
+    if (child.pid !== undefined) fileOpPids.add(child.pid);
+    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr.resume();
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("the file operation took too long"));
+    }, FILE_OP_TIMEOUT_MS);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      if (child.pid !== undefined) fileOpPids.delete(child.pid);
+      reject(error);
+    });
+    child.on("close", () => {
+      clearTimeout(timer);
+      if (child.pid !== undefined) fileOpPids.delete(child.pid);
+      let reply: { ok: boolean; result?: unknown; error?: string };
+      try {
+        reply = JSON.parse(Buffer.concat(out).toString("utf8")) as typeof reply;
+      } catch {
+        reject(new Error("file operation failed"));
+        return;
+      }
+      if (!reply.ok) reject(new Error(reply.error ?? "file operation failed"));
+      else resolve(reply.result);
+    });
+    child.stdin.end(JSON.stringify({ ...body, home }));
+  });
 }
 
-/** True when `path` (which exists) resolves inside `home`, after symlinks. */
-async function resolvesInside(home: string, path: string): Promise<boolean> {
-  const realHome = await realpath(home);
-  const real = await realpath(path);
-  return isInside(realHome, real);
+/** Makes the Stick's folder (and the root above it) exist, owned by the Stick's uid when isolated. */
+async function ensureHome(root: string, home: string, uid: number | undefined): Promise<void> {
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  if (uid === undefined) return;
+  // Traversable by others but not listable: no Stick can see the names of the other Sticks' folders.
+  await chmod(root, 0o711);
+  const info = await lstat(home);
+  if (info.uid !== uid) await ownTree(home, uid);
+  await chmod(home, 0o700);
 }
 
-/**
- * The deepest ancestor of `path` that exists (possibly `path` itself). Every folder between it and
- * `path` is still to be created, so only this one can already point somewhere else.
- */
-async function deepestExisting(path: string): Promise<string> {
-  let current = path;
-  for (;;) {
-    try {
-      await lstat(current);
-      return current;
-    } catch {
-      const parent = dirname(current);
-      if (parent === current) return current;
-      current = parent;
-    }
+/** Gives a folder tree to a uid. Used once, for folders made before the Stick had its own uid. */
+async function ownTree(dir: string, uid: number): Promise<void> {
+  await lchown(dir, uid, uid);
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) await ownTree(path, uid);
+    else await lchown(path, uid, uid);
   }
 }
 
-/** Refuses a write whose existing ancestors point outside the home, checked before anything is created. */
-async function assertAncestorsInside(home: string, folder: string): Promise<void> {
-  const existing = await deepestExisting(folder);
-  const realHome = await realpath(home);
-  const real = await realpath(existing);
-  if (!isInside(realHome, real)) throw new Error("path leaves the Stick's folder");
+/** Commands of one Stick run one at a time, so a timeout can kill the Stick's processes without touching another run. */
+const stickQueues = new Map<string, Promise<unknown>>();
+function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const previous = stickQueues.get(key) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(work);
+  const tail = next.catch(() => undefined);
+  stickQueues.set(key, tail);
+  void tail.then(() => {
+    if (stickQueues.get(key) === tail) stickQueues.delete(key);
+  });
+  return next;
 }
 
-/** Runs one request. Every failure becomes an error reply; nothing is thrown to the socket. */
 /** Reads a file inside the Stick's folder, with the limits and checks every read uses. */
-async function readInside(home: string, requested: string): Promise<Buffer> {
+async function readInside(home: string, uid: number | undefined, requested: string): Promise<Buffer> {
   assertNotHidden(requested, "read");
-  const target = insideHome(home, requested);
-  const info = await stat(target);
-  if (!info.isFile()) throw new Error("not a file");
-  if (info.size > COMMAND_LIMITS.fileBytes) throw new Error("file is too large to read in one go");
-  if (!(await resolvesInside(home, target))) throw new Error("path leaves the Stick's folder");
-  return readFile(target);
+  insideHome(home, requested);
+  const reply = (await runFileOp(home, uid, { op: "read", path: requested })) as { base64: string };
+  return Buffer.from(reply.base64, "base64");
 }
 
 /** Writes a file inside the Stick's folder. Refuses symlinks and any path that leaves the folder. */
-async function writeInside(home: string, requested: string, data: Buffer): Promise<void> {
+async function writeInside(home: string, uid: number | undefined, requested: string, data: Buffer): Promise<void> {
   assertNotHidden(requested, "write");
-  const target = insideHome(home, requested);
-  if (data.byteLength > COMMAND_LIMITS.fileBytes) throw new Error("content is too large");
-  // Before anything is created: the nearest existing folder must resolve inside the home.
-  await assertAncestorsInside(home, dirname(target));
-  await mkdir(dirname(target), { recursive: true });
-  // The target itself must not be a symlink. O_NOFOLLOW makes the open fail on one, race-free.
-  const existingTarget = await lstat(target).catch(() => null);
-  if (existingTarget?.isSymbolicLink()) throw new Error("refuses to write through a symlink");
-  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW;
-  const handle = await open(target, flags, 0o600).catch((error: NodeJS.ErrnoException) => {
-    throw new Error(error.code === "ELOOP" ? "refuses to write through a symlink" : error.message);
-  });
-  try {
-    await handle.writeFile(data);
-  } finally {
-    await handle.close();
-  }
+  insideHome(home, requested);
+  await runFileOp(home, uid, { op: "write", path: requested, base64: data.toString("base64") });
 }
 
-export async function handleRequest(root: string, request: SandboxRequest): Promise<SandboxReply> {
+/** Runs one request. Every failure becomes an error reply; nothing is thrown to the socket. */
+export async function handleRequest(
+  root: string,
+  request: SandboxRequest,
+  isolation: Isolation = defaultIsolation(root),
+): Promise<SandboxReply> {
   try {
     const home = stickHome(root, request.stickId);
-    await mkdir(home, { recursive: true });
+    const uid = isolation?.uids.uidFor(request.stickId);
+    await ensureHome(root, home, uid);
     switch (request.op) {
       case "exec": {
         if (typeof request.command !== "string" || request.command.length === 0 || request.command.length > MAX_COMMAND_CHARS) {
@@ -199,10 +302,12 @@ export async function handleRequest(root: string, request: SandboxRequest): Prom
         if (commandTouchesSecrets(request.command)) throw new Error("hidden files are not available to a Stick");
         const requested = request.timeoutMs ?? COMMAND_LIMITS.timeoutMs;
         const timeoutMs = Math.min(Math.max(requested, 1), COMMAND_LIMITS.maxTimeoutMs);
-        return { id: request.id, ok: true, result: await runCommand(home, request.command, timeoutMs) };
+        const key = `${root}\0${request.stickId}`;
+        const result = await oneAtATime(key, () => runCommand(home, request.command, timeoutMs, uid));
+        return { id: request.id, ok: true, result };
       }
       case "read": {
-        const bytes = await readInside(home, request.path);
+        const bytes = await readInside(home, uid, request.path);
         const content =
           hiddenStatus(request.path) === "allowed"
             ? safeHiddenRead(request.path.split("/").pop() ?? "", bytes)
@@ -211,33 +316,31 @@ export async function handleRequest(root: string, request: SandboxRequest): Prom
       }
       case "readBytes": {
         if (hiddenStatus(request.path) === "allowed") throw new Error("read this hidden file as text");
-        const bytes = await readInside(home, request.path);
+        const bytes = await readInside(home, uid, request.path);
         return { id: request.id, ok: true, result: { base64: bytes.toString("base64") } };
       }
       case "write": {
-        await writeInside(home, request.path, Buffer.from(request.content, "utf8"));
+        await writeInside(home, uid, request.path, Buffer.from(request.content, "utf8"));
         return { id: request.id, ok: true, result: { bytes: Buffer.byteLength(request.content, "utf8") } };
       }
       case "writeBytes": {
         const data = Buffer.from(request.base64, "base64");
-        await writeInside(home, request.path, data);
+        await writeInside(home, uid, request.path, data);
         return { id: request.id, ok: true, result: { bytes: data.byteLength } };
       }
       case "list": {
-        if (request.path) assertNotHidden(request.path, "read");
-        const target = request.path ? insideHome(home, request.path) : home;
-        if (!(await resolvesInside(home, target))) throw new Error("path leaves the Stick's folder");
-        const entries = await readdir(target, { withFileTypes: true });
+        if (request.path) {
+          assertNotHidden(request.path, "read");
+          insideHome(home, request.path);
+        }
+        const reply = (await runFileOp(home, uid, { op: "list", path: request.path })) as {
+          entries: { name: string; dir: boolean; size: number }[];
+        };
         // Hidden entries are left out, except allowed files.
-        const visible = entries.filter((entry) => !entry.name.startsWith(".") || (!entry.isDirectory() && hiddenStatus(entry.name) === "allowed"));
-        const listed = await Promise.all(
-          visible.map(async (entry) => {
-            // lstat: a link is reported as a link, not as the size of what it points at.
-            const info = await lstat(join(target, entry.name)).catch(() => null);
-            return { name: entry.name, dir: entry.isDirectory(), size: info?.isFile() ? info.size : 0 };
-          }),
+        const entries = reply.entries.filter(
+          (entry) => !entry.name.startsWith(".") || (!entry.dir && hiddenStatus(entry.name) === "allowed"),
         );
-        return { id: request.id, ok: true, result: { entries: listed } };
+        return { id: request.id, ok: true, result: { entries } };
       }
       default:
         throw new Error("unknown operation");
@@ -279,9 +382,9 @@ function serveConnection(root: string, socket: Socket) {
 }
 
 /**
- * Listens on a unix socket. Owner only: the socket is created with umask 0177, so it is 0600 from the
- * start, and chmod 0600 is applied after. Only the helper's own user can open it; the runner makes the
- * engine's user the owner (spec 8.1).
+ * Listens on a unix socket. Owner only: the socket is created with umask 0177, so it is 0600 from the start, and
+ * chmod 0600 is applied after. The socket's directory must be owned by root (the entrypoint does this), so no
+ * Stick's uid can delete the socket or put another one in its place.
  */
 export async function startHelper(options: { root: string; socketPath: string }): Promise<Server> {
   await mkdir(dirname(options.socketPath), { recursive: true });

@@ -300,9 +300,10 @@ Do each as its own draft PR. After each one, record the idle RSS [measured] from
 
 ### Task 15: the sandbox helper (spec §4.6, §8.1; needs 3)
 - **Env rule:** the engine holds `ENCRYPTION_KEY` (and other secrets) in its own environment. Start every sandbox process with an explicit, minimal `env` (PATH, HOME, LANG, and only what the job needs). Never pass `process.env` on. Add a test that a sandbox process cannot see `ENCRYPTION_KEY`.
-- **A small helper process** that runs as user `sticks`:
-  - it takes upstream's control-style commands over a unix socket only `engine` and `sticks` can open;
-  - it runs shell and file operations in `/data/home/sticks/<stick id>`.
+- **A small helper process** that runs as root (started by the container entrypoint):
+  - it takes upstream's control-style commands over a unix socket in `/run/sticks`, a root-owned folder that no Stick uid can write to;
+  - it runs shell and file operations in `/data/home/sticks/<stick id>`, and each Stick has its own uid (`sandbox/uids.ts`), so one Stick cannot reach another's folder or signal the helper;
+  - a command's processes are all ended when it ends or times out; the uid's kernel limits are in `sandbox/policy.ts`.
 - **It keeps both upstream 0.9.0 fixes:**
   - never load code from a Stick's home;
   - never inherit the control token.

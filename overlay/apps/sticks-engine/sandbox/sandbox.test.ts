@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile, mkdir, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, symlink, writeFile, mkdir, stat } from "node:fs/promises";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,6 +10,8 @@ import { COMMAND_LIMITS, capOutput, insideHome, minimalEnv, stickHome } from "./
 import { probe, runSelftest, selftestTargets } from "./selftest.js";
 
 const POSIX = process.platform !== "win32";
+// Runs in parallel with isolation.test.ts: its Sticks get uids from their own range (see uids.ts).
+process.env.STICKS_SANDBOX_UID_BASE = "300000";
 
 describe("sandbox policy (brief task 15)", () => {
   it("a command gets only PATH, HOME and LANG", () => {
@@ -48,9 +50,12 @@ describe.skipIf(!POSIX)("commands and files, run in a Stick's folder (POSIX)", (
   let root: string;
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "sticks-sandbox-"));
+    // Stick uids (when run as root) must be able to reach their folders, as /data/home/sticks is in production.
+    await chmod(root, 0o755);
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+    await rm(`${root}.uids.json`, { force: true });
     delete process.env.ENCRYPTION_KEY;
   });
 
@@ -94,6 +99,7 @@ describe.skipIf(!POSIX)("commands and files, run in a Stick's folder (POSIX)", (
   it("a symlink inside the folder that points outside it is refused on read", async () => {
     const outside = await mkdtemp(join(tmpdir(), "sticks-outside-"));
     try {
+      await chmod(outside, 0o755);
       await writeFile(join(outside, "secret.txt"), "not yours");
       const home = stickHome(root, "s5");
       await mkdir(home, { recursive: true });
@@ -230,18 +236,20 @@ describe.skipIf(!POSIX)("review defects in #35 (POSIX)", () => {
     expect(await readdir(outside)).toEqual([]);
   });
 
-  it("(d) a timed-out command answers after the grace period, with timedOut set, even when a setsid job holds the pipes", async () => {
+  it("(d) a command's background job does not outlive the command: the reply comes at once", async () => {
     const started = Date.now();
     const reply = await handleRequest(root, {
       id: "d1",
       op: "exec",
       stickId: "d4",
       command: "setsid sleep 6 & echo started",
-      timeoutMs: 300,
+      timeoutMs: 5_000,
     });
     expect(Date.now() - started).toBeLessThan(3_000);
     expect(reply.ok).toBe(true);
-    expect((reply as { result: { timedOut: boolean } }).result.timedOut).toBe(true);
+    const result = (reply as { result: { timedOut: boolean; stdout: string } }).result;
+    expect(result.timedOut).toBe(false);
+    expect(result.stdout).toContain("started");
   });
 });
 

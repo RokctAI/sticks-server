@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:net";
@@ -27,6 +27,8 @@ const exitOf = (events: ProcessEvent[]) => events.find((event) => event.type ===
 
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "sticks-helper-computer-"));
+  // Stick uids (when the test runs as root) must be able to reach their folders, as /data/home/sticks is in production.
+  await chmod(root, 0o755);
   socketPath = join(root, "sandbox.sock");
   server = await startHelper({ root: join(root, "home"), socketPath });
   provider = new HelperComputerProvider(socketPath);
