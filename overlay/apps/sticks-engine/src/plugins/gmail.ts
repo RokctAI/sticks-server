@@ -46,6 +46,18 @@ async function metadata(id: string, ctx: Ctx, headers: string[]): Promise<Meta> 
   return (await gmail(`/messages/${encodeURIComponent(id)}?${q}`, ctx)) as Meta;
 }
 
+type SendAs = { email: string; name: string; default: boolean };
+
+/** The account's own address and its verified "Send mail as" aliases (users.settings.sendAs.list). */
+async function sendAsAddresses(ctx: Ctx): Promise<SendAs[]> {
+  const res = (await gmail("/settings/sendAs", ctx)) as {
+    sendAs?: Array<{ sendAsEmail: string; displayName?: string; isDefault?: boolean; isPrimary?: boolean; verificationStatus?: string }>;
+  };
+  return (res.sendAs ?? [])
+    .filter((a) => a.isPrimary || a.verificationStatus === "accepted")
+    .map((a) => ({ email: a.sendAsEmail.toLowerCase(), name: a.displayName ?? "", default: !!a.isDefault }));
+}
+
 async function labelId(name: string, ctx: Ctx): Promise<string> {
   const list = (await gmail("/labels", ctx)) as { labels?: Array<{ id: string; name: string }> };
   const found = list.labels?.find((l) => l.name.toLowerCase() === name.toLowerCase());
@@ -100,26 +112,39 @@ export const tools = [
       gmail(`/messages/${encodeURIComponent(input.message_id)}?format=full`, ctx),
   },
   {
+    name: "gmail_send_as",
+    description:
+      "The addresses this Gmail account may send from (its own and verified 'Send mail as' addresses, such as a " +
+      "company address). Check before sending from a business address; ask the owner when it is unclear which to use.",
+    input_schema: { type: "object", properties: {} },
+    write: false,
+    run: async (_input: Record<string, never>, ctx: Ctx) => sendAsAddresses(ctx),
+  },
+  {
     name: "gmail_send",
-    description: "Send a plain-text email from the connected Gmail account. Needs owner approval.",
+    description:
+      "Send a plain-text email from the connected Gmail account. Needs owner approval. Pass from to send as one of the " +
+      "addresses gmail_send_as lists (for example the business address); the approval card shows it.",
     input_schema: {
       type: "object",
       properties: {
         to: { type: "string" },
         subject: { type: "string" },
         body: { type: "string" },
+        from: { type: "string", description: "One of gmail_send_as's addresses. Left out: the account's default." },
       },
       required: ["to", "subject", "body"],
     },
     write: true,
-    run: async (input: { to: string; subject: string; body: string }, ctx: Ctx) => {
-      const raw = [
-        `To: ${input.to}`,
-        `Subject: ${input.subject}`,
-        "Content-Type: text/plain; charset=UTF-8",
-        "",
-        input.body,
-      ].join("\r\n");
+    run: async (input: { to: string; subject: string; body: string; from?: string }, ctx: Ctx) => {
+      const headers = [`To: ${input.to}`, `Subject: ${input.subject}`, "Content-Type: text/plain; charset=UTF-8"];
+      if (input.from) {
+        const wanted = address(input.from);
+        const match = (await sendAsAddresses(ctx)).find((a) => a.email === wanted);
+        if (!match) throw new Error(`${wanted} is not a verified send-as address of this Gmail account`);
+        headers.unshift(`From: ${match.name ? `"${match.name.replace(/"/g, "")}" <${match.email}>` : match.email}`);
+      }
+      const raw = [...headers, "", input.body].join("\r\n");
       return gmail("/messages/send", ctx, {
         method: "POST",
         body: JSON.stringify({ raw: Buffer.from(raw, "utf8").toString("base64url") }),
