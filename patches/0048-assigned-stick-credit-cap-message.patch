@@ -1,0 +1,30 @@
+From c1420e04815fceb99bf2aad28dd9b108e93c863e Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 08:33:50 +0000
+Subject: [PATCH] Friendly message for an assigned Stick's credit limit
+
+Sticks (Ray 2026-12-06): the owner can cap an assigned Stick's share of the plan's credits.
+---
+ packages/core/src/runs/run-error.ts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/packages/core/src/runs/run-error.ts b/packages/core/src/runs/run-error.ts
+index 19590b7..82b934d 100644
+--- a/packages/core/src/runs/run-error.ts
++++ b/packages/core/src/runs/run-error.ts
+@@ -137,8 +137,12 @@ export const STICKS_DAILY_CAP_ERROR =
+   "This Stick has reached today's spending limit. Your work so far is saved, and it carries on tomorrow.";
+ export const STICKS_UNAVAILABLE_ERROR =
+   "Sticks is not available right now. Your work so far is saved. Please try again a little later.";
++/** Sticks: an assigned Stick reached the share of the plan's credits its owner allowed it (Ray 2026-12-06). */
++export const STICKS_CREDIT_CAP_ERROR =
++  "This Stick has used the share of your credits it is allowed for now. Your work so far is saved, and it carries on when your credits renew or the owner raises its limit.";
+ export const sticksRunErrors: ReadonlySet<string> = new Set([
+   STICKS_CREDITS_OUT_ERROR,
++  STICKS_CREDIT_CAP_ERROR,
+   STICKS_DAILY_CAP_ERROR,
+   STICKS_UNAVAILABLE_ERROR,
+ ]);
+-- 
+2.43.0
+
