@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUG_FIXER_SPAWN_KEY, bugPrompt, signalsFrom, wakeBugFixer } from "./bug-fixer-stick.js";
+import { RELIABILITY_ENGINEER_SPAWN_KEY, bugPrompt, signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 
 function fakeDb(withLead: boolean) {
@@ -14,20 +14,20 @@ function fakeDb(withLead: boolean) {
   return { query, bots, routines };
 }
 
-describe("bug fixer Stick (woken only by new errors)", () => {
+describe("reliability engineer Stick (woken only by new errors)", () => {
   it("is made beside the lead and woken once", async () => {
     const db = fakeDb(true);
     const woke: string[] = [];
-    const id = await wakeBugFixer(db.query as never, signalsFrom({ signals: [{ method: "sticks/android:rpc models/list", error: "RemoteError (500)" }] }), "UTC", async (r) => woke.push(r));
+    const id = await wakeReliabilityEngineer(db.query as never, signalsFrom({ signals: [{ method: "sticks/android:rpc models/list", error: "RemoteError (500)" }] }), "UTC", async (r) => woke.push(r));
     expect(id).toBeDefined();
     expect(woke).toEqual([id]);
-    expect(db.bots.filter((b) => b.spawnKey === BUG_FIXER_SPAWN_KEY)).toHaveLength(1);
+    expect(db.bots.filter((b) => b.spawnKey === RELIABILITY_ENGINEER_SPAWN_KEY)).toHaveLength(1);
     expect(String(db.routines[0]?.[5])).toContain("rpc models/list");
   });
 
   it("waits for the lead and ignores bad input", async () => {
     const db = fakeDb(false);
-    expect(await wakeBugFixer(db.query as never, signalsFrom({ signals: [{ method: "x", error: "y" }] }), "UTC", async () => 0)).toBeUndefined();
+    expect(await wakeReliabilityEngineer(db.query as never, signalsFrom({ signals: [{ method: "x", error: "y" }] }), "UTC", async () => 0)).toBeUndefined();
     expect(signalsFrom({ signals: [{ method: 1 }] })).toEqual([]);
     expect(bugPrompt([])).toContain("New kinds of error");
   });

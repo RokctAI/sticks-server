@@ -18,7 +18,7 @@ import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { ensureInboxWatch, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
-import { signalsFrom, wakeBugFixer } from "./bug-fixer-stick.js";
+import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
@@ -671,13 +671,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     return c.json({ changed: await syncBriefAudience(sql) });
   });
   // A new kind of error reached the hub's Error Log (core pulsar/error_watch.py, engine secret only): wake the hub's
-  // bug fixer once to find the cause (bug-fixer-stick.ts). Seeing errors needs no Stick; only acting does.
+  // reliability engineer once to find the cause (reliability-engineer-stick.ts). Seeing errors needs no Stick; only acting does.
   handles.app.post("/internal/bugs/new", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
     const signals = signalsFrom(await c.req.json().catch(() => ({})));
     if (!signals.length) return c.json({ error: "no signals" }, 400);
-    const run = await wakeBugFixer(sql, signals, briefZone, wakeRoutine);
+    const run = await wakeReliabilityEngineer(sql, signals, briefZone, wakeRoutine);
     return c.json({ woken: run !== undefined, run: run ?? null });
   });
   handles.app.get("/internal/features", async (c) => {
