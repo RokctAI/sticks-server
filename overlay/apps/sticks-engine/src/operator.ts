@@ -5,7 +5,6 @@
 // to the owner. Shareholders are reached by email from the tenant's own connected mailbox (never our platform email).
 
 import { readSitePlan } from "./features.js";
-import { ensureMarketWatchStick, marketTriggerLine } from "./market-watch.js";
 import { ensureOwnerPa } from "./owner-pa.js";
 import { BRIEF_NAME, briefPrompt, leadSticks, type BriefAudience } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -72,11 +71,7 @@ export async function saveOperator(query: SqlQuery, spaceId: string, botId: stri
   );
   // Turning Operator on gives the owner their own PA (Ray 2026-12-11), owned by the operator Stick's owner.
   const owner = (await query(`SELECT "userId" FROM bots WHERE id = $1 LIMIT 1`, [botId])) as Array<{ userId: string }>;
-  if (owner[0]) {
-    await ensureOwnerPa(query, spaceId, owner[0].userId);
-    // ...and a market-watch Stick with its own rhythm and triggers (market-watch.ts, Ray 2026-12-11).
-    await ensureMarketWatchStick(query, spaceId, owner[0].userId);
-  }
+  if (owner[0]) await ensureOwnerPa(query, spaceId, owner[0].userId);
 }
 
 /** The space's operator Stick and shareholders, if one is set. */
@@ -89,7 +84,7 @@ export async function readOperator(query: SqlQuery, spaceId: string): Promise<{ 
 /** The shareholder brief with who it goes to and how. */
 export function shareholderBriefPrompt(shareholders: Shareholder[]): string {
   const to = shareholders.map((s) => `${s.name} <${s.email}>`).join(", ");
-  return `${briefPrompt("shareholders")} ${marketTriggerLine()} Send it as one email to the shareholders (${to}) from the owner's connected mailbox; if no mailbox is connected, post it to the owner and say the shareholders could not be reached.`;
+  return `${briefPrompt("shareholders")} Send it as one email to the shareholders (${to}) from the owner's connected mailbox; if no mailbox is connected, post it to the owner and say the shareholders could not be reached.`;
 }
 
 /**
