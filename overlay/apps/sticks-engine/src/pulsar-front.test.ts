@@ -126,6 +126,13 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
     expect(await (await app.fetch(post("/rpc/chat.send", member), env)).text()).toBe("upstream");
   });
 
+  it("a guest's cookie is still a guest when the request also sends a bearer", async () => {
+    const db = fakeDb({ guestTokens: ["guesttok"] });
+    const app = front(db);
+    const both = { authorization: `Bearer ${signSessionToken("notaguest", SECRET)}`, cookie: `better-auth.session_token=${signSessionToken("guesttok", SECRET)}` };
+    expect((await app.fetch(post("/rpc/chat.send", both), env)).status).toBe(403);
+  });
+
   it("reads the session token from the bearer or the cookie", () => {
     expect(sessionTokenFrom(new Headers({ authorization: "Bearer abc.sig" }))).toBe("abc");
     expect(sessionTokenFrom(new Headers({ cookie: "x=1; better-auth.session_token=def.s%3D" }))).toBe("def");

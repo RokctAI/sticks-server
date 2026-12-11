@@ -1,22 +1,45 @@
 // Speech for voice chat in the app (voice calls plan, piece 1). Upstream's voice settings accept an
 // OpenAI-compatible speech server (base URL plus key). We point that at the engine itself: this proxy adds the
 // gateway key (which never leaves the engine), forwards to the gateway's openai path, and charges credits.
-// The key upstream stores is a proxy token derived from the engine secret, useful only against this proxy.
+// The key upstream stores is a proxy token for one tenant and one signed-in person, valid for VOICE_TOKEN_MINUTES. It is
+// signed with the engine secret and names its organization and user, so it is useful only against this proxy, for them.
+// The app asks GET /internal/voice/setup again when the token has run out. Guests never get one.
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { CreditsRefused, type CreditsTransport } from "./pulsar-credits.js";
 
 /** The only upstream paths we forward: speech, transcription, and the model list upstream checks on save. */
 export const VOICE_PATHS = new Set(["audio/speech", "audio/transcriptions", "models"]);
+export const VOICE_TOKEN_MINUTES = 60;
 
-export function voiceProxyToken(engineSecret: string): string {
-  return createHmac("sha256", engineSecret).update("sticks-voice-proxy").digest("hex");
+const TOKEN_TAG = "sticks-voice-proxy-v2";
+const sign = (engineSecret: string, body: string) => createHmac("sha256", engineSecret).update(`${TOKEN_TAG}:${body}`).digest("base64url");
+
+/** A proxy token for one organization and one user, good until `now` plus VOICE_TOKEN_MINUTES. */
+export function voiceProxyToken(engineSecret: string, who: { org: string; user: string }, now: Date = new Date()): { token: string; expiresAt: string } {
+  const exp = Math.floor(now.getTime() / 1000) + VOICE_TOKEN_MINUTES * 60;
+  const body = Buffer.from(JSON.stringify({ o: who.org, u: who.user, e: exp })).toString("base64url");
+  return { token: `${body}.${sign(engineSecret, body)}`, expiresAt: new Date(exp * 1000).toISOString() };
 }
 
-export function proxyTokenMatches(header: string | undefined, engineSecret: string): boolean {
-  const got = Buffer.from((header ?? "").replace(/^Bearer\s+/i, ""));
-  const want = Buffer.from(voiceProxyToken(engineSecret));
-  return got.length === want.length && timingSafeEqual(got, want);
+/** The organization and user a proxy token stands for, when its signature holds and it has not expired. */
+export function voiceTokenWho(header: string | undefined, engineSecret: string, now: Date = new Date()): { org: string; user: string } | undefined {
+  const raw = (header ?? "").replace(/^Bearer\s+/i, "");
+  const dot = raw.indexOf(".");
+  if (dot <= 0) return undefined;
+  const body = raw.slice(0, dot);
+  const got = Buffer.from(raw.slice(dot + 1));
+  const want = Buffer.from(sign(engineSecret, body));
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return undefined;
+  let claims: { o?: unknown; u?: unknown; e?: unknown };
+  try {
+    claims = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as typeof claims;
+  } catch {
+    return undefined;
+  }
+  if (typeof claims.o !== "string" || typeof claims.u !== "string" || typeof claims.e !== "number") return undefined;
+  if (claims.e * 1000 <= now.getTime()) return undefined;
+  return { org: claims.o, user: claims.u };
 }
 
 export type VoiceProxyDeps = {
@@ -33,7 +56,7 @@ export type VoiceProxyDeps = {
  */
 export async function forwardVoice(deps: VoiceProxyDeps, path: string, req: Request): Promise<Response> {
   if (!VOICE_PATHS.has(path)) return Response.json({ error: "not found" }, { status: 404 });
-  if (!proxyTokenMatches(req.headers.get("authorization") ?? undefined, deps.engineSecret)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  if (!voiceTokenWho(req.headers.get("authorization") ?? undefined, deps.engineSecret)) return Response.json({ error: "unauthorized" }, { status: 401 });
   const charged = path !== "models" && deps.credits;
   const run = `voice:${randomUUID()}`;
   let block = 0;

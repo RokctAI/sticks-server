@@ -116,6 +116,17 @@ export async function hasAssignedStick(query: SqlQuery, person: string, spaceId?
   return rows.length > 0;
 }
 
+/** Whether a Pulsar user is the person this Stick is assigned to (a live Stick). */
+export async function isAssignedTo(query: SqlQuery, botId: string, person: string): Promise<boolean> {
+  await query(ASSIGNMENTS_TABLE_SQL, []);
+  const rows = (await query(
+    `SELECT 1 FROM sticks_assignments a JOIN bots b ON b.id = a.bot_id AND b."archivedAt" IS NULL
+     WHERE a.bot_id = $1 AND a.person = $2 LIMIT 1`,
+    [botId, person],
+  )) as unknown[];
+  return rows.length > 0;
+}
+
 /** Only the owner, admins and people with an assigned Stick sign in (Ray 2026-12-06). Pure; tested. */
 export function signInAllowed(role: string, assigned: boolean): boolean {
   return role === "owner" || role === "admin" || assigned;
