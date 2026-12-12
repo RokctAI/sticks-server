@@ -1,0 +1,128 @@
+Sticks: correct_last_reply, a built-in tool so a Stick can fix a real mistake (wrong fact, broken link) in its own newest reply.
+Only while that reply is still the newest message in the chat (the person has not written since), at most once per message (Ray 2026-12-12:
+a reply he points back at must stay as proof). The text block gets the new text with an italic "Edited: ..." line plus editedNote and
+originalText (sealed with the message), so the app can show "see original". The original blocks are also copied, still sealed, into
+sticks_message_edits for audit.
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index 6b06c23..d56f3b0 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -325,6 +325,52 @@ export const messagingTools: ToolHandlers = {
+     );
+     return call.finish({ ok: true, reacted: emoji, messageId: target.id });
+   },
++  // Sticks (patch 0056): the Stick fixes a mistake in its own newest reply, only while that reply is still the
++  // newest message in the chat (the person has not answered it), at most once. Once the person writes, the reply is
++  // locked so it stays as proof; the Stick owns the mistake in a new reply. The original blocks are kept, still sealed, in
++  // sticks_message_edits for audit; the app shows the new text with the Stick's "Edited: ..." line.
++  async correct_last_reply(ctx, call) {
++    const text = redactSecrets(String(call.args.corrected_text ?? ""), ctx.secrets).trim();
++    const what = String(call.args.what_changed ?? "").replace(/\s+/g, " ").trim().replace(/^edited:\s*/i, "");
++    if (!text) return call.finish({ error: "corrected_text is required: the whole reply as it should read. Nothing was changed." });
++    if (!what || what.length > 140) {
++      return call.finish({ error: "what_changed is required, one short line (140 characters at most). Nothing was changed." });
++    }
++    const last = await ctx.deps.prisma.message.findFirst({
++      where: { threadId: ctx.thread.id },
++      orderBy: { seq: "desc" },
++      select: { id: true, role: true, botId: true, blocks: true },
++    });
++    if (!last || last.role !== "bot" || last.botId !== ctx.bot.id) {
++      return call.finish({
++        error:
++          "You can only correct your own reply while it is the newest message in this chat. The person has written since, so nothing was changed: say the correction in your next reply instead.",
++      });
++    }
++    await ctx.deps.prisma.$executeRawUnsafe(
++      "CREATE TABLE IF NOT EXISTS sticks_message_edits (message_id text NOT NULL, thread_id text NOT NULL, bot_id text NOT NULL, original_blocks jsonb NOT NULL, what_changed text NOT NULL, edited_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (message_id, edited_at))",
++    );
++    const done = (await ctx.deps.prisma.$queryRawUnsafe(
++      "SELECT count(*)::int AS n FROM sticks_message_edits WHERE message_id = $1",
++      last.id,
++    )) as Array<{ n: number }>;
++    // Ray (2026-12-12): edits are rare, at most once per message, so a reply he points back at stays as proof.
++    if ((done[0]?.n ?? 0) >= 1) return call.finish({ error: "This reply was already corrected once. Say any further correction in a new reply. Nothing was changed." });
++    const blocks = Array.isArray(last.blocks) ? (last.blocks as Array<Record<string, unknown>>) : [];
++    const firstText = blocks.findIndex((b) => b?.kind === "text");
++    if (firstText < 0) return call.finish({ error: "Your last reply has no text to correct. Nothing was changed." });
++    const body = `${text}\n\n_Edited: ${what}_`;
++    const next = blocks.flatMap((b, i) => (b?.kind !== "text" ? [b] : i === firstText ? [{ ...b, text: body, editedNote: what, originalText: blocks.filter((x) => x?.kind === "text").map((x) => String(x.text ?? "")).join("\n\n") }] : []));
++    // The raw read returns the sealed column as stored, so the original stays encrypted in the audit row.
++    await ctx.deps.prisma.$executeRawUnsafe(
++      "INSERT INTO sticks_message_edits (message_id, thread_id, bot_id, original_blocks, what_changed) SELECT id, \"threadId\", $2, blocks, $3 FROM messages WHERE id = $1",
++      last.id,
++      ctx.bot.id,
++      what,
++    );
++    await ctx.deps.prisma.message.update({ where: { id: last.id }, data: { blocks: next as never } });
++    return call.finish({ ok: true, messageId: last.id, note: "The reply now shows your corrected text with the Edited line. Do not mention the edit again." });
++  },
+   // Sticks (patch 0025): the onboarding Stick's hub tools. The engine finds this Stick's onboarding session by
+   // its id (never by anything the model says) and calls the hub with that session's token.
+   async onboarding_state(ctx, call) {
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index fad3c41..c5a7604 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -221,6 +221,27 @@ export const conversationTools: ConnectorTool[] = [
+     description: "Onboarding: finish. Call only when the tenant says in their own words that they are done.",
+     inputSchema: { type: "object", properties: {} },
+   },
++  // Sticks (patch 0056): fix a mistake in the Stick's own newest reply, shown with an "Edited: ..." line.
++  {
++    name: "correct_last_reply",
++    description: [
++      "Fix a mistake in your own last reply in this chat. Rules:",
++      "- Only for a real mistake: a wrong fact, a wrong number or date, a broken link, or a claim a check showed you had not verified. Never to reword, shorten or restyle.",
++      "- Use it as soon as you find the mistake, for example when you read back what a tool did and it differs from what you told the person.",
++      "- It works only while your reply is still the newest message in the chat. Once the person has written anything, that reply is locked as a record: own the mistake and correct it in a new reply. Never try to change an older message.",
++      "- At most once per reply. The person can always see what it said before.",
++      "- corrected_text is the whole reply as it should read. what_changed is one short line, like \"removed a release date I had not checked\". The person sees it as \"Edited: <what_changed>\".",
++      "- Do not also send a message about the edit.",
++    ].join("\n"),
++    inputSchema: {
++      type: "object",
++      properties: {
++        corrected_text: { type: "string", description: "Your whole last reply, with the mistake fixed." },
++        what_changed: { type: "string", description: "One short line saying what you fixed." },
++      },
++      required: ["corrected_text", "what_changed"],
++    },
++  },
+   {
+     name: "request_secret",
+     get description() {
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 96bcad1..ef336c6 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -105,6 +105,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "github_get_checks",
+   // Sticks (patch 0040): tools from the plugins repo (sticks-server scripts/sync_plugins.mjs).
+   ...STICKS_PLUGIN_TOOL_NAMES,
++  // Sticks (patch 0056): a Stick fixes a mistake in its own newest reply.
++  "correct_last_reply",
+   "request_secret",
+   "generate_secret",
+   "list_secrets",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 8474152..57a6854 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -52,6 +52,7 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+   "list_secrets",
+   "message_user",
+   "react",
++  "correct_last_reply",
+   // Sticks (patch 0028): the person's own picture, already seen in this chat.
+   "view_image",
+   // Sticks (patch 0027): pure arithmetic.
+@@ -338,6 +339,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "list_secrets",
+   "message_user",
+   "react",
++  "correct_last_reply",
+   // Sticks (patch 0028): the person's own picture, already seen in this chat.
+   "view_image",
+   // Sticks (patch 0027): the engine's own state and the owner's answers, nothing from outside.
