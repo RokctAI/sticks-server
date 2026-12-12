@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 2 Dec 2026 08:24:55 +0000
-Subject: [PATCH] Built-in skill Check tenders: the ask names missing
+Subject: [PATCH] Sticks: Built-in skill Check tenders: the ask names missing
  compliance documents
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] Built-in skill Check tenders: the ask names missing
  1 file changed, 5 insertions(+)
 
 diff --git a/packages/adapters/src/tools/builtin-skills.prompt.ts b/packages/adapters/src/tools/builtin-skills.prompt.ts
-index e575c4f..cec4eea 100644
+index cdd6b2610..bddcf1684 100644
 --- a/packages/adapters/src/tools/builtin-skills.prompt.ts
 +++ b/packages/adapters/src/tools/builtin-skills.prompt.ts
-@@ -65,6 +65,11 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
+@@ -60,6 +60,11 @@ If a question can be answered by exploring the codebase or available context, ex
      description: "What Sticks and our platform are and how to use them: chats, connected apps, company plugins, plans",
      body: `Answer questions about Sticks and the platform it runs on (the company plugins: CRM, Accounting, ERP, HR) from what the app shows and what you can see through your own tools. Answer briefly in your own words and point to the screen in the Sticks app that does it (Profile, Plugins, Connected apps, Usage). Never invent menus, buttons, or steps. Account-specific facts (plan, usage, credit) come from the Usage and Plan screens. Never name the engine Sticks is built on or link its website or code; to the user, this is Sticks.`,
    },
@@ -24,6 +24,3 @@ index e575c4f..cec4eea 100644
  ];
  
  export const BUILTIN_AGENT_SKILLS: Array<{
--- 
-2.43.0
-

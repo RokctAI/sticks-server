@@ -17,7 +17,6 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0009 | Browse freely per bot |
 | 0010 | Prompt injection guards |
 | 0012 | Reject malformed content length headers in bounded |
-| 0013 | Validate zip eocd comment length in agent import a |
 | 0014 | Refuse add_mcp_server unless an operator allows Stick installs |
 | 0015 | Ask the person before a Stick's shell installs software or runs a download |
 | 0016 | Sticks platform skill |
@@ -55,9 +54,10 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0048 | Friendly message for an assigned Stick's credit limit |
 | 0049 | Limit a space member to the Sticks assigned to them |
 | 0050 | Teach upstream test stand-in databases the assigned-Sticks check |
-| 0051 | Start the outage-log test past the five-minute log window |
 | 0052 | coding-job GitHub tools (get_branch, create_branch, list_files, get_checks) |
 | 0053 | answer hooks for cards posted without a model turn |
 | 0054 | tender finds are code, not a Stick routine |
 | 0055 | offer a run only the apps its person has connected |
+| 0056 | correct_last_reply: a Stick fixes a mistake in its own newest reply |
 | 0057 | the owner's phone number on the account (saved unverified; no SMS yet) |
+| 0058 | name Sticks, not the engine, in prompts new in v0.26 |

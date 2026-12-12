@@ -1,25 +1,32 @@
-Sticks: a tool that returns { error } or isError without throwing is reported to the model as a failed call, not plain text (Ray, 2026-12-03: Sticks claimed work that failed).
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: flag soft tool failures
 
+Sticks: a tool that returns { error } or isError without throwing is reported to the model as a failed call, not plain text (Ray, 2026-12-03: Sticks claimed work that failed).
+---
 diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
-index b14f919..92e4711 100644
+index 59a7ff21d..145e3f88d 100644
 --- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
 +++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
-@@ -694,8 +694,9 @@ function toAgentTool(
+@@ -744,9 +744,10 @@ function toAgentTool(
                  details: { error: "no executor" },
                };
              })();
--            if (keepToolResultWhole(tool.name, args)) return result as AgentToolResult<unknown>;
--            return boundAgentToolResult(result as AgentToolResult<unknown>);
 +            const flagged = flagSoftFailure(result as AgentToolResult<unknown>);
-+            if (keepToolResultWhole(tool.name, args)) return flagged;
-+            return boundAgentToolResult(flagged);
-           } catch (error) {
-             failure = error;
-             throw error;
-@@ -783,6 +784,19 @@ export function serializeToolResult(
-   }
+             const finished = keepToolResultWhole(tool.name, args)
+-              ? (result as AgentToolResult<unknown>)
+-              : boundAgentToolResult(result as AgentToolResult<unknown>);
++              ? flagged
++              : boundAgentToolResult(flagged);
+             // Counted when the call finishes, so parallel siblings have taken their slots.
+             const budgetWarning = host.steersBudgetWarning
+               ? undefined
+@@ -1087,3 +1088,16 @@ export function createQueue(): EventQueue {
+     },
+   };
  }
- 
++
 +/**
 + * A tool that returns `{ error }` or MCP `isError: true` failed, even though it did not throw.
 + * Mark the result as an error so the model sees a failed call, not ordinary text it may skim
@@ -32,7 +39,3 @@ index b14f919..92e4711 100644
 +  if (details.error == null && details.isError !== true) return result;
 +  return { ...result, isError: true };
 +}
-+
- function boundAgentToolResult<T>(result: AgentToolResult<T>): AgentToolResult<T> {
-   if (!result || !Array.isArray(result.content)) return result;
-   return {

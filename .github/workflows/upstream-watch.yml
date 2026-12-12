@@ -1,0 +1,41 @@
+# Weekly: we stay on the pinned upstream release (Ray 2026-12-12) and only borrow from newer ones.
+# Opens an issue when a newer release has security fixes to port, or an upstream PR we copied has merged.
+# The full report (security fixes, ideas worth borrowing, copied PRs) is in the run summary every week.
+name: upstream-watch
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check newer upstream releases
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python3 scripts/upstream_watch.py --report report.md
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Issue when there is something to port or drop
+        if: steps.watch.outputs.code == '10'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue create --title "Upstream watch: security fixes or a copied PR merged ($(date +%F))" --body-file report.md
+      - name: Fail when upstream could not be read
+        if: steps.watch.outputs.code != '0' && steps.watch.outputs.code != '10'
+        run: |
+          echo "upstream_watch.py exited with ${{ steps.watch.outputs.code }}"
+          exit 1

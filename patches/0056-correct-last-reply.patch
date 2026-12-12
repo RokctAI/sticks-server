@@ -1,14 +1,19 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: correct_last_reply: a Stick fixes a mistake in its own newest reply
+
 Sticks: correct_last_reply, a built-in tool so a Stick can fix a real mistake (wrong fact, broken link) in its own newest reply.
 Only while that reply is still the newest message in the chat (the person has not written since), at most once per message (Ray 2026-12-12:
 a reply he points back at must stay as proof). The text block gets the new text with an italic "Edited: ..." line plus editedNote and
 originalText (sealed with the message), so the app can show "see original". The original blocks are also copied, still sealed, into
 sticks_message_edits for audit.
-
+---
 diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-index 6b06c23..d56f3b0 100644
+index 76c27e41b..e592711d1 100644
 --- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-@@ -325,6 +325,52 @@ export const messagingTools: ToolHandlers = {
+@@ -353,6 +353,52 @@ export const messagingTools: ToolHandlers = {
      );
      return call.finish({ ok: true, reacted: emoji, messageId: target.id });
    },
@@ -62,10 +67,10 @@ index 6b06c23..d56f3b0 100644
    // its id (never by anything the model says) and calls the hub with that session's token.
    async onboarding_state(ctx, call) {
 diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-index fad3c41..c5a7604 100644
+index 93a7a4b40..83e2c13a7 100644
 --- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-@@ -221,6 +221,27 @@ export const conversationTools: ConnectorTool[] = [
+@@ -252,6 +252,27 @@ export const conversationTools: ConnectorTool[] = [
      description: "Onboarding: finish. Call only when the tenant says in their own words that they are done.",
      inputSchema: { type: "object", properties: {} },
    },
@@ -94,7 +99,7 @@ index fad3c41..c5a7604 100644
      name: "request_secret",
      get description() {
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 96bcad1..ef336c6 100644
+index f2f8da4a0..ccf69b0ff 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
 @@ -105,6 +105,8 @@ export const BUILTIN_TOOL_NAMES = [
@@ -107,10 +112,10 @@ index 96bcad1..ef336c6 100644
    "generate_secret",
    "list_secrets",
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index 8474152..57a6854 100644
+index 3266b60ae..85aecda31 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -52,6 +52,7 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+@@ -64,6 +64,7 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",
@@ -118,7 +123,7 @@ index 8474152..57a6854 100644
    // Sticks (patch 0028): the person's own picture, already seen in this chat.
    "view_image",
    // Sticks (patch 0027): pure arithmetic.
-@@ -338,6 +339,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+@@ -368,6 +369,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",

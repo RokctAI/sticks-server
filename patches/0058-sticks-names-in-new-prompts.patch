@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Subject: [PATCH] Sticks: name Sticks, not the engine, in prompts new in v0.26
+
+v0.26 added prompts that tell the Stick or the person to open "Rakazo" (desktop app, phone
+settings, phone not answering) and a notice that "Rakazo shortened this result". Sticks never
+names the engine (Ray 2026-12-04), so these say Sticks. The run instructions also pointed to a
+"Rakazo skill" that patch 0016 renamed to Sticks.
+---
+diff --git a/packages/adapters/src/devices/execution/device-results.prompt.ts b/packages/adapters/src/devices/execution/device-results.prompt.ts
+index a303426cf..16b7c3111 100644
+--- a/packages/adapters/src/devices/execution/device-results.prompt.ts
++++ b/packages/adapters/src/devices/execution/device-results.prompt.ts
+@@ -6,7 +6,7 @@ export const PHONE_UNAVAILABLE = {
+ };
+ export const NOT_STARTED = {
+   error:
+-    "The phone did not pick up the request in time. Rakazo must be open on it; ask the user to open it and try again.",
++    "The phone did not pick up the request in time. The Sticks app must be open on it; ask the user to open it and try again.",
+ };
+ export const NO_ANSWER = { error: "The phone started but did not answer in time. Try again." };
+ 
+@@ -20,7 +20,7 @@ export function deviceToolResult<A extends DeviceActionId>(
+       if (result.status === "permission_required")
+         return {
+           error:
+-            "Usage access is off on that phone. Ask the user to allow it from Rakazo's settings on the phone.",
++            "Usage access is off on that phone. Ask the user to allow it from the Sticks app's settings on the phone.",
+         };
+       if (result.status === "unavailable")
+         return { error: "The phone could not read its app usage just now." };
+diff --git a/packages/adapters/src/devices/tools/phone-app-usage.prompt.ts b/packages/adapters/src/devices/tools/phone-app-usage.prompt.ts
+index 5051472ee..0c41db7eb 100644
+--- a/packages/adapters/src/devices/tools/phone-app-usage.prompt.ts
++++ b/packages/adapters/src/devices/tools/phone-app-usage.prompt.ts
+@@ -1,5 +1,5 @@
+ export const NO_GRANTED_PHONE =
+-  "No paired phone lets bots read app usage. Ask the user to turn it on in Rakazo's settings on their phone.";
++  "No paired phone lets bots read app usage. Ask the user to turn it on in the Sticks app's settings on their phone.";
+ 
+ export function choosePhoneError(
+   phones: readonly { id: string; name: string }[],
+diff --git a/packages/adapters/src/runs/assembly/run-instructions.prompt.ts b/packages/adapters/src/runs/assembly/run-instructions.prompt.ts
+index 00c9499e7..ac7d7c324 100644
+--- a/packages/adapters/src/runs/assembly/run-instructions.prompt.ts
++++ b/packages/adapters/src/runs/assembly/run-instructions.prompt.ts
+@@ -330,7 +330,7 @@ function userComputerInstruction(state: UserComputerState): string | undefined {
+ export function userComputerTurnInstruction(connected: boolean): string {
+   return connected
+     ? "The user's computer is connected."
+-    : "The user's computer is offline. If the task needs it, ask them to open the Rakazo desktop app.";
++    : "The user's computer is offline. If the task needs it, ask them to open the Sticks app on their computer.";
+ }
+ 
+ function toolUsageLine(parts: {
+@@ -526,7 +526,7 @@ export function userTurnInstructions(parts: {
+       offeredBuiltinClause(
+         parts.disabledBuiltinTools,
+         "skill_read",
+-        "For anything about Rakazo itself (what it is, how it or you work, setup, its source code), read the Rakazo skill first.",
++        "For anything about Sticks itself (what it is, how it or you work, setup), read the Sticks skill first.",
+       ),
+     parts.taughtSkillsLine,
+     offeredBuiltinClause(
+diff --git a/packages/adapters/src/runtime/context/tool-result-recovery.prompt.ts b/packages/adapters/src/runtime/context/tool-result-recovery.prompt.ts
+index 5d39ada64..679e0995a 100644
+--- a/packages/adapters/src/runtime/context/tool-result-recovery.prompt.ts
++++ b/packages/adapters/src/runtime/context/tool-result-recovery.prompt.ts
+@@ -3,10 +3,10 @@ export const TOOL_RESULT_BAD_OFFSET =
+   "Invalid offset. Use nextOffset from the previous page or omit offset to start again.";
+ export const RECOVERABLE_TEXT_OMITTED = "[…]";
+ 
+-const RECOVERY_NOTICE_LEAD = '[Rakazo shortened this result. Read it with read_tool_result, id "';
++const RECOVERY_NOTICE_LEAD = '[Sticks shortened this result. Read it with read_tool_result, id "';
+ const RECOVERY_NOTICE_END = '".]';
+ const RECOVERY_EXPIRED =
+-  "[Rakazo shortened this result. The omitted text was kept for the earlier attempt and is now unavailable.]";
++  "[Sticks shortened this result. The omitted text was kept for the earlier attempt and is now unavailable.]";
+ 
+ export function toolResultRecoveryNotice(id: string): string {
+   return RECOVERY_NOTICE_LEAD + id + RECOVERY_NOTICE_END;

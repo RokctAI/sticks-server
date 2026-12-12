@@ -13,7 +13,7 @@ Ray 2026-12-06: the person can delete photos and files, so a summary kept in mem
 
 diff --git a/packages/adapters/src/runtime/context/history-compaction-sticks.test.ts b/packages/adapters/src/runtime/context/history-compaction-sticks.test.ts
 new file mode 100644
-index 0000000..166f4ba
+index 000000000..166f4bafc
 --- /dev/null
 +++ b/packages/adapters/src/runtime/context/history-compaction-sticks.test.ts
 @@ -0,0 +1,7 @@
@@ -25,7 +25,7 @@ index 0000000..166f4ba
 +  expect(STICKS_NO_ATTACHMENT_REFERENCES).toMatch(/never refer/);
 +});
 diff --git a/packages/adapters/src/runtime/context/history-compaction.prompt.ts b/packages/adapters/src/runtime/context/history-compaction.prompt.ts
-index d899e17..677b7f0 100644
+index d899e17f0..677b7f09c 100644
 --- a/packages/adapters/src/runtime/context/history-compaction.prompt.ts
 +++ b/packages/adapters/src/runtime/context/history-compaction.prompt.ts
 @@ -4,11 +4,17 @@ import { RECALLED_MEMORY_LEAD } from "./runtime-context.prompt.js";
@@ -46,6 +46,3 @@ index d899e17..677b7f0 100644
    ].join(" ");
  }
  
--- 
-2.43.0
-

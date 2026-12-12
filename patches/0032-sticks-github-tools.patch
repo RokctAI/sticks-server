@@ -13,10 +13,10 @@ Twelve github_* built-ins on the Stick tools bridge (0027): repos, files (as tex
  4 files changed, 57 insertions(+)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index e7ae160..e491c91 100644
+index 5ddfdc6e1..da3e88731 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -167,4 +167,27 @@ export const sticksTools: ConnectorTool[] = [
+@@ -194,4 +194,27 @@ export const sticksTools: ConnectorTool[] = [
      description: "Submit a Pulsar draft record (asks the owner first).",
      inputSchema: obj({ area, doctype: str(), name: str() }, ["area", "doctype", "name"]),
    },
@@ -45,23 +45,23 @@ index e7ae160..e491c91 100644
 +  { name: "github_merge_pull_request", description: "GitHub: merge a pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
  ];
 diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
-index 9b2cba1..8e041e4 100644
+index 134a73121..386cb8ecf 100644
 --- a/packages/adapters/src/tools/builtin-tool-bridge.ts
 +++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
-@@ -85,6 +85,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+@@ -98,6 +98,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
    // Sticks (patch 0027)
    ["Pulsar records", (name) => name.startsWith("pulsar_") || name.startsWith("documents_") || name.includes("record")],
    ["tenders", (name) => name.startsWith("tenders_")],
 +  // Sticks (patch 0032)
 +  ["GitHub", (name) => name.startsWith("github_")],
    ["goals and duty", (name) => /^(set_goal|complete_goal|set_duty)$/.test(name)],
- ];
- 
+   ["cloud agents", (name) => name.startsWith("cloud_agent_")],
+   ["purchases", (name) => name.includes("purchase") || name === "paid_request"],
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index d26c254..8590fc3 100644
+index 90cfda3d1..70dbbcd7f 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -76,6 +76,19 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -81,6 +81,19 @@ export const BUILTIN_TOOL_NAMES = [
    "pulsar_create",
    "pulsar_update",
    "pulsar_submit",
@@ -81,7 +81,7 @@ index d26c254..8590fc3 100644
    "request_secret",
    "generate_secret",
    "list_secrets",
-@@ -197,6 +210,19 @@ export const STICKS_TOOL_NAMES = [
+@@ -221,6 +234,19 @@ export const STICKS_TOOL_NAMES = [
    "pulsar_create",
    "pulsar_update",
    "pulsar_submit",
@@ -102,10 +102,10 @@ index d26c254..8590fc3 100644
  
  export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index f145a51..2fa92b7 100644
+index ccb510c5a..a572a6834 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -106,6 +106,12 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+@@ -122,6 +122,12 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
    "pulsar_create",
    "pulsar_update",
    "pulsar_submit",
@@ -118,6 +118,3 @@ index f145a51..2fa92b7 100644
  ]);
  const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
    // Permanent: the owner sees the exact address before it is theirs for good.
--- 
-2.43.0
-

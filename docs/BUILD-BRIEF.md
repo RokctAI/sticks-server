@@ -181,7 +181,7 @@ It adds `.github/workflows/ci.yml`. Do not edit that file in your tasks. If a jo
 ### Task 4: DONE (merged as #11). No further sync work: we never follow upstream.
 - After a newer tag is found, `sync_upstream.py` runs `build_engine.py` against the new tag.
 - If the overlay no longer builds, exit `40` ("our engine code breaks"), and the pin does not move.
-- Update the exit-code list in the README and in `.github/workflows/sync-upstream.yml` (open an issue on `40`, like `20` and `30`).
+- Update the exit-code list in the README (`sync_upstream.py` is run by hand when a move is decided; the weekly job is `upstream-watch.yml`).
 
 ### Task 5: DONE (merged as #12). One-process engine, composition root (spec §4.2, §11.1 rows 1, 7, 9, 10; needs 3)
 - New app under `overlay/apps/sticks-engine/`.

@@ -1,31 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: cut app level modules
+
+---
+diff --git a/apps/api/src/account/export-routes.ts b/apps/api/src/account/export-routes.ts
+index 5a00d8ca1..cd715f50c 100644
+--- a/apps/api/src/account/export-routes.ts
++++ b/apps/api/src/account/export-routes.ts
+@@ -5,10 +5,9 @@ import type { Hono } from "hono";
+ import type { isTrustedOrigin } from "../auth/trusted-origins.js";
+ import { mountBotsExportRoute } from "../bots/bot-export.js";
+ import type { AccountExportStores } from "./account-export.js";
+-import { mountAccountExportRoute } from "./account-export.js";
+ import { mountAuditExportRoute } from "./audit-export.js";
+ 
+-/** The downloads: a whole account, an organization's audit log, and a Space's chosen bots. */
++/** The downloads: an organization's audit log and a Space's chosen bots (Sticks: no whole-account export). */
+ export function mountExportRoutes(
+   app: Hono,
+   deps: AccountExportStores & {
+@@ -24,7 +23,6 @@ export function mountExportRoutes(
+     env: Parameters<typeof isTrustedOrigin>[1];
+   },
+ ): void {
+-  mountAccountExportRoute(app, deps);
+   mountAuditExportRoute(app, deps);
+   mountBotsExportRoute(app, deps);
+ }
 diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
-index f4df88201..446c5cd4c 100644
+index 67e711575..ed73b2d1b 100644
 --- a/apps/api/src/app.ts
 +++ b/apps/api/src/app.ts
-@@ -71,7 +71,7 @@ import {
+@@ -70,7 +70,7 @@ import {
    verifyModelServesAgents,
    withHostComputerScreen,
  } from "@rakazo/adapters";
 -import { createAuth, emailCopyAvailable, isBlockedAuthPath } from "@rakazo/auth";
 +import { createAuth, isBlockedAuthPath } from "@rakazo/auth";
  import type { ModelCredential } from "@rakazo/contracts";
- import {
-   isLocalhostOrLoopbackIp,
-@@ -101,8 +101,6 @@ import { MarkdownMemoryStore } from "@rakazo/memory";
+ import { isLocalhostOrLoopbackIp, SERVER_BUILD_HEADER } from "@rakazo/contracts";
+ import { encryptionKeyWarning } from "@rakazo/core/node/secrets-guard";
+@@ -97,7 +97,6 @@ import { MarkdownMemoryStore } from "@rakazo/memory";
  import { Hono } from "hono";
  import { cors } from "hono/cors";
  import { finishStalledOrganizationDeletions } from "./account/account-deletion.js";
--import { mountAccountExportRoute } from "./account/account-export.js";
 -import { mountAccountImportRoute } from "./account/account-import.js";
- import { mountAuditExportRoute } from "./account/audit-export.js";
+ import { mountExportRoutes } from "./account/export-routes.js";
  import { mountAuthCapabilities } from "./auth/auth-capabilities.js";
  import {
-@@ -123,13 +121,9 @@ import { mountVoiceHttpRoutes } from "./calls/voice.js";
- import { homeRetentionSweep } from "./computers/home-retention.js";
+@@ -121,15 +120,11 @@ import { homeRetentionSweep } from "./computers/home-retention.js";
  import { localSignupAdmitter, mountLocalComputerHost } from "./computers/local-settings.js";
  import { mountScreenTarget } from "./computers/screen-proxy.js";
+ import { mountArtifactHttpRoutes } from "./content/artifact-routes.js";
 -import { storeInboundAttachment } from "./content/artifacts.js";
+ import { mountPageAppRoutes } from "./content/page-app-routes.js";
  import { mountSharedPages } from "./content/shared-pages.js";
+ import { appUserDevices } from "./devices/app-user-devices.js";
  import { apiEmail, emailErrorLogger } from "./email/email.js";
 -import { mountEmailInboundRoute } from "./email/email-inbound.js";
  import { lifecycleEmailScheduler } from "./email/lifecycle-email.js";
@@ -34,15 +65,15 @@ index f4df88201..446c5cd4c 100644
  import type { AppEnv } from "./env.js";
  import { loadEnv, withEnvOverrides } from "./env.js";
  import { mountAppAssociation } from "./http/app-association.js";
-@@ -148,7 +142,6 @@ import { mountRpcRoute } from "./http/rpc-route.js";
- import { mountScriptAssets } from "./http/script-assets.js";
- import { SYSTEM_CONTEXT_PATHS } from "./http/system-context-routes.js";
+@@ -152,7 +147,6 @@ import { SYSTEM_CONTEXT_PATHS } from "./http/system-context-routes.js";
  import { moveMcpArgsIntoSecrets } from "./integrations/mcp-args-migration.js";
--import { pluginSubmissionRoutes } from "./integrations/plugin-submissions.js";
+ import {
+   isPublicPluginSubmissionPath,
+-  pluginSubmissionRoutes,
+   withListedServers,
+ } from "./integrations/plugin-submissions.js";
  import { mountMeetingCalendarHttp } from "./meetings/calendar/calendar-routes.js";
- import { createMeetingAnswers } from "./meetings/meeting-answers.js";
- import { mountMeetingWebhook } from "./meetings/meeting-routes.js";
-@@ -488,21 +481,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -495,21 +489,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
      email,
      logger: authLibraryLogger("auth.request.failed"),
      onEmailError,
@@ -64,7 +95,7 @@ index f4df88201..446c5cd4c 100644
      extraOrigins: [...mobileAuthOrigins(env.nodeEnv), ...env.extraAuthOrigins],
      androidAppCertFingerprints: env.passkeyAndroidCertFingerprints,
      ...accountLifecycleHooks({
-@@ -618,21 +596,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -628,21 +607,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
        )
      : undefined;
    reconciler?.start();
@@ -84,9 +115,9 @@ index f4df88201..446c5cd4c 100644
 -      : undefined;
 -
    // Self-hosted deployments without billing keep every saved home.
+   const onRetentionError = emailErrorLogger("saved home retention failed");
    const stopHomeRetention =
-     email && billing && home instanceof ObjectAgentHomeStore
-@@ -794,18 +757,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -803,17 +767,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
      ),
    );
    app.route("/", cspReportRoutes(requestClientIp));
@@ -95,8 +126,7 @@ index f4df88201..446c5cd4c 100644
 -    pluginSubmissionRoutes({
 -      prisma,
 -      email,
--      adminEmails: env.adminEmails,
--      webOrigin: env.webOrigin,
+-      env,
 -      clientIp: requestClientIp,
 -      onEmailError,
 -    }),
@@ -105,16 +135,13 @@ index f4df88201..446c5cd4c 100644
    mountApiRequestBodyLimits(app);
    mountScreenTarget(app, prisma, env.screenProxySecret);
    mountScriptAssets(app);
-@@ -869,32 +820,12 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
-     });
-   }
-   mountRpcRoute(app, router, requestSession, env);
--  mountAccountExportRoute(app, { prisma, auth, artifacts, home });
-   mountAuditExportRoute(app, { prisma, sessionActor });
-   mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw));
+@@ -875,29 +828,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+   mountExportRoutes(app, { prisma, auth, artifacts, home, sessionActor, env });
+   mountArtifactHttpRoutes(app, routerDeps, sessionActor, env);
+   mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw), env);
 -  mountAccountImportRoute(
 -    app,
--    { ...spaceDeletionDeps, maxArtifactBytes: env.maxUploadSizeBytes },
+-    { ...spaceDeletionDeps, maxArtifactBytes: env.maxUploadSizeBytes, realtime },
 -    sessionActor,
 -  );
    if (meetingProvider) mountMeetingWebhook(app, meetings);
@@ -138,7 +165,7 @@ index f4df88201..446c5cd4c 100644
    if (billing && billingProvider) {
      mountBillingRoutes(app, {
        billing,
-@@ -976,7 +907,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -979,7 +913,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
          auth.disposeOidcDiscovery();
          await userDeviceHub?.close();
          await oauthLogins.abortAll();

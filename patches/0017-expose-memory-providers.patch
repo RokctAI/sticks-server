@@ -1,24 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: expose memory providers
+
 Expose the Space memory resolver on AppHandles so the Sticks engine can run upstream's compactHistory
 for the end-of-day summary (overlay/apps/sticks-engine/src/end-of-day-wiring.ts).
-
+---
 diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
-index 4a263d7..4e5509c 100644
+index 76a413a3d..dd6af374f 100644
 --- a/apps/api/src/app.ts
 +++ b/apps/api/src/app.ts
-@@ -187,6 +187,8 @@ export interface AppHandles {
-   notifications: NotificationProvider;
-   executor: ReturnType<typeof createRunExecutor>;
-   runtime: AgentRuntime;
+@@ -187,6 +187,8 @@ function settleWithTimeout(task: Promise<unknown> | undefined, timeoutMs: number
+ const REQUEST_DRAIN_MS = 20_000;
+ 
+ export interface AppHandles extends AppLifecycle {
 +  /** Sticks: the Space memory resolver, so the engine can run compactHistory at end of day. */
 +  memoryProviders: SpaceMemoryProviderResolver;
-   awaitIdle?: () => Promise<void>;
-   backgroundFailures?: () => Array<{ name: string; count: number }>;
-   /** Node `upgrade` listener for desktop device sockets; absent when the feature is off. */
-@@ -868,6 +870,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
-     notifications,
-     executor,
-     runtime,
+   app: Hono;
+   prisma: PrismaClient;
+   jobs: JobPublisher;
+@@ -870,6 +872,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+ 
+   let stopped: Promise<void> | undefined;
+   return {
 +    memoryProviders,
-     awaitIdle: inMemoryJobs ? () => inMemoryJobs.awaitIdle() : undefined,
-     backgroundFailures: inMemoryJobs ? () => inMemoryJobs.failureCounts() : undefined,
-     handleUpgrade: userDeviceHub?.handleUpgrade,
+     app,
+     prisma,
+     jobs,

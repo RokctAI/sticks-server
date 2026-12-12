@@ -1,5 +1,11 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: cut messaging
+
+---
 diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
-index 446c5cd4c..4a263d7da 100644
+index ed73b2d1b..76a413a3d 100644
 --- a/apps/api/src/app.ts
 +++ b/apps/api/src/app.ts
 @@ -28,7 +28,6 @@ import {
@@ -10,16 +16,18 @@ index 446c5cd4c..4a263d7da 100644
    contentKeyProviderFromEnv,
    createAgentHomeStore,
    createArtifactStore,
-@@ -145,8 +144,6 @@ import { moveMcpArgsIntoSecrets } from "./integrations/mcp-args-migration.js";
+@@ -152,9 +151,7 @@ import {
  import { mountMeetingCalendarHttp } from "./meetings/calendar/calendar-routes.js";
  import { createMeetingAnswers } from "./meetings/meeting-answers.js";
  import { mountMeetingWebhook } from "./meetings/meeting-routes.js";
--import { startMessagingRuntime } from "./messaging/messaging-runtime.js";
+-import { messagingRouterStatus, startMessagingRuntime } from "./messaging/messaging-runtime.js";
+-import { mountSlackInstallCallback } from "./messaging/messaging-webhook.js";
 -import { settleWithTimeout } from "./messaging/team-chat-startup.js";
++import { messagingRouterStatus } from "./messaging/messaging-runtime.js";
  import { recordSignInEnded } from "./models/model-connect-analytics.js";
- import { createRouter, routerEnv } from "./router.js";
- import { handleHttpError } from "./rpc-errors.js";
-@@ -156,6 +153,25 @@ import { cspReportRoutes } from "./telemetry/csp-report.js";
+ import { apiPhoneCalls } from "./phone-calls/app-phone-calls.js";
+ import type { RouterDeps } from "./router.js";
+@@ -167,6 +164,25 @@ import { cspReportRoutes } from "./telemetry/csp-report.js";
  import { monitoringRoutes } from "./telemetry/monitoring.js";
  import { mountWebhookHttpRoutes } from "./webhooks/webhook.js";
  
@@ -45,8 +53,8 @@ index 446c5cd4c..4a263d7da 100644
  // A stop that hands runs back is allowed 30 seconds before the process is killed.
  const REQUEST_DRAIN_MS = 20_000;
  
-@@ -341,18 +357,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
-   void home.removeStaleStaging().catch((error) => getLogger().error("home staging cleanup", error));
+@@ -343,18 +359,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+   );
    const artifacts = createArtifactStore(env.dataDir, prisma);
    const memory = new MarkdownMemoryStore(prisma);
 -  const { messaging, installations: messagingInstallations } = messagingOverride
@@ -68,7 +76,7 @@ index 446c5cd4c..4a263d7da 100644
    const { email, localEmailEmulator, lifecycleEmailKinds, botEmail } = apiEmail(env, {
      override: emailOverride,
      singleProcess: Boolean(inMemoryJobs),
-@@ -560,9 +568,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -570,9 +578,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
              })
            : undefined,
        messaging,
@@ -80,22 +88,15 @@ index 446c5cd4c..4a263d7da 100644
        cloudAgent,
        userDevices: botUserDevices,
        paymentWallet,
-@@ -811,14 +818,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -822,7 +829,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
        trustedOrigin: (origin) => isTrustedOrigin(origin, env),
      });
    }
--  if (messagingInstallations) {
--    // Slack's registered redirect; the signed-in app finishes it so only the installer can.
--    app.get("/api/v1/messaging/install/slack/callback", (c) => {
--      const target = new URL("/messaging/slack/callback", env.webOrigin);
--      target.search = new URL(c.req.url).search;
--      return c.redirect(target.toString());
--    });
--  }
+-  if (messagingInstallations) mountSlackInstallCallback(app, env.webOrigin);
    mountRpcRoute(app, router, requestSession, env);
-   mountAuditExportRoute(app, { prisma, sessionActor });
-   mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw));
-@@ -834,24 +833,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+   await mountBotAccess(app, { ...routerDeps, router, encryptionKey: env.encryptionKey }, mcpAuth);
+   mountExportRoutes(app, { prisma, auth, artifacts, home, sessionActor, env });
+@@ -840,24 +846,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
        authenticate: sessionActor,
      });
    }
@@ -120,16 +121,16 @@ index 446c5cd4c..4a263d7da 100644
    app.route(
      "/",
      healthRoutes(
-@@ -899,8 +880,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -905,8 +893,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
          shutdown.abort();
-         // Aborted runs hand themselves back while realtime is still open to announce them.
-         const runsStopped = runs?.stop();
+         // Aborted runs and live phone calls hand themselves back while realtime is still open.
+         const runsStopped = Promise.all([runs?.stop(), phoneCalls.drain()]);
 -        // The next release polls for chat messages now; replies from turns still running send.
 -        await messagingRuntime?.stopReceiving();
          await options.connectionsClosed;
          // Handlers still running would otherwise query the pool after it ends.
          const requestsSettled = settleWithTimeout(inFlight.settled(), REQUEST_DRAIN_MS);
-@@ -913,7 +892,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -919,7 +905,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
          await oauthTokenUpgrade;
          await mcpArgsMove;
          await runsStopped;
