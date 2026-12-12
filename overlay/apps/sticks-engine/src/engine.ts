@@ -38,7 +38,8 @@ import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
-import { hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
+import { AccountDeleteRefused, deleteEngineAccount } from "./account-delete.js";
+import { type Tenant, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, maySetOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
@@ -492,6 +493,27 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   }
   // Set once the follow-up deps exist (below): continues a paused Stick in the chat where it stopped.
   let wakePaused: ((botId: string, where: PausedRun) => Promise<void>) | undefined;
+
+  // Delete account (account-delete.ts): the person's Pulsar posts {site, user} after deleting the Pulsar account.
+  handles.app.post("/internal/users/delete", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
+    if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; user?: unknown };
+    if (typeof body.user !== "string" || !body.user) return c.json({ error: "user required" }, 400);
+    let t: Pick<Tenant, "tenant" | "legacy"> = { tenant: (env.STICKS_TENANT ?? "").trim(), legacy: true };
+    if (typeof body.site === "string" && body.site) {
+      const found = knownTenant(body.site) ?? (await tenantBySite(sql, body.site));
+      if (!found) return c.json({ error: "unknown site" }, 404);
+      t = found;
+    }
+    try {
+      return c.json(await deleteEngineAccount(sql, t, body.user));
+    } catch (e) {
+      if (e instanceof AccountDeleteRefused) return c.json({ error: e.message }, 403);
+      throw e;
+    }
+  });
 
   // Credits renewed (a new cycle, a new day for a Stick's daily cap, or a top-up): Pulsar posts
   // {scope: "cycle" | "day" | "all"} with the engine secret, and every Stick stopped for credits carries on.
