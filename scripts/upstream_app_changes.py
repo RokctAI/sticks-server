@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Which parts of upstream's apps/ changed between two Rakazo release tags (watch only, nothing is synced).
 
-We fork once and never follow upstream, but our Dart app copies upstream's app behaviour, so a new release can
+The server follows upstream releases through upstream.pin, and our Dart app copies upstream's app behaviour, so a new release can
 mean work there. This lists the changed files under apps/, grouped by app and area, so that work can be planned.
 
   python scripts/upstream_app_changes.py --repo <path to a clone with both tags> --from v0.11.0 --to v0.13.0
