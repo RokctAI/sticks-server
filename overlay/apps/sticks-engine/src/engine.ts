@@ -21,6 +21,7 @@ import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
+import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
@@ -1370,6 +1371,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         return c.json({ error: (error as Error).message }, 400);
       }
     });
+    // Noticed for you (noticed.ts, Ray 2026-12-11): open items for the space, and the owner's answer.
+    handles.app.get("/internal/noticed", async (c) => {
+      const { org } = await ownerOrgOfSession(c);
+      const t = org === undefined ? null : await operatorTenant(org);
+      if (!t) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ items: await listNoticed(sql, t.space_id) });
+    });
+    handles.app.post("/internal/noticed/answer", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const body = (await c.req.json().catch(() => ({}))) as { id?: unknown; decision?: unknown };
+      const bot = typeof body.id === "string" ? await noticedBot(sql, body.id) : null;
+      if (!bot || !(await offerSpaceOk(org, bot))) return c.json({ error: "not found" }, 404);
+      try {
+        return c.json(await answerNoticed(sql, body.id as string, body.decision));
+      } catch (error) {
+        return c.json({ error: (error as Error).message }, 400);
+      }
+    });
     handles.app.get("/internal/meetings/costs", async (c) => {
       const { org } = await ownerOrgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
@@ -1801,6 +1822,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
         const offersOnce = once(() => collectOffers(sql).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
         setInterval(() => void offersOnce(), 60_000).unref();
+        const noticedOnce = once(() => collectNoticed(sql).then(() => undefined).catch((error) => logger.error("noticed failed", error)));
+        setInterval(() => void noticedOnce(), 60_000).unref();
         const sitOnce = once(sit);
         setTimeout(() => void sitOnce(), 90_000).unref();
         setInterval(() => void sitOnce(), 15 * 60_000).unref();
