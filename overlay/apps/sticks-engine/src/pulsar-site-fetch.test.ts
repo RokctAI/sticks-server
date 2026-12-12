@@ -35,6 +35,24 @@ describe("calls to one tenant's Pulsar site", () => {
       expect(seen[0]).toEqual({ host: "acme.example", method: "POST", body: '{"stick_id":"s1"}', auth: "token abc" });
     });
   });
+  it("sends Content-Length, not chunked (Pulsar's WSGI server reads only Content-Length bytes)", async () => {
+    let headers: Record<string, unknown> = {};
+    const server = createServer((req, res) => {
+      headers = req.headers;
+      req.resume();
+      req.on("end", () => res.end("{}"));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const body = JSON.stringify({ cmd: "api.sticks.tenders.prefs_get", payload: { kind: "tenders", note: "é" } });
+      await fetchForSite("hub.example")(`${base}/api/v1/method/rokct.platform.api`, { method: "POST", body });
+      expect(headers["content-length"]).toBe(String(Buffer.byteLength(body)));
+      expect(headers["transfer-encoding"]).toBeUndefined();
+    } finally {
+      server.close();
+    }
+  });
   it("a GET to another tenant's site carries that site", async () => {
     await withServer(async (base, seen) => {
       await fetchForSite("beta.example")(`${base}/api/resource/Customer?limit=1`, { method: "GET", headers: { authorization: "token b" } });

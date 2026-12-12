@@ -32,7 +32,13 @@ export function fetchForSite(site: string | undefined, timeoutMs = 30_000): Site
           port: u.port || undefined,
           path: `${u.pathname}${u.search}`,
           method: init.method ?? "GET",
-          headers: { ...(init.headers ?? {}), host: site },
+          // Content-Length, not chunked: Pulsar's WSGI server reads only CONTENT_LENGTH bytes, so a chunked body
+          // arrived empty and every forwarded gateway call answered 400 "cmd is required".
+          headers: {
+            ...(init.headers ?? {}),
+            host: site,
+            ...(init.body !== undefined ? { "content-length": String(Buffer.byteLength(init.body)) } : {}),
+          },
           ...(u.protocol === "https:" ? { servername: u.hostname } : {}),
           timeout: timeoutMs,
         },
