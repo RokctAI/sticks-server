@@ -55,6 +55,8 @@ export type VmSettings = {
   ramPerJobMib: number;
   /** The uid Firecracker itself runs as (has /dev/kvm through its group). Never a Stick uid, never root. */
   vmUid: number | undefined;
+  /** Firecracker's group: the group that owns /dev/kvm in the engine image (kvm, 990). */
+  vmGid: number | undefined;
 };
 
 export function vmSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): VmSettings | undefined {
@@ -74,6 +76,7 @@ export function vmSettingsFromEnv(env: NodeJS.ProcessEnv = process.env): VmSetti
     maxVms: num("STICKS_VM_MAX", 6),
     ramPerJobMib: num("STICKS_VM_RAM_PER_JOB_MB", 512),
     vmUid: env.STICKS_VM_UID ? Number(env.STICKS_VM_UID) : undefined,
+    vmGid: env.STICKS_VM_UID ? Number(env.STICKS_VM_GID ?? 990) : undefined,
   };
 }
 
@@ -154,14 +157,14 @@ export function firecrackerConfig(settings: VmSettings, jobDrive: string, tap?: 
   };
 }
 
-type Run = (argv: string[], options?: { uid?: number; timeoutMs?: number }) => Promise<{ code: number | null; timedOut: boolean }>;
+type Run = (argv: string[], options?: { uid?: number; gid?: number; timeoutMs?: number }) => Promise<{ code: number | null; timedOut: boolean }>;
 
 const run: Run = (argv, options = {}) =>
   new Promise((resolve, reject) => {
     const child = spawn(argv[0]!, argv.slice(1), {
       stdio: "ignore",
       env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" },
-      ...(options.uid === undefined ? {} : { uid: options.uid, gid: options.uid }),
+      ...(options.uid === undefined ? {} : { uid: options.uid, gid: options.gid ?? options.uid }),
     });
     let timedOut = false;
     const timer = options.timeoutMs
@@ -230,10 +233,12 @@ export async function runInMicroVm(
     await rm(stage, { recursive: true, force: true });
     const config = join(dir, "vm.json");
     await writeFile(config, JSON.stringify(firecrackerConfig(settings, drive, tap)));
-    if (settings.vmUid !== undefined) await run(["chown", "-R", `${settings.vmUid}:${settings.vmUid}`, dir]);
+    if (settings.vmUid !== undefined) await run(["chown", "-R", `${settings.vmUid}:${settings.vmGid ?? settings.vmUid}`, dir]);
 
     const vm = await runner([settings.firecracker, "--no-api", "--config-file", config, "--id", dir.split("-").pop()!], {
       uid: settings.vmUid,
+      // Firecracker must run in the kvm group: /dev/kvm is root:kvm 0660 (the first live probe failed with gid=uid).
+      gid: settings.vmGid,
       timeoutMs: timeoutMs + VM_OVERHEAD_MS,
     });
 
