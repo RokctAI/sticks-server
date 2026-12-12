@@ -1705,8 +1705,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           allowed: async (botId) => {
             const site = await pulsarSiteForStick(sql, botId);
             if (!site && (await hasSharedTenants(sql))) return false;
-            const draft = await sqlDraftRepository(sql).get(TENDERS_PLUGIN_NAME);
-            return draft?.status === "approved" && pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME);
+            // The owner opts in by choosing what to look for in the app (Pulsar answers no matches until then), so
+            // only the plan gates the finds. The Stick's tenders tool draft is for its bid tools, not for finding.
+            return pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME);
           },
           pulsar: async (botId, cmd, payload) => {
             const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
@@ -1717,7 +1718,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
               body: JSON.stringify({ cmd, payload }),
             });
             const out = (await res.json().catch(() => ({}))) as { message?: unknown };
-            if (!res.ok) throw new Error(`tenders: Pulsar answered ${res.status}`);
+            if (!res.ok) {
+              logger.warn("tender finds: Pulsar refused", { cmd, status: res.status, site: site ?? "" });
+              throw new Error(`tenders: Pulsar answered ${res.status}`);
+            }
             return out.message;
           },
           postAsk: (lead, text, detail) => tenderSys(() => store.postAsk(lead, text, detail)),
