@@ -86,36 +86,42 @@ describe("lead Stick morning brief (owner's ruling 27 Nov: the top Stick is proa
   });
 });
 
+// The engine asks Pulsar; here the fake's connection rows stand in for it.
+const gmailOf =
+  (db: { query: (text: string, values?: unknown[]) => Promise<unknown> }) =>
+  async (lead: { spaceId: string; userId: string }) =>
+    ((await db.query(`SELECT id FROM connections WHERE "spaceId" = $1 AND "userId" = $2 AND provider = 'gmail' AND status = 'connected' LIMIT 1`, [lead.spaceId, lead.userId])) as unknown[]).length > 0;
+
 describe("lead Stick inbox watch: wakes only on new mail, after Gmail is connected", () => {
   it("no Gmail connection: nothing is added", async () => {
     const db = fakeDb(team);
-    expect(await ensureInboxWatch(db.query, "UTC", async () => {})).toBe(0);
+    expect(await ensureInboxWatch(db.query, "UTC", async () => {}, gmailOf(db))).toBe(0);
     expect(db.inserted).toEqual([]);
   });
 
   it("Gmail held by another user in the space does not count: the watch runs as the lead's user", async () => {
     const db = fakeDb(team, [], ["s1/u9"]);
-    expect(await ensureInboxWatch(db.query, "UTC", async () => {})).toBe(0);
+    expect(await ensureInboxWatch(db.query, "UTC", async () => {}, gmailOf(db))).toBe(0);
   });
 
   it("with Gmail connected, the lead gets a read-only tool watch on new unread mail, checked right away", async () => {
     const db = fakeDb(team, [], ["s1/u1"]);
     const woken: string[] = [];
     const now = new Date("2026-11-27T08:00:00Z");
-    expect(await ensureInboxWatch(db.query, "UTC", async (id) => void woken.push(id), now)).toBe(1);
+    expect(await ensureInboxWatch(db.query, "UTC", async (id) => void woken.push(id), gmailOf(db), now)).toBe(1);
     const row = db.inserted[0]!;
     expect(row[2]).toBe("kabelo");
     expect(row[4]).toBe(INBOX_WATCH_NAME);
     expect(row[6]).toEqual([]);
     const watch = JSON.parse(row[8] as string);
-    expect(watch).toMatchObject({ kind: "tool", tool: "GMAIL_FETCH_EMAILS", track: ["messageId"], everyMinutes: 15 });
+    expect(watch).toMatchObject({ kind: "tool", tool: "gmail_search", track: ["id"], everyMinutes: 15 });
     expect((row[9] as Date).getTime() - now.getTime()).toBe(2_000);
     expect(woken).toEqual([row[0]]);
   });
 
   it("is added once", async () => {
     const db = fakeDb(team, [{ id: "r1", botId: "kabelo", name: INBOX_WATCH_NAME }], ["s1/u1"]);
-    expect(await ensureInboxWatch(db.query, "UTC", async () => {})).toBe(0);
+    expect(await ensureInboxWatch(db.query, "UTC", async () => {}, gmailOf(db))).toBe(0);
   });
 });
 

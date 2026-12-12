@@ -23,7 +23,7 @@ import { boardsPass, meetingCosts } from "./boards.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
-import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
+import { ensureInboxWatch, ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone, type HasGmail } from "./lead-stick.js";
 import { ensureStickAccounts } from "./stick-account-ensure.js";
 import { companyName } from "./company-name.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
@@ -95,6 +95,7 @@ import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } 
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { KeepGoingStore } from "./keep-going.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
@@ -294,15 +295,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // defaults pass so a tenant's first Stick gets it soon after it is made.
   const briefZone = tenantTimezone(env, offset);
   const wakeRoutine = (id: string, at: Date) => handles.jobs.enqueue(routineWakeupJob(id, at));
+  // Gmail counts as connected when Pulsar's shared connection says connected for the lead's owner (the Gmail plugin's).
+  const hasGmail: HasGmail = async (lead) => {
+    const call = appGateway ? await appGateway(lead.id, lead.userId) : undefined;
+    if (!call) return false;
+    // status, not connection: the check never fetches the mailbox token.
+    const got = (await call("api.connectors.gmail.status", {})) as { connected?: unknown } | null;
+    return got?.connected === true;
+  };
   // The inbox watch follows once the owner connects Gmail; the 15-minute pass picks that up.
   const ensureBrief = () =>
     Promise.all([
       ensureMorningBrief(sql, briefZone, wakeRoutine)
         .then(() => syncBriefAudience(sql))
         .catch((error) => logger.error("morning brief setup failed", error)),
-      ensureInboxWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("inbox watch setup failed", error)),
+      moveInboxWatches(sql)
+        .then(() => ensureInboxWatch(sql, briefZone, wakeRoutine, hasGmail))
+        .catch((error) => logger.error("inbox watch setup failed", error)),
       // Emails the owner is still waiting on (follow-up-watch.ts), also once Gmail is connected.
-      ensureFollowUpWatch(sql, briefZone, wakeRoutine).catch((error) => logger.error("follow-up watch setup failed", error)),
+      ensureFollowUpWatch(sql, briefZone, wakeRoutine, hasGmail).catch((error) => logger.error("follow-up watch setup failed", error)),
       // Every company's permanent Market watch and its Monday check (market-watch.ts).
       leadSticks(sql)
         .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
@@ -1862,6 +1873,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
         };
       };
       appGateway = stickGateway;
+      // Routine watches may check plugin tools (patch 0059): read-only ones only, as the routine's Stick for its user,
+      // within the tenant's plan. The lead Stick's inbox watch uses gmail_search this way.
+      watchToolProviders.push({
+        has: (tool) => PLUGIN_TOOL_INDEX.has(tool),
+        readOnly: (tool) => {
+          const hit = PLUGIN_TOOL_INDEX.get(tool);
+          return hit ? !hit.tool.write : undefined;
+        },
+        run: async (tool, args, routine) => {
+          const hit = PLUGIN_TOOL_INDEX.get(tool);
+          if (!hit) throw new Error(`unknown tool ${tool}`);
+          const site = await pulsarSiteForStick(sql, routine.botId);
+          if (!site && (await hasSharedTenants(sql))) throw new Error("This Stick's tenant is not known on this docker");
+          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) throw new Error(NOT_IN_PLAN);
+          const call = await stickGateway(routine.botId, routine.userId);
+          if (!call) throw new Error("This Stick has no Pulsar account yet");
+          return runPluginTool(tool, args, call);
+        },
+      });
       handles.app.post("/internal/plugin-tools/:tool", async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         const stick = c.req.header("x-sticks-stick") ?? "";
