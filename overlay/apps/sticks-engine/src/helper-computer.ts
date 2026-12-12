@@ -83,7 +83,13 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Who a job belongs to, for the VM queue: the tenant's site and whether its plan is Team/Ultra (10 jobs at once). */
+export type JobInfo = { tenant?: string; plan?: string };
+
 export class HelperComputerProvider extends DesktopSandboxProvider {
+  /** Set by the engine once its database is up; without it jobs queue per Stick with the lower-plan limit. */
+  jobInfo?: (stickId: string) => Promise<JobInfo>;
+
   constructor(
     private readonly socketPath: string,
     opts: { root?: string; hostRoots?: string[]; maxFileBytes?: number } = {},
@@ -115,11 +121,13 @@ export class HelperComputerProvider extends DesktopSandboxProvider {
     const command = request.argv.length ? request.argv.map(shellQuote).join(" ") : "echo ready";
     let result: CommandResult;
     try {
+      const info = this.jobInfo ? await this.jobInfo(computer.botId).catch(() => ({})) : {};
       result = (await sendToHelper(this.socketPath, {
         op: "exec",
         stickId: computer.botId,
         command,
         timeoutMs: request.timeoutMs,
+        ...info,
       }, clientTimeoutFor(request.timeoutMs))) as CommandResult;
     } catch (error) {
       yield { type: "stderr", data: `${error instanceof Error ? error.message : String(error)}\n` };

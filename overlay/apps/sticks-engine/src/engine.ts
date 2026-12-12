@@ -189,6 +189,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   // default block in every active Stick. The block is re-applied every 15 minutes, so a new Stick or one
   // whose block was edited away gets it back (scripts/apply_stick_defaults.py ran nightly before).
   const sql = async (text: string, values: unknown[] = []) => handles.prisma.$queryRawUnsafe<unknown[]>(text, ...values);
+  // Stick job VMs (sandbox/microvm.ts): each job carries its tenant's site and plan tier, so the VM queue holds each
+  // tenant to 2 jobs at once, or 10 on Team/Ultra (Ray 2026-12-07). Team/Ultra = the plan that turns on operator or
+  // assigning Sticks to people (features.ts); no plan name reaches the engine.
+  if (sandbox) {
+    sandbox.jobInfo = async (stickId) => {
+      const site = await pulsarSiteForStick(sql, stickId);
+      const { features } = await readSitePlan(sql, site ?? "");
+      return { tenant: site ?? `stick:${stickId}`, plan: features.operator || features.assign_people ? "team" : "standard" };
+    };
+  }
   // The Stick and organization behind a Stick id or a thread id (stick-access.ts).
   const botOf = (stick: unknown, thread: unknown) => stickRef(sql, stick, thread);
   // Whether the signed-in person may act for a thread's Stick. An unknown thread is refused.
