@@ -1,0 +1,62 @@
+# Changes we make to Rakazo
+
+Rakazo is Apache-2.0. Every file a patch below touches is a modified file; this list is our
+change notice for them (with each patch's own Subject line). Add a line here in the same PR
+as a new patch; the house-rules check rejects a new patch that is missing from this list.
+
+| Patch | What it changes |
+|---|---|
+| 0001 | Pool idle timeout option |
+| 0002 | Refuse second organization and space |
+| 0003 | Cut app level modules |
+| 0004 | Cut messaging |
+| 0005 | Catalogue through gateway |
+| 0006 | Run finished hooks and routine gates |
+| 0007 | Remove building a plugin docs entry |
+| 0008 | Stamp turn time on every reply |
+| 0009 | Browse freely per bot |
+| 0010 | Prompt injection guards |
+| 0012 | Reject malformed content length headers in bounded |
+| 0013 | Validate zip eocd comment length in agent import a |
+| 0014 | Refuse add_mcp_server unless an operator allows Stick installs |
+| 0015 | Ask the person before a Stick's shell installs software or runs a download |
+| 0016 | Sticks platform skill |
+| 0017 | Expose memory providers |
+| 0018 | Sticks call observers |
+| 0019 | Strip swear words from Stick-to-Stick handoffs and group posts |
+| 0020 | Built-in skill Check tenders: the ask names missing compliance documents |
+| 0021 | Stick react tool |
+| 0022 | Claim only what tools did |
+| 0023 | Flag soft tool failures |
+| 0024 | Small screen picture |
+| 0025 | built-in onboarding tools for onboarding Sticks only, answered by the engine with the Stick's own session token |
+| 0026 | lesson_script_so_far for live lesson hosts only; the engine works out the taught part from the run's clock |
+| 0027 | the engine's built-in plugins as built-in tools, answered by the engine with the run's own Stick and chat |
+| 0028 | a picture the person sent goes to the model on its own turn only; later turns get its id and what the Stick said, and view_image fetches it again |
+| 0029 | a reaction quotes a 200-character snippet of the message, not up to 20,000 characters; read_history fetches the whole message by id |
+| 0030 | summaries never point to photos or files, only say what they showed |
+| 0031 | Auto model chooser |
+| 0032 | GitHub tools through the Sticks GitHub App, answered by the engine with the company's installation token |
+| 0033 | a Stick attaches the GitHub repos it needs |
+| 0034 | tender Submit card and tenders_submitted tool |
+| 0035 | name the mailbox (Gmail or Email) on email send asks |
+| 0036 | Hide secret pages and last click |
+| 0037 | name the ERP document on a pulsar_submit ask (print template, Ray 2026-12-08) |
+| 0038 | Gateway key is deployment model |
+| 0039 | Sticks call themselves a Stick, never a Rakazo bot |
+| 0040 | tools from the plugins repo as Sticks tools |
+| 0041 | plugin tool lists (generated from RokctAI/plugins, do not edit) |
+| 0042 | Gateway models are hosted |
+| 0043 | defer heavy built-in tools behind find_tool |
+| 0044 | Mark the owner's PA's messages to another Stick as from a shareholder |
+| 0045 | Hold routine wakeups while the engine drains for an update (Hermes-style idle-wait) |
+| 0046 | Deployment backup models from STICKS_BACKUP_MODELS, hosted by the gateway |
+| 0047 | Skill use hooks for the skill curator |
+| 0048 | Friendly message for an assigned Stick's credit limit |
+| 0049 | Limit a space member to the Sticks assigned to them |
+| 0050 | Teach upstream test stand-in databases the assigned-Sticks check |
+| 0051 | Start the outage-log test past the five-minute log window |
+| 0052 | coding-job GitHub tools (get_branch, create_branch, list_files, get_checks) |
+| 0053 | answer hooks for cards posted without a model turn |
+| 0054 | tender finds are code, not a Stick routine |
+| 0055 | offer a run only the apps its person has connected |
