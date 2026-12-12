@@ -22,6 +22,7 @@
 0016 | packages/adapters/src/tools/builtin-skills.test.ts | built-in skills opens each skill body with its instructions | Sticks platform skill replaces upstream product skill
 0016 | packages/adapters/src/tools/skill-tools.test.ts | skill tools ships builtin skills as valid, readable, read-only SKILL.md records | Sticks platform skill replaces upstream product skill
 0021 | packages/adapters/src/tools/builtin-tool-bridge.test.ts | built-in tool bridge lists a pinned tool set within a byte budget on an owner chat run | react tool adds to the pinned tool list
+0056 | packages/adapters/src/tools/builtin-tool-bridge.test.ts | built-in tool bridge lists a pinned tool set within a byte budget on an owner chat run | correct_last_reply tool adds to the pinned tool list
 0022 | packages/adapters/src/runs/executor/executor.test.ts | userTurnInstructions ends with the untrusted-content block when no optional context exists | claim-only-what-tools-did guidance changes prompt order
 0022 | packages/adapters/src/runs/executor/executor.test.ts | userTurnInstructions inserts task catalog guidance after the computer line | claim-only-what-tools-did guidance changes prompt order
 0022 | packages/adapters/src/runs/executor/executor.test.ts | userTurnInstructions places stable guidance before volatile context when every optional context is present | claim-only-what-tools-did guidance changes prompt order

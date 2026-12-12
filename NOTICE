@@ -7,5 +7,6 @@ It builds on Rakazo (https://github.com/elie222/rakazo), which is licensed under
 License, Version 2.0. This repository does not contain Rakazo's source code. It holds a pin to a
 Rakazo release, patches that are applied on top of that release at build time, and scripts that
 check upstream for new releases. Rakazo's own LICENSE and NOTICE stay with Rakazo's source and in
-any image or source distribution built from it; patches here that modify Rakazo files are marked
-as changes in their commit messages.
+any image or source distribution built from it; each patch here says what it changes, and the build
+marks every Rakazo file a patch modifies with a notice line naming the patches, and lists them all
+in STICKS-CHANGES.txt at the root of the built source (Apache License 2.0, section 4(b)).

@@ -1,5 +1,5 @@
 From: x <x@x>
-Subject: [PATCH] Name Sticks, not the engine, in prompts new in v0.26
+Subject: [PATCH] Sticks: name Sticks, not the engine, in prompts new in v0.26
 
 v0.26 added prompts that tell the Stick or the person to open "Rakazo" (desktop app, phone
 settings, phone not answering) and a notice that "Rakazo shortened this result". Sticks never
