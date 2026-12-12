@@ -23,6 +23,7 @@ import { boardsPass } from "./boards.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
+import { ensureStickAccounts } from "./stick-account-ensure.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
@@ -301,6 +302,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       leadSticks(sql)
         .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
         .catch((error) => logger.error("market watch setup failed", error)),
+      // Each Stick's own Pulsar account, for Sticks made outside signup such as the hub's (stick-account-ensure.ts).
+      (async () => {
+        const secret = engineSecretFrom(dir);
+        if (secret) await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
+      })().catch((error) => logger.error("stick accounts failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
