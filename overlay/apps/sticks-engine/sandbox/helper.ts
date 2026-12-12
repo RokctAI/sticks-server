@@ -40,7 +40,7 @@ let vmSettings: ReturnType<typeof vmSettingsFromEnv>;
 let vmQueue: VmQueue | undefined;
 
 export type SandboxRequest =
-  | { id: string; op: "exec"; stickId: string; command: string; timeoutMs?: number; tenant?: string; plan?: string }
+  | { id: string; op: "exec"; stickId: string; command: string; timeoutMs?: number; tenant?: string; plan?: string; allowSites?: string[] }
   | { id: string; op: "read"; stickId: string; path: string }
   | { id: string; op: "write"; stickId: string; path: string; content: string }
   /** Binary-safe: the file's bytes, base64 encoded. */
@@ -63,6 +63,12 @@ export type CommandResult = {
 export type Isolation = { uids: StickUids } | undefined;
 
 const MAX_COMMAND_CHARS = 10_000;
+
+/** A job's allowed sites: plain host names only, at most 50. Anything else is dropped. */
+function sitesFrom(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((s): s is string => typeof s === "string" && /^(\*\.)?[a-z0-9.-]{1,253}$/i.test(s)).slice(0, 50);
+}
 /** After a command ends or is killed, the reply goes out after this long even if a job still holds the pipes. */
 export const KILL_GRACE_MS = 200;
 /** A file operation child that takes longer than this is killed. */
@@ -316,7 +322,7 @@ export async function handleRequest(
         const result = await oneAtATime(key, () =>
           vm && queue
             ? queue.run(request.tenant ?? request.stickId, jobsAtOnceForPlan(request.plan), () =>
-                runInMicroVm(vm, home, request.command, timeoutMs, uid),
+                runInMicroVm(vm, home, request.command, timeoutMs, uid, undefined, sitesFrom(request.allowSites)),
               )
             : runCommand(home, request.command, timeoutMs, uid),
         );

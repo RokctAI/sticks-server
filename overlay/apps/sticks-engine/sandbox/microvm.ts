@@ -20,6 +20,28 @@ import { mkdtemp, mkdir, readFile, rm, writeFile, cp } from "node:fs/promises";
 import { join } from "node:path";
 import { capOutput } from "./policy.js";
 import type { CommandResult } from "./helper.js";
+import { startVmProxy } from "./vm-proxy.js";
+
+/** Port of each job's proxy on the host side of its tap. */
+export const VM_PROXY_PORT = 3128;
+const usedSlots = new Set<number>();
+function takeSlot(): number {
+  for (let n = 1; n < 255; n += 1) {
+    if (!usedSlots.has(n)) {
+      usedSlots.add(n);
+      return n;
+    }
+  }
+  throw new Error("no free VM network slot");
+}
+
+/** Addresses of a job's tap: host 169.254.200+ side .1, guest .2, a /30 per job. */
+export function tapAddresses(slot: number) {
+  const base = slot * 4;
+  const third = 200 + Math.floor(base / 256);
+  const fourth = base % 256;
+  return { host: `169.254.${third}.${fourth + 1}`, guest: `169.254.${third}.${fourth + 2}`, dev: `sticksvm${slot}` };
+}
 
 export type VmSettings = {
   firecracker: string;
@@ -115,18 +137,20 @@ export class VmQueue {
 }
 
 /** The VM's Firecracker config: no network interface, read-only shared root, one job drive. */
-export function firecrackerConfig(settings: VmSettings, jobDrive: string) {
+export function firecrackerConfig(settings: VmSettings, jobDrive: string, tap?: ReturnType<typeof tapAddresses>) {
+  const ip = tap ? ` ip=${tap.guest}::${tap.host}:255.255.255.252::eth0:off` : "";
   return {
     "boot-source": {
       kernel_image_path: settings.kernel,
-      boot_args: "console=ttyS0 reboot=k panic=1 pci=off quiet init=/sbin/sticks-init",
+      boot_args: `console=ttyS0 reboot=k panic=1 pci=off quiet init=/sbin/sticks-init${ip}`,
     },
     drives: [
       { drive_id: "root", path_on_host: settings.rootfs, is_root_device: true, is_read_only: true },
       { drive_id: "job", path_on_host: jobDrive, is_root_device: false, is_read_only: false },
     ],
     "machine-config": { vcpu_count: settings.vcpus, mem_size_mib: settings.memMib, smt: false },
-    "network-interfaces": [],
+    // No network unless the job has allowed sites; then one tap that reaches only the job's proxy.
+    "network-interfaces": tap ? [{ iface_id: "eth0", host_dev_name: tap.dev }] : [],
   };
 }
 
@@ -170,21 +194,42 @@ export async function runInMicroVm(
   timeoutMs: number,
   stickUid: number | undefined,
   runner: Run = run,
+  allowSites: readonly string[] = [],
 ): Promise<CommandResult> {
   await mkdir(settings.workDir, { recursive: true, mode: 0o700 });
   const dir = await mkdtemp(join(settings.workDir, "job-"));
+  const slot = allowSites.length > 0 ? takeSlot() : undefined;
+  const tap = slot === undefined ? undefined : tapAddresses(slot);
+  let proxy: Awaited<ReturnType<typeof startVmProxy>> | undefined;
   try {
+    if (tap) {
+      const owner = settings.vmUid === undefined ? [] : ["user", String(settings.vmUid)];
+      const steps = [
+        ["ip", "tuntap", "add", "dev", tap.dev, "mode", "tap", ...owner],
+        ["ip", "addr", "add", `${tap.host}/30`, "dev", tap.dev],
+        ["ip", "link", "set", tap.dev, "up"],
+        // The guest reaches the proxy port on its tap and nothing else: no forwarding, no other host port.
+        ["iptables", "-I", "INPUT", "-i", tap.dev, "-j", "DROP"],
+        ["iptables", "-I", "INPUT", "-i", tap.dev, "-p", "tcp", "-d", tap.host, "--dport", String(VM_PROXY_PORT), "-j", "ACCEPT"],
+        ["iptables", "-I", "FORWARD", "-i", tap.dev, "-j", "DROP"],
+      ];
+      for (const step of steps) {
+        if ((await runner(step)).code !== 0) throw new Error("could not set up the job's network");
+      }
+      proxy = await startVmProxy({ listenHost: tap.host, port: VM_PROXY_PORT, allow: allowSites });
+    }
     const stage = join(dir, "stage");
     await mkdir(join(stage, "job"), { recursive: true });
     await cp(home, join(stage, "work"), { recursive: true, verbatimSymlinks: true, filter: (src) => !src.endsWith("/.browser") });
     await writeFile(join(stage, "job", "command"), command);
     await writeFile(join(stage, "job", "timeout"), String(Math.ceil(timeoutMs / 1000)));
+    if (tap) await writeFile(join(stage, "job", "proxy"), `http://${tap.host}:${VM_PROXY_PORT}`);
     const drive = join(dir, "job.ext4");
     const made = await runner(["mkfs.ext4", "-q", "-F", "-E", "root_owner=0:0", "-d", stage, drive, `${settings.driveMib}M`]);
     if (made.code !== 0) throw new Error("could not make the job drive (the Stick's folder may be over the size cap)");
     await rm(stage, { recursive: true, force: true });
     const config = join(dir, "vm.json");
-    await writeFile(config, JSON.stringify(firecrackerConfig(settings, drive)));
+    await writeFile(config, JSON.stringify(firecrackerConfig(settings, drive, tap)));
     if (settings.vmUid !== undefined) await run(["chown", "-R", `${settings.vmUid}:${settings.vmUid}`, dir]);
 
     const vm = await runner([settings.firecracker, "--no-api", "--config-file", config, "--id", dir.split("-").pop()!], {
@@ -220,6 +265,14 @@ export async function runInMicroVm(
       timedOut,
     };
   } finally {
+    proxy?.close();
+    if (tap) {
+      await runner(["iptables", "-D", "INPUT", "-i", tap.dev, "-p", "tcp", "-d", tap.host, "--dport", String(VM_PROXY_PORT), "-j", "ACCEPT"]).catch(() => undefined);
+      await runner(["iptables", "-D", "INPUT", "-i", tap.dev, "-j", "DROP"]).catch(() => undefined);
+      await runner(["iptables", "-D", "FORWARD", "-i", tap.dev, "-j", "DROP"]).catch(() => undefined);
+      await runner(["ip", "link", "del", tap.dev]).catch(() => undefined);
+    }
+    if (slot !== undefined) usedSlots.delete(slot);
     await rm(dir, { recursive: true, force: true });
   }
 }

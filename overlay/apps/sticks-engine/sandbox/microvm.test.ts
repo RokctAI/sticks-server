@@ -62,3 +62,30 @@ describe("Firecracker jobs", () => {
     expect(secondStarted).toBe(true);
   });
 });
+
+import { hostAllowed, privateAddress } from "./vm-proxy.js";
+import { tapAddresses } from "./microvm.js";
+
+describe("Job network", () => {
+  it("allows only listed sites and their subdomains", () => {
+    expect(hostAllowed("api.github.com", ["github.com"])).toBe(true);
+    expect(hostAllowed("github.com.evil.io", ["github.com"])).toBe(false);
+    expect(hostAllowed("10.0.0.1", ["10.0.0.1"])).toBe(false);
+    expect(hostAllowed("x.com", [])).toBe(false);
+  });
+  it("refuses private, loopback, link-local and metadata addresses", () => {
+    for (const a of ["127.0.0.1", "10.1.2.3", "172.20.0.5", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "::ffff:10.0.0.1"]) {
+      expect(privateAddress(a)).toBe(true);
+    }
+    expect(privateAddress("140.82.112.3")).toBe(false);
+  });
+  it("gives each job its own /30 on the tap", () => {
+    expect(tapAddresses(1)).toEqual({ host: "169.254.200.5", guest: "169.254.200.6", dev: "sticksvm1" });
+  });
+  it("adds a network device only when the job has sites", () => {
+    const settings = vmSettingsFromEnv({ STICKS_VM: "firecracker" })!;
+    const config = firecrackerConfig(settings, "/d", tapAddresses(1));
+    expect(config["network-interfaces"]).toEqual([{ iface_id: "eth0", host_dev_name: "sticksvm1" }]);
+    expect(config["boot-source"].boot_args).toContain("ip=169.254.200.6::169.254.200.5");
+  });
+});
