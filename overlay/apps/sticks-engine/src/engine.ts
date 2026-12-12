@@ -46,7 +46,7 @@ import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { PLUGIN_TOOL_INDEX, PluginToolError, runPluginTool, type GatewayCall } from "./plugin-tools.js";
-import { unconnectedAppTools } from "./connected-apps.js";
+import { pausedAppTools, pausedProviders, unconnectedAppTools } from "./connected-apps.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -1888,6 +1888,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           if (c.req.param("area") === PLAN_AREA) {
             if (!PLAN_READ_OPS.includes(c.req.param("op")) && !(await mayEditPlan(sql, stick))) return c.json({ error: NOT_PLAN_EDITOR }, 403);
           } else if (!pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
+          // One home per job: our own area is paused when the company picked another app for its job (HubSpot as CRM).
+          const homeCall = appGateway ? await appGateway(stick, requestedBy || undefined).catch(() => undefined) : undefined;
+          if (homeCall && (await pausedProviders(site ?? stick, homeCall)).includes(pluginName(c.req.param("area")))) {
+            return c.json({ error: "This part is paused: the company uses another app for this job." }, 409);
+          }
           const res = await fetchForSite(site)(`${pulsarUrl}${r.path}`, {
             method: r.method,
             headers: {
@@ -2087,14 +2092,23 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   handles.app.get("/internal/stick-tools/hidden", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    const hidden = hiddenStickTools(await approvedPlugins(sql), { configured: Boolean(githubConfig) });
-    // Apps the person behind the run never connected (patch 0055, connected-apps.ts).
+    const approved = await approvedPlugins(sql);
+    // Apps the person behind the run never connected (patch 0055, connected-apps.ts), and apps paused because the
+    // company picked another home for their job (one home per job).
     const stick = c.req.query("stick") ?? "";
     const person = c.req.query("person") ?? "";
+    const extra: string[] = [];
     if (appGateway && /^[A-Za-z0-9_-]{1,64}$/.test(stick)) {
       const call = await appGateway(stick, person || undefined).catch(() => undefined);
-      if (call) hidden.push(...(await unconnectedAppTools(`${stick}:${person.toLowerCase()}`, call)));
+      if (call) {
+        const site = (await pulsarSiteForStick(sql, stick).catch(() => undefined)) ?? stick;
+        const paused = await pausedProviders(site, call);
+        for (const p of paused) approved.delete(p);
+        extra.push(...pausedAppTools(paused));
+        extra.push(...(await unconnectedAppTools(`${stick}:${person.toLowerCase()}`, call)));
+      }
     }
+    const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
     return c.json({ hidden });
   });
 
