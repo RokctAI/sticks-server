@@ -1805,7 +1805,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             }
             return out.message;
           },
-          postAsk: (lead, text, detail) => tenderSys(() => store.postAsk(lead, text, detail)),
+          postAsk: (lead, text, detail, tender) => tenderSys(() => store.postAsk(lead, text, detail, tender)),
           postNote: (lead, text) => tenderSys(() => store.postNote(lead, text)),
           closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
           startStick: (lead, prompt) => tenderSys(() => store.startStick(lead, prompt)),

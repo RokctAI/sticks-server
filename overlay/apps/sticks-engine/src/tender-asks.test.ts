@@ -76,6 +76,25 @@ describe("tender asks (no model until Accept)", () => {
     expect(text + detail).not.toContain("sources");
   });
 
+  it("gives the owner enough to decide, with document links only", () => {
+    const { text, tender } = tenderAskText("tender", {
+      slug: "x", title: "Tender Opportunity: HOAC HO 47075", tender_number: "HOAC HO 47075", institution: "Transnet SOC Ltd",
+      closing_date: "2026-12-15", days_left: 3, description: "Supply and install CCTV at Durban depot. Three year service.",
+      place_required: "Durban", province: "KwaZulu-Natal", category: "Security", is_there_a_briefing_session: "Yes",
+      is_it_compulsory: "Yes", briefing_date_and_time: "2026-12-14 10:00", conditions: "CIDB 3SQ; B-BBEE level 1-4",
+      direct_link: "https://portal.example/x", source_card: "sources/x.md",
+      documents: [{ title: "Spec", url: "https://docs.example/spec.pdf" }, { title: "bad", url: "javascript:x" }],
+    } as never);
+    expect(tender.title).toBe("Supply and install CCTV at Durban depot.");
+    expect(text).toContain("Supply and install CCTV");
+    expect(tender.number).toBe("HOAC HO 47075");
+    expect(tender.location).toBe("Durban, KwaZulu-Natal");
+    expect(tender.requirements).toEqual(["CIDB 3SQ", "B-BBEE level 1-4", "Compulsory briefing on 2026-12-14 10:00"]);
+    expect(tender.fit).toEqual(["Matches your work in security"]);
+    expect(tender.documents).toEqual([{ title: "Spec", url: "https://docs.example/spec.pdf" }]);
+    expect(JSON.stringify(tender)).not.toMatch(/portal\.example|sources/);
+  });
+
   it("posts the best three once a day, one line for the rest, and never the same tender twice", async () => {
     const f = fake({ tender: [T("a"), T("b"), T("c"), T("d")], grant: [T("g")] });
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 7 })).toBe(0);

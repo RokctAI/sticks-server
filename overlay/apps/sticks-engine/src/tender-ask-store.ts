@@ -8,7 +8,7 @@ import { notifyRealtime } from "../../../packages/db/src/threads/event-stream.ts
 import { appendEventInTransaction } from "../../../packages/db/src/threads/events.ts";
 import { changeMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
 import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
-import { TENDER_ACTIONS, type Lead, type PostedAsk } from "./tender-asks.js";
+import { TENDER_ACTIONS, type Lead, type PostedAsk, type TenderDetails } from "./tender-asks.js";
 
 // Rakazo's run trigger is a closed enum (threads/get fails "Output validation failed" on any other value), so a card
 // uses "routine": an unattended find, not a person's turn. sticks_tender_asks is what marks the run as a card.
@@ -65,8 +65,8 @@ export function tenderAskStore(deps: Deps) {
 
   return {
     fixOldTriggers,
-    postAsk: (lead: Lead, text: string, detail: string) =>
-      postMessage(lead, [{ kind: "ask", text, detail, status: "pending", actions: TENDER_ACTIONS.map((a) => ({ ...a })) }], true),
+    postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails) =>
+      postMessage(lead, [{ kind: "ask", text, detail, ...(tender ? { tender } : {}), status: "pending", actions: TENDER_ACTIONS.map((a) => ({ ...a })) }], true),
     postNote: async (lead: Lead, text: string) => {
       await postMessage(lead, [{ kind: "text", text }], false);
     },
