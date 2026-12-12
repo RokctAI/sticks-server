@@ -1,7 +1,7 @@
 From 3fce06ec00d5241bd42c81b48bc2b447a0dee3e9 Mon Sep 17 00:00:00 2001
 From: x <a@b>
 Date: Fri, 11 Dec 2026 08:57:54 +0000
-Subject: [PATCH] Skill use hooks for the skill curator
+Subject: [PATCH] Sticks: Skill use hooks for the skill curator
 
 ---
  packages/adapters/src/tools/skill-tools.ts | 12 ++++++++++++

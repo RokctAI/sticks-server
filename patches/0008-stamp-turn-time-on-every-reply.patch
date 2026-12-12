@@ -1,3 +1,9 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: stamp turn time on every reply
+
+---
 diff --git a/apps/web/src/lib/chat/tool-activity-view.test.ts b/apps/web/src/lib/chat/tool-activity-view.test.ts
 index 9e36972d4..34d83d2b6 100644
 --- a/apps/web/src/lib/chat/tool-activity-view.test.ts

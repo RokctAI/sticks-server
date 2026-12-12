@@ -1,7 +1,7 @@
 From 260c1c7f5c4cd0024142689cebc965dbc88969e6 Mon Sep 17 00:00:00 2001
 From: x <a@b>
 Date: Fri, 11 Dec 2026 08:51:02 +0000
-Subject: [PATCH] Deployment backup models from STICKS_BACKUP_MODELS, hosted by
+Subject: [PATCH] Sticks: Deployment backup models from STICKS_BACKUP_MODELS, hosted by
  the gateway
 
 ---

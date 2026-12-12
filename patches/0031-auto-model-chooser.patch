@@ -1,7 +1,12 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: auto model chooser
+
 Sticks: let a Stick on Auto move to another model for one task before the run starts
 (overlay/apps/sticks-engine/src/model-chooser.ts). Pinned runs and a computer's restored models are never moved;
 a chooser failure keeps upstream's choice.
-
+---
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 index 0b3219f52..7e09f1fde 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts

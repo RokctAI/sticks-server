@@ -1,3 +1,9 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: cut app level modules
+
+---
 diff --git a/apps/api/src/account/export-routes.ts b/apps/api/src/account/export-routes.ts
 index 5a00d8ca1..cd715f50c 100644
 --- a/apps/api/src/account/export-routes.ts

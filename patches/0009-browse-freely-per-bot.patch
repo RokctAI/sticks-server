@@ -1,3 +1,9 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: browse freely per bot
+
+---
 diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
 index 0af62c699..7708122b2 100644
 --- a/packages/adapters/src/runs/tools/run-tool-gate.ts

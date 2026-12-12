@@ -1,3 +1,9 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: refuse second organization and space
+
+---
 diff --git a/apps/api/src/routes/organizations.ts b/apps/api/src/routes/organizations.ts
 index 7a7c54c07..ef8926334 100644
 --- a/apps/api/src/routes/organizations.ts

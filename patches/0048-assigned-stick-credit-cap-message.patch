@@ -1,7 +1,7 @@
 From c1420e04815fceb99bf2aad28dd9b108e93c863e Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 11 Dec 2026 08:33:50 +0000
-Subject: [PATCH] Friendly message for an assigned Stick's credit limit
+Subject: [PATCH] Sticks: Friendly message for an assigned Stick's credit limit
 
 Sticks (Ray 2026-12-06): the owner can cap an assigned Stick's share of the plan's credits.
 ---

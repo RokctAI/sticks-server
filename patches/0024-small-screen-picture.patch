@@ -1,6 +1,11 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: small screen picture
+
 Sticks: computer/preview takes small: true and answers with a small JPEG (long edge 1024, quality 50) and its size,
 for the Live screen, which reads it every 2 seconds while a person watches. Only people see it; no model does.
-
+---
 diff --git a/apps/api/src/routes/computer.ts b/apps/api/src/routes/computer.ts
 index 5ddb0f102..e07d2b3d7 100644
 --- a/apps/api/src/routes/computer.ts

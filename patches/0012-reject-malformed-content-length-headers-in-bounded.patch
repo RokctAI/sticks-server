@@ -1,7 +1,12 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: reject malformed content length headers in bounded
+
 Reject malformed Content-Length headers in bounded HTTP body readers
 
 Upstream: elie222/rakazo#6915
-
+---
 diff --git a/apps/api/src/http/http-body.test.ts b/apps/api/src/http/http-body.test.ts
 index 6e56b9faa..ac0f66492 100644
 --- a/apps/api/src/http/http-body.test.ts

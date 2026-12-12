@@ -1,5 +1,10 @@
-Sticks: behind the model gateway, the gateway key (secrets folder) is the deployment model key, so models show as connected.
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: gateway key is deployment model
 
+Sticks: behind the model gateway, the gateway key (secrets folder) is the deployment model key, so models show as connected.
+---
 diff --git a/packages/adapters/src/models/deployment-model.ts b/packages/adapters/src/models/deployment-model.ts
 index caeeeefe9..5ac615e71 100644
 --- a/packages/adapters/src/models/deployment-model.ts

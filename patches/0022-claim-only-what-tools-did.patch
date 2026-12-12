@@ -1,5 +1,10 @@
-Sticks: a Stick says it checked, ran, sent or changed something only when a tool call returned success for it (Ray, 2026-12-02: Sticks claimed checks they never ran).
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: claim only what tools did
 
+Sticks: a Stick says it checked, ran, sent or changed something only when a tool call returned success for it (Ray, 2026-12-02: Sticks claimed checks they never ran).
+---
 diff --git a/packages/adapters/src/runs/assembly/run-instructions.prompt.ts b/packages/adapters/src/runs/assembly/run-instructions.prompt.ts
 index 19e996583..293f6982c 100644
 --- a/packages/adapters/src/runs/assembly/run-instructions.prompt.ts

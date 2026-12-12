@@ -1,7 +1,7 @@
 From af653ab75206472583d5d2e9660a237cf1630652 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 11 Dec 2026 07:33:12 +0000
-Subject: [PATCH] Mark the owner's PA's messages to another Stick as from a
+Subject: [PATCH] Sticks: Mark the owner's PA's messages to another Stick as from a
  shareholder
 
 Sticks (Ray 2026-12-11): in Operator mode the owner's PA (spawn key sticks-owner-pa:<space>) talks to the chief of staff, and its messages arrive as a message from a shareholder.

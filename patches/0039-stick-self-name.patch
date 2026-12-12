@@ -1,7 +1,7 @@
 From 020dba4bf5419c30ccea080ce07c054aa1ad7538 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Fri, 4 Dec 2026 13:46:24 +0000
-Subject: [PATCH] Sticks call themselves a Stick, never a Rakazo bot
+Subject: [PATCH] Sticks: Sticks call themselves a Stick, never a Rakazo bot
 
 Sticks: the engine's base prompts told every Stick it is a "Rakazo bot" and to read the Rakazo skill, which 0016 replaced (Ray, 2026-12-04: does it call itself a bot or a Stick?).
 ---

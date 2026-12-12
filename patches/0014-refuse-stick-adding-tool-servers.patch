@@ -1,7 +1,7 @@
 From b6cd6efb1410422f138f734e8cabe1c232726637 Mon Sep 17 00:00:00 2001
 From: x <a@b>
 Date: Sun, 29 Nov 2026 09:58:01 +0000
-Subject: [PATCH] Refuse add_mcp_server unless an operator allows Stick
+Subject: [PATCH] Sticks: Refuse add_mcp_server unless an operator allows Stick
  installs
 
 Sticks never install or add tools on their own; people send a service request.

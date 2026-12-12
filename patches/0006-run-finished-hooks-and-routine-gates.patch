@@ -1,3 +1,9 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: run finished hooks and routine gates
+
+---
 diff --git a/packages/adapters/src/runs/assembly/run-routines.ts b/packages/adapters/src/runs/assembly/run-routines.ts
 index ae02e0242..5414b15f4 100644
 --- a/packages/adapters/src/runs/assembly/run-routines.ts

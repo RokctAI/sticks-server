@@ -1,5 +1,6 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Subject: [PATCH] Teach upstream test stand-in databases the assigned-Sticks check
+Subject: [PATCH] Sticks: Teach upstream test stand-in databases the assigned-Sticks check
 
 Patch 0049 asks the database whether the actor is a member limited to assigned Sticks.
 Upstream tests use stand-in databases without that lookup; withStickAssignments adds it

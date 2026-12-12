@@ -1,6 +1,11 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: expose memory providers
+
 Expose the Space memory resolver on AppHandles so the Sticks engine can run upstream's compactHistory
 for the end-of-day summary (overlay/apps/sticks-engine/src/end-of-day-wiring.ts).
-
+---
 diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
 index 76a413a3d..dd6af374f 100644
 --- a/apps/api/src/app.ts

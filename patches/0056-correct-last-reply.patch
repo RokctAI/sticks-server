@@ -1,9 +1,14 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: correct_last_reply: a Stick fixes a mistake in its own newest reply
+
 Sticks: correct_last_reply, a built-in tool so a Stick can fix a real mistake (wrong fact, broken link) in its own newest reply.
 Only while that reply is still the newest message in the chat (the person has not written since), at most once per message (Ray 2026-12-12:
 a reply he points back at must stay as proof). The text block gets the new text with an italic "Edited: ..." line plus editedNote and
 originalText (sealed with the message), so the app can show "see original". The original blocks are also copied, still sealed, into
 sticks_message_edits for audit.
-
+---
 diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
 index 76c27e41b..e592711d1 100644
 --- a/packages/adapters/src/runs/tools/run-tools-messaging.ts

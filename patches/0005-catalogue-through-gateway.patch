@@ -1,3 +1,9 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: catalogue through gateway
+
+---
 diff --git a/packages/adapters/src/runtime/pi/pi-runtime-models.ts b/packages/adapters/src/runtime/pi/pi-runtime-models.ts
 index 3993b8031..8c881296e 100644
 --- a/packages/adapters/src/runtime/pi/pi-runtime-models.ts

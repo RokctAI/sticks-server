@@ -1,7 +1,7 @@
 From c702a68ee0ce887f8f926e04b4b388d5042cb9a2 Mon Sep 17 00:00:00 2001
 From: x <a@b>
 Date: Fri, 11 Dec 2026 08:36:08 +0000
-Subject: [PATCH] Hold routine wakeups while the engine drains for an update
+Subject: [PATCH] Sticks: Hold routine wakeups while the engine drains for an update
  (Hermes-style idle-wait)
 
 ---

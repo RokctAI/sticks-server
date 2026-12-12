@@ -1,6 +1,11 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: sticks call observers
+
 Sticks: let the engine meter chat runs through Pulsar credits (overlay/apps/sticks-engine/src/credits-run-hook.ts).
 A refusal is terminal (no backup model) and its friendly text is the run's visible summary.
-
+---
 diff --git a/packages/adapters/src/runs/turn/run-model.ts b/packages/adapters/src/runs/turn/run-model.ts
 index 4b3ca8096..3b7be8adf 100644
 --- a/packages/adapters/src/runs/turn/run-model.ts

@@ -1,7 +1,7 @@
 From d9fa947d39a6950838fec5f1355c6adf5855d0bf Mon Sep 17 00:00:00 2001
 From: x <a@b>
 Date: Sun, 29 Nov 2026 10:03:40 +0000
-Subject: [PATCH] Ask the person before a Stick's shell installs software or
+Subject: [PATCH] Sticks: Ask the person before a Stick's shell installs software or
  runs a download
 
 Sticks: install, download-and-run and chmod +x commands in the Stick's own computer always use the approval card.
