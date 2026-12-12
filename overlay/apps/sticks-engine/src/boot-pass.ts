@@ -50,8 +50,9 @@ export async function allPages<T extends { id: string }>(
   for (;;) {
     const rows = await page(afterId);
     all.push(...rows);
-    if (rows.length < batch || rows.length === 0) return all;
-    afterId = rows[rows.length - 1].id;
+    const last = rows[rows.length - 1];
+    if (!last || rows.length < batch) return all;
+    afterId = last.id;
   }
 }
 
