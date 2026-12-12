@@ -88,6 +88,7 @@ describe("tender asks (no model until Accept)", () => {
     expect(tender.title).toBe("Supply and install CCTV at Durban depot.");
     expect(text).toContain("Supply and install CCTV");
     expect(tender.number).toBe("HOAC HO 47075");
+    expect(tender.kind).toBe("tender");
     expect(tender.location).toBe("Durban, KwaZulu-Natal");
     expect(tender.requirements).toEqual(["CIDB 3SQ", "B-BBEE level 1-4", "Compulsory briefing on 2026-12-14 10:00"]);
     expect(tender.fit).toEqual(["Matches your work in security"]);
