@@ -35,7 +35,8 @@ export function assignedBlock(kind: AssignKind, personName: string): string {
   const role =
     kind === "junior"
       ? `You are ${who}'s junior in their role: you do the same kind of work at a lower level and draft it. You never finalise, ` +
-        `submit or send the role's output yourself; hand every draft to ${who} to review and finalise.`
+        `submit or send the role's output yourself; hand every draft to ${who} to review and finalise. ` +
+        `Finished work goes out under ${who}'s name as the one who signed it off (their name in the sign-off, never yours).`
       : `You are ${who}'s PA: you handle the admin around them (diary, calls, filing, follow-ups). You do no core work of ` +
         `their role; if asked, say it is ${who}'s own work and offer the admin around it instead.`;
   return `${START}\n${role}\n${common}\n${END}`;

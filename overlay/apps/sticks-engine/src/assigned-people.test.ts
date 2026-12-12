@@ -30,6 +30,7 @@ describe("a Stick assigned to a person (Ray 2026-12-06)", () => {
 
   it("a junior drafts and never submits; a PA does no core work", () => {
     expect(assignedBlock("junior", "Naledi")).toContain("never finalise, submit or send");
+    expect(assignedBlock("junior", "Naledi")).toContain("Naledi's name as the one who signed it off");
     expect(assignedBlock("pa", "Naledi")).toContain("no core work");
     for (const k of ["junior", "pa"] as const) {
       const b = assignedBlock(k, "Naledi");
