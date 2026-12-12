@@ -162,3 +162,23 @@ describe("sitting Sticks left archived by older sittings", () => {
     expect(f.bots.some((b) => b.id === "kept")).toBe(true);
   });
 });
+
+describe("meeting costs (Ray 2026-12-12)", () => {
+  it("sums the members' credit runs and reports credits per sitting", async () => {
+    const { sittingMicros, meetingCosts } = await import("./boards.js");
+    const seen: string[] = [];
+    const q = async (sql: string, args: unknown[]) => {
+      seen.push(sql);
+      if (sql.includes("SUM(used_micros)")) return [{ used: (args[0] as string[]).length * 25_000 }];
+      if (sql.includes("FROM sticks_board_sittings")) return [
+        { id: "a", board: "advisory", reason: "sales dip", opened_at: "2026-12-10T08:00:00Z", closed_at: "2026-12-10T09:00:00Z", used_micros: 125_001 },
+        { id: "b", board: "directors", reason: "quarterly", opened_at: "2026-12-11T08:00:00Z", closed_at: null, used_micros: null },
+      ];
+      return [];
+    };
+    expect(await sittingMicros(q, ["x", "y"])).toBe(50_000);
+    expect(await sittingMicros(q, [])).toBe(0);
+    const m = await meetingCosts(q, "s1", 30, new Date("2026-12-12T00:00:00Z"));
+    expect(m.map((r) => [r.title, r.credits])).toEqual([["Advisory board", 13], ["Board of directors", null]]);
+  });
+});

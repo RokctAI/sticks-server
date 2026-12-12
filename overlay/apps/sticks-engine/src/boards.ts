@@ -40,6 +40,7 @@ import { randomUUID } from "node:crypto";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
 import { ensureMarketWatch, marketWatchId } from "./market-watch.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { MICROS_PER_CREDIT } from "./pulsar-credits.js";
 import { ensureStickSetup } from "./stick-setup.js";
 
 export type BoardKind = "advisory" | "directors";
@@ -168,7 +169,8 @@ export const BOARDS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_board_sitting
   seated_at timestamptz,
   closed_at timestamptz,
   minutes text
-)`;
+);
+ALTER TABLE sticks_board_sittings ADD COLUMN IF NOT EXISTS used_micros bigint`;
 
 /** What the chief of staff's brief and review add, so a shift or a big decision calls the right board. Pure; tested. */
 export function boardCallRule(): string {
@@ -426,8 +428,41 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
   for (const r of reports) {
     if (r.text) await appendReport(query, { ...lead, id: r.permanent }, `${now.toISOString().slice(0, 10)} ${BOARD_TITLE[s.board]}\n${r.text}`, now);
   }
+  await query(`UPDATE sticks_board_sittings SET used_micros = $2 WHERE id = $1`, [s.id, await sittingMicros(query, Object.values(s.seats))]);
   await deleteSittingSticks(query, Object.values(s.seats));
   return true;
+}
+
+/**
+ * What a sitting's members spent, in micro-dollars, read before they are deleted (Ray 2026-12-12: the usage page
+ * shows how much each meeting cost). Plain code: sums the members' credit runs.
+ */
+export async function sittingMicros(query: SqlQuery, ids: string[]): Promise<number> {
+  if (!ids.length) return 0;
+  const rows = (await query(`SELECT COALESCE(SUM(used_micros), 0) AS used FROM sticks_credit_runs WHERE stick_id = ANY($1)`, [ids]).catch(() => [])) as Array<{ used: string | number }>;
+  return Number(rows[0]?.used ?? 0);
+}
+
+export type MeetingCost = { id: string; board: BoardKind; title: string; reason: string; opened_at: string; closed_at: string | null; credits: number | null };
+
+/** Each sitting in the last [days] with its cost in credits (null while it still sits). Pure mapping over rows. */
+export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, now: Date = new Date()): Promise<MeetingCost[]> {
+  await query(BOARDS_TABLE_SQL, []);
+  const since = new Date(now.getTime() - days * 86_400_000);
+  const rows = (await query(
+    `SELECT id, board, reason, opened_at, closed_at, used_micros FROM sticks_board_sittings WHERE space_id = $1 AND opened_at >= $2 ORDER BY opened_at DESC`,
+    [spaceId, since],
+  )) as Array<{ id: string; board: BoardKind; reason: string; opened_at: Date | string; closed_at: Date | string | null; used_micros: string | number | null }>;
+  const iso = (d: Date | string | null) => (d == null ? null : new Date(d).toISOString());
+  return rows.map((r) => ({
+    id: r.id,
+    board: r.board,
+    title: BOARD_TITLE[r.board],
+    reason: r.reason,
+    opened_at: iso(r.opened_at)!,
+    closed_at: iso(r.closed_at),
+    credits: r.used_micros == null ? null : Math.ceil(Number(r.used_micros) / MICROS_PER_CREDIT),
+  }));
 }
 
 /**
