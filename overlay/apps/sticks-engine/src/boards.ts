@@ -440,11 +440,18 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
  */
 export async function sittingMicros(query: SqlQuery, ids: string[]): Promise<number> {
   if (!ids.length) return 0;
-  const rows = (await query(`SELECT COALESCE(SUM(used_micros), 0) AS used FROM sticks_credit_runs WHERE stick_id = ANY($1)`, [ids]).catch(() => [])) as Array<{ used: string | number }>;
+  // Runs from before stick_id existed are matched through sticks_credit_run_bots, so older sittings can be costed too.
+  const rows = (await query(
+    `SELECT COALESCE(SUM(r.used_micros), 0) AS used FROM sticks_credit_runs r
+      WHERE r.stick_id = ANY($1) OR r.run_id IN (SELECT run_id FROM sticks_credit_run_bots WHERE bot_id = ANY($1))`,
+    [ids],
+  ).catch(() => [])) as Array<{ used: string | number }>;
   return Number(rows[0]?.used ?? 0);
 }
 
-export type MeetingCost = { id: string; board: BoardKind; title: string; reason: string; opened_at: string; closed_at: string | null; credits: number | null };
+/** Who sat: each seat's Stick id (deleted after the sitting) and the seat's name, e.g. "Board chair". */
+export type Attendee = { id: string; name: string };
+export type MeetingCost = { id: string; board: BoardKind; title: string; reason: string; opened_at: string; closed_at: string | null; credits: number | null; attendees: Attendee[] };
 
 /** Each sitting in the last [days] with its cost in credits (null while it still sits). Pure mapping over rows. */
 export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, now: Date = new Date()): Promise<MeetingCost[]> {
@@ -452,9 +459,9 @@ export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, 
   await query(BOARDS_COST_SQL, []);
   const since = new Date(now.getTime() - days * 86_400_000);
   const rows = (await query(
-    `SELECT id, board, reason, opened_at, closed_at, used_micros FROM sticks_board_sittings WHERE space_id = $1 AND opened_at >= $2 ORDER BY opened_at DESC`,
+    `SELECT id, board, reason, opened_at, closed_at, used_micros, seats FROM sticks_board_sittings WHERE space_id = $1 AND opened_at >= $2 ORDER BY opened_at DESC`,
     [spaceId, since],
-  )) as Array<{ id: string; board: BoardKind; reason: string; opened_at: Date | string; closed_at: Date | string | null; used_micros: string | number | null }>;
+  )) as Array<{ id: string; board: BoardKind; reason: string; opened_at: Date | string; closed_at: Date | string | null; used_micros: string | number | null; seats?: Record<string, string> | null }>;
   const iso = (d: Date | string | null) => (d == null ? null : new Date(d).toISOString());
   return rows.map((r) => ({
     id: r.id,
@@ -464,6 +471,8 @@ export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, 
     opened_at: iso(r.opened_at)!,
     closed_at: iso(r.closed_at),
     credits: r.used_micros == null ? null : Math.ceil(Number(r.used_micros) / MICROS_PER_CREDIT),
+    // Their cost belongs to the meeting, so the app leaves these Sticks out of "By Stick" (Ray 2026-12-12).
+    attendees: Object.entries(r.seats ?? {}).map(([seat, id]) => ({ id, name: SEATS[r.board]?.find((s) => s.key === seat)?.name ?? seat })),
   }));
 }
 
@@ -475,6 +484,9 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
   const { query } = deps;
   await query(BOARDS_TABLE_SQL, []);
   await query(BOARDS_COST_SQL, []);
+  // Sittings closed before costs were recorded show a dash: cost them once from the runs their Sticks made.
+  const uncosted = (await query(`SELECT id, seats FROM sticks_board_sittings WHERE closed_at IS NOT NULL AND used_micros IS NULL`, [])) as Array<{ id: string; seats: Record<string, string> }>;
+  for (const u of uncosted) await query(`UPDATE sticks_board_sittings SET used_micros = $2 WHERE id = $1`, [u.id, await sittingMicros(query, Object.values(u.seats ?? {}))]);
   // Sittings closed before deletion was the rule left their Sticks archived: delete those too.
   const left = (await query(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL AND "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%'`, [])) as Array<{ id: string }>;
   await deleteSittingSticks(query, left.map((r) => r.id));

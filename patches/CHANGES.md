@@ -59,4 +59,5 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0054 | tender finds are code, not a Stick routine |
 | 0055 | offer a run only the apps its person has connected |
 | 0056 | correct_last_reply: a Stick fixes a mistake in its own newest reply |
-| 0057 | name Sticks, not the engine, in prompts new in v0.26 |
+| 0057 | the owner's phone number on the account (saved unverified; no SMS yet) |
+| 0058 | name Sticks, not the engine, in prompts new in v0.26 |
