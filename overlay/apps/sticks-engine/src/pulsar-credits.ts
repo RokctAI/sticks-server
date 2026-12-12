@@ -20,7 +20,8 @@ export const CREDIT_RUNS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_r
   usage jsonb,
   settled_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
-)`;
+);
+ALTER TABLE sticks_credit_runs ADD COLUMN IF NOT EXISTS stick_id text`;
 
 /**
  * Reason codes Pulsar sends with a refusal. The person never sees the code or our own balance: they see a
@@ -147,7 +148,7 @@ export class RunCredits {
     const r = await t.call("/credits/reserve", { run: run.runId, stick: run.stickId, user: run.userId });
     if (!r.ok || !r.block_micros) throw new CreditsRefused(r.reason ?? "credits refused");
     await query(CREDIT_RUNS_TABLE_SQL, []);
-    await query(`INSERT INTO sticks_credit_runs (run_id, block_micros) VALUES ($1, $2) ON CONFLICT (run_id) DO NOTHING`, [run.runId, r.block_micros]);
+    await query(`INSERT INTO sticks_credit_runs (run_id, block_micros, stick_id) VALUES ($1, $2, $3) ON CONFLICT (run_id) DO NOTHING`, [run.runId, r.block_micros, run.stickId || null]);
     return new RunCredits(t, query, run.runId, r.block_micros);
   }
 

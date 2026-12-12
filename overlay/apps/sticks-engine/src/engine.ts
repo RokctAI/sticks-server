@@ -19,7 +19,7 @@ import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
-import { boardsPass } from "./boards.js";
+import { boardsPass, meetingCosts } from "./boards.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
@@ -1343,6 +1343,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const rows = (await sql(`SELECT site, space_id FROM sticks_tenants WHERE org_id = $1`, [org]).catch(() => [])) as Array<{ site: string; space_id: string }>;
       return rows[0];
     };
+    // What each board sitting cost, in credits (Ray 2026-12-12), for the Usage page. Owner or member of the space.
+    handles.app.get("/internal/meetings/costs", async (c) => {
+      const { org } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const t = await operatorTenant(org);
+      if (!t) return c.json({ meetings: [] });
+      const days = Math.min(Math.max(Number(c.req.query("days") ?? 30) || 30, 1), 365);
+      return c.json({ meetings: await meetingCosts(sql, t.space_id, days) });
+    });
     handles.app.get("/internal/operator/mine", async (c) => {
       const { org, owner } = await ownerOrgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
