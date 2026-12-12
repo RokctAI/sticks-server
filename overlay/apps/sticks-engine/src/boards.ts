@@ -440,7 +440,12 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
  */
 export async function sittingMicros(query: SqlQuery, ids: string[]): Promise<number> {
   if (!ids.length) return 0;
-  const rows = (await query(`SELECT COALESCE(SUM(used_micros), 0) AS used FROM sticks_credit_runs WHERE stick_id = ANY($1)`, [ids]).catch(() => [])) as Array<{ used: string | number }>;
+  // Runs from before stick_id existed are matched through sticks_credit_run_bots, so older sittings can be costed too.
+  const rows = (await query(
+    `SELECT COALESCE(SUM(r.used_micros), 0) AS used FROM sticks_credit_runs r
+      WHERE r.stick_id = ANY($1) OR r.run_id IN (SELECT run_id FROM sticks_credit_run_bots WHERE bot_id = ANY($1))`,
+    [ids],
+  ).catch(() => [])) as Array<{ used: string | number }>;
   return Number(rows[0]?.used ?? 0);
 }
 
@@ -479,6 +484,9 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
   const { query } = deps;
   await query(BOARDS_TABLE_SQL, []);
   await query(BOARDS_COST_SQL, []);
+  // Sittings closed before costs were recorded show a dash: cost them once from the runs their Sticks made.
+  const uncosted = (await query(`SELECT id, seats FROM sticks_board_sittings WHERE closed_at IS NOT NULL AND used_micros IS NULL`, [])) as Array<{ id: string; seats: Record<string, string> }>;
+  for (const u of uncosted) await query(`UPDATE sticks_board_sittings SET used_micros = $2 WHERE id = $1`, [u.id, await sittingMicros(query, Object.values(u.seats ?? {}))]);
   // Sittings closed before deletion was the rule left their Sticks archived: delete those too.
   const left = (await query(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL AND "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%'`, [])) as Array<{ id: string }>;
   await deleteSittingSticks(query, left.map((r) => r.id));

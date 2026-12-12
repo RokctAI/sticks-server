@@ -170,7 +170,7 @@ describe("meeting costs (Ray 2026-12-12)", () => {
     const seen: string[] = [];
     const q: SqlQuery = async (sql, args) => {
       seen.push(sql);
-      if (sql.includes("SUM(used_micros)")) return [{ used: ((args?.[0] ?? []) as string[]).length * 25_000 }];
+      if (sql.includes("SUM(r.used_micros)")) return [{ used: ((args?.[0] ?? []) as string[]).length * 25_000 }];
       if (sql.includes("FROM sticks_board_sittings")) return [
         { id: "a", board: "advisory", reason: "sales dip", opened_at: "2026-12-10T08:00:00Z", closed_at: "2026-12-10T09:00:00Z", used_micros: 125_001, seats: { chair: "s-chair", chief: "s-cos" } },
         { id: "b", board: "directors", reason: "quarterly", opened_at: "2026-12-11T08:00:00Z", closed_at: null, used_micros: null },
@@ -183,5 +183,24 @@ describe("meeting costs (Ray 2026-12-12)", () => {
     expect(m.map((r) => [r.title, r.credits])).toEqual([["Advisory board", 13], ["Board of directors", null]]);
     expect(m[0]!.attendees).toEqual([{ id: "s-chair", name: "Advisory chair" }, { id: "s-cos", name: "Chief of staff (proxy)" }]);
     expect(m[1]!.attendees).toEqual([]);
+  });
+});
+
+describe("sittings closed before costs were recorded", () => {
+  it("are costed once from their Sticks' runs, including runs matched through sticks_credit_run_bots", async () => {
+    const f = fakeDeps();
+    const base = f.deps.query;
+    const updates: unknown[][] = [];
+    f.deps.query = async (sql, v = []) => {
+      if (sql.startsWith("SELECT id, seats FROM sticks_board_sittings WHERE closed_at IS NOT NULL AND used_micros IS NULL")) return [{ id: "old", seats: { chair: "c1", finance: "f1" } }];
+      if (sql.includes("SUM(r.used_micros)")) {
+        expect(sql).toContain("sticks_credit_run_bots");
+        return [{ used: 40_000 }];
+      }
+      if (sql.startsWith("UPDATE sticks_board_sittings SET used_micros")) { updates.push(v); return []; }
+      return base(sql, v);
+    };
+    await boardsPass(f.deps, WED);
+    expect(updates).toEqual([["old", 40_000]]);
   });
 });
