@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { connectedFrom, forgetConnectedApps, unconnectedAppTools } from "./connected-apps.js";
+import { connectedFrom, forgetConnectedApps, forgetPausedProviders, pausedAppTools, pausedProviders, unconnectedAppTools } from "./connected-apps.js";
 
 describe("a Stick sees only the apps its person connected", () => {
   beforeEach(() => forgetConnectedApps());
@@ -21,5 +21,25 @@ describe("a Stick sees only the apps its person connected", () => {
     const before = calls;
     await unconnectedAppTools("mandy:ray@x", call, 60_000);
     expect(calls).toBe(before);
+  });
+});
+
+describe("one home per job: a paused app's tools are hidden", () => {
+  beforeEach(() => forgetPausedProviders());
+
+  it("reads Pulsar's paused list once per five minutes and hides those plugins' tools", async () => {
+    let calls = 0;
+    const call = async () => (calls++, { paused: ["xero", "pulsar-crm"] });
+    const paused = await pausedProviders("acme.example", call, 0);
+    expect(paused).toEqual(["xero", "pulsar-crm"]);
+    expect(pausedAppTools(paused).some((t) => t.startsWith("xero_"))).toBe(true);
+    expect(pausedAppTools(paused)).not.toContain("gmail_search");
+    await pausedProviders("acme.example", call, 60_000);
+    expect(calls).toBe(1);
+  });
+
+  it("pauses nothing when Pulsar does not answer", async () => {
+    expect(await pausedProviders("b.example", async () => { throw new Error("down"); }, 0)).toEqual([]);
+    expect(await pausedProviders("c.example", async () => ({ status: "error" }), 0)).toEqual([]);
   });
 });

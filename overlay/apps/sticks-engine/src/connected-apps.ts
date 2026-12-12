@@ -44,3 +44,33 @@ export async function unconnectedAppTools(key: string, call: GatewayCall, now = 
 export function forgetConnectedApps(): void {
   cache.clear();
 }
+
+// One home per job (Ray 2026-12-12, core pulsar/job_homes.py). When the company picked another app as a job's home
+// (HubSpot as the CRM, Xero for the books), the other one is paused: Pulsar's api.connectors.homes.paused lists plugin
+// ids and our own pulsar-<area> plugins. Paused plugins are treated as not approved, so their tools are hidden and
+// their calls refused. Pulsar not answering pauses nothing. Cached per site for five minutes.
+const pausedCache = new Map<string, { paused: string[]; at: number }>();
+
+export async function pausedProviders(key: string, call: GatewayCall, now = Date.now()): Promise<string[]> {
+  const hit = pausedCache.get(key);
+  if (hit && now - hit.at < TTL_MS) return hit.paused;
+  let paused: string[] = [];
+  try {
+    const out = (await call("api.connectors.homes.paused", {})) as { paused?: unknown } | null;
+    if (out && Array.isArray(out.paused)) paused = out.paused.filter((p): p is string => typeof p === "string");
+  } catch {
+    paused = [];
+  }
+  pausedCache.set(key, { paused, at: now });
+  return paused;
+}
+
+/** The plugin tool names of paused plugins (our own pulsar-<area> plugins are handled by the approved set). */
+export function pausedAppTools(paused: readonly string[]): string[] {
+  return paused.flatMap((p) => (PLUGIN_TOOLS[p] ?? []).map((t) => t.name)).sort();
+}
+
+/** For tests. */
+export function forgetPausedProviders(): void {
+  pausedCache.clear();
+}
