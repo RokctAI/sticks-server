@@ -30,7 +30,10 @@ import {
   stickLimitArgs,
 } from "./policy.js";
 import { registryFor, type StickUids } from "./uids.js";
-import { VmQueue, jobsAtOnceForPlan, runInMicroVm, vmSettingsFromEnv, vmWorks } from "./microvm.js";
+import { VmNetworkError, VmQueue, jobsAtOnceForPlan, runInMicroVm, vmSettingsFromEnv, vmWorks } from "./microvm.js";
+
+/** Set once VM networking fails on this host: from then on, jobs that need the network use the per-uid sandbox. */
+let vmNetworkBroken = false;
 
 /**
  * Firecracker jobs (microvm.ts) when STICKS_VM=firecracker and a probe VM boots at start; otherwise commands run
@@ -323,10 +326,18 @@ export async function handleRequest(
         const vm = vmSettings;
         const queue = vmQueue;
         const result = await oneAtATime(key, () =>
-          vm && queue
-            ? queue.run(request.tenant ?? request.stickId, jobsAtOnceForPlan(request.plan), () =>
-                runInMicroVm(vm, home, request.command, timeoutMs, uid, undefined, sitesFrom(request.allowSites)),
-              )
+          vm && queue && !(vmNetworkBroken && sitesFrom(request.allowSites).length > 0)
+            ? queue
+                .run(request.tenant ?? request.stickId, jobsAtOnceForPlan(request.plan), () =>
+                  runInMicroVm(vm, home, request.command, timeoutMs, uid, undefined, sitesFrom(request.allowSites)),
+                )
+                .catch((error: unknown) => {
+                  // A job must never fail because VM networking is broken: run it in the per-uid sandbox instead.
+                  if (!(error instanceof VmNetworkError)) throw error;
+                  vmNetworkBroken = true;
+                  console.error(JSON.stringify({ msg: "VM network setup failed; network jobs use the per-uid sandbox", error: error.message }));
+                  return runCommand(home, request.command, timeoutMs, uid);
+                })
             : runCommand(home, request.command, timeoutMs, uid),
         );
         return { id: request.id, ok: true, result };

@@ -22,6 +22,13 @@ import { capOutput } from "./policy.js";
 import type { CommandResult } from "./helper.js";
 import { startVmProxy } from "./vm-proxy.js";
 
+/** The job's network could not be set up on this host (no tun device, no NET_ADMIN...). No VM was started. */
+export class VmNetworkError extends Error {
+  constructor(detail: string) {
+    super(`could not set up the job's network: ${detail}`);
+  }
+}
+
 /** Port of each job's proxy on the host side of its tap. */
 export const VM_PROXY_PORT = 3128;
 const usedSlots = new Set<number>();
@@ -217,7 +224,7 @@ export async function runInMicroVm(
         ["iptables", "-I", "FORWARD", "-i", tap.dev, "-j", "DROP"],
       ];
       for (const step of steps) {
-        if ((await runner(step)).code !== 0) throw new Error("could not set up the job's network");
+        if ((await runner(step)).code !== 0) throw new VmNetworkError(step.slice(0, 3).join(" "));
       }
       proxy = await startVmProxy({ listenHost: tap.host, port: VM_PROXY_PORT, allow: allowSites });
     }
