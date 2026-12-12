@@ -33,6 +33,8 @@ export type CardRecord = { type: string; id: string; title: string; url?: string
 export type RecordRequest = {
   requestId: string; threadId: string; messageId: string | null; module: string; action: string;
   record: CardRecord; decision: "allow" | "decline" | null; at: string; answeredAt: string | null;
+  /** Who answered: the person who signed the record off (Ray 2026-12-12, "Signed off by" line). */
+  answeredBy: string | null;
 };
 
 const str = (v: unknown): v is string => typeof v === "string";
@@ -57,6 +59,7 @@ function toRequest(r: Record<string, unknown>): RecordRequest {
     decision: (r.decision as "allow" | "decline") ?? null,
     at: new Date(r.created_at as string).toISOString(),
     answeredAt: r.answered_at ? new Date(r.answered_at as string).toISOString() : null,
+    answeredBy: (r.answered_by as string) ?? null,
   };
 }
 
