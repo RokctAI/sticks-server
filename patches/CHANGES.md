@@ -62,3 +62,4 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0057 | the owner's phone number on the account (saved unverified; no SMS yet) |
 | 0058 | name Sticks, not the engine, in prompts new in v0.26 |
 | 0059 | routine watches can check plugin tools (watchToolProviders) |
+- 0060-tender-ask-details: adds an optional `tender` object to the ask block (title, summary, location, requirements, missing documents, fit, what Accept does, credits, document links) so a tender find shows what it is before Accept (Ray 2026-12-12: "Tenders makes user accept blind").
