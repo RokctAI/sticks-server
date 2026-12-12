@@ -1,0 +1,46 @@
+// A Stick sees only the apps the person behind its run has connected (Ray, 2026-12-12: "Shouldn't it see plugin not
+// connected and not use it?"). Each plugin's tools are offered when Pulsar's api.connectors.<id>.status says that
+// person's connection is there. Anything else Pulsar says (no such command, an error) keeps the tools, so a Pulsar
+// hiccup never takes a working app away; the tool itself then answers "not connected". Cached per Stick and person
+// for five minutes, so each run does not ask Pulsar again.
+import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
+import type { GatewayCall } from "./plugin-tools.js";
+
+const TTL_MS = 5 * 60_000;
+const cache = new Map<string, { hidden: string[]; at: number }>();
+
+/** True only when Pulsar's status answer says the app is connected; undefined when it does not say. */
+export function connectedFrom(answer: unknown): boolean | undefined {
+  const a = answer as { connected?: unknown; status?: unknown } | null;
+  if (!a || typeof a !== "object") return undefined;
+  if (a.status === "error") return undefined;
+  if (typeof a.connected === "boolean") return a.connected;
+  if (a.status === "connected") return true;
+  return undefined;
+}
+
+/** The plugin tool names to hide for this Stick and person. */
+export async function unconnectedAppTools(key: string, call: GatewayCall, now = Date.now()): Promise<string[]> {
+  const hit = cache.get(key);
+  if (hit && now - hit.at < TTL_MS) return hit.hidden;
+  const hidden: string[] = [];
+  await Promise.all(
+    Object.entries(PLUGIN_TOOLS).map(async ([plugin, tools]) => {
+      let connected: boolean | undefined;
+      try {
+        connected = connectedFrom(await call(`api.connectors.${plugin}.status`, {}));
+      } catch {
+        connected = undefined;
+      }
+      if (connected === false) hidden.push(...tools.map((t) => t.name));
+    }),
+  );
+  hidden.sort();
+  cache.set(key, { hidden, at: now });
+  return hidden;
+}
+
+/** For tests. */
+export function forgetConnectedApps(): void {
+  cache.clear();
+}

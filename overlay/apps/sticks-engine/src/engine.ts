@@ -45,7 +45,8 @@ import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
-import { PLUGIN_TOOL_INDEX, PluginToolError, runPluginTool } from "./plugin-tools.js";
+import { PLUGIN_TOOL_INDEX, PluginToolError, runPluginTool, type GatewayCall } from "./plugin-tools.js";
+import { unconnectedAppTools } from "./connected-apps.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -154,6 +155,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   await deployMigrations({ migrationUrl: databaseUrl, dbPackageDir: DB_PACKAGE_DIR });
 
   const logger = createServiceLogger({ service: SERVICE_NAMES.api });
+  // Set once Pulsar is linked (the plugin tools block below); the hidden-tools route uses it.
+  let appGateway: ((stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>) | undefined;
   const sandbox = helperSandboxFromEnv(env);
   const tenderLock = new TenderSubmitLock();
   const realtime = new InMemoryRealtimeFanout();
@@ -1779,25 +1782,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       }
       // Plugins repo tools (plugin-tools.ts, patch 0040). The run sends the Stick and the person who asked; the tool
       // runs here with that person's shared connection, and its Pulsar calls go out on the Stick's own account.
-      handles.app.post("/internal/plugin-tools/:tool", async (c) => {
-        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-        const stick = c.req.header("x-sticks-stick") ?? "";
-        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
-        const hit = PLUGIN_TOOL_INDEX.get(c.req.param("tool"));
-        if (!hit) return c.json({ error: "unknown tool" }, 404);
-        const requestedBy = c.req.header("x-sticks-requested-by");
+      // One gateway call as this Stick for the person who asked (plugin tools, and which apps that person connected).
+      const stickGateway = async (stick: string, requestedBy: string | undefined): Promise<GatewayCall | undefined> => {
         let token = await stickToken(sql, stick, secret);
         if (!token) {
           try {
             token = readSecret(`pulsar_token_${stick}`, dir);
           } catch {
-            return c.json({ error: "This Stick has no Pulsar account yet" }, 503);
+            return undefined;
           }
         }
         const site = await pulsarSiteForStick(sql, stick);
-        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
-        if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
-        const call = async (cmd: string, payload: Record<string, unknown>): Promise<unknown> => {
+        return async (cmd: string, payload: Record<string, unknown>): Promise<unknown> => {
           const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
             method: "POST",
             headers: {
@@ -1818,6 +1814,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
           if (!res.ok) return { status: "error", message: typeof unwrapped === "string" ? unwrapped : `HTTP ${res.status}` };
           return unwrapped;
         };
+      };
+      appGateway = stickGateway;
+      handles.app.post("/internal/plugin-tools/:tool", async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const hit = PLUGIN_TOOL_INDEX.get(c.req.param("tool"));
+        if (!hit) return c.json({ error: "unknown tool" }, 404);
+        const requestedBy = c.req.header("x-sticks-requested-by");
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
+        const call = await stickGateway(stick, requestedBy);
+        if (!call) return c.json({ error: "This Stick has no Pulsar account yet" }, 503);
         try {
           const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
           return c.json(await runPluginTool(hit.tool.name, body, call));
@@ -2064,7 +2074,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   handles.app.get("/internal/stick-tools/hidden", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    return c.json({ hidden: hiddenStickTools(await approvedPlugins(sql), { configured: Boolean(githubConfig) }) });
+    const hidden = hiddenStickTools(await approvedPlugins(sql), { configured: Boolean(githubConfig) });
+    // Apps the person behind the run never connected (patch 0055, connected-apps.ts).
+    const stick = c.req.query("stick") ?? "";
+    const person = c.req.query("person") ?? "";
+    if (appGateway && /^[A-Za-z0-9_-]{1,64}$/.test(stick)) {
+      const call = await appGateway(stick, person || undefined).catch(() => undefined);
+      if (call) hidden.push(...(await unconnectedAppTools(`${stick}:${person.toLowerCase()}`, call)));
+    }
+    return c.json({ hidden });
   });
 
   // Idle and next wake (spec 7.6, brief task 8). GET /internal/idle needs the per-tenant engine secret.
