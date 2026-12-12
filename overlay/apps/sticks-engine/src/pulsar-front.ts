@@ -6,7 +6,7 @@ import { NO_STICK_ASSIGNED, hasAssignedStick, signInAllowed } from "./assigned-p
 import { envelopeFromAuthorization, HubTokenError, NonceCache, publicKeyFromRawBase64, verifyHubToken } from "@rokct/hub-token";
 import { GUEST_ROLE, STICKS_ROLE_MAP } from "./sticks-roles.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { guestMayDo, isClosedAuthPath, isGuestSession, openPulsarSession, sessionTokenFrom, sessionTokensFrom } from "./pulsar-session.js";
+import { DELETE_USER_PATH, guestMayDo, isClosedAuthPath, isHubAdminSession, isGuestSession, openPulsarSession, sessionTokenFrom, sessionTokensFrom } from "./pulsar-session.js";
 import type { FetchApp, NodeEnv } from "./serve.js";
 import { countStream } from "./activity.js";
 import { engineUserId, knownTenant } from "./tenants.js";
@@ -78,6 +78,12 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           await ensureLeadStick(deps.query, registered.spaceId, engineUserId(registered, verified.user), at);
         }
         return json(200, { token: session.bearer, expiresAt: session.expiresAt.toISOString() });
+      }
+      // The hub admin's account is never deleted (Ray 2026-12-12), whatever the delete route's state below.
+      if (url.pathname === DELETE_USER_PATH) {
+        for (const raw of sessionTokensFrom(request.headers)) {
+          if (await isHubAdminSession(deps.query, raw)) return json(403, { error: "hub_admin_cannot_delete" });
+        }
       }
       if (isClosedAuthPath(url.pathname)) return json(404, { error: "not found" });
       // During a docker move nothing new starts; the app retries after resume (drain.ts).

@@ -148,6 +148,23 @@ export async function isGuestSession(query: SqlQuery, rawToken: string, now: Dat
   return rows.length > 0;
 }
 
+/** Upstream's delete-account route. */
+export const DELETE_USER_PATH = "/api/auth/delete-user";
+
+/**
+ * True when the session belongs to the hub admin (the user row userIdentity gave HUB_ADMIN_EMAIL). Its account is
+ * never deleted (Ray 2026-12-12): that would cut the hub off from its own admin.
+ */
+export async function isHubAdminSession(query: SqlQuery, rawToken: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const hubAdmin = (env.HUB_ADMIN_EMAIL ?? "").trim().toLowerCase();
+  if (!hubAdmin.includes("@")) return false;
+  const rows = (await query(
+    `SELECT 1 FROM session s JOIN "user" u ON u.id = s."userId" WHERE s.token = $1 AND lower(u.email) = $2 LIMIT 1`,
+    [rawToken, hubAdmin],
+  )) as unknown[];
+  return rows.length > 0;
+}
+
 /** Upstream auth paths that stay open: reading and ending the current session, and the capability probe. */
 const OPEN_AUTH_PATHS = new Set(["/api/auth/get-session", "/api/auth/sign-out", "/api/auth/capabilities"]);
 
