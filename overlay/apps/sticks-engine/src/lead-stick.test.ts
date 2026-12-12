@@ -136,6 +136,15 @@ describe("brief carries business performance (Ray 2026-12-09)", () => {
     expect(prompt).toContain("never worked out yourself");
   });
 
+  it("shows revenue per person and the Sticks' share of finished work (Ray 2026-12-12)", () => {
+    for (const a of ["owner", "shareholders"] as const) {
+      const prompt = briefPrompt(a);
+      expect(prompt).toContain("revenue per person");
+      expect(prompt).toContain("use the calculator");
+      expect(prompt).toContain("share of finished work");
+    }
+  });
+
   it("a Stick running as operator briefs the shareholders on performance", async () => {
     const db = fakeDb(team);
     await ensureMorningBrief(db.query, "UTC", async () => {}, new Date(), "shareholders");

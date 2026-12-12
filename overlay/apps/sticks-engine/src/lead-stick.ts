@@ -32,6 +32,11 @@ const PERFORMANCE = [
   "How the business is doing (from Pulsar only, never worked out yourself: revenue for yesterday, this month so far",
   "and the same point last month, money owed to us and overdue, money we owe that is due this week, and cash in the",
   "bank; one line on what moved and why, if Pulsar shows it; if Pulsar is not connected, say so in one line).",
+  // Revenue per person (Ray 2026-12-12, "ok"): leverage, so the owner sees growth that does not just add headcount.
+  "Then one line on revenue per person: this month's revenue so far divided by the people on payroll in Pulsar HR",
+  "(use the calculator, never work it out yourself), the number of Sticks working, and the share of finished work on",
+  "the team board that Sticks did this month, such as 'R41,200 per person (6 people, 3 Sticks; Sticks did 58% of",
+  "finished work)'. Leave the line out if Pulsar HR has no payroll.",
 ].join(" ");
 
 export function briefPrompt(audience: BriefAudience): string {
