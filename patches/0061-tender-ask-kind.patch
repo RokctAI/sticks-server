@@ -1,0 +1,15 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Sticks: tender find asks say tender, grant or equity (Ray 2026-12-12)
+
+---
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -166,6 +166,7 @@
+     /** Sticks: what a tender or grant find is, so the owner can decide before Accept (Ray 2026-12-12). */
+     tender: z
+       .object({
++        kind: z.enum(["tender", "grant", "equity"]).optional(),
+         title: z.string().max(300),
+         number: z.string().max(140),
+         issuer: z.string().max(300),

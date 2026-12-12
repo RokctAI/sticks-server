@@ -52,6 +52,8 @@ export type TenderMatch = {
 
 /** What the owner needs to decide (Ray 2026-12-12: "Tenders makes user accept blind"). Plain code, no model. */
 export type TenderDetails = {
+  /** tender, grant or equity, so the ask carries a label while it waits (Ray 2026-12-12). */
+  kind: string;
   title: string;
   number: string;
   issuer: string;
@@ -101,6 +103,7 @@ export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetail
     : [];
   const days = Number(m.days_left);
   return {
+    kind,
     title,
     number: number && number !== title ? number : "",
     issuer: str(m.institution) || str(m.organ_of_state) || str(m.department) || str(m.issuer),
