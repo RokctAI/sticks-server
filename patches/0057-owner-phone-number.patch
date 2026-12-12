@@ -1,0 +1,127 @@
+From ba002c4be60a6f4a2d8f5d3a326d119aaaa87a05 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 12 Dec 2026 13:39:02 +0000
+Subject: [PATCH] Sticks: owner phone number on the account
+
+---
+ apps/api/src/router.test.ts                            | 10 ++++++++++
+ apps/api/src/routes/account.ts                         |  1 +
+ apps/api/src/routes/shared.ts                          |  2 ++
+ packages/contracts/src/account/account-rpc.ts          |  3 +++
+ packages/contracts/src/account/me.ts                   |  2 ++
+ .../migrations/20261231230000_user_phone/migration.sql |  2 ++
+ packages/db/prisma/schema.prisma                       |  2 ++
+ 7 files changed, 22 insertions(+)
+ create mode 100644 packages/db/prisma/migrations/20261231230000_user_phone/migration.sql
+
+diff --git a/apps/api/src/router.test.ts b/apps/api/src/router.test.ts
+index cc2ec6f..0c83085 100644
+--- a/apps/api/src/router.test.ts
++++ b/apps/api/src/router.test.ts
+@@ -407,6 +407,16 @@ describe("account preferences", () => {
+     });
+   });
+ 
++  it("saves the owner's phone number, and an empty one clears it", async () => {
++    const { deps, actor, update } = preferencesDeps("organic");
++    const client = createRouterClient(createRouter(deps), { context: { actor } as never });
++    await client.preferences.update({ phone: " +27 82 555 0101 " });
++    expect(update).toHaveBeenCalledWith({ where: { id: actor.userId }, data: { phone: "+27 82 555 0101" } });
++    await client.preferences.update({ phone: "" });
++    expect(update).toHaveBeenLastCalledWith({ where: { id: actor.userId }, data: { phone: null } });
++    await expect(client.preferences.update({ phone: "call me" })).rejects.toThrow();
++  });
++
+   it("saves a partial chat preference patch for the authenticated account", async () => {
+     const { deps, actor, update } = preferencesDeps("organic");
+     const client = createRouterClient(createRouter(deps), { context: { actor } as never });
+diff --git a/apps/api/src/routes/account.ts b/apps/api/src/routes/account.ts
+index 7abdee3..5b09c61 100644
+--- a/apps/api/src/routes/account.ts
++++ b/apps/api/src/routes/account.ts
+@@ -229,6 +229,7 @@ export function accountRoutes(ctx: RouterContext) {
+             : parseLabs(input.labs).filter((feature) => !deploymentLabs.includes(feature));
+         const data = {
+           ...(input.locale === undefined ? {} : { locale: input.locale }),
++          ...(input.phone === undefined ? {} : { phone: input.phone || null }),
+           ...(botAvatarSet === undefined ? {} : { botAvatarSet }),
+           ...(labs === undefined ? {} : { labs }),
+           ...input.chatPreferences,
+diff --git a/apps/api/src/routes/shared.ts b/apps/api/src/routes/shared.ts
+index 72955a9..58582ff 100644
+--- a/apps/api/src/routes/shared.ts
++++ b/apps/api/src/routes/shared.ts
+@@ -43,6 +43,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
+         email: true,
+         name: true,
+         timezone: true,
++        phone: true,
+         locale: true,
+         botAvatarSet: true,
+         ...chatPreferencesSelect,
+@@ -102,6 +103,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
+     botAvatarSet: resolveBotAvatarSet(user.botAvatarSet),
+     chatPreferences: ChatPreferencesSchema.parse(user),
+     timezone: user.timezone ?? null,
++    phone: user.phone ?? null,
+     locale: user.locale ?? null,
+     billingEnabled: Boolean(deps.billing),
+     // Only billing deployments ask; self-hosted installs never see the survey.
+diff --git a/packages/contracts/src/account/account-rpc.ts b/packages/contracts/src/account/account-rpc.ts
+index 861b2ce..018c68c 100644
+--- a/packages/contracts/src/account/account-rpc.ts
++++ b/packages/contracts/src/account/account-rpc.ts
+@@ -59,6 +59,8 @@ export const accountRpc = {
+             timezone: TimeZoneSchema.nullable().optional(),
+             /** The language the app runs in, so emails can be written in it. */
+             locale: AppLocaleSchema.optional(),
++            /** The owner's phone number; an empty string clears it. Saved unverified. */
++            phone: z.string().trim().max(32).regex(/^[+0-9 ()-]*$/, "Use digits, spaces and +").optional(),
+             /** Replaces the account's Labs list. */
+             labs: z.array(LabFeatureSchema).optional(),
+           })
+@@ -69,6 +71,7 @@ export const accountRpc = {
+               input.chatPreferences !== undefined ||
+               input.timezone !== undefined ||
+               input.locale !== undefined ||
++              input.phone !== undefined ||
+               input.labs !== undefined,
+             { message: "Nothing to update" },
+           ),
+diff --git a/packages/contracts/src/account/me.ts b/packages/contracts/src/account/me.ts
+index eb024ab..d25d01f 100644
+--- a/packages/contracts/src/account/me.ts
++++ b/packages/contracts/src/account/me.ts
+@@ -57,6 +57,8 @@ export const MeSchema = z.object({
+    * Absent from servers that predate it.
+    */
+   timezone: z.string().nullable().optional(),
++  /** The owner's phone number (unverified), or null. Absent from servers that predate it. */
++  phone: z.string().nullable().optional(),
+   /**
+    * The app language last reported for the user, or null until an app reports it.
+    * Absent from servers that predate it.
+diff --git a/packages/db/prisma/migrations/20261231230000_user_phone/migration.sql b/packages/db/prisma/migrations/20261231230000_user_phone/migration.sql
+new file mode 100644
+index 0000000..aed1432
+--- /dev/null
++++ b/packages/db/prisma/migrations/20261231230000_user_phone/migration.sql
+@@ -0,0 +1,2 @@
++-- The owner's phone number, typed on the profile page (unverified).
++ALTER TABLE "user" ADD COLUMN "phone" TEXT;
+diff --git a/packages/db/prisma/schema.prisma b/packages/db/prisma/schema.prisma
+index 7942628..e0a80cf 100644
+--- a/packages/db/prisma/schema.prisma
++++ b/packages/db/prisma/schema.prisma
+@@ -53,6 +53,8 @@ model User {
+   streamReplies                Boolean?
+   /// IANA timezone such as "Pacific/Auckland". Null until set; bots then get UTC only.
+   timezone                    String?
++  /// The owner's phone number as they typed it. Unverified: no SMS check yet.
++  phone                       String?
+   /// The app language last chosen, such as "es" or "pt-BR". Null until an app reports it;
+   /// emails then follow the language of the browser that asked for them.
+   locale                      String?
+-- 
+2.43.0
+

@@ -60,3 +60,4 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0053 | answer hooks for cards posted without a model turn |
 | 0054 | tender finds are code, not a Stick routine |
 | 0055 | offer a run only the apps its person has connected |
+| 0057 | the owner's phone number on the account (saved unverified; no SMS yet) |
