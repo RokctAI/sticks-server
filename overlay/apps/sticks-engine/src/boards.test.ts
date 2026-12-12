@@ -172,7 +172,7 @@ describe("meeting costs (Ray 2026-12-12)", () => {
       seen.push(sql);
       if (sql.includes("SUM(used_micros)")) return [{ used: ((args?.[0] ?? []) as string[]).length * 25_000 }];
       if (sql.includes("FROM sticks_board_sittings")) return [
-        { id: "a", board: "advisory", reason: "sales dip", opened_at: "2026-12-10T08:00:00Z", closed_at: "2026-12-10T09:00:00Z", used_micros: 125_001 },
+        { id: "a", board: "advisory", reason: "sales dip", opened_at: "2026-12-10T08:00:00Z", closed_at: "2026-12-10T09:00:00Z", used_micros: 125_001, seats: { chair: "s-chair", chief: "s-cos" } },
         { id: "b", board: "directors", reason: "quarterly", opened_at: "2026-12-11T08:00:00Z", closed_at: null, used_micros: null },
       ];
       return [];
@@ -181,5 +181,7 @@ describe("meeting costs (Ray 2026-12-12)", () => {
     expect(await sittingMicros(q, [])).toBe(0);
     const m = await meetingCosts(q, "s1", 30, new Date("2026-12-12T00:00:00Z"));
     expect(m.map((r) => [r.title, r.credits])).toEqual([["Advisory board", 13], ["Board of directors", null]]);
+    expect(m[0]!.attendees).toEqual([{ id: "s-chair", name: "Advisory chair" }, { id: "s-cos", name: "Chief of staff (proxy)" }]);
+    expect(m[1]!.attendees).toEqual([]);
   });
 });

@@ -444,7 +444,9 @@ export async function sittingMicros(query: SqlQuery, ids: string[]): Promise<num
   return Number(rows[0]?.used ?? 0);
 }
 
-export type MeetingCost = { id: string; board: BoardKind; title: string; reason: string; opened_at: string; closed_at: string | null; credits: number | null };
+/** Who sat: each seat's Stick id (deleted after the sitting) and the seat's name, e.g. "Board chair". */
+export type Attendee = { id: string; name: string };
+export type MeetingCost = { id: string; board: BoardKind; title: string; reason: string; opened_at: string; closed_at: string | null; credits: number | null; attendees: Attendee[] };
 
 /** Each sitting in the last [days] with its cost in credits (null while it still sits). Pure mapping over rows. */
 export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, now: Date = new Date()): Promise<MeetingCost[]> {
@@ -452,9 +454,9 @@ export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, 
   await query(BOARDS_COST_SQL, []);
   const since = new Date(now.getTime() - days * 86_400_000);
   const rows = (await query(
-    `SELECT id, board, reason, opened_at, closed_at, used_micros FROM sticks_board_sittings WHERE space_id = $1 AND opened_at >= $2 ORDER BY opened_at DESC`,
+    `SELECT id, board, reason, opened_at, closed_at, used_micros, seats FROM sticks_board_sittings WHERE space_id = $1 AND opened_at >= $2 ORDER BY opened_at DESC`,
     [spaceId, since],
-  )) as Array<{ id: string; board: BoardKind; reason: string; opened_at: Date | string; closed_at: Date | string | null; used_micros: string | number | null }>;
+  )) as Array<{ id: string; board: BoardKind; reason: string; opened_at: Date | string; closed_at: Date | string | null; used_micros: string | number | null; seats?: Record<string, string> | null }>;
   const iso = (d: Date | string | null) => (d == null ? null : new Date(d).toISOString());
   return rows.map((r) => ({
     id: r.id,
@@ -464,6 +466,8 @@ export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, 
     opened_at: iso(r.opened_at)!,
     closed_at: iso(r.closed_at),
     credits: r.used_micros == null ? null : Math.ceil(Number(r.used_micros) / MICROS_PER_CREDIT),
+    // Their cost belongs to the meeting, so the app leaves these Sticks out of "By Stick" (Ray 2026-12-12).
+    attendees: Object.entries(r.seats ?? {}).map(([seat, id]) => ({ id, name: SEATS[r.board]?.find((s) => s.key === seat)?.name ?? seat })),
   }));
 }
 
