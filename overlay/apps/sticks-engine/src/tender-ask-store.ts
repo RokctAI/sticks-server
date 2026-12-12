@@ -1,5 +1,5 @@
 // The chat side of tender-asks.ts: the Stick's cards and lines are written straight to its chat, as the Stick,
-// with no model turn. A card is a waiting run (trigger "tender_find") holding one Accept/Decline ask, so the app shows
+// with no model turn. A card is a waiting run (trigger "routine"; sticks_tender_asks marks it as a card) holding one Accept/Decline ask, so the app shows
 // it with its buttons like any other card; the ask-answer hook (patch 0052) takes the answer.
 import type { RealtimeFanout } from "../../../packages/adapter-kit/src/index.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
@@ -10,7 +10,11 @@ import { changeMessageBlocks } from "../../../packages/db/src/threads/message-bl
 import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
 import { TENDER_ACTIONS, type Lead, type PostedAsk } from "./tender-asks.js";
 
-export const TENDER_FIND_TRIGGER = "tender_find";
+// Rakazo's run trigger is a closed enum (threads/get fails "Output validation failed" on any other value), so a card
+// uses "routine": an unattended find, not a person's turn. sticks_tender_asks is what marks the run as a card.
+export const TENDER_FIND_TRIGGER = "routine";
+/** Cards written before that used "tender_find", which broke opening the lead's chat; fixed once at start. */
+export const OLD_TENDER_FIND_TRIGGER = "tender_find";
 
 type Deps = { prisma: PrismaClient; realtime: RealtimeFanout; enqueue: (runId: string) => Promise<void> };
 
@@ -22,6 +26,11 @@ async function threadOf(prisma: PrismaClient, botId: string): Promise<string | u
 export function tenderAskStore(deps: Deps) {
   const { prisma, realtime } = deps;
   const keys = (spaceId: string) => contentEncryptionOf(prisma)?.ring.all(spaceId);
+
+  async function fixOldTriggers(): Promise<number> {
+    const r = await prisma.run.updateMany({ where: { trigger: OLD_TENDER_FIND_TRIGGER as never }, data: { trigger: TENDER_FIND_TRIGGER as never } });
+    return r.count;
+  }
 
   async function postMessage(lead: Lead, blocks: unknown[], waiting: boolean): Promise<PostedAsk | undefined> {
     const threadId = await threadOf(prisma, lead.id);
@@ -55,6 +64,7 @@ export function tenderAskStore(deps: Deps) {
   }
 
   return {
+    fixOldTriggers,
     postAsk: (lead: Lead, text: string, detail: string) =>
       postMessage(lead, [{ kind: "ask", text, detail, status: "pending", actions: TENDER_ACTIONS.map((a) => ({ ...a })) }], true),
     postNote: async (lead: Lead, text: string) => {

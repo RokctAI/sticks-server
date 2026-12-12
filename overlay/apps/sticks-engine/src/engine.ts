@@ -1708,6 +1708,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       {
         const tenderSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks tender finds", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        void tenderSys(() => store.fixOldTriggers()).then(
+          (n) => n && logger.info("tender finds: fixed old card triggers", { runs: n }),
+          (e) => logger.warn("tender finds: fixing old card triggers failed", { error: String(e) }),
+        );
         const tenderDeps: TenderAskDeps = {
           query: sql,
           leads: () => leadSticks(sql),
