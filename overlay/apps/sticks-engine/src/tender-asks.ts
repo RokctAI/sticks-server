@@ -47,7 +47,77 @@ export type TenderMatch = {
   closing_date?: unknown;
   deadline?: unknown;
   compliance_gaps?: unknown;
+  [k: string]: unknown;
 };
+
+/** What the owner needs to decide (Ray 2026-12-12: "Tenders makes user accept blind"). Plain code, no model. */
+export type TenderDetails = {
+  title: string;
+  number: string;
+  issuer: string;
+  closes: string;
+  daysLeft: number | null;
+  summary: string;
+  value: string;
+  location: string;
+  category: string;
+  requirements: string[];
+  missing: string[];
+  fit: string[];
+  onAccept: string;
+  credits: string;
+  documents: Array<{ title: string; url: string }>;
+};
+
+/** A rough credit range for the work after Accept: reading the documents, drafting, filling forms. */
+export const TENDER_ACCEPT_CREDITS = "about 20 to 60 credits";
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+const yes = (v: unknown) => /^(yes|true|y)$/i.test(str(v));
+
+export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetails {
+  const number = str(m.tender_number);
+  let title = str(m.title).replace(/^(Tender|Grant) Opportunity:\s*/i, "");
+  // The feed's title is often only the number; then the description says what it is for.
+  const about = str(m.description) || str(m.about);
+  if (!title || title === number) title = about ? clip(about.split(/(?<=\.)\s/)[0] ?? about, 90) : number || "Untitled";
+  const reqs: string[] = [];
+  const cond = m.conditions;
+  if (Array.isArray(cond)) reqs.push(...cond.map(str).filter(Boolean));
+  else if (str(cond)) reqs.push(...str(cond).split(/\n|;\s*/).map((x) => x.trim()).filter(Boolean));
+  if (yes(m.is_there_a_briefing_session)) {
+    const when = str(m.briefing_date_and_time);
+    reqs.push(`${yes(m.is_it_compulsory) ? "Compulsory" : "Optional"} briefing${when ? ` on ${when}` : ""}`);
+  }
+  if (yes(m.esubmission)) reqs.push("Submitted online");
+  if (yes(m.two_envelope_submission)) reqs.push("Two-envelope submission");
+  const fit = Array.isArray(m.fit_reasons) ? m.fit_reasons.map(str).filter(Boolean) : [];
+  if (!fit.length && str(m.category)) fit.push(`Matches your work in ${str(m.category).toLowerCase()}`);
+  // Document links only. Never the source portal or where we got it (Ray's funding-page rule).
+  const docs = Array.isArray(m.documents)
+    ? (m.documents as Array<Record<string, unknown>>)
+        .map((d) => ({ title: str(d?.title) || "Document", url: str(d?.url) }))
+        .filter((d) => /^https:\/\//.test(d.url))
+    : [];
+  const days = Number(m.days_left);
+  return {
+    title,
+    number: number && number !== title ? number : "",
+    issuer: str(m.institution) || str(m.organ_of_state) || str(m.department) || str(m.issuer),
+    closes: (str(m.closing_date) || str(m.deadline)).slice(0, 10),
+    daysLeft: Number.isFinite(days) && str(m.days_left) !== "" ? days : null,
+    summary: clip(about, 280),
+    value: str(m.estimated_value) || str(m.value),
+    location: [str(m.place_required), str(m.province)].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(", "),
+    category: str(m.category),
+    requirements: reqs.slice(0, 6).map((r) => clip(r, 120)),
+    missing: Array.isArray(m.compliance_gaps) ? m.compliance_gaps.map(str).filter(Boolean) : [],
+    fit,
+    onAccept: `I read the documents, list what we must send, draft the ${kind === "grant" ? "application" : "bid"} and ask you before anything is submitted.`,
+    credits: TENDER_ACCEPT_CREDITS,
+    documents: docs.slice(0, 8),
+  };
+}
 
 export type Lead = { id: string; spaceId: string; userId: string };
 export type PostedAsk = { runId: string; messageId: string };
@@ -61,7 +131,7 @@ export type TenderAskDeps = {
   /** One Pulsar call as the Stick's own account; returns the gateway's `message`. */
   pulsar: (botId: string, cmd: string, payload: Record<string, unknown>) => Promise<unknown>;
   /** Posts a pending card (a waiting run with no model turn) in the Stick's chat. */
-  postAsk: (lead: Lead, text: string, detail: string) => Promise<PostedAsk | undefined>;
+  postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails) => Promise<PostedAsk | undefined>;
   /** Posts one plain line from the Stick (no card, no run). */
   postNote: (lead: Lead, text: string) => Promise<void>;
   /** Marks the card answered and ends its waiting run. */
@@ -73,15 +143,13 @@ export type TenderAskDeps = {
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 /** The card's one line: what it is, who issued it and the closing date, then any missing documents. */
-export function tenderAskText(kind: TenderAskKind, m: TenderMatch): { text: string; detail: string } {
-  const title = str(m.title).replace(/^(Tender|Grant) Opportunity:\s*/i, "") || "Untitled";
-  const who = str(m.institution) || str(m.organ_of_state) || str(m.department) || str(m.issuer);
-  const closes = (str(m.closing_date) || str(m.deadline)).slice(0, 10);
+export function tenderAskText(kind: TenderAskKind, m: TenderMatch): { text: string; detail: string; tender: TenderDetails } {
+  const { title, issuer: who, closes } = tenderDetails(kind, m);
   // Worded as the Stick's own find (Ray 2026-12-11: the Stick gets the credit), from a template, no model.
   const text = `I found a ${kind} that fits you: ${title}${who ? `, from ${who}` : ""}${closes ? `. It closes on ${closes}` : ""}. Shall I take it on?`;
   const gaps = Array.isArray(m.compliance_gaps) ? m.compliance_gaps.map(str).filter(Boolean) : [];
   const detail = gaps.length ? `Missing: ${gaps.join("; ")}` : "The documents on file cover it.";
-  return { text, detail };
+  return { text, detail, tender: tenderDetails(kind, m) };
 }
 
 /** Matches ranked best first by Pulsar (ranked() in the tenders plugin): urgent ones first, then the given order. */
@@ -130,8 +198,8 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
       continue;
     }
     for (const { kind, m } of pick) {
-      const { text, detail } = tenderAskText(kind, m);
-      const ask = await deps.postAsk(lead, text, detail);
+      const { text, detail, tender } = tenderAskText(kind, m);
+      const ask = await deps.postAsk(lead, text, detail, tender);
       if (!ask) continue;
       await deps.query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
         lead.id,

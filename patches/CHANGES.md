@@ -62,3 +62,4 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0057 | the owner's phone number on the account (saved unverified; no SMS yet) |
 | 0058 | name Sticks, not the engine, in prompts new in v0.26 |
 | 0059 | routine watches can check plugin tools (watchToolProviders) |
+| 0060 | tender find asks carry a `tender` object so the owner sees what it is before Accept (Ray 2026-12-12) |
