@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickAccounts } from "./stick-account-ensure.js";
 import { unseal } from "./stick-pulsar-accounts.js";
 
 /** A tiny fake of the few queries the pass makes. */
 function db(withPulsar = true) {
   const saved: Array<unknown[]> = [];
-  const q = async (sql: string, params: unknown[]) => {
+  const q: SqlQuery = async (sql: string, params: unknown[] = []): Promise<unknown[]> => {
     if (/^\s*CREATE/.test(sql)) return [];
     if (sql.includes("LEFT JOIN sticks_pulsar_tokens")) return [{ id: "mandy", name: "Mandy", org: "org-hub" }];
     if (sql.includes("JOIN sticks_tenant_pulsar")) return withPulsar ? [{ url: "http://hub-app:8001", site: "platform.usesticks.com" }] : [];

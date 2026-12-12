@@ -305,7 +305,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       // Each Stick's own Pulsar account, for Sticks made outside signup such as the hub's (stick-account-ensure.ts).
       (async () => {
         const secret = engineSecretFrom(dir);
-        if (secret) await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f));
+        if (secret) await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
       })().catch((error) => logger.error("stick accounts failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),

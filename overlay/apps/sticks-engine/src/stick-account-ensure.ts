@@ -21,7 +21,7 @@ export async function sticksWithoutAccount(query: SqlQuery): Promise<Array<{ id:
 }
 
 /** Gives each Stick without a token its account; answers the ids that got one. */
-export async function ensureStickAccounts(query: SqlQuery, secret: string, call?: AccountCall, log: (msg: string, f: object) => void = () => {}): Promise<string[]> {
+export async function ensureStickAccounts(query: SqlQuery, secret: string, call?: AccountCall, log: (msg: string, f: Record<string, unknown>) => void = () => {}): Promise<string[]> {
   const send: AccountCall = call ?? ((target, body) => pulsarCall(target, "/sticks/account", secret, body, 15_000));
   const done: string[] = [];
   for (const stick of await sticksWithoutAccount(query)) {
