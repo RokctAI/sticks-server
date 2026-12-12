@@ -4,6 +4,7 @@ import { cleanLanguage, feedbackSummary, rateReply, ReplyFeedbackError } from ".
 function fakeDb() {
   const events = new Map([["a1", "t1"], ["a2", "t1"], ["b1", "t2"]]);
   const threads = new Map([["t1", "s1"], ["t2", "s2"]]);
+  const orgOfStick: Record<string, string> = { s1: "org-a", s2: "org-b" };
   const rows = new Map<string, { bot_id: string; vote: number; reason: string | null; language: string }>();
   const query = async (sql: string, v: unknown[] = []) => {
     if (sql.includes("FROM events e JOIN threads")) {
@@ -17,6 +18,8 @@ function fakeDb() {
     if (sql.includes("GROUP BY")) {
       const g = new Map<string, { bot_id: string; language: string; vote: number; reason: string; n: number }>();
       for (const r of rows.values()) {
+        const org = orgOfStick[r.bot_id];
+        if (v[0] !== null && v[0] !== org) continue;
         const k = [r.bot_id, r.language, r.vote, r.reason ?? ""].join("|");
         const e = g.get(k) ?? { bot_id: r.bot_id, language: r.language, vote: r.vote, reason: r.reason ?? "", n: 0 };
         e.n++;
@@ -57,5 +60,17 @@ describe("reply feedback", () => {
     expect(cleanLanguage("af")).toBe("af");
     expect(cleanLanguage("'; drop")).toBe("en");
     expect(cleanLanguage(undefined)).toBe("en");
+  });
+});
+
+describe("reply feedback scope", () => {
+  it("counts only the caller's organization when it names one", async () => {
+    const db = fakeDb();
+    await rateReply(db.query, { message_id: "a1", vote: 1, language: "ve" });
+    await rateReply(db.query, { message_id: "b1", vote: -1, reason: "too_long", language: "af" });
+    const mine = await feedbackSummary(db.query, "org-a");
+    expect(mine.map((r) => r.stickId)).toEqual(["s1"]);
+    expect((await feedbackSummary(db.query, "org-b")).map((r) => r.stickId)).toEqual(["s2"]);
+    expect((await feedbackSummary(db.query)).map((r) => r.stickId).sort()).toEqual(["s1", "s2"]);
   });
 });

@@ -20,10 +20,10 @@ Ray's ruling 2026-12-06: upstream re-sent the last three turns' pictures on ever
  create mode 100644 packages/adapters/src/runs/turn/run-turn-images-sticks.ts
 
 diff --git a/packages/adapters/src/models/model-vision.ts b/packages/adapters/src/models/model-vision.ts
-index bbe7009..6f98718 100644
+index 835b84033..360de6f3f 100644
 --- a/packages/adapters/src/models/model-vision.ts
 +++ b/packages/adapters/src/models/model-vision.ts
-@@ -22,6 +22,8 @@ export const IMAGE_RETURNING_COMPUTER_TOOLS = new Set([
+@@ -24,6 +24,8 @@ export const IMAGE_RETURNING_COMPUTER_TOOLS = new Set([
    "computer_act",
    "open_path",
    "launch_app",
@@ -33,29 +33,29 @@ index bbe7009..6f98718 100644
  
  export function modelIdSupportsImages(
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-context.ts b/packages/adapters/src/runs/assembly/run-assembly-context.ts
-index 73a59b6..fa82c80 100644
+index d9fe144d6..5d5c05249 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-context.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-context.ts
-@@ -21,7 +21,8 @@ import { builtinAgentSkillRecords } from "../../tools/skill-tools.js";
- import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
- import { buildApprovalContinuation } from "../lifecycle/run-effects.js";
+@@ -31,7 +31,8 @@ import { buildApprovalContinuation } from "../lifecycle/run-effects.js";
  import { createReplyState } from "../lifecycle/run-progress.js";
+ import { approvalRuleCallArgs, SUGGEST_APPROVAL_RULE } from "../tools/run-tools-approval-rules.js";
+ import { offlineUserComputerCalls } from "../tools/run-tools-user-computer.js";
 -import { withLatestStepScreenshot, withRecentTurnImages } from "../turn/run-turn-images.js";
 +import { withLatestStepScreenshot } from "../turn/run-turn-images.js";
 +import { withEarlierImageNotes } from "../turn/run-turn-images-sticks.js";
  import { missingTurnImagesInstruction } from "../turn/run-turn-images.prompt.js";
  import { checkpointAnswerHistory } from "./checkpoint-answer-history.js";
- import { formatCurrentTimeInstruction } from "./current-time.prompt.js";
-@@ -289,7 +290,7 @@ export async function buildTurnPrompt(
-     recalledMemory,
+ import { formatCurrentTimeInstruction, unknownTimeZoneInstruction } from "./current-time.prompt.js";
+@@ -323,7 +324,7 @@ export async function buildTurnPrompt(
+     recalledMemories,
      turnBlocks,
    } = parts.turnContext;
 -  const { resolved, runModelId, runModelProvider } = parts.model;
 +  const { runModelId, runModelProvider } = parts.model;
    const { attachedFilesPrompt, modelSeesImages } = parts.computer;
-   const { callEndRun, disabledBuiltinTools, ownerStartedRun, voiceCall } = parts.capabilities;
-   const { approvedEffects, tools } = parts.tools;
-@@ -434,22 +435,16 @@ export async function buildTurnPrompt(
+   const {
+     callEndRun,
+@@ -534,22 +535,16 @@ export async function buildTurnPrompt(
        )
      : undefined;
    const replayHistory = resumeHistory?.history ?? history;
@@ -82,29 +82,29 @@ index 73a59b6..fa82c80 100644
    const groupDirectory =
      conversationThread.groupId || ownerComputerRoutine
 diff --git a/packages/adapters/src/runs/tools/run-tools.ts b/packages/adapters/src/runs/tools/run-tools.ts
-index 2b102cc..6573a5c 100644
+index 9fc137b06..c9e91373a 100644
 --- a/packages/adapters/src/runs/tools/run-tools.ts
 +++ b/packages/adapters/src/runs/tools/run-tools.ts
-@@ -49,6 +49,7 @@ import { cloudAgentTool, connectorTool, integrationTools } from "./run-tools-int
+@@ -73,6 +73,7 @@ import { cloudAgentTool, connectorTool, integrationTools } from "./run-tools-int
  import { memoryTools } from "./run-tools-memory.js";
  import { messagingTools } from "./run-tools-messaging.js";
  import { sticksTools } from "./run-tools-sticks.js";
 +import { viewImage } from "../turn/run-turn-images-sticks.js";
  import { pageTools } from "./run-tools-pages.js";
+ import { phoneCallTools } from "./run-tools-phone-calls.js";
  import { preferenceTools } from "./run-tools-preferences.js";
- import { purchaseTools } from "./run-tools-purchases.js";
-@@ -93,6 +94,8 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
-   ...Object.entries(messagingTools),
+@@ -117,6 +118,8 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
+   ...Object.entries(integrationTools),
    // Sticks (patch 0027)
    ...Object.entries(sticksTools),
 +  // Sticks (patch 0028)
 +  ["view_image", viewImage],
-   ...Object.entries(secretTools),
-   ...Object.entries(fleetTools),
-   ["user_computer_list", userComputerList],
+   ...Object.entries(taskTools),
+   ...Object.entries(collectionTools),
+   ...Object.entries(messagingTools),
 diff --git a/packages/adapters/src/runs/turn/run-turn-images-sticks.test.ts b/packages/adapters/src/runs/turn/run-turn-images-sticks.test.ts
 new file mode 100644
-index 0000000..dac308f
+index 000000000..dac308f49
 --- /dev/null
 +++ b/packages/adapters/src/runs/turn/run-turn-images-sticks.test.ts
 @@ -0,0 +1,78 @@
@@ -188,7 +188,7 @@ index 0000000..dac308f
 +});
 diff --git a/packages/adapters/src/runs/turn/run-turn-images-sticks.ts b/packages/adapters/src/runs/turn/run-turn-images-sticks.ts
 new file mode 100644
-index 0000000..1fa7880
+index 000000000..1fa788004
 --- /dev/null
 +++ b/packages/adapters/src/runs/turn/run-turn-images-sticks.ts
 @@ -0,0 +1,108 @@
@@ -301,10 +301,10 @@ index 0000000..1fa7880
 +  });
 +}
 diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-index 5c785e7..fad3c41 100644
+index 1ddad2b79..93a7a4b40 100644
 --- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-@@ -161,6 +161,19 @@ export const conversationTools: ConnectorTool[] = [
+@@ -192,6 +192,19 @@ export const conversationTools: ConnectorTool[] = [
        "Live lesson: the parts of the lesson script taught so far, and how many minutes into the lesson it is. Call it before every answer and answer only from what it returns.",
      inputSchema: { type: "object", properties: {} },
    },
@@ -325,7 +325,7 @@ index 5c785e7..fad3c41 100644
    {
      name: "react",
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index d26c254..4f1425c 100644
+index f115df81b..90cfda3d1 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
 @@ -45,6 +45,8 @@ export const BUILTIN_TOOL_NAMES = [
@@ -338,10 +338,10 @@ index d26c254..4f1425c 100644
    "onboarding_state",
    "onboarding_save_answer",
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index f145a51..0839654 100644
+index 201a839db..ccb510c5a 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -52,6 +52,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+@@ -63,6 +63,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",
@@ -350,7 +350,7 @@ index f145a51..0839654 100644
    // Sticks (patch 0027): pure arithmetic.
    "calculate",
    "purchase_status",
-@@ -326,6 +328,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+@@ -357,6 +359,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",
@@ -359,6 +359,3 @@ index f145a51..0839654 100644
    // Sticks (patch 0027): the engine's own state and the owner's answers, nothing from outside.
    "calculate",
    "set_duty",
--- 
-2.43.0
-

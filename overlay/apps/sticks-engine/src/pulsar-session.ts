@@ -40,6 +40,22 @@ export function signSessionToken(token: string, secret: string): string {
   return `${token}.${createHmac("sha256", secret).update(token).digest("base64")}`;
 }
 
+/** Every session token a request presents: the bearer value and the session cookie, when each is there. */
+export function sessionTokensFrom(headers: Headers): string[] {
+  const out: string[] = [];
+  const auth = headers.get("authorization");
+  if (auth && auth.slice(0, 7).toLowerCase() === "bearer ") {
+    const token = sessionTokenFrom(new Headers({ authorization: auth }));
+    if (token) out.push(token);
+  }
+  const cookie = headers.get("cookie");
+  if (cookie) {
+    const token = sessionTokenFrom(new Headers({ cookie }));
+    if (token && !out.includes(token)) out.push(token);
+  }
+  return out;
+}
+
 /** The raw session token from an Authorization header or the session cookie, or undefined. */
 export function sessionTokenFrom(headers: Headers): string | undefined {
   const auth = headers.get("authorization");

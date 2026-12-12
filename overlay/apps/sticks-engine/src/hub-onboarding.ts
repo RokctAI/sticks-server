@@ -7,6 +7,7 @@
 // Turned on by STICKS_HUB_ONBOARDING=1 with STICKS_HUB_URL. The built-in plugin "hub-onboarding" points at
 // the engine's proxy routes below, so the plugin itself carries no credential.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { HUB_TENANT } from "./hub-lead-stick.js";
 
 export const ONBOARDING_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_onboarding (
   id smallint PRIMARY KEY CHECK (id = 1),
@@ -41,6 +42,19 @@ export function onboardingEnabled(env: Record<string, string | undefined>): { hu
   const engineUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
   if (!engineUrl || !/^https:\/\//.test(engineUrl)) throw new Error("STICKS_HUB_ONBOARDING=1 needs STICKS_ENGINE_URL (the engine's public https address)");
   return { hubUrl, engineUrl };
+}
+
+/**
+ * Whether a caller's organization may hand over the onboarding token. The token is one value per engine, so on a shared
+ * engine (tenants registered through POST /internal/tenants) only the hub's own organization may set it; a one-tenant
+ * engine has no other organization to exclude.
+ */
+export async function maySetOnboardingToken(query: SqlQuery, callerOrg: string | undefined): Promise<boolean> {
+  const shared = (await query(`SELECT 1 FROM sticks_tenants WHERE NOT legacy LIMIT 1`, [])) as unknown[];
+  if (!shared.length) return true;
+  if (!callerOrg) return false;
+  const hub = (await query(`SELECT org_id FROM sticks_tenants WHERE tenant = $1`, [HUB_TENANT])) as Array<{ org_id: string }>;
+  return hub[0] !== undefined && hub[0].org_id === callerOrg;
 }
 
 export async function saveOnboardingToken(query: SqlQuery, token: unknown): Promise<void> {

@@ -56,13 +56,17 @@ export async function rateReply(query: SqlQuery, body: { message_id?: unknown; v
 
 export type FeedbackRow = { stickId: string; language: string; up: number; down: number; reasons: Record<string, number> };
 
-/** Counts per Stick and language, with thumbs-down reasons, for the role evals. */
-export async function feedbackSummary(query: SqlQuery): Promise<FeedbackRow[]> {
+/**
+ * Counts per Stick and language, with thumbs-down reasons, for the role evals. With an organization, only that
+ * organization's Sticks are counted; without one (the engine secret) every Stick is.
+ */
+export async function feedbackSummary(query: SqlQuery, org?: string): Promise<FeedbackRow[]> {
   await query(REPLY_FEEDBACK_TABLE_SQL, []);
   const rows = (await query(
-    `SELECT bot_id, language, vote, coalesce(reason, '') AS reason, count(*) AS n FROM sticks_reply_feedback
-     GROUP BY bot_id, language, vote, reason ORDER BY bot_id, language`,
-    [],
+    `SELECT f.bot_id, f.language, f.vote, coalesce(f.reason, '') AS reason, count(*) AS n FROM sticks_reply_feedback f
+     WHERE ($1::text IS NULL OR f.bot_id IN (SELECT b.id FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE s."organizationId" = $1))
+     GROUP BY f.bot_id, f.language, f.vote, reason ORDER BY f.bot_id, f.language`,
+    [org ?? null],
   )) as Array<{ bot_id: string; language: string; vote: number | string; reason: string; n: number | string }>;
   const out = new Map<string, FeedbackRow>();
   for (const r of rows) {

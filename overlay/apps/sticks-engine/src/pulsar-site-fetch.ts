@@ -18,7 +18,7 @@ export function useSiteOrigins(lookup: ((site: string) => Promise<string | undef
 
 /** A fetch-like call that sends `Host: site` when a site is given; plain fetch otherwise. */
 export function fetchForSite(site: string | undefined, timeoutMs = 30_000): SiteFetch {
-  if (!site) return (url, init) => fetch(url, init);
+  if (!site) return (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   return async (url, init) => {
     const origin = siteOrigin ? await siteOrigin(site) : undefined;
     return send(origin ? new URL(url.replace(/^https?:\/\/[^/]+/, origin)) : new URL(url), init);
@@ -32,7 +32,13 @@ export function fetchForSite(site: string | undefined, timeoutMs = 30_000): Site
           port: u.port || undefined,
           path: `${u.pathname}${u.search}`,
           method: init.method ?? "GET",
-          headers: { ...(init.headers ?? {}), host: site },
+          // Content-Length, not chunked: Pulsar's WSGI server reads only CONTENT_LENGTH bytes, so a chunked body
+          // arrived empty and every forwarded gateway call answered 400 "cmd is required".
+          headers: {
+            ...(init.headers ?? {}),
+            host: site,
+            ...(init.body !== undefined ? { "content-length": String(Buffer.byteLength(init.body)) } : {}),
+          },
           ...(u.protocol === "https:" ? { servername: u.hostname } : {}),
           timeout: timeoutMs,
         },
@@ -45,6 +51,10 @@ export function fetchForSite(site: string | undefined, timeoutMs = 30_000): Site
           res.on("error", reject);
         },
       );
+      // `timeout` is idle-only: a reply that trickles in never trips it, so a total deadline backs it up.
+      const deadline = setTimeout(() => req.destroy(new Error("Pulsar did not answer in time")), timeoutMs);
+      deadline.unref?.();
+      req.on("close", () => clearTimeout(deadline));
       req.on("timeout", () => req.destroy(new Error("Pulsar did not answer in time")));
       req.on("error", reject);
       if (init.body !== undefined) req.write(init.body);

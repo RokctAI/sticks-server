@@ -1,8 +1,14 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: catalogue through gateway
+
+---
 diff --git a/packages/adapters/src/runtime/pi/pi-runtime-models.ts b/packages/adapters/src/runtime/pi/pi-runtime-models.ts
-index 1271bbfd6..ebbc78e2a 100644
+index 3993b8031..8c881296e 100644
 --- a/packages/adapters/src/runtime/pi/pi-runtime-models.ts
 +++ b/packages/adapters/src/runtime/pi/pi-runtime-models.ts
-@@ -34,13 +34,90 @@ import {
+@@ -40,13 +40,90 @@ import {
  } from "./pi-runtime-limits.js";
  import { scopedRuntimeModels } from "./pi-runtime-scope.js";
  
@@ -94,7 +100,7 @@ index 1271bbfd6..ebbc78e2a 100644
    );
  }
  function catalogModels(): Models {
-@@ -165,7 +242,7 @@ export function modelsForRequest(
+@@ -180,7 +257,7 @@ export function modelsForRequest(
    const store = credentials ?? credentialStoreForRequest(request, provider);
    if (store) {
      return registerOpenAiCompatibleCatalog(
@@ -103,7 +109,7 @@ index 1271bbfd6..ebbc78e2a 100644
      );
    }
    if (
-@@ -174,7 +251,7 @@ export function modelsForRequest(
+@@ -189,7 +266,7 @@ export function modelsForRequest(
      request.model.id.trim()
    ) {
      const models = registerOpenAiCompatibleCatalog(

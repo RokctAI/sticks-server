@@ -14,22 +14,22 @@ function fakeDb(gmail: boolean, existing = false) {
     }
     throw new Error(`unexpected query: ${text}`);
   };
-  return { query, inserted };
+  return { query, inserted, hasGmail: async () => gmail };
 }
 
 describe("waiting on replies (Inbox Zero idea: track mail the owner is waiting on)", () => {
   it("is added to the lead Stick once Gmail is connected, on weekdays at 10:00, and its first run is queued", async () => {
     const db = fakeDb(true);
     const woken: string[] = [];
-    expect(await ensureFollowUpWatch(db.query, "Africa/Johannesburg", async (id) => woken.push(id), new Date("2026-12-11T06:00:00Z"))).toBe(1);
+    expect(await ensureFollowUpWatch(db.query, "Africa/Johannesburg", async (id) => woken.push(id), db.hasGmail, new Date("2026-12-11T06:00:00Z"))).toBe(1);
     expect(db.inserted[0]![4]).toBe(FOLLOW_UP_NAME);
     expect(db.inserted[0]![6]).toEqual([FOLLOW_UP_CRON]);
     expect(woken).toEqual([db.inserted[0]![0]]);
   });
 
   it("waits for Gmail, and never re-adds one the owner paused", async () => {
-    expect(await ensureFollowUpWatch(fakeDb(false).query, "UTC", async () => 0)).toBe(0);
-    expect(await ensureFollowUpWatch(fakeDb(true, true).query, "UTC", async () => 0)).toBe(0);
+    expect(await ensureFollowUpWatch(fakeDb(false).query, "UTC", async () => 0, fakeDb(false).hasGmail)).toBe(0);
+    expect(await ensureFollowUpWatch(fakeDb(true, true).query, "UTC", async () => 0, fakeDb(true).hasGmail)).toBe(0);
   });
 
   it("only drafts: nothing is sent without the owner's yes", () => {

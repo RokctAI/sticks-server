@@ -35,7 +35,8 @@ export function assignedBlock(kind: AssignKind, personName: string): string {
   const role =
     kind === "junior"
       ? `You are ${who}'s junior in their role: you do the same kind of work at a lower level and draft it. You never finalise, ` +
-        `submit or send the role's output yourself; hand every draft to ${who} to review and finalise.`
+        `submit or send the role's output yourself; hand every draft to ${who} to review and finalise. ` +
+        `Finished work goes out under ${who}'s name as the one who signed it off (their name in the sign-off, never yours).`
       : `You are ${who}'s PA: you handle the admin around them (diary, calls, filing, follow-ups). You do no core work of ` +
         `their role; if asked, say it is ${who}'s own work and offer the admin around it instead.`;
   return `${START}\n${role}\n${common}\n${END}`;
@@ -112,6 +113,17 @@ export async function hasAssignedStick(query: SqlQuery, person: string, spaceId?
     `SELECT 1 FROM sticks_assignments a JOIN bots b ON b.id = a.bot_id AND b."archivedAt" IS NULL
      WHERE a.person = $1 AND ($2::text IS NULL OR a.space_id = $2) LIMIT 1`,
     [person, spaceId ?? null],
+  )) as unknown[];
+  return rows.length > 0;
+}
+
+/** Whether a Pulsar user is the person this Stick is assigned to (a live Stick). */
+export async function isAssignedTo(query: SqlQuery, botId: string, person: string): Promise<boolean> {
+  await query(ASSIGNMENTS_TABLE_SQL, []);
+  const rows = (await query(
+    `SELECT 1 FROM sticks_assignments a JOIN bots b ON b.id = a.bot_id AND b."archivedAt" IS NULL
+     WHERE a.bot_id = $1 AND a.person = $2 LIMIT 1`,
+    [botId, person],
   )) as unknown[];
   return rows.length > 0;
 }

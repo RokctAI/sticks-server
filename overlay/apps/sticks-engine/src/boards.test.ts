@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { SqlQuery } from "./plugin-draft-store.js";
 import {
   ADVISORY_SEATS, BOARD_CALLS_PATH, CHIEF_PROXY_SEAT, DIRECTOR_SEATS,
   MINUTES_PATH, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls, proxyCard, regularDue,
-  sittingPrompt, type BoardDeps,
+  sittingPrompt, SITTING_MAX_MS, type BoardDeps,
 } from "./boards.js";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH } from "./board-notes.js";
 import { briefPrompt } from "./lead-stick.js";
@@ -23,6 +24,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
   const bots: Row[] = [{ id: "mw", spawnKey: marketWatchSpawnKey("s1"), archived: false }];
   const started: Array<{ id: string; prompt: string }> = [];
   const posted: string[] = [];
+  const memberDeletes: string[] = [];
   const query = async (text: string, v: unknown[] = []) => {
     if (text.startsWith("SELECT content FROM memory_documents")) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ content: n.content }] : []; }
     if (text.startsWith(`SELECT "updatedAt" FROM memory_documents`)) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ updatedAt: n.at }] : []; }
@@ -35,7 +37,9 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
     if (text.startsWith("UPDATE sticks_board_sittings SET seats")) { const s = sittings.find((x) => x.id === v[0])!; Object.assign(s, { seats: JSON.parse(String(v[1])), proxies: JSON.parse(String(v[2])), phase: "sitting", seated_at: v[3] }); return []; }
     if (text.startsWith("UPDATE sticks_board_sittings SET closed_at")) { const s = sittings.find((x) => x.id === v[0])!; s.closed_at = v[1]; s.minutes = v[2]; return []; }
     if (text.startsWith("INSERT INTO bots")) { bots.push({ id: v[0], name: v[3], instructions: v[5], spawnKey: v[7], archived: false }); return []; }
-    if (text.startsWith(`UPDATE bots SET "archivedAt" = $2`)) { for (const b of bots) if ((v[0] as string[]).includes(String(b.id))) b.archived = true; return []; }
+    if (text.startsWith(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL`)) return bots.filter((b) => String(b.spawnKey).startsWith("sticks-board:") && b.archived).map((b) => ({ id: b.id }));
+    if (text.startsWith("DELETE FROM chat_group_members")) { memberDeletes.push(...(v[0] as string[])); return []; }
+    if (text.startsWith("DELETE FROM bots")) { for (const id of v[0] as string[]) { const i = bots.findIndex((b) => b.id === id && String(b.spawnKey).startsWith("sticks-board:")); if (i >= 0) bots.splice(i, 1); } return []; }
     return [];
   };
   const deps: BoardDeps = {
@@ -44,7 +48,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
     postNote: async (_s, text) => { posted.push(text); },
     timezone: TZ,
   };
-  return { deps, notes, setNote, sittings, bots, started, posted };
+  return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes };
 }
 
 const WED = new Date("2026-12-16T10:00:00Z");
@@ -104,6 +108,14 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(chair).toContain("item by item");
   });
 
+  it("a sitting that wrote no minutes closes after its time without posting an empty note", async () => {
+    const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+    await boardsPass(f.deps, WED);
+    await boardsPass(f.deps, later(3_700_000));
+    expect((await boardsPass(f.deps, later(3_700_000 + SITTING_MAX_MS + 60_000))).closed).toBe(1);
+    expect(f.posted).toEqual([]);
+  });
+
   it("closes once minutes and every proxy report are in: reports go to each permanent Stick's memory only", async () => {
     const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
     await boardsPass(f.deps, WED);
@@ -120,8 +132,9 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(f.posted.join("")).not.toMatch(/pricing note|fuel prices/);
     expect(f.notes[`cos:${BOARD_REPORTS_PATH}`]!.content).toContain("you owe a pricing note");
     expect(f.notes[`mw:${BOARD_REPORTS_PATH}`]!.content).toContain("weekly fuel prices");
-    expect(f.bots.filter((b) => b.id !== "mw").every((b) => b.archived)).toBe(true);
-    expect(f.bots.find((b) => b.id === "mw")!.archived).toBe(false);
+    // Destroy means delete (Ray 2026-12-12): the sitting's Sticks are gone, group rows first; Market watch stays.
+    expect(f.bots.map((b) => b.id)).toEqual(["mw"]);
+    expect(f.memberDeletes.length).toBeGreaterThan(0);
   });
 
   it("extra advisory sittings are at most one every 3 days", async () => {
@@ -138,5 +151,56 @@ describe("two boards (Ray 2026-12-11)", () => {
     const all = [...SEATS.advisory, ...SEATS.directors].map((s) => s.card).join(" ") + proxyCard("market", "m", "") + MARKET_WATCH_INSTRUCTIONS +
       sittingPrompt({ board: "directors", reason: "r", agenda: "1. x", operator: true, members: [] });
     expect(all).not.toMatch(/ROKCT|Rakazo/);
+  });
+});
+
+describe("sitting Sticks left archived by older sittings", () => {
+  it("are deleted on the next pass; other archived Sticks are kept", async () => {
+    const f = fakeDeps();
+    f.bots.push({ id: "old-chair", spawnKey: "sticks-board:x:chair", archived: true }, { id: "kept", spawnKey: "other", archived: true });
+    await boardsPass(f.deps, WED);
+    expect(f.bots.some((b) => b.id === "old-chair")).toBe(false);
+    expect(f.bots.some((b) => b.id === "kept")).toBe(true);
+  });
+});
+
+describe("meeting costs (Ray 2026-12-12)", () => {
+  it("sums the members' credit runs and reports credits per sitting", async () => {
+    const { sittingMicros, meetingCosts } = await import("./boards.js");
+    const seen: string[] = [];
+    const q: SqlQuery = async (sql, args) => {
+      seen.push(sql);
+      if (sql.includes("SUM(r.used_micros)")) return [{ used: ((args?.[0] ?? []) as string[]).length * 25_000 }];
+      if (sql.includes("FROM sticks_board_sittings")) return [
+        { id: "a", board: "advisory", reason: "sales dip", opened_at: "2026-12-10T08:00:00Z", closed_at: "2026-12-10T09:00:00Z", used_micros: 125_001, seats: { chair: "s-chair", chief: "s-cos" } },
+        { id: "b", board: "directors", reason: "quarterly", opened_at: "2026-12-11T08:00:00Z", closed_at: null, used_micros: null },
+      ];
+      return [];
+    };
+    expect(await sittingMicros(q, ["x", "y"])).toBe(50_000);
+    expect(await sittingMicros(q, [])).toBe(0);
+    const m = await meetingCosts(q, "s1", 30, new Date("2026-12-12T00:00:00Z"));
+    expect(m.map((r) => [r.title, r.credits])).toEqual([["Advisory board", 13], ["Board of directors", null]]);
+    expect(m[0]!.attendees).toEqual([{ id: "s-chair", name: "Advisory chair" }, { id: "s-cos", name: "Chief of staff (proxy)" }]);
+    expect(m[1]!.attendees).toEqual([]);
+  });
+});
+
+describe("sittings closed before costs were recorded", () => {
+  it("are costed once from their Sticks' runs, including runs matched through sticks_credit_run_bots", async () => {
+    const f = fakeDeps();
+    const base = f.deps.query;
+    const updates: unknown[][] = [];
+    f.deps.query = async (sql, v = []) => {
+      if (sql.startsWith("SELECT id, seats FROM sticks_board_sittings WHERE closed_at IS NOT NULL AND used_micros IS NULL")) return [{ id: "old", seats: { chair: "c1", finance: "f1" } }];
+      if (sql.includes("SUM(r.used_micros)")) {
+        expect(sql).toContain("sticks_credit_run_bots");
+        return [{ used: 40_000 }];
+      }
+      if (sql.startsWith("UPDATE sticks_board_sittings SET used_micros")) { updates.push(v); return []; }
+      return base(sql, v);
+    };
+    await boardsPass(f.deps, WED);
+    expect(updates).toEqual([["old", 40_000]]);
   });
 });

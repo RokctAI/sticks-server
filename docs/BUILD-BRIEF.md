@@ -39,7 +39,10 @@ Work list, one draft PR per line, no CI checks between:
    - Branch `rokct/<topic>` (never `kilo/`), made from the latest `main`.
    - Never stacked, never force-pushed, never pushed to `main`.
    - Do not edit `.github/workflows/ci.yml`.
-4. **Fork forever.** We never follow upstream after v0.11.0. Overlay files may replace upstream files.
+4. **Follow upstream releases, by reviewed PR.** We run one pinned upstream release tag (`upstream.pin`).
+   The weekly sync (`scripts/sync_upstream.py`) proposes each newer tag as a draft PR with our patches
+   re-applied; the pin moves only when that PR is reviewed and merged. Overlay files never replace
+   upstream files (the build refuses a collision); changes to upstream files are patches in `patches/`.
 5. **Files and text.**
    - LF line endings.
    - No secrets anywhere.
@@ -129,7 +132,7 @@ Where a task here needs one of these, build our side against a fake in the tests
    - No personal names or Stick names in code, defaults or tests.
    - No `rakazo` in any new file or folder name. Use `sticks` or `engine`.
 6. **Do not edit upstream files.**
-   - **We fork once and never follow upstream again** (the owner, 11-15). Never add work whose only purpose is keeping up with upstream Rakazo (no sync, no re-sync checks, no exit-code contract work).
+   - **We follow upstream releases through `upstream.pin`** (replaces the 11-15 "fork once" rule; the pin moved v0.11.0 to v0.16.0 on 11-28 and the weekly sync proposes each newer tag). Upstream's own tests must keep passing on our engine (`scripts/upstream_suite.py`).
    - Our TypeScript goes under `overlay/` as new files. Edits to upstream files go in `patches/` (as in 0001). The build keeps refusing overlay files that would replace an upstream file; do not change that. Do not ask about this again.
    - `patches/` stays usable for small edits; no reason line needed.
 7. **Never delete feature code.** If something should go, say so in the PR and leave it.
@@ -178,7 +181,7 @@ It adds `.github/workflows/ci.yml`. Do not edit that file in your tasks. If a jo
 ### Task 4: DONE (merged as #11). No further sync work: we never follow upstream.
 - After a newer tag is found, `sync_upstream.py` runs `build_engine.py` against the new tag.
 - If the overlay no longer builds, exit `40` ("our engine code breaks"), and the pin does not move.
-- Update the exit-code list in the README and in `.github/workflows/sync-upstream.yml` (open an issue on `40`, like `20` and `30`).
+- Update the exit-code list in the README (`sync_upstream.py` is run by hand when a move is decided; the weekly job is `upstream-watch.yml`).
 
 ### Task 5: DONE (merged as #12). One-process engine, composition root (spec §4.2, §11.1 rows 1, 7, 9, 10; needs 3)
 - New app under `overlay/apps/sticks-engine/`.
@@ -300,9 +303,10 @@ Do each as its own draft PR. After each one, record the idle RSS [measured] from
 
 ### Task 15: the sandbox helper (spec §4.6, §8.1; needs 3)
 - **Env rule:** the engine holds `ENCRYPTION_KEY` (and other secrets) in its own environment. Start every sandbox process with an explicit, minimal `env` (PATH, HOME, LANG, and only what the job needs). Never pass `process.env` on. Add a test that a sandbox process cannot see `ENCRYPTION_KEY`.
-- **A small helper process** that runs as user `sticks`:
-  - it takes upstream's control-style commands over a unix socket only `engine` and `sticks` can open;
-  - it runs shell and file operations in `/data/home/sticks/<stick id>`.
+- **A small helper process** that runs as root (started by the container entrypoint):
+  - it takes upstream's control-style commands over a unix socket in `/run/sticks`, a root-owned folder that no Stick uid can write to;
+  - it runs shell and file operations in `/data/home/sticks/<stick id>`, and each Stick has its own uid (`sandbox/uids.ts`), so one Stick cannot reach another's folder or signal the helper;
+  - a command's processes are all ended when it ends or times out; the uid's kernel limits are in `sandbox/policy.ts`.
 - **It keeps both upstream 0.9.0 fixes:**
   - never load code from a Stick's home;
   - never inherit the control token.

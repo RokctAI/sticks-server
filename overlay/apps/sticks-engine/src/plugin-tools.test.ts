@@ -40,6 +40,12 @@ describe("plugins repo tools", () => {
     await expect(runPluginTool("m365_list_mail", {}, async () => ({ status: "error", message: "Connect this app first." }))).rejects.toThrow("Connect this app first.");
   });
 
+  it("an app with no connection is an answer the Stick can say in one line, not a failed tool", async () => {
+    const out = (await runPluginTool("slack_list_channels", {}, async () => ({ connection: {} }))) as { connected: boolean; note: string };
+    expect(out.connected).toBe(false);
+    expect(out.note).toContain("Slack is not connected");
+  });
+
   it("unknown tools are refused", async () => {
     await expect(runPluginTool("nope", {}, async () => ({}))).rejects.toBeInstanceOf(PluginToolError);
   });

@@ -12,10 +12,10 @@ The tenders_submit approval card: 'Submit this tender?', Submit / Don't submit, 
  4 files changed, 44 insertions(+)
 
 diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
-index 7465984..51f467d 100644
+index a6c178302..d5b3872be 100644
 --- a/packages/adapters/src/approvals/approval-ask.test.ts
 +++ b/packages/adapters/src/approvals/approval-ask.test.ts
-@@ -617,3 +617,18 @@ describe("approval card arguments", () => {
+@@ -757,3 +757,18 @@ describe("approval card arguments", () => {
      );
    });
  });
@@ -35,13 +35,13 @@ index 7465984..51f467d 100644
 +  });
 +});
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index 3194789..2f8af65 100644
+index 4bbb1721a..cbe43631d 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
 @@ -80,6 +80,28 @@ export function buildApprovalAskBlock(
+   toolName: string,
+   args: Record<string, unknown>,
    secrets: string[],
-   options?: ApprovalCardOptions,
- ): MessageBlock {
 +  // Sticks: a tender's final Submit (Ray 2026-12-06: only the owner approves, every time). The card carries the
 +  // portal, the tender, the closing time and the files as JSON, so the Sticks app draws its tender slip, and it never
 +  // offers Always allow.
@@ -64,14 +64,14 @@ index 3194789..2f8af65 100644
 +      ],
 +    };
 +  }
-   const onceOnly = toolRequiresExplicitApproval(toolName) || Boolean(options?.onceOnly);
-   const draft = options?.allowOutgoingDraft
-     ? outgoingDraftForApproval(options, args, secrets)
+   options?: ApprovalCardOptions,
+ ): MessageBlock {
+   const onceOnly = !toolAllowsStandingApproval(toolName) || Boolean(options?.onceOnly);
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 72fb382..fda8f20 100644
+index e027d732a..53183fa93 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -128,6 +128,11 @@ export const sticksTools: ConnectorTool[] = [
+@@ -140,6 +140,11 @@ export const sticksTools: ConnectorTool[] = [
        ["portal_url", "tender", "closes", "files"],
      ),
    },
@@ -84,10 +84,10 @@ index 72fb382..fda8f20 100644
      name: "tenders_skip",
      description: "Record that the owner declined a match, so it is not raised again.",
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 8c46b41..89caacd 100644
+index 4e55aa1f5..2484eddd5 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -71,6 +71,7 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -73,6 +73,7 @@ export const BUILTIN_TOOL_NAMES = [
    "tenders_accept",
    "tenders_skip",
    "tenders_submit",
@@ -95,7 +95,7 @@ index 8c46b41..89caacd 100644
    "documents_types",
    "documents_parse",
    "documents_result",
-@@ -208,6 +209,7 @@ export const STICKS_TOOL_NAMES = [
+@@ -228,6 +229,7 @@ export const STICKS_TOOL_NAMES = [
    "tenders_accept",
    "tenders_skip",
    "tenders_submit",
@@ -103,6 +103,3 @@ index 8c46b41..89caacd 100644
    "documents_types",
    "documents_parse",
    "documents_result",
--- 
-2.43.0
-

@@ -6,7 +6,7 @@ import { NO_STICK_ASSIGNED, hasAssignedStick, signInAllowed } from "./assigned-p
 import { envelopeFromAuthorization, HubTokenError, NonceCache, publicKeyFromRawBase64, verifyHubToken } from "@rokct/hub-token";
 import { GUEST_ROLE, STICKS_ROLE_MAP } from "./sticks-roles.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { guestMayDo, isClosedAuthPath, isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
+import { guestMayDo, isClosedAuthPath, isGuestSession, openPulsarSession, sessionTokenFrom, sessionTokensFrom } from "./pulsar-session.js";
 import type { FetchApp, NodeEnv } from "./serve.js";
 import { countStream } from "./activity.js";
 import { engineUserId, knownTenant } from "./tenants.js";
@@ -88,9 +88,12 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         const org = raw ? await sessionOrg(deps.query, raw) : undefined;
         if (org && drainingOrgs.has(org)) return json(503, { error: "moving", retry: true });
       }
+      // Every session the request presents is checked: the bearer and the cookie may disagree, and the upstream
+      // may read either one, so a guest's cookie does not get writes by also sending another bearer.
       if (!guestMayDo(request.method)) {
-        const raw = sessionTokenFrom(request.headers);
-        if (raw && (await isGuestSession(deps.query, raw, now()))) return json(403, { error: "guests may only read" });
+        for (const raw of sessionTokensFrom(request.headers)) {
+          if (await isGuestSession(deps.query, raw, now())) return json(403, { error: "guests may only read" });
+        }
       }
       return countStream(await inner.fetch(request, env));
     },

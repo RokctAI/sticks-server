@@ -1,7 +1,7 @@
 From c702a68ee0ce887f8f926e04b4b388d5042cb9a2 Mon Sep 17 00:00:00 2001
 From: x <a@b>
 Date: Fri, 11 Dec 2026 08:36:08 +0000
-Subject: [PATCH] Hold routine wakeups while the engine drains for an update
+Subject: [PATCH] Sticks: Hold routine wakeups while the engine drains for an update
  (Hermes-style idle-wait)
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] Hold routine wakeups while the engine drains for an update
  1 file changed, 8 insertions(+)
 
 diff --git a/packages/adapters/src/runs/assembly/run-routines.ts b/packages/adapters/src/runs/assembly/run-routines.ts
-index b4e300b..50bcd4a 100644
+index 5414b15f4..54e2424b4 100644
 --- a/packages/adapters/src/runs/assembly/run-routines.ts
 +++ b/packages/adapters/src/runs/assembly/run-routines.ts
-@@ -177,7 +177,15 @@ async function gatesAllow(routine: { id: string; botId: string; spaceId: string
+@@ -164,7 +164,15 @@ async function gatesAllow(routine: { id: string; botId: string; spaceId: string
    return true;
  }
  
@@ -28,6 +28,3 @@ index b4e300b..50bcd4a 100644
    const scheduledAt = new Date(scheduledFor);
    if (!Number.isFinite(scheduledAt.getTime())) return;
    const routine = await deps.prisma.routine.findUnique({
--- 
-2.43.0
-

@@ -15,7 +15,7 @@ schemas drop from 52.6k to 24.9k chars (~14.6k to ~6.9k tokens) per step.
  3 files changed, 15 insertions(+), 21 deletions(-)
 
 diff --git a/packages/adapters/src/runs/executor/executor-secret-pi.test.ts b/packages/adapters/src/runs/executor/executor-secret-pi.test.ts
-index 19503f2..69cd465 100644
+index 19503f2c8..69cd46507 100644
 --- a/packages/adapters/src/runs/executor/executor-secret-pi.test.ts
 +++ b/packages/adapters/src/runs/executor/executor-secret-pi.test.ts
 @@ -25,11 +25,12 @@ vi.mock("@earendil-works/pi-agent-core", () => ({
@@ -37,10 +37,10 @@ index 19503f2..69cd465 100644
        if (
          fakeAgentState.lastToolResult &&
 diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-dispatch.test.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-dispatch.test.ts
-index 2d9122a..7438c1e 100644
+index a2972ac8d..ad7649411 100644
 --- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-dispatch.test.ts
 +++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-dispatch.test.ts
-@@ -1325,13 +1325,14 @@ describe("Pi connector tool dispatch", () => {
+@@ -1574,13 +1574,14 @@ describe("Pi connector tool dispatch", () => {
      );
      // A concurrent batch can read the routine list before schedule_create writes
      // the row, so the bot reports "no schedules" for a reminder it just made.
@@ -61,17 +61,18 @@ index 2d9122a..7438c1e 100644
      expect(modes.get("computer_act")).toBe("sequential");
      expect(modes.get("browser_act")).toBe("sequential");
 diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
-index 1a004fa..6db0191 100644
+index 6cc4401c4..bb6ca92b6 100644
 --- a/packages/adapters/src/tools/builtin-tool-bridge.ts
 +++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
-@@ -1,6 +1,5 @@
- import type { ConnectorTool } from "@rakazo/adapter-kit";
+@@ -5,7 +5,6 @@ import type {
+   ToolSearchResult,
+ } from "@rakazo/adapter-kit";
  import { FLEET_TOOL_NAMES, STICKS_PLUGIN_TOOL_NAMES } from "@rakazo/contracts";
 -import { READ_MEETING_TRANSCRIPT } from "../meetings/meeting-chat.tool-definition.js";
  import { BUILTIN_AGENT_TOOL_NAMES } from "../runs/tools/run-tool-selection.js";
  import { bridgeToolDefinitions } from "./builtin.tool-definition.js";
  import type { CatalogEntry } from "./lazy-tool-catalog.js";
-@@ -17,6 +16,8 @@ const FIND_TOOL_LIMIT = 3;
+@@ -28,6 +27,8 @@ const FIND_TOOL_LIMIT_PER_SOURCE = 3;
   * Built-in tools the model always sees with full schemas: everyday work, and every tool the
   * runtime answers itself. Other built-ins offered to a run are reached through find_tool and
   * use_tool, so the listed tools stay small and never change mid-run.
@@ -80,7 +81,7 @@ index 1a004fa..6db0191 100644
   */
  export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
    "shell",
-@@ -38,24 +39,15 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+@@ -48,27 +49,18 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
    "ask_user",
    "message_user",
    "request_takeover",
@@ -93,6 +94,8 @@ index 1a004fa..6db0191 100644
 -  "update_bot",
 -  "update_preferences",
    "remember",
+   "read_memory_archive",
+   "suggest_team_learning",
    "save_memory",
    "recall_memory",
    "reflect_memory",
@@ -100,12 +103,10 @@ index 1a004fa..6db0191 100644
 -  "schedule_list",
 -  "search_history",
 -  "read_history",
+   "routine_items",
 -  READ_MEETING_TRANSCRIPT,
 -  "read_email",
 -  "send_email",
    "end_call",
    // Sticks (patch 0027): every number and date comes from the calculator, so it is always listed.
    "calculate",
--- 
-2.43.0
-

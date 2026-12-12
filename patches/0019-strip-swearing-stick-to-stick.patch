@@ -1,7 +1,7 @@
 From 86c2fe2a64518d431b65b4fac2272d51fdb29212 Mon Sep 17 00:00:00 2001
 From: x <x@x>
 Date: Wed, 2 Dec 2026 07:53:46 +0000
-Subject: [PATCH] Strip swear words from Stick-to-Stick handoffs and group
+Subject: [PATCH] Sticks: Strip swear words from Stick-to-Stick handoffs and group
  posts
 
 Calm replies: a Stick never repeats swearing to another Stick; the owner's text is not touched.
@@ -15,7 +15,7 @@ Calm replies: a Stick never repeats swearing to another Stick; the owner's text 
  create mode 100644 packages/adapters/src/bots/swear-filter.ts
 
 diff --git a/packages/adapters/src/bots/group-handoff.ts b/packages/adapters/src/bots/group-handoff.ts
-index 020725d..cfb8ac6 100644
+index 020725d7d..cfb8ac6cf 100644
 --- a/packages/adapters/src/bots/group-handoff.ts
 +++ b/packages/adapters/src/bots/group-handoff.ts
 @@ -21,6 +21,7 @@ import {
@@ -36,7 +36,7 @@ index 020725d..cfb8ac6 100644
      return { error: `message must contain 1 to ${BOT_MESSAGE_MAX_LENGTH} characters` } as const;
    }
 diff --git a/packages/adapters/src/bots/group-post.ts b/packages/adapters/src/bots/group-post.ts
-index 6710d80..8d794cb 100644
+index 6710d8055..8d794cb84 100644
 --- a/packages/adapters/src/bots/group-post.ts
 +++ b/packages/adapters/src/bots/group-post.ts
 @@ -13,6 +13,7 @@ import {
@@ -58,7 +58,7 @@ index 6710d80..8d794cb 100644
    const clientNonce = input.deliveryKey ? `group-post:${input.deliveryKey}` : undefined;
 diff --git a/packages/adapters/src/bots/swear-filter.test.ts b/packages/adapters/src/bots/swear-filter.test.ts
 new file mode 100644
-index 0000000..a71b4f0
+index 000000000..a71b4f033
 --- /dev/null
 +++ b/packages/adapters/src/bots/swear-filter.test.ts
 @@ -0,0 +1,11 @@
@@ -75,7 +75,7 @@ index 0000000..a71b4f0
 +});
 diff --git a/packages/adapters/src/bots/swear-filter.ts b/packages/adapters/src/bots/swear-filter.ts
 new file mode 100644
-index 0000000..51b37ad
+index 000000000..51b37ad8c
 --- /dev/null
 +++ b/packages/adapters/src/bots/swear-filter.ts
 @@ -0,0 +1,39 @@
@@ -118,6 +118,3 @@ index 0000000..51b37ad
 +  }
 +  return payload;
 +}
--- 
-2.43.0
-

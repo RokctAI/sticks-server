@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
-import { CHIEF_HIRING, ensureHiringRule, HIRE_TOOL, hiringKind, HR_HIRING, OTHERS_HIRING, withHiring } from "./hiring.js";
+import { CHIEF_HIRING, HIRE_GENDER, ensureHiringRule, HIRE_TOOL, hiringKind, HR_HIRING, OTHERS_HIRING, withHiring } from "./hiring.js";
 
 type Bot = { id: string; spawnKey: string | null; description: string | null; instructions: string | null; disabledBuiltinTools: string[] | null; parentBotId?: string | null };
 
@@ -67,5 +67,11 @@ describe("hiring goes through the chief of staff (Ray 2026-12-10)", () => {
       { id: "l", spawnKey: "lesson-host:1", description: null, instructions: "x", disabledBuiltinTools: null },
     ]);
     expect(await ensureHiringRule(db.query)).toBe(0);
+  });
+  it("tells both hirers to pick gender fairly and write the pronouns", () => {
+    expect(CHIEF_HIRING).toContain(HIRE_GENDER);
+    expect(HR_HIRING).toContain(HIRE_GENDER);
+    expect(OTHERS_HIRING).not.toContain(HIRE_GENDER);
+    expect(HIRE_GENDER).toContain("(He/him)");
   });
 });

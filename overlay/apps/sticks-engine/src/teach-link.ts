@@ -3,7 +3,8 @@
 // extension posts the steps here. The link carries a token of its own that reaches only this Stick's two teach routes:
 //   GET  <base>/teach/<stickId>            Authorization: Bearer <token>  -> { name }
 //   POST <base>/teach/<stickId>/lessons    Authorization: Bearer <token>  { version: 1, startedAt, endedAt, steps }
-// The token is stored hashed; making a new link for the same Stick and owner retires the old one. Lessons are kept in
+// The token is stored hashed and expires after TEACH_LINK_DAYS; making a new link for the same Stick and owner retires
+// the old one. Lessons are kept in
 // our own table, and the Stick gets one queued run in its chat asking it to write the steps up as a checklist skill.
 import { createHash, randomBytes } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -36,27 +37,43 @@ export class TeachError extends Error {
   }
 }
 
+/** How long a teach link works. The owner makes a new one when it lapses. */
+export const TEACH_LINK_DAYS = 7;
+
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
 export async function ensureTeachTables(query: SqlQuery): Promise<void> {
   for (const s of TEACH_TABLES_SQL) await query(s, []);
+  // Links made before expiry existed get one from the day this runs.
+  await query(`ALTER TABLE sticks_teach_tokens ADD COLUMN IF NOT EXISTS expires_at timestamptz NOT NULL DEFAULT now() + interval '${TEACH_LINK_DAYS} days'`, []);
 }
 
 /** Makes the teach link for one Stick and one owner. An older link for the same pair stops working. */
-export async function mintTeachLink(query: SqlQuery, baseUrl: string, botId: string, userId: string, random: () => string = () => randomBytes(24).toString("base64url")): Promise<{ url: string }> {
+export async function mintTeachLink(
+  query: SqlQuery,
+  baseUrl: string,
+  botId: string,
+  userId: string,
+  random: () => string = () => randomBytes(24).toString("base64url"),
+  now: Date = new Date(),
+): Promise<{ url: string; expiresAt: string }> {
   const base = baseUrl.trim().replace(/\/+$/, "");
   if (!/^https:\/\//.test(base)) throw new TeachError("teach links need an https engine address", 400);
   const token = `stt_${random()}`;
+  const expiresAt = new Date(now.getTime() + TEACH_LINK_DAYS * 24 * 60 * 60 * 1000);
   await query(`DELETE FROM sticks_teach_tokens WHERE bot_id = $1 AND user_id = $2`, [botId, userId]);
-  await query(`INSERT INTO sticks_teach_tokens (token_hash, bot_id, user_id) VALUES ($1, $2, $3)`, [hash(token), botId, userId]);
-  return { url: `${base}/teach/${encodeURIComponent(botId)}?t=${encodeURIComponent(token)}` };
+  await query(`INSERT INTO sticks_teach_tokens (token_hash, bot_id, user_id, expires_at) VALUES ($1, $2, $3, $4)`, [hash(token), botId, userId, expiresAt]);
+  return { url: `${base}/teach/${encodeURIComponent(botId)}?t=${encodeURIComponent(token)}`, expiresAt: expiresAt.toISOString() };
 }
 
 /** The owner a teach token stands for, when it belongs to this Stick. */
-export async function ownerOfTeachToken(query: SqlQuery, botId: string, authorization: string | undefined): Promise<string> {
+export async function ownerOfTeachToken(query: SqlQuery, botId: string, authorization: string | undefined, now: Date = new Date()): Promise<string> {
   const token = authorization?.startsWith("Bearer stt_") ? authorization.slice("Bearer ".length) : undefined;
   if (!token) throw new TeachError("teach link required", 401);
-  const rows = (await query(`SELECT user_id FROM sticks_teach_tokens WHERE token_hash = $1 AND bot_id = $2 LIMIT 1`, [hash(token), botId])) as Array<{ user_id: string }>;
+  const rows = (await query(
+    `SELECT user_id FROM sticks_teach_tokens WHERE token_hash = $1 AND bot_id = $2 AND expires_at > $3 LIMIT 1`,
+    [hash(token), botId, now],
+  )) as Array<{ user_id: string }>;
   if (!rows[0]) throw new TeachError("this teach link has expired", 401);
   return rows[0].user_id;
 }

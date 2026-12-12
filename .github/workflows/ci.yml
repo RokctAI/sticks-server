@@ -23,6 +23,11 @@ env:
   TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io/
 
 jobs:
+  house-rules:
+    name: House rules
+    uses: RokctAI/shared-workflows/.github/workflows/house-rules.yml@main
+    secrets: inherit
+
   python:
     name: Python tests
     runs-on: ubuntu-latest

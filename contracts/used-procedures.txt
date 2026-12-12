@@ -83,6 +83,7 @@ pages/remove
 pages/rename
 pages/setVisibility
 preferences/adoptTimezone
+preferences/update
 routines/create
 routines/history
 routines/list

@@ -25,9 +25,10 @@ No upstream source lives here. Upstream is read straight from https://github.com
 | `scripts/reporting_lines.py`, `docs/reporting-lines-and-templates.md` | Reporting lines, pings by role and Stick templates: design and tested reference rules. |
 | `deploy/` | Sample settings and compose override (no secrets; settings are agreed one by one first). `onboarding-connector.sample.json` is the onboarding bot's three tools (state, save answer, finish) as an OpenAPI connector with placeholder URLs; the control SDK serves them, and the bot reaches them as a connector (spec 4.8). |
 | `templates/onboarding-bot.md` | The onboarding bot's instruction (spec 4.8): one question at a time, save each answer, never guess, finish only when the tenant says so. The logic lives in the control SDK, not here. |
-| `.github/workflows/sync-upstream.yml` | Weekly run that opens a draft PR to move the pin, or an issue when something conflicts. |
+| `scripts/upstream_watch.py`, `.github/workflows/upstream-watch.yml` | Weekly report on releases newer than our pin: security fixes to port, ideas worth borrowing, and whether an upstream PR we copied has merged (and the release that ships it). Opens an issue when there is a security fix or a merged copy. Never moves the pin. |
 
-## How a sync works
+## Moving the pin (rare: we stay on our release, Ray 2026-12-12)
+`scripts/sync_upstream.py` is run by hand only, when a move is decided. What it does:
 1. The script looks for the newest `vX.Y.Z` tag on upstream (main and `edge` are never followed).
 2. It clones that tag into a temp folder, applies `patches/series` on top, and checks every procedure
    in `contracts/used-procedures.txt` still exists in upstream's `packages/contracts/src/rpc.ts`.

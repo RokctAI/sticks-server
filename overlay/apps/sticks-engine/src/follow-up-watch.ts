@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
-import { leadSticks } from "./lead-stick.js";
+import { leadSticks, type HasGmail } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 export const FOLLOW_UP_NAME = "Waiting on replies";
@@ -30,15 +30,12 @@ export async function ensureFollowUpWatch(
   query: SqlQuery,
   timezone: string,
   wake: (routineId: string, at: Date) => Promise<unknown>,
+  hasGmail: HasGmail,
   now: Date = new Date(),
 ): Promise<number> {
   let added = 0;
   for (const lead of await leadSticks(query)) {
-    const gmail = (await query(
-      `SELECT id FROM connections WHERE "spaceId" = $1 AND "userId" = $2 AND provider = 'gmail' AND status = 'connected' LIMIT 1`,
-      [lead.spaceId, lead.userId],
-    )) as unknown[];
-    if (!gmail.length) continue;
+    if (!(await hasGmail(lead).catch(() => false))) continue;
     const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, FOLLOW_UP_NAME])) as unknown[];
     if (existing.length) continue;
     const next = nextCronDate(FOLLOW_UP_CRON, now, timezone);

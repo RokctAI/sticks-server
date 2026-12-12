@@ -15,12 +15,14 @@
 // it tells the chief of staff, who calls one. The owner can call one any time by telling the chief of staff.
 //
 // MEMBERS ARE EPHEMERAL (Ray): board Sticks do not persist between sittings. Plain code makes them for each sitting from
-// fixed role cards (same names and roles every time) and archives them when the sitting closes. MINUTES are kept: the
+// fixed role cards (same names and roles every time) and DELETES them when the sitting closes (Ray 2026-12-12: destroy
+// means delete; never archived, never restorable). Their messages keep the sender's name (bot_message_received
+// carries fromBotName). MINUTES are kept: the
 // chair writes them to its memory, plain code stores them and feeds the last minutes to the next sitting.
 //
 // PERMANENT STICKS NEVER SIT THEMSELVES (Ray 2026-12-11, standing rule for every meeting): a permanent Stick that
 // attends (the chief of staff at both boards, Market watch at the advisory board) sends a fresh proxy of itself, made
-// with the other members and archived with them. The proxy speaks from the permanent Stick's memory note
+// with the other members and deleted with them. The proxy speaks from the permanent Stick's memory note
 // BRIEF_FOR_BOARD_PATH, asks the permanent Stick live in a line or two when something is not covered (never forwarding
 // the discussion), and writes a short private report to its own memory. Plain code adds that report to the permanent
 // Stick's memory note BOARD_REPORTS_PATH, separate from the minutes. Permanent Sticks keep small, clean contexts.
@@ -38,6 +40,7 @@ import { randomUUID } from "node:crypto";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
 import { ensureMarketWatch, marketWatchId } from "./market-watch.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { MICROS_PER_CREDIT } from "./pulsar-credits.js";
 import { ensureStickSetup } from "./stick-setup.js";
 
 export type BoardKind = "advisory" | "directors";
@@ -167,6 +170,8 @@ export const BOARDS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_board_sitting
   closed_at timestamptz,
   minutes text
 )`;
+/** One statement per query: Prisma's raw query fails on several at once ("reading 'map'"). */
+export const BOARDS_COST_SQL = `ALTER TABLE sticks_board_sittings ADD COLUMN IF NOT EXISTS used_micros bigint`;
 
 /** What the chief of staff's brief and review add, so a shift or a big decision calls the right board. Pure; tested. */
 export function boardCallRule(): string {
@@ -396,7 +401,17 @@ export async function seatSitting(deps: BoardDeps, lead: Lead, s: SittingRow, no
   return true;
 }
 
-/** Closes a sitting: keeps the minutes, hands them to whoever runs the company, and archives the members. */
+/**
+ * Deletes a sitting's Sticks for good: the Stick, its chat, memory and computer go with it (database cascades).
+ * chat_group_members has no cascade, so its rows go first. Only the minutes and the proxies' reports are kept.
+ */
+export async function deleteSittingSticks(query: SqlQuery, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  await query(`DELETE FROM chat_group_members WHERE "botId" = ANY($1)`, [ids]);
+  await query(`DELETE FROM bots WHERE id = ANY($1) AND "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%'`, [ids]);
+}
+
+/** Closes a sitting: keeps the minutes, hands them to whoever runs the company, and deletes the members. */
 export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, now: Date = new Date()): Promise<boolean> {
   const { query } = deps;
   const minutes = (await memoryNote(query, s.seats.chair ?? "", MINUTES_PATH)).trim();
@@ -408,14 +423,57 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
   if (waiting && now.getTime() - new Date(s.seated_at ?? s.opened_at).getTime() < SITTING_MAX_MS) return false;
   const kept = minutes || `${BOARD_TITLE[s.board]} sat for: ${s.reason}. No minutes were written.`;
   await query(`UPDATE sticks_board_sittings SET closed_at = $2, minutes = $3 WHERE id = $1`, [s.id, now, kept]);
-  await deps.postNote(lead, `${BOARD_TITLE[s.board]} minutes\n${kept}`);
+  // A sitting that wrote no minutes posts nothing: an empty "minutes" note only cluttered the lead's page (Ray, 2026-12-12).
+  if (minutes) await deps.postNote(lead, `${BOARD_TITLE[s.board]} minutes\n${minutes}`);
   // Each proxy's private report goes to its permanent Stick's memory only, never into the minutes.
   for (const r of reports) {
     if (r.text) await appendReport(query, { ...lead, id: r.permanent }, `${now.toISOString().slice(0, 10)} ${BOARD_TITLE[s.board]}\n${r.text}`, now);
   }
-  const ids = Object.values(s.seats);
-  if (ids.length) await query(`UPDATE bots SET "archivedAt" = $2, "updatedAt" = $2 WHERE id = ANY($1) AND "archivedAt" IS NULL`, [ids, now]);
+  await query(`UPDATE sticks_board_sittings SET used_micros = $2 WHERE id = $1`, [s.id, await sittingMicros(query, Object.values(s.seats))]);
+  await deleteSittingSticks(query, Object.values(s.seats));
   return true;
+}
+
+/**
+ * What a sitting's members spent, in micro-dollars, read before they are deleted (Ray 2026-12-12: the usage page
+ * shows how much each meeting cost). Plain code: sums the members' credit runs.
+ */
+export async function sittingMicros(query: SqlQuery, ids: string[]): Promise<number> {
+  if (!ids.length) return 0;
+  // Runs from before stick_id existed are matched through sticks_credit_run_bots, so older sittings can be costed too.
+  const rows = (await query(
+    `SELECT COALESCE(SUM(r.used_micros), 0) AS used FROM sticks_credit_runs r
+      WHERE r.stick_id = ANY($1) OR r.run_id IN (SELECT run_id FROM sticks_credit_run_bots WHERE bot_id = ANY($1))`,
+    [ids],
+  ).catch(() => [])) as Array<{ used: string | number }>;
+  return Number(rows[0]?.used ?? 0);
+}
+
+/** Who sat: each seat's Stick id (deleted after the sitting) and the seat's name, e.g. "Board chair". */
+export type Attendee = { id: string; name: string };
+export type MeetingCost = { id: string; board: BoardKind; title: string; reason: string; opened_at: string; closed_at: string | null; credits: number | null; attendees: Attendee[] };
+
+/** Each sitting in the last [days] with its cost in credits (null while it still sits). Pure mapping over rows. */
+export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, now: Date = new Date()): Promise<MeetingCost[]> {
+  await query(BOARDS_TABLE_SQL, []);
+  await query(BOARDS_COST_SQL, []);
+  const since = new Date(now.getTime() - days * 86_400_000);
+  const rows = (await query(
+    `SELECT id, board, reason, opened_at, closed_at, used_micros, seats FROM sticks_board_sittings WHERE space_id = $1 AND opened_at >= $2 ORDER BY opened_at DESC`,
+    [spaceId, since],
+  )) as Array<{ id: string; board: BoardKind; reason: string; opened_at: Date | string; closed_at: Date | string | null; used_micros: string | number | null; seats?: Record<string, string> | null }>;
+  const iso = (d: Date | string | null) => (d == null ? null : new Date(d).toISOString());
+  return rows.map((r) => ({
+    id: r.id,
+    board: r.board,
+    title: BOARD_TITLE[r.board],
+    reason: r.reason,
+    opened_at: iso(r.opened_at)!,
+    closed_at: iso(r.closed_at),
+    credits: r.used_micros == null ? null : Math.ceil(Number(r.used_micros) / MICROS_PER_CREDIT),
+    // Their cost belongs to the meeting, so the app leaves these Sticks out of "By Stick" (Ray 2026-12-12).
+    attendees: Object.entries(r.seats ?? {}).map(([seat, id]) => ({ id, name: SEATS[r.board]?.find((s) => s.key === seat)?.name ?? seat })),
+  }));
 }
 
 /**
@@ -425,6 +483,13 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
 export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promise<{ opened: number; closed: number }> {
   const { query } = deps;
   await query(BOARDS_TABLE_SQL, []);
+  await query(BOARDS_COST_SQL, []);
+  // Sittings closed before costs were recorded show a dash: cost them once from the runs their Sticks made.
+  const uncosted = (await query(`SELECT id, seats FROM sticks_board_sittings WHERE closed_at IS NOT NULL AND used_micros IS NULL`, [])) as Array<{ id: string; seats: Record<string, string> }>;
+  for (const u of uncosted) await query(`UPDATE sticks_board_sittings SET used_micros = $2 WHERE id = $1`, [u.id, await sittingMicros(query, Object.values(u.seats ?? {}))]);
+  // Sittings closed before deletion was the rule left their Sticks archived: delete those too.
+  const left = (await query(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL AND "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%'`, [])) as Array<{ id: string }>;
+  await deleteSittingSticks(query, left.map((r) => r.id));
   let opened = 0;
   let closed = 0;
   for (const lead of await deps.leads()) {

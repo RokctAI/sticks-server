@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Subject: [PATCH] Sticks: routine watches can check plugin tools
+
+A watch named a tool from a connector only. watchToolProviders lets the engine add the plugins
+repo's tools (gmail_search and the like): a provider claims a tool by name, says whether it only
+reads (writes are refused like any watch), and runs it as the routine's Stick for its user.
+---
+diff --git a/packages/adapters/src/routines/routine-watch.ts b/packages/adapters/src/routines/routine-watch.ts
+index a768906..31f04a0 100644
+--- a/packages/adapters/src/routines/routine-watch.ts
++++ b/packages/adapters/src/routines/routine-watch.ts
+@@ -550,12 +550,60 @@ async function run(
+   return { stdout, stderr, code };
+ }
+ 
++/**
++ * Sticks: tools that are not a connector's (the plugins repo's tools, run in the engine) can be watched too.
++ * A provider claims a tool by name, says whether it only reads, and runs it as the routine's Stick for its user.
++ */
++export type WatchToolProvider = {
++  has: (tool: string) => boolean;
++  readOnly: (tool: string) => boolean | undefined;
++  run: (
++    tool: string,
++    args: Record<string, unknown>,
++    routine: { spaceId: string; userId: string; botId: string },
++    signal: AbortSignal,
++  ) => Promise<unknown>;
++};
++export const watchToolProviders: WatchToolProvider[] = [];
++
++function watchProvider(tool: string): WatchToolProvider | undefined {
++  return watchToolProviders.find((provider) => provider.has(tool));
++}
++
++async function readProvidedTool(
++  provider: WatchToolProvider,
++  routine: RoutineWatchTarget,
++  watch: RoutineWatch,
++  now: Date,
++): Promise<Reading> {
++  const toolName = watch.tool ?? "";
++  assertWatchToolReadOnly(toolName, provider.readOnly(toolName));
++  const args = resolveWatchArgs(watch.args ?? {}, now, routine.timezone);
++  let data: unknown;
++  let failure: string | null = null;
++  try {
++    data = await provider.run(toolName, args, routine, AbortSignal.timeout(CHECK_TIMEOUT_MS));
++  } catch (error) {
++    failure = errorText(error);
++  }
++  if (data && typeof data === "object") {
++    const result = data as { isError?: boolean; error?: unknown; status?: unknown; message?: unknown };
++    if (result.isError === true || result.error != null) failure = toolResultText(result.error ?? data);
++    else if (result.status === "error") failure = toolResultText(result.message ?? data);
++  }
++  if (failure) throw new RoutineWatchToolFailure(`${toolName} failed: ${clip(failure)}`);
++  if (watch.track) return readItems(data, watch.track);
++  return { fingerprint: sha256(stableStringify(data ?? null)), detail: clip(toolResultText(data)) };
++}
++
+ async function readTool(
+   deps: RoutineWatchDeps,
+   routine: RoutineWatchTarget,
+   watch: RoutineWatch,
+   now: Date,
+ ): Promise<Reading> {
++  const provided = watchProvider(watch.tool ?? "");
++  if (provided) return readProvidedTool(provided, routine, watch, now);
+   const connector = deps.connector;
+   if (!connector) throw new RoutineWatchError("No integrations are available to check.");
+   const ctx = await toolContext(deps.prisma, routine);
+@@ -880,6 +928,10 @@ export async function validateRoutineWatch(
+   }
+   // The API composition root has a registry, not the run's authorized connector.
+   // Without that provider, tool metadata must be checked by readTool at runtime.
++  if (watch.kind === "tool") {
++    const provided = watchProvider(watch.tool ?? "");
++    if (provided) return assertWatchToolReadOnly(watch.tool ?? "", provided.readOnly(watch.tool ?? ""));
++  }
+   if (watch.kind !== "tool" || !deps.connector) return;
+   const routine = { ...target, id: "validate", watch, watchState: null };
+   const ctx = deps.prisma ? await toolContext(deps.prisma, routine) : context(routine);

@@ -13,18 +13,23 @@ The engine's built-in plugins are stored but never offered to a Stick, so the on
  4 files changed, 76 insertions(+), 2 deletions(-)
 
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-index 2f507f5..a49bae8 100644
+index da1f8525a..2fb0b868a 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-@@ -1,6 +1,6 @@
+@@ -1,6 +1,11 @@
  import type { AgentRunRequest } from "@rakazo/adapter-kit";
  import type { MessageBlock } from "@rakazo/contracts";
--import { disabledBuiltinToolSet } from "@rakazo/contracts";
-+import { disabledBuiltinToolSet, ONBOARDING_SPAWN_PREFIX, ONBOARDING_TOOL_NAMES } from "@rakazo/contracts";
+-import { APP_USAGE_TODAY, disabledBuiltinToolSet } from "@rakazo/contracts";
++import {
++  APP_USAGE_TODAY,
++  disabledBuiltinToolSet,
++  ONBOARDING_SPAWN_PREFIX,
++  ONBOARDING_TOOL_NAMES,
++} from "@rakazo/contracts";
  import {
    BACKGROUND_HELPER_TRIGGER,
    chatAppConnectNote,
-@@ -535,6 +535,8 @@ export async function resolveRunCapabilities(
+@@ -603,6 +608,8 @@ export async function resolveRunCapabilities(
    const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
    const pageBrowserAllowed = graphical && browser.describe().capabilities.page && !heldForTakeover;
    const disabledBuiltinTools = disabledBuiltinToolSet(bot.disabledBuiltinTools);
@@ -34,7 +39,7 @@ index 2f507f5..a49bae8 100644
    const emailName = deps.inboundEmailDomain
      ? await deps.prisma.botEmailAddress.findUnique({
 diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-index a372f29..1167fce 100644
+index 849df18d2..89f91d083 100644
 --- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
 @@ -1,4 +1,5 @@
@@ -44,7 +49,7 @@ index a372f29..1167fce 100644
  import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
  import {
    BOT_MESSAGE_MAX_LENGTH,
-@@ -301,6 +302,17 @@ export const messagingTools: ToolHandlers = {
+@@ -329,6 +330,17 @@ export const messagingTools: ToolHandlers = {
      );
      return call.finish({ ok: true, reacted: emoji, messageId: target.id });
    },
@@ -62,7 +67,7 @@ index a372f29..1167fce 100644
    async message_user(ctx, call) {
      const { args } = call;
      const { reply } = ctx.state;
-@@ -487,3 +499,31 @@ export const messagingTools: ToolHandlers = {
+@@ -520,3 +532,31 @@ export const messagingTools: ToolHandlers = {
      return call.finish(result);
    },
  };
@@ -95,10 +100,10 @@ index a372f29..1167fce 100644
 +  }
 +}
 diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-index f40f469..b59a61c 100644
+index 2e3b3ac65..091cf8e70 100644
 --- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-@@ -177,6 +177,30 @@ export const conversationTools: ConnectorTool[] = [
+@@ -208,6 +208,30 @@ export const conversationTools: ConnectorTool[] = [
        required: ["emoji"],
      },
    },
@@ -130,7 +135,7 @@ index f40f469..b59a61c 100644
      name: "request_secret",
      get description() {
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index db7cc4d..f0508a4 100644
+index 18d8ff696..e1562e2a7 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
 @@ -43,6 +43,10 @@ export const BUILTIN_TOOL_NAMES = [
@@ -144,7 +149,7 @@ index db7cc4d..f0508a4 100644
    "request_secret",
    "generate_secret",
    "list_secrets",
-@@ -131,6 +135,10 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
+@@ -147,6 +151,10 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
    return builtinToolNameSet.has(name);
  }
  
@@ -155,6 +160,3 @@ index db7cc4d..f0508a4 100644
  export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
    const disabled = new Set<string>();
    if (!names) return disabled;
--- 
-2.43.0
-

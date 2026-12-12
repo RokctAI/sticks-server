@@ -8,7 +8,7 @@
 /** Built-in tools a stateless Stick never gets (names from upstream packages/contracts/src/bots/builtin-tools.ts). */
 export const STATELESS_DISABLED_TOOLS: readonly string[] = [
   // memory
-  "remember", "save_memory", "recall_memory", "forget_memory", "reflect_memory", "save_shared_memory", "delete_shared_memory",
+  "remember", "save_memory", "recall_memory", "forget_memory", "reflect_memory", "suggest_team_learning", "delete_shared_memory", "read_memory_archive",
   // notes and to-do lists
   "scratchpad_list", "scratchpad_add", "scratchpad_update", "scratchpad_complete", "scratchpad_remove",
   "board_tickets", "ticket_get", "ticket_create", "ticket_update", "ticket_comment",

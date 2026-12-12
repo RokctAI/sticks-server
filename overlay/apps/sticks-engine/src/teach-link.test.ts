@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { draftTaughtSkill, lessonPrompt, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 
 function fakeDb() {
-  const tokens: Array<{ token_hash: string; bot_id: string; user_id: string }> = [];
+  const tokens: Array<{ token_hash: string; bot_id: string; user_id: string; expires_at: Date }> = [];
   const lessons: Array<unknown[]> = [];
   const skills: Array<unknown[]> = [];
   const query = async (sql: string, v: unknown[] = []) => {
@@ -10,8 +10,8 @@ function fakeDb() {
       for (let i = tokens.length - 1; i >= 0; i--) if (tokens[i]!.bot_id === v[0] && tokens[i]!.user_id === v[1]) tokens.splice(i, 1);
       return [];
     }
-    if (sql.startsWith("INSERT INTO sticks_teach_tokens")) tokens.push({ token_hash: v[0] as string, bot_id: v[1] as string, user_id: v[2] as string });
-    if (sql.startsWith("SELECT user_id FROM sticks_teach_tokens")) return tokens.filter((t) => t.token_hash === v[0] && t.bot_id === v[1]);
+    if (sql.startsWith("INSERT INTO sticks_teach_tokens")) tokens.push({ token_hash: v[0] as string, bot_id: v[1] as string, user_id: v[2] as string, expires_at: v[3] as Date });
+    if (sql.startsWith("SELECT user_id FROM sticks_teach_tokens")) return tokens.filter((t) => t.token_hash === v[0] && t.bot_id === v[1] && t.expires_at > (v[2] as Date));
     if (sql.startsWith("INSERT INTO sticks_teach_lessons")) lessons.push(v);
     if (sql.startsWith("INSERT INTO taught_skills")) skills.push(v);
     return [];
@@ -37,6 +37,16 @@ describe("teach links", () => {
     const a = await mintTeachLink(db.query, "https://x.test", "bot1", "u1", () => "one");
     await mintTeachLink(db.query, "https://x.test", "bot1", "u1", () => "two");
     await expect(ownerOfTeachToken(db.query, "bot1", `Bearer ${tokenOf(a.url)}`)).rejects.toThrow("expired");
+  });
+
+  it("a teach link stops working after its expiry", async () => {
+    const db = fakeDb();
+    const made = new Date("2026-12-01T10:00:00Z");
+    const { url, expiresAt } = await mintTeachLink(db.query, "https://x.test", "bot1", "u1", () => "exp", made);
+    expect(expiresAt).toBe("2026-12-08T10:00:00.000Z");
+    const auth = `Bearer ${tokenOf(url)}`;
+    expect(await ownerOfTeachToken(db.query, "bot1", auth, new Date("2026-12-08T09:59:00Z"))).toBe("u1");
+    await expect(ownerOfTeachToken(db.query, "bot1", auth, new Date("2026-12-08T10:00:01Z"))).rejects.toThrow("expired");
   });
 
   it("refuses a plain http engine address", async () => {

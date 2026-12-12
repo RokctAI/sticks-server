@@ -10,10 +10,10 @@ github_attach_repo and github_detach_repo (Ray 2026-12-07): the company gives th
  2 files changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 9a7982a..35532c2 100644
+index da3e88731..e027d732a 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -169,7 +169,11 @@ export const sticksTools: ConnectorTool[] = [
+@@ -196,7 +196,11 @@ export const sticksTools: ConnectorTool[] = [
    },
    // Sticks (patch 0032): GitHub through the Sticks GitHub App, on the repos the company gave the App. Code, research,
    // docs: any repo. Reads run free; every write asks the owner.
@@ -27,10 +27,10 @@ index 9a7982a..35532c2 100644
    {
      name: "github_read_file",
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 95fcef7..5d128c4 100644
+index 70dbbcd7f..4e55aa1f5 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -80,6 +80,8 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -83,6 +83,8 @@ export const BUILTIN_TOOL_NAMES = [
    "pulsar_submit",
    // Sticks (patch 0032): GitHub through the Sticks GitHub App.
    "github_list_repos",
@@ -39,7 +39,7 @@ index 95fcef7..5d128c4 100644
    "github_get_repo",
    "github_read_file",
    "github_write_file",
-@@ -214,6 +216,8 @@ export const STICKS_TOOL_NAMES = [
+@@ -236,6 +238,8 @@ export const STICKS_TOOL_NAMES = [
    "pulsar_submit",
    // Sticks (patch 0032)
    "github_list_repos",
@@ -48,6 +48,3 @@ index 95fcef7..5d128c4 100644
    "github_get_repo",
    "github_read_file",
    "github_write_file",
--- 
-2.43.0
-

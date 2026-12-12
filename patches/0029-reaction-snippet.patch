@@ -14,7 +14,7 @@ Ray 2026-12-06: "Snippet is fine".
 
 diff --git a/packages/adapters/src/runs/assembly/reply-context-sticks.test.ts b/packages/adapters/src/runs/assembly/reply-context-sticks.test.ts
 new file mode 100644
-index 0000000..942c380
+index 000000000..942c38010
 --- /dev/null
 +++ b/packages/adapters/src/runs/assembly/reply-context-sticks.test.ts
 @@ -0,0 +1,13 @@
@@ -32,10 +32,10 @@ index 0000000..942c380
 +  expect(out.readWhole).toMatch(/read_history/);
 +});
 diff --git a/packages/adapters/src/runs/assembly/reply-context.ts b/packages/adapters/src/runs/assembly/reply-context.ts
-index 0515100..dc02d5b 100644
+index e12464cb4..dbef21e28 100644
 --- a/packages/adapters/src/runs/assembly/reply-context.ts
 +++ b/packages/adapters/src/runs/assembly/reply-context.ts
-@@ -29,6 +29,19 @@ function messageBlocks(message: QuotedMessage): MessageBlock[] {
+@@ -31,6 +31,19 @@ function messageBlocks(message: QuotedMessage): MessageBlock[] {
    return storedMessageBlocks(message);
  }
  
@@ -52,20 +52,17 @@ index 0515100..dc02d5b 100644
 +  };
 +}
 +
- function replyContext(source: ReplyMessage, threadId: string): string | undefined {
-   const target = source.replyTo;
-   if (!target || target.threadId !== threadId) return undefined;
-@@ -43,7 +56,9 @@ function replyContext(source: ReplyMessage, threadId: string): string | undefine
-       : undefined;
-   const targetPayload = excerpt
-     ? { quotedText: truncateReplyQuote(excerpt) }
+ /** The note on what a reply points at, and the quotes whose comments it carries. */
+ function replyContext(
+   source: ReplyMessage,
+@@ -66,7 +79,9 @@ function replyContext(
+             }
+           : {}),
+       }
 -    : (() => {
-+    : emoji && !wholePage
++    : emoji && !wholePage && target
 +      ? reactionSnippet(blocksToAgentHistoryText(messageBlocks(target)))
 +      : (() => {
-         const content = blocksToAgentHistoryText(messageBlocks(target));
+         const content = target ? blocksToAgentHistoryText(messageBlocks(target)) : "";
          return {
            content: content.slice(0, 20_000),
--- 
-2.43.0
-

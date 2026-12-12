@@ -1,9 +1,9 @@
 # What we run. Single record of the upstream version. Changed only by a reviewed PR
 # (the sync robot proposes it as a draft PR). Plain KEY=VALUE, read by the hub and scripts.
 UPSTREAM_REPO=https://github.com/elie222/rakazo
-TAG=v0.16.0
-COMMIT=6e24f7e63a80272b09ce1a5d89c0f33a41682365
+TAG=v0.26.0
+COMMIT=7330162c68691d1fe9218af25ed8ec426d615e8d
 APP_IMAGE=ghcr.io/elie222/rakazo/app
-APP_IMAGE_DIGEST=sha256:21e195e9dbee671b517a046a42ecc87628e5bd02534fdeae0b0b9290d80d01a0
+APP_IMAGE_DIGEST=sha256:252f03f5e4cabf6bffb8ff21a130f507f8cacb179028f5d76723a6ec5a3626f9
 COMPUTER_IMAGE=ghcr.io/elie222/rakazo/computer
-COMPUTER_IMAGE_DIGEST=sha256:a65de448b43f0668189fa05588fe7786115e0440f12f7ad3d5e3d7605078a431
+COMPUTER_IMAGE_DIGEST=sha256:9bf787f93854e5e59f85d8df82b78b3b223dc8c2f208a1f3759befd3a162c5da

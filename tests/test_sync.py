@@ -1,4 +1,7 @@
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -338,3 +341,34 @@ class ReportingLines(unittest.TestCase):
         r.create_stick(st, "hr", "c", "x", "cos")
         self.assertEqual(st["sticks"]["c"]["reports_to"], "cos")
         self.assertEqual(st["sticks"]["c"]["created_by"], "hr")
+
+
+class BuildEnvTests(unittest.TestCase):
+    def test_the_build_environment_has_no_org_token_or_token_bearing_git_config(self):
+        env = s.build_env({
+            "PATH": "/usr/bin",
+            "GH_TOKEN": "t1",
+            "GITHUB_TOKEN": "t2",
+            "MONOREPO_PAT": "t3",
+            "GIT_CONFIG_KEY_0": "url.https://x-access-token:t3@github.com/.insteadOf",
+            "CI": "true",
+        })
+        self.assertEqual(env, {"PATH": "/usr/bin", "CI": "true"})
+
+    def test_the_overlay_build_is_started_with_that_environment(self):
+        seen = {}
+
+        def fake_run(cmd, check=True, env=None, **_):
+            seen["env"] = env
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        original = s.run
+        s.run = fake_run
+        try:
+            os.environ["GH_TOKEN"] = "org-token-for-the-check"
+            s.build_overlay("v9.9.9", Path(tempfile.gettempdir()) / "unused-build-dir")
+        finally:
+            s.run = original
+            os.environ.pop("GH_TOKEN", None)
+        self.assertNotIn("GH_TOKEN", seen["env"])
+        self.assertNotIn("org-token-for-the-check", seen["env"].values())

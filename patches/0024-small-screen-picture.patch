@@ -1,19 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 12 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: small screen picture
+
 Sticks: computer/preview takes small: true and answers with a small JPEG (long edge 1024, quality 50) and its size,
 for the Live screen, which reads it every 2 seconds while a person watches. Only people see it; no model does.
-
+---
 diff --git a/apps/api/src/routes/computer.ts b/apps/api/src/routes/computer.ts
-index 1e476e4..aa31616 100644
+index 5ddb0f102..e07d2b3d7 100644
 --- a/apps/api/src/routes/computer.ts
 +++ b/apps/api/src/routes/computer.ts
-@@ -25,6 +25,7 @@ import {
+@@ -24,6 +24,7 @@ import {
    scheduleComputerSleep,
    screenLeaseIdForRun,
    sleepDeferReason,
 +  smallScreenPicture,
    toComputerRef,
    touchRunningComputer,
-   WorkspacePathError,
-@@ -778,6 +779,15 @@ export function computerRoutes(ctx: RouterContext) {
+   unwrapObjectAgentHomeStore,
+@@ -841,6 +842,15 @@ export function computerRoutes(ctx: RouterContext) {
              return null;
            });
          if (!observation || !(await stillWaiting())) return { image: null };
@@ -30,11 +35,11 @@ index 1e476e4..aa31616 100644
          return { image: `data:${observation.mimeType};base64,${data}` };
        }),
 diff --git a/packages/adapters/src/index.ts b/packages/adapters/src/index.ts
-index 5308b5b..3ab14d4 100644
+index 887087802..d93734d8b 100644
 --- a/packages/adapters/src/index.ts
 +++ b/packages/adapters/src/index.ts
-@@ -101,6 +101,7 @@ export * from "./media/media-generation-provider.js";
- export * from "./media/media-model-choices.js";
+@@ -140,6 +140,7 @@ export * from "./media/media-model-choices.js";
+ export { imageConnectionProvider } from "./media/media-sources.js";
  export * from "./media/media-usage.js";
  export * from "./media/media-video-poll.js";
 +export * from "./media/screen-picture.js";
@@ -43,7 +48,7 @@ index 5308b5b..3ab14d4 100644
  export * from "./meetings/meeting-provider.js";
 diff --git a/packages/adapters/src/media/screen-picture.test.ts b/packages/adapters/src/media/screen-picture.test.ts
 new file mode 100644
-index 0000000..32f7fee
+index 000000000..32f7fee58
 --- /dev/null
 +++ b/packages/adapters/src/media/screen-picture.test.ts
 @@ -0,0 +1,17 @@
@@ -66,7 +71,7 @@ index 0000000..32f7fee
 +});
 diff --git a/packages/adapters/src/media/screen-picture.ts b/packages/adapters/src/media/screen-picture.ts
 new file mode 100644
-index 0000000..5ca579b
+index 000000000..5ca579be9
 --- /dev/null
 +++ b/packages/adapters/src/media/screen-picture.ts
 @@ -0,0 +1,17 @@
@@ -88,10 +93,10 @@ index 0000000..5ca579b
 +  return { data, mimeType: "image/jpeg", width: info.width, height: info.height };
 +}
 diff --git a/packages/contracts/src/computers/computers-rpc.ts b/packages/contracts/src/computers/computers-rpc.ts
-index 06e791a..f9bf2cd 100644
+index 7f60e420a..2492a27c0 100644
 --- a/packages/contracts/src/computers/computers-rpc.ts
 +++ b/packages/contracts/src/computers/computers-rpc.ts
-@@ -110,9 +110,17 @@ export const computersRpc = {
+@@ -140,9 +140,17 @@ export const computersRpc = {
            botId: Id,
            /** The run a needs-you card shows; no image once that run stops waiting. */
            runId: Id.optional(),
@@ -107,6 +112,6 @@ index 06e791a..f9bf2cd 100644
 +          height: z.number().optional(),
 +        }),
 +      ),
-     heartbeat: oc.input(botId).output(z.object({ ok: z.literal(true) })),
-   },
- };
+     heartbeat: oc
+       .input(botId.extend({ controlLeaseId: Id.optional() }))
+       .output(z.object({ ok: z.literal(true) })),
