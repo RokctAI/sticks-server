@@ -30,9 +30,17 @@ import {
   stickLimitArgs,
 } from "./policy.js";
 import { registryFor, type StickUids } from "./uids.js";
+import { VmQueue, jobsAtOnceForPlan, runInMicroVm, vmSettingsFromEnv, vmWorks } from "./microvm.js";
+
+/**
+ * Firecracker jobs (microvm.ts) when STICKS_VM=firecracker and a probe VM boots at start; otherwise commands run
+ * under the Stick's uid. Set by startHelper.
+ */
+let vmSettings: ReturnType<typeof vmSettingsFromEnv>;
+let vmQueue: VmQueue | undefined;
 
 export type SandboxRequest =
-  | { id: string; op: "exec"; stickId: string; command: string; timeoutMs?: number }
+  | { id: string; op: "exec"; stickId: string; command: string; timeoutMs?: number; tenant?: string; plan?: string; allowSites?: string[] }
   | { id: string; op: "read"; stickId: string; path: string }
   | { id: string; op: "write"; stickId: string; path: string; content: string }
   /** Binary-safe: the file's bytes, base64 encoded. */
@@ -55,6 +63,12 @@ export type CommandResult = {
 export type Isolation = { uids: StickUids } | undefined;
 
 const MAX_COMMAND_CHARS = 10_000;
+
+/** A job's allowed sites: plain host names only, at most 50. Anything else is dropped. */
+function sitesFrom(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((s): s is string => typeof s === "string" && /^(\*\.)?[a-z0-9.-]{1,253}$/i.test(s)).slice(0, 50);
+}
 /** After a command ends or is killed, the reply goes out after this long even if a job still holds the pipes. */
 export const KILL_GRACE_MS = 200;
 /** A file operation child that takes longer than this is killed. */
@@ -303,7 +317,15 @@ export async function handleRequest(
         const requested = request.timeoutMs ?? COMMAND_LIMITS.timeoutMs;
         const timeoutMs = Math.min(Math.max(requested, 1), COMMAND_LIMITS.maxTimeoutMs);
         const key = `${root}\0${request.stickId}`;
-        const result = await oneAtATime(key, () => runCommand(home, request.command, timeoutMs, uid));
+        const vm = vmSettings;
+        const queue = vmQueue;
+        const result = await oneAtATime(key, () =>
+          vm && queue
+            ? queue.run(request.tenant ?? request.stickId, jobsAtOnceForPlan(request.plan), () =>
+                runInMicroVm(vm, home, request.command, timeoutMs, uid, undefined, sitesFrom(request.allowSites)),
+              )
+            : runCommand(home, request.command, timeoutMs, uid),
+        );
         return { id: request.id, ok: true, result };
       }
       case "read": {
@@ -387,6 +409,14 @@ function serveConnection(root: string, socket: Socket) {
  * Stick's uid can delete the socket or put another one in its place.
  */
 export async function startHelper(options: { root: string; socketPath: string }): Promise<Server> {
+  const wanted = vmSettingsFromEnv();
+  if (wanted && (await vmWorks(wanted))) {
+    vmSettings = wanted;
+    vmQueue = new VmQueue(wanted);
+    console.log(JSON.stringify({ msg: "Stick jobs run in Firecracker microVMs", max: wanted.maxVms }));
+  } else if (wanted) {
+    console.error(JSON.stringify({ msg: "Firecracker probe VM did not boot: Stick jobs stay in the per-uid sandbox" }));
+  }
   await mkdir(dirname(options.socketPath), { recursive: true });
   await unlink(options.socketPath).catch(() => undefined);
   const server = createServer((socket) => serveConnection(options.root, socket));
