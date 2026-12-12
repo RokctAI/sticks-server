@@ -169,8 +169,9 @@ export const BOARDS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_board_sitting
   seated_at timestamptz,
   closed_at timestamptz,
   minutes text
-);
-ALTER TABLE sticks_board_sittings ADD COLUMN IF NOT EXISTS used_micros bigint`;
+)`;
+/** One statement per query: Prisma's raw query fails on several at once ("reading 'map'"). */
+export const BOARDS_COST_SQL = `ALTER TABLE sticks_board_sittings ADD COLUMN IF NOT EXISTS used_micros bigint`;
 
 /** What the chief of staff's brief and review add, so a shift or a big decision calls the right board. Pure; tested. */
 export function boardCallRule(): string {
@@ -448,6 +449,7 @@ export type MeetingCost = { id: string; board: BoardKind; title: string; reason:
 /** Each sitting in the last [days] with its cost in credits (null while it still sits). Pure mapping over rows. */
 export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, now: Date = new Date()): Promise<MeetingCost[]> {
   await query(BOARDS_TABLE_SQL, []);
+  await query(BOARDS_COST_SQL, []);
   const since = new Date(now.getTime() - days * 86_400_000);
   const rows = (await query(
     `SELECT id, board, reason, opened_at, closed_at, used_micros FROM sticks_board_sittings WHERE space_id = $1 AND opened_at >= $2 ORDER BY opened_at DESC`,
@@ -472,6 +474,7 @@ export async function meetingCosts(query: SqlQuery, spaceId: string, days = 30, 
 export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promise<{ opened: number; closed: number }> {
   const { query } = deps;
   await query(BOARDS_TABLE_SQL, []);
+  await query(BOARDS_COST_SQL, []);
   // Sittings closed before deletion was the rule left their Sticks archived: delete those too.
   const left = (await query(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL AND "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%'`, [])) as Array<{ id: string }>;
   await deleteSittingSticks(query, left.map((r) => r.id));
