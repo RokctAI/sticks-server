@@ -11,10 +11,10 @@ The Sticks app's Email card says "Sent from your <app>" from the ask's app field
  3 files changed, 36 insertions(+)
 
 diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
-index 51f467d..745c2eb 100644
+index d5b3872be..592e49f1f 100644
 --- a/packages/adapters/src/approvals/approval-ask.test.ts
 +++ b/packages/adapters/src/approvals/approval-ask.test.ts
-@@ -632,3 +632,14 @@ describe("Sticks tender submit card", () => {
+@@ -772,3 +772,14 @@ describe("Sticks tender submit card", () => {
      expect(b.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
    });
  });
@@ -30,10 +30,10 @@ index 51f467d..745c2eb 100644
 +  });
 +});
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index 2f8af65..4047f79 100644
+index cbe43631d..e01931dc2 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
-@@ -73,12 +73,35 @@ export type ApprovalCardOptions = {
+@@ -75,11 +75,36 @@ export type ApprovalCardOptions = {
    allowOutgoingDraft?: boolean;
  };
  
@@ -53,7 +53,7 @@ index 2f8af65..4047f79 100644
    toolName: string,
    args: Record<string, unknown>,
    secrets: string[],
-   options?: ApprovalCardOptions,
++  options?: ApprovalCardOptions,
 +): MessageBlock {
 +  const block = buildApprovalAskBlockUpstream(effectId, toolName, args, secrets, options);
 +  const app = sticksMailboxApp(toolName);
@@ -66,14 +66,24 @@ index 2f8af65..4047f79 100644
 +  args: Record<string, unknown>,
 +  secrets: string[],
 +  options?: ApprovalCardOptions,
- ): MessageBlock {
++): MessageBlock {
    // Sticks: a tender's final Submit (Ray 2026-12-06: only the owner approves, every time). The card carries the
    // portal, the tender, the closing time and the files as JSON, so the Sticks app draws its tender slip, and it never
+   // offers Always allow.
+@@ -102,8 +127,6 @@ export function buildApprovalAskBlock(
+       ],
+     };
+   }
+-  options?: ApprovalCardOptions,
+-): MessageBlock {
+   const onceOnly = !toolAllowsStandingApproval(toolName) || Boolean(options?.onceOnly);
+   const draft = options?.allowOutgoingDraft
+     ? outgoingDraftForApproval(options, args, secrets)
 diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
-index b10bbe0..c7066c7 100644
+index b5b9e260d..18704a276 100644
 --- a/packages/contracts/src/threads/message-blocks.ts
 +++ b/packages/contracts/src/threads/message-blocks.ts
-@@ -123,6 +123,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+@@ -158,6 +158,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
      text: z.string(),
      approvalEffectId: Id.optional(),
      outgoingDraft: OutgoingDraft.optional(),
@@ -82,6 +92,3 @@ index b10bbe0..c7066c7 100644
      instructionUpdate: z
        .object({
          botId: Id,
--- 
-2.43.0
-

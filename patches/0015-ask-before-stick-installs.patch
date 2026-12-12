@@ -15,7 +15,7 @@ Sticks: install, download-and-run and chmod +x commands in the Stick's own compu
 
 diff --git a/packages/adapters/src/runs/tools/install-command.test.ts b/packages/adapters/src/runs/tools/install-command.test.ts
 new file mode 100644
-index 0000000..981cf60
+index 000000000..981cf6020
 --- /dev/null
 +++ b/packages/adapters/src/runs/tools/install-command.test.ts
 @@ -0,0 +1,18 @@
@@ -39,7 +39,7 @@ index 0000000..981cf60
 +});
 diff --git a/packages/adapters/src/runs/tools/install-command.ts b/packages/adapters/src/runs/tools/install-command.ts
 new file mode 100644
-index 0000000..3917101
+index 000000000..3917101f9
 --- /dev/null
 +++ b/packages/adapters/src/runs/tools/install-command.ts
 @@ -0,0 +1,70 @@
@@ -114,16 +114,16 @@ index 0000000..3917101
 +  return false;
 +}
 diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
-index 4c63ff4..73051a0 100644
+index 0f32585b2..adbfe605b 100644
 --- a/packages/adapters/src/runs/tools/run-tool-gate.ts
 +++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
 @@ -1,4 +1,5 @@
  import type { AgentToolExecutionObserver, ConnectorCall } from "@rakazo/adapter-kit";
 +import { isInstallOrDownloadRunCommand } from "./install-command.js";
  import {
+   approvalEffectStatusSources,
    approvalModeFromPreference,
-   batchActions,
-@@ -375,7 +376,7 @@ export async function gateToolCall(
+@@ -463,7 +464,7 @@ export async function gateToolCall(
              ),
            )
          : false));
@@ -132,7 +132,7 @@ index 4c63ff4..73051a0 100644
      ? await userComputerGate(ctx, approvalResolved.decision === "deny", name, args, mode)
      : planActionGate({
          resolved: approvalResolved,
-@@ -391,6 +392,13 @@ export async function gateToolCall(
+@@ -481,6 +482,13 @@ export async function gateToolCall(
          newDestination: siteGate === "new",
          purchase: paying,
        });
@@ -146,6 +146,3 @@ index 4c63ff4..73051a0 100644
    if (plan === "deny") {
      await auditToolCall(ctx, name, "denied", {
        reason: approvalResolved.decision === "deny" ? "rule" : "never_asks",
--- 
-2.43.0
-

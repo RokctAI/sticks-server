@@ -1,8 +1,8 @@
 diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
-index e02c55e..060bc0d 100644
+index 11c63c493..e393fdfc1 100644
 --- a/packages/adapters/src/models/model-selection.ts
 +++ b/packages/adapters/src/models/model-selection.ts
-@@ -246,6 +246,8 @@ export async function modelCredentialAuthKindsForSpace(
+@@ -250,6 +250,8 @@ export async function modelCredentialAuthKindsForSpace(
    scope: Pick<Actor, "userId" | "spaceId">,
    hostedProvider?: string,
  ): Promise<SpaceCatalogAuth> {
@@ -11,7 +11,7 @@ index e02c55e..060bc0d 100644
    const allowlist = modelProviderAllowlist();
    const providers =
      modelCreditOfferings()?.offerings.map((entry) => entry.provider) ??
-@@ -1162,6 +1164,13 @@ export function pinnedModelCredentialError(
+@@ -1249,6 +1251,13 @@ export function pinnedModelCredentialError(
   * A server key is available only to a funded organization and only for its configured provider.
   * A personal connection takes precedence over hosted credits in every funding mode.
   */
@@ -25,7 +25,7 @@ index e02c55e..060bc0d 100644
  export async function hasHostedModelCredits(
    prisma: PrismaClient,
    scope: { userId: string; spaceId: string },
-@@ -1176,6 +1185,15 @@ export async function hasHostedModelCredits(
+@@ -1263,6 +1272,15 @@ export async function hasHostedModelCredits(
        : deployment.provider !== provider)
    )
      return false;

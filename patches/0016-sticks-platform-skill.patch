@@ -1,9 +1,9 @@
 diff --git a/packages/adapters/src/tools/builtin-skills.prompt.ts b/packages/adapters/src/tools/builtin-skills.prompt.ts
-index 4ef25ac8a..e575c4f1a 100644
+index 1f5ac9ad8..cdd6b2610 100644
 --- a/packages/adapters/src/tools/builtin-skills.prompt.ts
 +++ b/packages/adapters/src/tools/builtin-skills.prompt.ts
-@@ -61,13 +61,9 @@ const SKILLS: Array<{ name: string; description: string; body: string }> = [
- 4. Synthesize a verdict: ship, ship after fixes, or do not ship. List the confirmed findings ordered by severity, each with its location and failure scenario, then any open questions. If nothing survived verification, say so plainly instead of inventing nitpicks.`,
+@@ -56,15 +56,9 @@ Ask one question at a time.
+ If a question can be answered by exploring the codebase or available context, explore it instead of asking.`,
    },
    {
 -    name: "Rakazo",
@@ -11,6 +11,8 @@ index 4ef25ac8a..e575c4f1a 100644
 -    body: `Answer questions about Rakazo itself from its docs. Fetch the matching page with web_fetch before answering, then answer briefly in your own words and link the page. If fetching fails or is unavailable, answer only what this index says and link the page. Never invent menus, buttons, or steps the page doesn't show. Account-specific facts (credit balance, plan, usage) aren't in the docs: point to the screen that shows them.
 -
 -${RAKAZO_DOCS.map(([topics, url]) => `- ${topics}: ${url}`).join("\n")}
+-
+-In the release notes, entries under Unreleased are not in a release yet, and a self-hosted server may run an older release than the newest one listed.
 -
 -Rakazo is open source; its code is at github.com/elie222/rakazo.`,
 +    name: "Sticks",

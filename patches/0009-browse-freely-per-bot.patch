@@ -1,47 +1,47 @@
 diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
-index 4c63ff4ea..7b26e5fef 100644
+index 0af62c699..7708122b2 100644
 --- a/packages/adapters/src/runs/tools/run-tool-gate.ts
 +++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
-@@ -194,6 +194,7 @@ export async function gateToolCall(
-             (name === "web_fetch" && RAKAZO_DOCS_URLS.includes(fetchUrl)) ||
+@@ -248,6 +248,7 @@ export async function gateToolCall(
              (await ctx.trust.loadTrustedSites()).has(fetchSite),
            rules: await ctx.trust.loadApprovalRules(),
+           toolName: name,
 +          browsingBotId: name === "web_fetch" ? ctx.bot.id : undefined,
          })
        : "allow";
    // A tool watch repeats its read unattended, so it passes the read check that call would now.
 diff --git a/packages/contracts/src/integrations/approvals.ts b/packages/contracts/src/integrations/approvals.ts
-index 0935b0514..c96da5745 100644
+index 0f8749d9b..685327479 100644
 --- a/packages/contracts/src/integrations/approvals.ts
 +++ b/packages/contracts/src/integrations/approvals.ts
-@@ -4,7 +4,7 @@ import { Id } from "../ids.js";
+@@ -9,7 +9,7 @@ export const APPROVAL_RULES_CHANGED = "APPROVAL_RULES_CHANGED";
  export const ActionApprovalRuleSchema = z.object({
    id: Id,
    effect: z.enum(["always_allow", "require_approval", "deny"]),
--  matchKind: z.enum(["tool", "connector", "category", "site"]),
-+  matchKind: z.enum(["tool", "connector", "category", "site", "browse"]),
+-  matchKind: z.enum(["tool", "connector", "category", "site", "connection_tool"]),
++  matchKind: z.enum(["tool", "connector", "category", "site", "connection_tool", "browse"]),
    matchValue: z.string(),
    createdAt: z.string(),
  });
 diff --git a/packages/contracts/src/integrations/integrations-rpc.ts b/packages/contracts/src/integrations/integrations-rpc.ts
-index 422b3bf10..4776ffcea 100644
+index cb2e8acf6..886d2cad8 100644
 --- a/packages/contracts/src/integrations/integrations-rpc.ts
 +++ b/packages/contracts/src/integrations/integrations-rpc.ts
-@@ -295,7 +295,8 @@ export const integrationsRpc = {
-       .input(
-         settingsScopeInput.extend({
-           effect: z.enum(["always_allow", "require_approval", "deny"]),
--          matchKind: z.enum(["tool", "connector", "site"]),
-+          // "browse": matchValue is a bot id; that bot reads any site without asking.
-+          matchKind: z.enum(["tool", "connector", "site", "browse"]),
-           matchValue: z.string().trim().min(1),
-         }),
-       )
+@@ -354,7 +354,8 @@ export const integrationsRpc = {
+         approvalWriteInput
+           .extend({
+             effect: z.enum(["always_allow", "require_approval", "deny"]),
+-            matchKind: z.enum(["tool", "connector", "site", "connection_tool"]),
++            // "browse": matchValue is a bot id; that bot reads any site without asking.
++            matchKind: z.enum(["tool", "connector", "site", "connection_tool", "browse"]),
+             matchValue: z.string().trim().min(1),
+           })
+           .refine(
 diff --git a/packages/core/src/runs/action-approval.test.ts b/packages/core/src/runs/action-approval.test.ts
-index 15f47c2a8..791a5cc5e 100644
+index f3fcb550b..51fbfa225 100644
 --- a/packages/core/src/runs/action-approval.test.ts
 +++ b/packages/core/src/runs/action-approval.test.ts
-@@ -1294,3 +1294,18 @@ describe("unattendedApprovalExpireAfterMs", () => {
+@@ -1462,3 +1462,18 @@ describe("unattendedApprovalExpireAfterMs", () => {
      }
    });
  });
@@ -51,38 +51,22 @@ index 15f47c2a8..791a5cc5e 100644
 +    ({ id: "r", createdAt: "", effect, matchKind, matchValue }) as never;
 +  it("lets only the named bot read any site", () => {
 +    const rules = [rule("browse", "BotA")];
-+    expect(outboundSiteGate({ site: "news.test", trusted: false, rules, browsingBotId: "bota" })).toBe("allow");
-+    expect(outboundSiteGate({ site: "news.test", trusted: false, rules, browsingBotId: "botb" })).toBe("new");
-+    expect(outboundSiteGate({ site: "news.test", trusted: false, rules })).toBe("new");
++    expect(outboundSiteGate({ site: "news.test", trusted: false, rules, toolName: "web_fetch", browsingBotId: "bota" })).toBe("allow");
++    expect(outboundSiteGate({ site: "news.test", trusted: false, rules, toolName: "web_fetch", browsingBotId: "botb" })).toBe("new");
++    expect(outboundSiteGate({ site: "news.test", trusted: false, rules, toolName: "web_fetch" })).toBe("new");
 +  });
 +  it("needs an always-allow rule", () => {
 +    const rules = [rule("browse", "bota", "deny")];
-+    expect(outboundSiteGate({ site: "news.test", trusted: false, rules, browsingBotId: "bota" })).toBe("new");
++    expect(outboundSiteGate({ site: "news.test", trusted: false, rules, toolName: "web_fetch", browsingBotId: "bota" })).toBe("new");
 +  });
 +});
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index bc86429e6..776b85ac8 100644
+index fa0f12937..fe7f9b75f 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -493,8 +493,14 @@ export function outboundSiteGate(input: {
-   site: string;
-   trusted: boolean;
-   rules: ActionApprovalRule[];
-+  /** The bot reading the site, given only for a read (web_fetch), never a paid request. */
-+  browsingBotId?: string;
- }): "allow" | "new" {
--  return input.trusted || siteAlwaysAllowed(input.rules, input.site) ? "allow" : "new";
-+  return input.trusted ||
-+    siteAlwaysAllowed(input.rules, input.site) ||
-+    browsesFreely(input.rules, input.browsingBotId)
-+    ? "allow"
-+    : "new";
+@@ -505,6 +505,22 @@ export function clicksBeforeTyping(args: Record<string, unknown>): boolean {
+   );
  }
- 
- /**
-@@ -503,6 +509,22 @@ export function outboundSiteGate(input: {
-  */
- export const SITE_SENDING_TOOLS: ReadonlySet<string> = new Set(["web_fetch", "paid_request"]);
  
 +/**
 + * "Browse freely" (per bot): an always-allow rule of kind "browse" naming the bot lets its
@@ -100,6 +84,20 @@ index bc86429e6..776b85ac8 100644
 +  );
 +}
 +
- export function siteAlwaysAllowed(rules: ActionApprovalRule[], site: string): boolean {
-   return rules.some(
-     (rule) =>
+ /**
+  * web_fetch sends its whole URL, query string included, to the site it names, so a site this run
+  * was not given is a new destination that injected text could have picked. Trusted sites (named in
+@@ -517,8 +533,12 @@ export function outboundSiteGate(input: {
+   trusted: boolean;
+   rules: ActionApprovalRule[];
+   toolName: string;
++  /** The bot reading the site, given only for a read (web_fetch), never a paid request. */
++  browsingBotId?: string;
+ }): "allow" | "new" {
+-  return input.trusted || siteAlwaysAllowed(input.rules, input.site, input.toolName)
++  return input.trusted ||
++    siteAlwaysAllowed(input.rules, input.site, input.toolName) ||
++    browsesFreely(input.rules, input.browsingBotId)
+     ? "allow"
+     : "new";
+ }

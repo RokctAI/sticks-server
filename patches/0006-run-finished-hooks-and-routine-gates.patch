@@ -1,9 +1,9 @@
 diff --git a/packages/adapters/src/runs/assembly/run-routines.ts b/packages/adapters/src/runs/assembly/run-routines.ts
-index a21a768d7..b4e300b0f 100644
+index ae02e0242..5414b15f4 100644
 --- a/packages/adapters/src/runs/assembly/run-routines.ts
 +++ b/packages/adapters/src/runs/assembly/run-routines.ts
-@@ -165,6 +165,18 @@ function nextScheduledRunAt(
-     : nextRoutineRunDateAcross(routine.crons, scheduledAt, new Date(Date.now()), routine.timezone);
+@@ -152,6 +152,18 @@ async function isMemberChat(deps: ExecutorDeps, threadId: string): Promise<boole
+   return Boolean(thread?.memberUserId);
  }
  
 +/**
@@ -21,20 +21,21 @@ index a21a768d7..b4e300b0f 100644
  export async function wakeRoutine(deps: ExecutorDeps, routineId: string, scheduledFor: string) {
    const scheduledAt = new Date(scheduledFor);
    if (!Number.isFinite(scheduledAt.getTime())) return;
-@@ -180,7 +192,7 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
-   )
-     return;
-   if (await deferFutureRoutine(deps.jobs, routineId, scheduledAt)) return;
--  if (await accountDeactivated(deps.prisma, routine.userId)) {
-+  if ((await accountDeactivated(deps.prisma, routine.userId)) || !(await gatesAllow(routine, scheduledAt))) {
-     // A deactivated owner's routine skips this occurrence without running. A recurring or
-     // watching one keeps its schedule, so it runs again once the owner is back; a one-time
-     // one is spent. A watch that no longer parses keeps the default interval, so the normal
+@@ -188,7 +200,8 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
+     if (skipped.count && nextRunAt)
+       await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
+   };
+-  if (await accountDeactivated(deps.prisma, routine.userId)) return skipOccurrence();
++  if ((await accountDeactivated(deps.prisma, routine.userId)) || !(await gatesAllow(routine, scheduledAt)))
++    return skipOccurrence();
+   const bot = await deps.prisma.bot.findUnique({
+     where: { id: routine.botId },
+     include: { thread: true },
 diff --git a/packages/db/src/threads/events.ts b/packages/db/src/threads/events.ts
-index 879e68d18..4b005eb2c 100644
+index ba8a54fc4..c19b0938e 100644
 --- a/packages/db/src/threads/events.ts
 +++ b/packages/db/src/threads/events.ts
-@@ -765,6 +765,14 @@ async function insertEventAlone(prisma: PrismaClient, input: AppendEventInput) {
+@@ -812,6 +812,14 @@ async function insertEventAlone(prisma: PrismaClient, input: AppendEventInput) {
    return { ...row, ...event, type: input.type };
  }
  
@@ -49,7 +50,7 @@ index 879e68d18..4b005eb2c 100644
  export async function finalizeRun(
    prisma: PrismaClient,
    input: FinalizeRunInput,
-@@ -788,6 +796,11 @@ export async function finalizeRun(
+@@ -835,6 +843,11 @@ export async function finalizeRun(
      "bot.id": input.botId,
    });
    void captureRunAnalytics(prisma, analytics, input.runId, `run.${input.outcome}`);

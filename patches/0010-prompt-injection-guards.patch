@@ -1,8 +1,8 @@
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-context.ts b/packages/adapters/src/runs/assembly/run-assembly-context.ts
-index 8440c7024..73a59b605 100644
+index 11ce00eaa..d9fe144d6 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-context.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-context.ts
-@@ -153,6 +153,7 @@ export async function createRunContext(
+@@ -173,6 +173,7 @@ export async function createRunContext(
      overLimitActionCalls: 0,
      toolResults: new Map(),
      tainted: initiallyTainted,
@@ -11,10 +11,10 @@ index 8440c7024..73a59b605 100644
      outsideText: initialOutsideText,
      // A resumed turn replaces this with the baseline its saved prompt was built from.
 diff --git a/packages/adapters/src/runs/assembly/run-context.ts b/packages/adapters/src/runs/assembly/run-context.ts
-index 024da9bc8..9c59c5922 100644
+index 4c4653524..88b941872 100644
 --- a/packages/adapters/src/runs/assembly/run-context.ts
 +++ b/packages/adapters/src/runs/assembly/run-context.ts
-@@ -215,6 +215,11 @@ export interface RunState {
+@@ -236,6 +236,11 @@ export interface RunState {
     * informs the approval model (see planActionGate's reviewOnly), never refuses a call.
     */
    tainted: boolean;
@@ -27,19 +27,19 @@ index 024da9bc8..9c59c5922 100644
     * Whether outside content other than the owner's own computer output (its shell, screen and
     * computer list) entered the run. Only the routine gate on that computer reads it, so a routine
 diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
-index 7b26e5fef..e772319b3 100644
+index 7708122b2..0f32585b2 100644
 --- a/packages/adapters/src/runs/tools/run-tool-gate.ts
 +++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
 @@ -9,6 +9,8 @@ import {
-   decisiveActionApprovalRules,
-   displayName,
-   humanizeToolName,
+   connectorReadRequiresApproval,
+   connectorToolApprovalIdentity,
+   connectorToolRequiresApproval,
 +  linkCameFromOutside,
 +  taintedRunNeedsPerson,
+   decisiveActionApprovalRules,
+   displayName,
    outboundSiteGate,
-   outsideRunToolRequiresApproval,
-   ownComputerActionNeedsReview,
-@@ -185,9 +187,20 @@ export async function gateToolCall(
+@@ -238,9 +240,20 @@ export async function gateToolCall(
      connectorKind,
      connectorProviders,
    );
@@ -60,18 +60,18 @@ index 7b26e5fef..e772319b3 100644
            site: fetchSite,
            trusted:
              ctx.trust.searchResultUrls.has(fetchUrl) ||
-@@ -312,14 +325,20 @@ export async function gateToolCall(
+@@ -371,14 +384,20 @@ export async function gateToolCall(
    // A reviewed call still fails closed when its review errors, and keeps its approval key.
    const gated = requiresApprovalByDefault || reviewOnly;
    // In Ask and Auto these ask a person every time, whatever started the run.
--  const mandatoryInAnyRun = paying || unattendedWatch || toolRequiresExplicitApproval(name);
+-  const mandatoryInAnyRun = paying || unattendedWatch || explicitApproval;
 +  const mandatoryInAnyRun =
 +    paying ||
 +    unattendedWatch ||
 +    linkFromOutside ||
 +    (approvalToolNames.some((toolName) => taintedRunNeedsPerson(toolName, true)) &&
 +      (await taintedNow())) ||
-+    toolRequiresExplicitApproval(name);
++    explicitApproval;
    // Outside text may have asked for these, so an Always allow rule saved for calls the owner asked
    // for does not skip them; they still go through the approval mode.
    const ignoresAllowRules = routineWrittenAfterOutside || request.ignoresAllowRules;
@@ -81,10 +81,10 @@ index 7b26e5fef..e772319b3 100644
 -    (unattendedWatch || scheduleNamesNewSite || routineAddsEvents || ignoresAllowRules) &&
 +    (unattendedWatch || scheduleNamesNewSite || routineAddsEvents || ignoresAllowRules || linkFromOutside) &&
      !toolRequiresApproval(name, viaConnector);
-   // Never ask runs everything else: only another owner's connection could have been steered into it.
-   const guardedInNeverAsk = name === "respond_agent_connection";
+   // Never ask refuses a capture that outside content could have requested.
+   const outsideScreenshot = attachesScreenshot && request.heldForApproval;
 diff --git a/packages/adapters/src/runs/tools/run-tools.ts b/packages/adapters/src/runs/tools/run-tools.ts
-index 7084ea872..8295455b8 100644
+index 94ee8513c..6b629a7de 100644
 --- a/packages/adapters/src/runs/tools/run-tools.ts
 +++ b/packages/adapters/src/runs/tools/run-tools.ts
 @@ -1,5 +1,16 @@
@@ -105,7 +105,7 @@ index 7084ea872..8295455b8 100644
  import {
    isInternalTermination,
    isTerminatingReplyResult,
-@@ -197,6 +208,34 @@ function errorText(result: unknown): string {
+@@ -244,6 +255,34 @@ function errorText(result: unknown): string {
    return typeof error === "string" ? error : "it was refused.";
  }
  
@@ -140,10 +140,10 @@ index 7084ea872..8295455b8 100644
  async function dispatchTool(
    ctx: RunContext,
    name: string,
-@@ -227,6 +266,24 @@ async function dispatchTool(
-     }
+@@ -275,6 +314,24 @@ async function dispatchTool(
      return refused;
    };
+   const refuse = logRefusal;
 +  // Sticks: Spam and Junk are not read unless the owner's own words in this run ask for them.
 +  const mailName = mailToolName(name, args);
 +  if (mailCallTargetsSpam(mailName, args) && !ownerAskedForSpam(await ctx.trust.loadOwnerWords()))
@@ -165,7 +165,7 @@ index 7084ea872..8295455b8 100644
    if (!strategicInitiativeToolAllowed(name, ctx.run)) {
      return refuse(
        refusal(
-@@ -303,16 +360,16 @@ async function dispatchTool(
+@@ -387,16 +444,16 @@ async function dispatchTool(
    }
    // Only a call that ran can have taken in outside content; one refused above, or whose approval
    // was denied, never did. A call that failed partway still counts.
@@ -183,12 +183,12 @@ index 7084ea872..8295455b8 100644
 -      const ownProfile = name === "update_bot" && !argumentGiven(args.bot_id);
 -      if (toolResultTaintsRun(name) && !ownProfile)
 +      if (outside)
-         await markReadOutsideContent(ctx, result, { ownComputer: ownComputerResult(name) });
-     }
-   };
+         await markReadOutsideContent(ctx, result, {
+           ownComputer: ownComputerResult(name),
+         });
 diff --git a/packages/core/src/hidden-text.test.ts b/packages/core/src/hidden-text.test.ts
 new file mode 100644
-index 000000000..ad1212339
+index 000000000..440f7c644
 --- /dev/null
 +++ b/packages/core/src/hidden-text.test.ts
 @@ -0,0 +1,90 @@
@@ -226,9 +226,9 @@ index 000000000..ad1212339
 +      { id: "1", effect: "always_allow" as const, matchKind: "site" as const, matchValue: "evil.com", createdAt: "" },
 +      { id: "2", effect: "always_allow" as const, matchKind: "browse" as const, matchValue: "bot", createdAt: "" },
 +    ];
-+    expect(outboundSiteGate({ site: "evil.com", trusted: true, rules, fromOutsideContent: true })).toBe("new");
-+    expect(outboundSiteGate({ site: "other.com", trusted: false, rules, browsingBotId: "bot" })).toBe("allow");
-+    expect(outboundSiteGate({ site: "other.com", trusted: false, rules, browsingBotId: "bot", tainted: true })).toBe("new");
++    expect(outboundSiteGate({ site: "evil.com", trusted: true, rules, toolName: "web_fetch", fromOutsideContent: true })).toBe("new");
++    expect(outboundSiteGate({ site: "other.com", trusted: false, rules, toolName: "web_fetch", browsingBotId: "bot" })).toBe("allow");
++    expect(outboundSiteGate({ site: "other.com", trusted: false, rules, toolName: "web_fetch", browsingBotId: "bot", tainted: true })).toBe("new");
 +  });
 +  it("after outside content, sending, deleting and paying need a person", () => {
 +    expect(taintedRunNeedsPerson("send_email", true)).toBe(true);
@@ -457,10 +457,10 @@ index 000000000..c9ddb9b78
 +  return false;
 +}
 diff --git a/packages/core/src/index.ts b/packages/core/src/index.ts
-index 2cd8f4a31..98d6347fc 100644
+index 3028eee7a..07f7ff7e9 100644
 --- a/packages/core/src/index.ts
 +++ b/packages/core/src/index.ts
-@@ -157,3 +157,6 @@ export * from "./threads/thread-message-updates.js";
+@@ -183,3 +183,6 @@ export * from "./threads/thread-message-updates.js";
  export * from "./threads/thread-scroll.js";
  export * from "./threads/thread-snapshot-events.js";
  export * from "./threads/thread-subscription.js";
@@ -740,10 +740,10 @@ index 000000000..0de6d74ce
 +  return { value: walk(value, 0) as T, blocked };
 +}
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index 776b85ac8..687a6471d 100644
+index fe7f9b75f..8fcd38879 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -224,6 +224,18 @@ function innerToolSlugs(args: unknown): string[] {
+@@ -243,6 +243,18 @@ function innerToolSlugs(args: unknown): string[] {
    });
  }
  
@@ -762,8 +762,8 @@ index 776b85ac8..687a6471d 100644
  /** Security-boundary changes cannot be auto-reviewed or permanently allowed. */
  export function toolRequiresExplicitApproval(toolName: string): boolean {
    return EXPLICIT_APPROVAL_BUILTIN_TOOLS.has(toolName);
-@@ -495,10 +507,15 @@ export function outboundSiteGate(input: {
-   rules: ActionApprovalRule[];
+@@ -535,10 +547,15 @@ export function outboundSiteGate(input: {
+   toolName: string;
    /** The bot reading the site, given only for a read (web_fetch), never a paid request. */
    browsingBotId?: string;
 +  /** Sticks: outside content entered the run, so "browse freely" no longer applies. */
@@ -773,7 +773,7 @@ index 776b85ac8..687a6471d 100644
  }): "allow" | "new" {
 +  if (input.fromOutsideContent) return "new";
    return input.trusted ||
-     siteAlwaysAllowed(input.rules, input.site) ||
+     siteAlwaysAllowed(input.rules, input.site, input.toolName) ||
 -    browsesFreely(input.rules, input.browsingBotId)
 +    (!input.tainted && browsesFreely(input.rules, input.browsingBotId))
      ? "allow"

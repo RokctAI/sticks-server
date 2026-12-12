@@ -9,10 +9,10 @@ Sticks (Ray 2026-12-06): the owner can cap an assigned Stick's share of the plan
  1 file changed, 4 insertions(+)
 
 diff --git a/packages/core/src/runs/run-error.ts b/packages/core/src/runs/run-error.ts
-index 19590b7..82b934d 100644
+index cc3301dcd..5a671a160 100644
 --- a/packages/core/src/runs/run-error.ts
 +++ b/packages/core/src/runs/run-error.ts
-@@ -137,8 +137,12 @@ export const STICKS_DAILY_CAP_ERROR =
+@@ -160,8 +160,12 @@ export const STICKS_DAILY_CAP_ERROR =
    "This Stick has reached today's spending limit. Your work so far is saved, and it carries on tomorrow.";
  export const STICKS_UNAVAILABLE_ERROR =
    "Sticks is not available right now. Your work so far is saved. Please try again a little later.";
@@ -25,6 +25,3 @@ index 19590b7..82b934d 100644
    STICKS_DAILY_CAP_ERROR,
    STICKS_UNAVAILABLE_ERROR,
  ]);
--- 
-2.43.0
-

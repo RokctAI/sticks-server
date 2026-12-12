@@ -2,10 +2,10 @@ Sticks: a built-in react tool, so a Stick can put one emoji on the person's mess
 Stored in the engine's sticks_reactions table, which the app reads (overlay/apps/sticks-engine/src/reactions.ts). Free to call, like message_user.
 
 diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-index cf982c3..a372f29 100644
+index 8474de069..849df18d2 100644
 --- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-@@ -277,6 +277,30 @@ export const messagingTools: ToolHandlers = {
+@@ -305,6 +305,30 @@ export const messagingTools: ToolHandlers = {
        }),
      );
    },
@@ -37,10 +37,10 @@ index cf982c3..a372f29 100644
      const { args } = call;
      const { reply } = ctx.state;
 diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-index d159436..f40f469 100644
+index 794dc8400..2e3b3ac65 100644
 --- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-@@ -154,6 +154,29 @@ export const conversationTools: ConnectorTool[] = [
+@@ -185,6 +185,29 @@ export const conversationTools: ConnectorTool[] = [
        };
      },
    },
@@ -71,7 +71,7 @@ index d159436..f40f469 100644
      name: "request_secret",
      get description() {
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 43fef9e..db7cc4d 100644
+index f398565c7..18d8ff696 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
 @@ -41,6 +41,8 @@ export const BUILTIN_TOOL_NAMES = [
@@ -84,10 +84,10 @@ index 43fef9e..db7cc4d 100644
    "generate_secret",
    "list_secrets",
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index bc86429..f087f95 100644
+index 8fcd38879..afdc172c0 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -51,6 +51,7 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+@@ -62,6 +62,7 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
    "list_fleet",
    "list_secrets",
    "message_user",
@@ -95,7 +95,7 @@ index bc86429..f087f95 100644
    "purchase_status",
    "read_email",
    "read_file",
-@@ -302,6 +303,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+@@ -343,6 +344,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "list_fleet",
    "list_secrets",
    "message_user",

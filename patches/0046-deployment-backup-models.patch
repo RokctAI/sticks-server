@@ -10,10 +10,10 @@ Subject: [PATCH] Deployment backup models from STICKS_BACKUP_MODELS, hosted by
  2 files changed, 36 insertions(+), 2 deletions(-)
 
 diff --git a/packages/adapters/src/models/model-roles.ts b/packages/adapters/src/models/model-roles.ts
-index e3c704f..b56451a 100644
+index c2dcd9fec..b5fe77b85 100644
 --- a/packages/adapters/src/models/model-roles.ts
 +++ b/packages/adapters/src/models/model-roles.ts
-@@ -57,7 +57,31 @@ export function deploymentModelRole(
+@@ -83,7 +83,31 @@ export function deploymentModelRole(
        backups: [],
      };
    }
@@ -47,10 +47,10 @@ index e3c704f..b56451a 100644
  
  export type EffectiveModelRole = ModelRoleSettings & {
 diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
-index 060bc0d..471f84d 100644
+index e393fdfc1..f9df3ac66 100644
 --- a/packages/adapters/src/models/model-selection.ts
 +++ b/packages/adapters/src/models/model-selection.ts
-@@ -251,7 +251,7 @@ export async function modelCredentialAuthKindsForSpace(
+@@ -255,7 +255,7 @@ export async function modelCredentialAuthKindsForSpace(
    const allowlist = modelProviderAllowlist();
    const providers =
      modelCreditOfferings()?.offerings.map((entry) => entry.provider) ??
@@ -59,7 +59,7 @@ index 060bc0d..471f84d 100644
    const managedProviders = hostedProvider
      ? (
          await Promise.all(
-@@ -1237,3 +1237,13 @@ export async function validateCreditOfferingChoice(
+@@ -1324,3 +1324,13 @@ export async function validateCreditOfferingChoice(
      (await availableModelCreditOfferings(prisma, secrets, { offeringId, reads })).length > 0
    );
  }
@@ -73,6 +73,3 @@ index 060bc0d..471f84d 100644
 +  const raw = process.env.STICKS_BACKUP_MODELS ?? "";
 +  return [...new Set(raw.split(",").map((part) => part.trim().split("/")[0]?.trim() ?? "").filter(Boolean))];
 +}
--- 
-2.43.0
-

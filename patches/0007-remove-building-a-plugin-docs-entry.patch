@@ -1,5 +1,5 @@
 diff --git a/packages/adapters/src/tools/builtin-skills.prompt.ts b/packages/adapters/src/tools/builtin-skills.prompt.ts
-index 81045b35f..4ef25ac8a 100644
+index b2441bdc2..1f5ac9ad8 100644
 --- a/packages/adapters/src/tools/builtin-skills.prompt.ts
 +++ b/packages/adapters/src/tools/builtin-skills.prompt.ts
 @@ -32,7 +32,6 @@ const RAKAZO_DOCS: ReadonlyArray<readonly [topics: string, url: string]> = [
@@ -9,4 +9,4 @@ index 81045b35f..4ef25ac8a 100644
 -  ["Building a plugin", "https://rakazo.com/docs/build-a-plugin.md"],
    ["Self-hosting", "https://rakazo.com/docs/self-host.md"],
    ["Self-hosted server configuration", "https://rakazo.com/docs/self-host-configuration.md"],
- ];
+   ["Release notes, what changed in each version", "https://rakazo.com/changelog.md"],

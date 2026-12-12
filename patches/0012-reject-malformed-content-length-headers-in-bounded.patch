@@ -43,7 +43,7 @@ index 6e56b9faa..ac0f66492 100644
 +  );
  });
 diff --git a/apps/api/src/http/http-body.ts b/apps/api/src/http/http-body.ts
-index b0a8c7594..d8e4855f0 100644
+index 0c6c3d556..2dd16ab84 100644
 --- a/apps/api/src/http/http-body.ts
 +++ b/apps/api/src/http/http-body.ts
 @@ -4,8 +4,8 @@ import { withAbort } from "@rakazo/core";
@@ -68,8 +68,8 @@ index b0a8c7594..d8e4855f0 100644
        cancelBody(request.body);
        return null;
      }
-@@ -110,3 +110,9 @@ export function cancelBody(body: { cancel(): Promise<void> } | null): void {
-     // Ignore cancel failures.
+@@ -118,3 +118,9 @@ export function parseJson(body: string): unknown {
+     return undefined;
    }
  }
 +

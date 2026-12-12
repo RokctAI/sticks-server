@@ -1,8 +1,8 @@
 diff --git a/apps/api/src/routes/organizations.ts b/apps/api/src/routes/organizations.ts
-index 9992dbdb0..920939565 100644
+index 7a7c54c07..ef8926334 100644
 --- a/apps/api/src/routes/organizations.ts
 +++ b/apps/api/src/routes/organizations.ts
-@@ -30,6 +30,14 @@ function invitationUrl(deps: RouterDeps, invitationId: string): string {
+@@ -34,6 +34,14 @@ function invitationUrl(deps: RouterDeps, invitationId: string): string {
    return new URL(`/join/${invitationId}`, deps.env.webOrigin).toString();
  }
  
@@ -16,8 +16,8 @@ index 9992dbdb0..920939565 100644
 +
  export function organizationsRoutes(ctx: RouterContext) {
    const { deps, authed } = ctx;
-   return {
-@@ -41,6 +49,7 @@ export function organizationsRoutes(ctx: RouterContext) {
+ 
+@@ -66,6 +74,7 @@ export function organizationsRoutes(ctx: RouterContext) {
        ),
        create: authed.organizations.create.handler(({ context, input }) =>
          runAsSystem("create an organization for its owner", async () => {
@@ -26,10 +26,10 @@ index 9992dbdb0..920939565 100644
            try {
              organization = await createOrganizationForUser(deps.prisma, {
 diff --git a/apps/api/src/routes/spaces.ts b/apps/api/src/routes/spaces.ts
-index 14d11a484..b806e0f75 100644
+index eae74406d..ca367020e 100644
 --- a/apps/api/src/routes/spaces.ts
 +++ b/apps/api/src/routes/spaces.ts
-@@ -39,6 +39,14 @@ import { resolveThreadTarget } from "../threads/thread-target.js";
+@@ -48,6 +48,14 @@ import { resolveThreadTarget } from "../threads/thread-target.js";
  import type { RouterContext } from "./context.js";
  import { meDto } from "./shared.js";
  
@@ -44,7 +44,7 @@ index 14d11a484..b806e0f75 100644
  /**
   * Runs `fn` scoped to another of the actor's Spaces. Membership is checked first,
   * so a client-supplied Space id never opens that Space's rows on its own.
-@@ -75,6 +83,7 @@ export function spacesRoutes(ctx: RouterContext) {
+@@ -113,6 +121,7 @@ export function spacesRoutes(ctx: RouterContext) {
        // Seeds a Space whose id does not exist yet; the member limit is checked inside.
        create: authed.spaces.create.handler(({ context, input }) =>
          runAsSystem("create a Space for its member", async () => {

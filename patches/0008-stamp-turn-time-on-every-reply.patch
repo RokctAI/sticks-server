@@ -46,11 +46,11 @@ index 000000000..d5b8a636d
 +CREATE INDEX CONCURRENTLY "messages_tool_work_idx" ON "messages" ("threadId", "seq")
 +WHERE "role" = 'bot' AND jsonb_path_exists("blocks", '$[*] ? (@.kind == "steps" && @.steps.size() > 0)');
 diff --git a/packages/db/src/history/history-retrieval.ts b/packages/db/src/history/history-retrieval.ts
-index 1747e6bfd..e082510f2 100644
+index 255740970..dc0ec3e19 100644
 --- a/packages/db/src/history/history-retrieval.ts
 +++ b/packages/db/src/history/history-retrieval.ts
-@@ -153,8 +153,11 @@ const searchableText = Prisma.sql`jsonb_path_query_array(m.blocks,
-   '$[*] ? (@.kind == "text" || @.kind == "channel_message" || @.kind == "bot_message_received" || @.kind == "bot_message_sent" || @.kind == "handoff").text')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "subagent").task')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "subagent").result')::text || translate(jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "file" || @.kind == "image").name')::text, '._-', '   ') || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "steps").steps[*].label')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "steps").steps[*].note')::text`;
+@@ -167,8 +167,11 @@ const searchableText = Prisma.sql`jsonb_path_query_array(m.blocks,
+   '$[*] ? (@.kind == "text" || @.kind == "channel_message" || @.kind == "bot_message_received" || @.kind == "bot_message_sent" || @.kind == "handoff").text')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "subagent").task')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "subagent").result')::text || translate(jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "file" || @.kind == "image").name')::text, '._-', '   ') || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "steps").steps[*].label')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "steps").steps[*].note')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "products").items[*].title')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "products").items[*].price')::text || jsonb_path_query_array(m.blocks, '$[*] ? (@.kind == "products").items[*].store')::text`;
  const columns = Prisma.sql`m.id, m.seq, m.role, m."runId", m."replyToMessageId", m."createdAt", m.blocks, m."threadId", t."groupId" AS "groupId"`;
  
 -/** Replies that used tools; matches the predicate of messages_tool_work_idx exactly. */
@@ -64,10 +64,10 @@ index 1747e6bfd..e082510f2 100644
    // Match loadRunHistoryMessages: only an unassigned row for this bot means waiting.
    // Cross-chat direct threads use their owning bot; groups retain the reading bot.
 diff --git a/packages/db/src/threads/events.test.ts b/packages/db/src/threads/events.test.ts
-index ce75b879e..280046606 100644
+index 56ba260fc..37f5e8bc6 100644
 --- a/packages/db/src/threads/events.test.ts
 +++ b/packages/db/src/threads/events.test.ts
-@@ -104,6 +104,20 @@ describe("finalizeRun", () => {
+@@ -106,6 +106,20 @@ describe("finalizeRun", () => {
      expect(completedRunBlocks(blocks, null, new Date())).toBe(blocks);
    });
  
@@ -89,10 +89,10 @@ index ce75b879e..280046606 100644
      "retries a transaction conflict and clears the checkpoint on %s without duplicating the terminal event or notification",
      async (outcome) => {
 diff --git a/packages/db/src/threads/events.ts b/packages/db/src/threads/events.ts
-index 4b005eb2c..4d54c5e11 100644
+index c19b0938e..496bc98cf 100644
 --- a/packages/db/src/threads/events.ts
 +++ b/packages/db/src/threads/events.ts
-@@ -814,7 +814,13 @@ export function completedRunBlocks(
+@@ -861,7 +861,13 @@ export function completedRunBlocks(
    const durationMs = completedAt.getTime() - startedAt.getTime();
    if (!Number.isFinite(durationMs) || durationMs < 0) return blocks;
    const index = blocks.findLastIndex((block) => block.kind === "steps");

@@ -10,10 +10,10 @@ Sticks never install or add tools on their own; people send a service request.
  1 file changed, 7 insertions(+)
 
 diff --git a/packages/adapters/src/runs/tools/run-tools-integrations.ts b/packages/adapters/src/runs/tools/run-tools-integrations.ts
-index ef1b46a..834a1d0 100644
+index fbaf67666..a4b80fa31 100644
 --- a/packages/adapters/src/runs/tools/run-tools-integrations.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-integrations.ts
-@@ -195,6 +195,13 @@ export const integrationTools: ToolHandlers = {
+@@ -198,6 +198,13 @@ export const integrationTools: ToolHandlers = {
      return call.finish(await callPaidService(ctx, call));
    },
    async add_mcp_server(ctx, call) {
@@ -27,6 +27,3 @@ index ef1b46a..834a1d0 100644
      const { deps, run, bot } = ctx;
      const { args, executionId } = call;
      return call.finish(await addMcpServerFromTool(deps, run, bot.id, args, executionId));
--- 
-2.43.0
-

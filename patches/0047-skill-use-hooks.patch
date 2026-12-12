@@ -8,10 +8,10 @@ Subject: [PATCH] Skill use hooks for the skill curator
  1 file changed, 12 insertions(+)
 
 diff --git a/packages/adapters/src/tools/skill-tools.ts b/packages/adapters/src/tools/skill-tools.ts
-index dc63345..9213045 100644
+index d40069e6d..ed5e5754d 100644
 --- a/packages/adapters/src/tools/skill-tools.ts
 +++ b/packages/adapters/src/tools/skill-tools.ts
-@@ -180,6 +180,16 @@ export function skillFiles(value: unknown): Record<string, string> {
+@@ -289,6 +289,16 @@ export function skillFiles(value: unknown): Record<string, string> {
    );
  }
  
@@ -28,7 +28,7 @@ index dc63345..9213045 100644
  export async function skillReadFromTool(
    prisma: PrismaClient,
    owner: SkillOwner,
-@@ -218,6 +228,7 @@ export async function skillReadFromTool(
+@@ -330,6 +340,7 @@ export async function skillReadFromTool(
        });
    const skill = builtin ?? (row && toRecord(row));
    if (!skill) return { error: "Skill not found." };
@@ -36,7 +36,7 @@ index dc63345..9213045 100644
    const files = skillFiles(row?.files);
    const paths = Object.keys(files).sort();
    const wanted = input.file?.trim().replace(/^\.\//, "");
-@@ -282,6 +293,7 @@ export async function skillCreateFromTool(
+@@ -394,6 +405,7 @@ export async function skillCreateFromTool(
          source: "user",
        },
      });
@@ -44,6 +44,3 @@ index dc63345..9213045 100644
      return {
        ok: true,
        id: row.id,
--- 
-2.43.0
-

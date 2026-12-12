@@ -7,10 +7,10 @@ A tender Accept/Decline card is posted by code (tender-asks.ts); its answer is t
 here so a Decline never starts a turn.
 ---
 diff --git a/packages/db/src/threads/thread-ask.ts b/packages/db/src/threads/thread-ask.ts
-index 18fba57..f86ba08 100644
+index 2440175d6..1e03405ba 100644
 --- a/packages/db/src/threads/thread-ask.ts
 +++ b/packages/db/src/threads/thread-ask.ts
-@@ -568,12 +568,19 @@ async function commitAnswerRunInput(
+@@ -629,12 +629,19 @@ async function commitAnswerRunInput(
    };
  }
  
@@ -30,5 +30,3 @@ index 18fba57..f86ba08 100644
    const commit = (writer = runSecretWriter) =>
      prisma.$transaction(
        async (tx: Prisma.TransactionClient) => commitAnswerRunInput(tx, input, writer),
--- 
-2.43.0

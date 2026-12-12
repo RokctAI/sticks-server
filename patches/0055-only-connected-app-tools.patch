@@ -10,10 +10,10 @@ A Stick was offered every plugin app's tools and called Gmail and M365 that nobo
  2 files changed, 10 insertions(+), 4 deletions(-)
 
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-index 2732988..b5f1457 100644
+index 7e09f1fde..793501765 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-@@ -567,7 +567,11 @@ export async function resolveRunCapabilities(
+@@ -641,7 +641,11 @@ export async function resolveRunCapabilities(
    // Sticks (patch 0026): the lesson script tool belongs to live lesson hosts only.
    if (!bot.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) disabledBuiltinTools.add("lesson_script_so_far");
    // Sticks (patch 0027): the engine's plugin tools (only STICKS_TOOL_NAMES; never the onboarding or lesson tools), less the plugins nobody switched on.
@@ -27,7 +27,7 @@ index 2732988..b5f1457 100644
    const emailName = deps.inboundEmailDomain
      ? await deps.prisma.botEmailAddress.findUnique({
 diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
-index 2610252..fed59ce 100644
+index 261025229..fed59cecc 100644
 --- a/packages/adapters/src/runs/tools/run-tools-sticks.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
 @@ -16,13 +16,15 @@ export async function sticksEngineSecret(): Promise<string> {
@@ -49,6 +49,3 @@ index 2610252..fed59ce 100644
        headers: { authorization: `Bearer ${secret}` },
        signal: AbortSignal.timeout(5_000),
      });
--- 
-2.43.0
-
