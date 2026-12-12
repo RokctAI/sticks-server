@@ -24,6 +24,7 @@ import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
 import { ensureStickAccounts } from "./stick-account-ensure.js";
+import { companyName } from "./company-name.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
@@ -1318,6 +1319,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     });
     // GET /internal/storage/items?kind=photos|files[&limit=N]: largest first, for Manage storage. Deleting is
     // upstream's artifacts.remove.
+    // GET /internal/company: the signed-in person's company name, from their tenant's Pulsar (company-name.ts).
+    handles.app.get("/internal/company", async (c) => {
+      const org = await orgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ name: creditsSecret ? await companyName(sql, org, creditsSecret) : "" });
+    });
     handles.app.get("/internal/storage/items", async (c) => {
       const org = await orgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);

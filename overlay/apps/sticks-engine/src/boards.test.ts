@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ADVISORY_SEATS, BOARD_CALLS_PATH, CHIEF_PROXY_SEAT, DIRECTOR_SEATS,
   MINUTES_PATH, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls, proxyCard, regularDue,
-  sittingPrompt, type BoardDeps,
+  sittingPrompt, SITTING_MAX_MS, type BoardDeps,
 } from "./boards.js";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH } from "./board-notes.js";
 import { briefPrompt } from "./lead-stick.js";
@@ -102,6 +102,14 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(chair).toContain("1. Open actions from the last minutes");
     expect(chair).toContain("Agreed: cut costs.");
     expect(chair).toContain("item by item");
+  });
+
+  it("a sitting that wrote no minutes closes after its time without posting an empty note", async () => {
+    const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+    await boardsPass(f.deps, WED);
+    await boardsPass(f.deps, later(3_700_000));
+    expect((await boardsPass(f.deps, later(3_700_000 + SITTING_MAX_MS + 60_000))).closed).toBe(1);
+    expect(f.posted).toEqual([]);
   });
 
   it("closes once minutes and every proxy report are in: reports go to each permanent Stick's memory only", async () => {
