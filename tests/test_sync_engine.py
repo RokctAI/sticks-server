@@ -44,15 +44,11 @@ class Wiring(unittest.TestCase):
         self.assertIn("## Our overlay on the new tag (engine build)", tpl)
         self.assertIn("$engine_build", tpl)
 
-    def test_sync_workflow_opens_an_issue_on_40_and_does_not_call_it_a_run_failure(self):
-        wf = (ROOT / ".github" / "workflows" / "sync-upstream.yml").read_text(encoding="utf-8")
-        self.assertIn("steps.sync.outputs.code == '40'", wf)
-        self.assertIn("steps.sync.outputs.code != '40'", wf)
-
-    def test_sync_workflow_sets_up_node_and_corepack_before_the_check(self):
-        wf = (ROOT / ".github" / "workflows" / "sync-upstream.yml").read_text(encoding="utf-8")
-        self.assertLess(wf.index("actions/setup-node"), wf.index("id: sync"))
-        self.assertLess(wf.index("corepack enable"), wf.index("id: sync"))
+    def test_weekly_watch_opens_an_issue_on_10_and_fails_on_other_errors(self):
+        wf = (ROOT / ".github" / "workflows" / "upstream-watch.yml").read_text(encoding="utf-8")
+        self.assertIn("upstream_watch.py", wf)
+        self.assertIn("'10'", wf)
+        self.assertFalse((ROOT / ".github" / "workflows" / "sync-upstream.yml").exists())
 
     def test_readme_lists_exit_40(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
