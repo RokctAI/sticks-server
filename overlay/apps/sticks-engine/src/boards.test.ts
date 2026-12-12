@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { SqlQuery } from "./plugin-draft-store.js";
 import {
   ADVISORY_SEATS, BOARD_CALLS_PATH, CHIEF_PROXY_SEAT, DIRECTOR_SEATS,
   MINUTES_PATH, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls, proxyCard, regularDue,
@@ -167,9 +168,9 @@ describe("meeting costs (Ray 2026-12-12)", () => {
   it("sums the members' credit runs and reports credits per sitting", async () => {
     const { sittingMicros, meetingCosts } = await import("./boards.js");
     const seen: string[] = [];
-    const q = async (sql: string, args: unknown[]) => {
+    const q: SqlQuery = async (sql, args) => {
       seen.push(sql);
-      if (sql.includes("SUM(used_micros)")) return [{ used: (args[0] as string[]).length * 25_000 }];
+      if (sql.includes("SUM(used_micros)")) return [{ used: ((args?.[0] ?? []) as string[]).length * 25_000 }];
       if (sql.includes("FROM sticks_board_sittings")) return [
         { id: "a", board: "advisory", reason: "sales dip", opened_at: "2026-12-10T08:00:00Z", closed_at: "2026-12-10T09:00:00Z", used_micros: 125_001 },
         { id: "b", board: "directors", reason: "quarterly", opened_at: "2026-12-11T08:00:00Z", closed_at: null, used_micros: null },
