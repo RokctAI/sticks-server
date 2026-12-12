@@ -26,6 +26,7 @@ jobs:
   house-rules:
     name: House rules
     uses: RokctAI/shared-workflows/.github/workflows/house-rules.yml@main
+    secrets: inherit
 
   python:
     name: Python tests
