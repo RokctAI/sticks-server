@@ -12,6 +12,8 @@ import { isIP } from "node:net";
 export function hostAllowed(host: string, allow: readonly string[]): boolean {
   const name = host.toLowerCase().replace(/\.$/, "");
   if (!name || isIP(name)) return false;
+  // "*" = any public host (private addresses are still refused at connect time): the old sandbox's reach.
+  if (allow.includes("*")) return true;
   return allow.some((entry) => {
     const site = entry.toLowerCase().replace(/^\*\./, "").replace(/\.$/, "");
     return site !== "" && (name === site || name.endsWith(`.${site}`));

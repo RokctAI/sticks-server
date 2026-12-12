@@ -66,8 +66,11 @@ const MAX_COMMAND_CHARS = 10_000;
 
 /** A job's allowed sites: plain host names only, at most 50. Anything else is dropped. */
 function sitesFrom(value: unknown): string[] {
+  // No list sent (the engine does not send per-Stick lists yet): any public site, the same reach Stick commands had
+  // in the per-uid sandbox. Private networks stay blocked by the proxy. An empty list sent on purpose = no network.
+  if (value === undefined) return ["*"];
   if (!Array.isArray(value)) return [];
-  return value.filter((s): s is string => typeof s === "string" && /^(\*\.)?[a-z0-9.-]{1,253}$/i.test(s)).slice(0, 50);
+  return value.filter((s): s is string => typeof s === "string" && (s === "*" || /^(\*\.)?[a-z0-9.-]{1,253}$/i.test(s))).slice(0, 50);
 }
 /** After a command ends or is killed, the reply goes out after this long even if a job still holds the pipes. */
 export const KILL_GRACE_MS = 200;

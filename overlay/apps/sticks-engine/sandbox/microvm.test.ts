@@ -96,3 +96,10 @@ describe("Firecracker's group", () => {
     expect(vmSettingsFromEnv({ STICKS_VM: "firecracker", STICKS_VM_UID: "199999", STICKS_VM_GID: "107" })?.vmGid).toBe(107);
   });
 });
+
+describe("Default reach", () => {
+  it("'*' allows any public host name but never a bare IP", () => {
+    expect(hostAllowed("pypi.org", ["*"])).toBe(true);
+    expect(hostAllowed("10.0.0.1", ["*"])).toBe(false);
+  });
+});
