@@ -17,19 +17,32 @@ export const HIRE_TOOL = "spawn_bot";
 const BLOCK_START = "<!-- sticks-hiring:start -->";
 const BLOCK_END = "<!-- sticks-hiring:end -->";
 
+// Gender on hire (Ray 2026-12-12: Sticks hired by Sticks all came out as women; "it can randomly pick"). Models
+// lean to women's names and "she/her" by habit, and the app reads gender from the pronouns in the description. So
+// the hirer follows a given gender, else balances the team, else tosses on the current minute, and always writes
+// the pronouns into the description so the app shows the right look.
+export const HIRE_GENDER =
+  "Gender: if the owner or the chief of staff named one, use it. Otherwise do not pick by habit: if the team has " +
+  "more women than men, hire a man; if more men, hire a woman; if even, use the current minute (even: a man, odd: a " +
+  "woman). Give a name that fits that gender and end the description with \"(He/him)\" or \"(She/her)\".";
+
 export const CHIEF_HIRING =
   `${BLOCK_START}\n` +
   "Hiring: other Sticks come to you when they need a new teammate; they do not ask the owner. Decide whether the " +
   "hire is really needed. If it is, hand it to the team's HR Stick. If there is no HR Stick yet, make one first with " +
   "spawn_bot (role HR, description starting with \"HR\"), then hand it the hire. The HR Stick is the only Stick you " +
-  "make yourself. Tell the owner in one line what was hired and why.\n" +
+  "make yourself. Tell the owner in one line what was hired and why. " +
+  HIRE_GENDER +
+  "\n" +
   BLOCK_END;
 
 export const HR_HIRING =
   `${BLOCK_START}\n` +
   "Hiring: you hire for the team when the chief of staff hands you a hire. Make the new Stick with spawn_bot, with a " +
   "clear name, role and instructions for the work it is hired for, and tell the chief of staff when it is done. " +
-  "Never make a chief of staff, another HR Stick, or any Stick that would be your own manager.\n" +
+  "Never make a chief of staff, another HR Stick, or any Stick that would be your own manager. " +
+  HIRE_GENDER +
+  "\n" +
   BLOCK_END;
 
 export const OTHERS_HIRING =
