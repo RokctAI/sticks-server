@@ -129,9 +129,10 @@ export const INBOX_WATCH_NAME = "Inbox watch";
  */
 export const INBOX_WATCH = {
   kind: "tool",
-  tool: "GMAIL_FETCH_EMAILS",
-  args: { query: "in:inbox is:unread newer_than:2d", max_results: 20 },
-  track: ["messageId"],
+  // The Gmail plugin's own search (plugins repo, Pulsar's shared connection; patch 0059 lets a watch call it).
+  tool: "gmail_search",
+  args: { query: "in:inbox is:unread newer_than:2d", limit: 20 },
+  track: ["id"],
   everyMinutes: 15,
   loud: false,
 } as const;
@@ -151,6 +152,21 @@ export const INBOX_WATCH_PROMPT = [
   "belongs to a teammate to that Stick. Never send, pay, sign or delete without the owner's yes.",
 ].join(" ");
 
+/** Whether the lead's owner has connected Gmail (Pulsar's shared connection, api.connectors.gmail.connection). */
+export type HasGmail = (lead: { id: string; spaceId: string; userId: string }) => Promise<boolean>;
+
+/**
+ * Inbox watches made before the Gmail plugin called the old app tool; they move to gmail_search (no alias kept).
+ * Returns how many were moved.
+ */
+export async function moveInboxWatches(query: SqlQuery): Promise<number> {
+  const rows = (await query(
+    `UPDATE routines SET watch = $1::jsonb, "updatedAt" = now() WHERE name = $2 AND watch->>'tool' = 'GMAIL_FETCH_EMAILS' RETURNING id`,
+    [JSON.stringify(INBOX_WATCH), INBOX_WATCH_NAME],
+  )) as unknown[];
+  return rows.length;
+}
+
 /**
  * Gives each space's lead Stick its inbox watch once the owner (the Stick's user) has connected Gmail there.
  * Returns how many were added. The tenant's zone is engine-wide for now (STICKS_TIMEZONE), shared by all tenants.
@@ -160,16 +176,13 @@ export async function ensureInboxWatch(
   query: SqlQuery,
   timezone: string,
   wake: (routineId: string, at: Date) => Promise<unknown>,
+  hasGmail: HasGmail,
   now: Date = new Date(),
 ): Promise<number> {
   let added = 0;
   for (const lead of await leadSticks(query)) {
-    // Connections are per user: the watch's tool call runs as the routine's user, so that user must hold Gmail.
-    const gmail = (await query(
-      `SELECT id FROM connections WHERE "spaceId" = $1 AND "userId" = $2 AND provider = 'gmail' AND status = 'connected' LIMIT 1`,
-      [lead.spaceId, lead.userId],
-    )) as unknown[];
-    if (!gmail.length) continue;
+    // Connections are per user: the watch's tool call runs for the routine's user, so that user must hold Gmail.
+    if (!(await hasGmail(lead).catch(() => false))) continue;
     const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, INBOX_WATCH_NAME])) as unknown[];
     if (existing.length) continue;
     const id = randomUUID();
