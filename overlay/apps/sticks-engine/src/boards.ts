@@ -15,12 +15,14 @@
 // it tells the chief of staff, who calls one. The owner can call one any time by telling the chief of staff.
 //
 // MEMBERS ARE EPHEMERAL (Ray): board Sticks do not persist between sittings. Plain code makes them for each sitting from
-// fixed role cards (same names and roles every time) and archives them when the sitting closes. MINUTES are kept: the
+// fixed role cards (same names and roles every time) and DELETES them when the sitting closes (Ray 2026-12-12: destroy
+// means delete; never archived, never restorable). Their messages keep the sender's name (bot_message_received
+// carries fromBotName). MINUTES are kept: the
 // chair writes them to its memory, plain code stores them and feeds the last minutes to the next sitting.
 //
 // PERMANENT STICKS NEVER SIT THEMSELVES (Ray 2026-12-11, standing rule for every meeting): a permanent Stick that
 // attends (the chief of staff at both boards, Market watch at the advisory board) sends a fresh proxy of itself, made
-// with the other members and archived with them. The proxy speaks from the permanent Stick's memory note
+// with the other members and deleted with them. The proxy speaks from the permanent Stick's memory note
 // BRIEF_FOR_BOARD_PATH, asks the permanent Stick live in a line or two when something is not covered (never forwarding
 // the discussion), and writes a short private report to its own memory. Plain code adds that report to the permanent
 // Stick's memory note BOARD_REPORTS_PATH, separate from the minutes. Permanent Sticks keep small, clean contexts.
@@ -396,7 +398,17 @@ export async function seatSitting(deps: BoardDeps, lead: Lead, s: SittingRow, no
   return true;
 }
 
-/** Closes a sitting: keeps the minutes, hands them to whoever runs the company, and archives the members. */
+/**
+ * Deletes a sitting's Sticks for good: the Stick, its chat, memory and computer go with it (database cascades).
+ * chat_group_members has no cascade, so its rows go first. Only the minutes and the proxies' reports are kept.
+ */
+export async function deleteSittingSticks(query: SqlQuery, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  await query(`DELETE FROM chat_group_members WHERE "botId" = ANY($1)`, [ids]);
+  await query(`DELETE FROM bots WHERE id = ANY($1) AND "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%'`, [ids]);
+}
+
+/** Closes a sitting: keeps the minutes, hands them to whoever runs the company, and deletes the members. */
 export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, now: Date = new Date()): Promise<boolean> {
   const { query } = deps;
   const minutes = (await memoryNote(query, s.seats.chair ?? "", MINUTES_PATH)).trim();
@@ -414,8 +426,7 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
   for (const r of reports) {
     if (r.text) await appendReport(query, { ...lead, id: r.permanent }, `${now.toISOString().slice(0, 10)} ${BOARD_TITLE[s.board]}\n${r.text}`, now);
   }
-  const ids = Object.values(s.seats);
-  if (ids.length) await query(`UPDATE bots SET "archivedAt" = $2, "updatedAt" = $2 WHERE id = ANY($1) AND "archivedAt" IS NULL`, [ids, now]);
+  await deleteSittingSticks(query, Object.values(s.seats));
   return true;
 }
 
@@ -426,6 +437,9 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
 export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promise<{ opened: number; closed: number }> {
   const { query } = deps;
   await query(BOARDS_TABLE_SQL, []);
+  // Sittings closed before deletion was the rule left their Sticks archived: delete those too.
+  const left = (await query(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL AND "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%'`, [])) as Array<{ id: string }>;
+  await deleteSittingSticks(query, left.map((r) => r.id));
   let opened = 0;
   let closed = 0;
   for (const lead of await deps.leads()) {

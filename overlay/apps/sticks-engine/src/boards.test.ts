@@ -23,6 +23,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
   const bots: Row[] = [{ id: "mw", spawnKey: marketWatchSpawnKey("s1"), archived: false }];
   const started: Array<{ id: string; prompt: string }> = [];
   const posted: string[] = [];
+  const memberDeletes: string[] = [];
   const query = async (text: string, v: unknown[] = []) => {
     if (text.startsWith("SELECT content FROM memory_documents")) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ content: n.content }] : []; }
     if (text.startsWith(`SELECT "updatedAt" FROM memory_documents`)) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ updatedAt: n.at }] : []; }
@@ -35,7 +36,9 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
     if (text.startsWith("UPDATE sticks_board_sittings SET seats")) { const s = sittings.find((x) => x.id === v[0])!; Object.assign(s, { seats: JSON.parse(String(v[1])), proxies: JSON.parse(String(v[2])), phase: "sitting", seated_at: v[3] }); return []; }
     if (text.startsWith("UPDATE sticks_board_sittings SET closed_at")) { const s = sittings.find((x) => x.id === v[0])!; s.closed_at = v[1]; s.minutes = v[2]; return []; }
     if (text.startsWith("INSERT INTO bots")) { bots.push({ id: v[0], name: v[3], instructions: v[5], spawnKey: v[7], archived: false }); return []; }
-    if (text.startsWith(`UPDATE bots SET "archivedAt" = $2`)) { for (const b of bots) if ((v[0] as string[]).includes(String(b.id))) b.archived = true; return []; }
+    if (text.startsWith(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL`)) return bots.filter((b) => String(b.spawnKey).startsWith("sticks-board:") && b.archived).map((b) => ({ id: b.id }));
+    if (text.startsWith("DELETE FROM chat_group_members")) { memberDeletes.push(...(v[0] as string[])); return []; }
+    if (text.startsWith("DELETE FROM bots")) { for (const id of v[0] as string[]) { const i = bots.findIndex((b) => b.id === id && String(b.spawnKey).startsWith("sticks-board:")); if (i >= 0) bots.splice(i, 1); } return []; }
     return [];
   };
   const deps: BoardDeps = {
@@ -44,7 +47,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
     postNote: async (_s, text) => { posted.push(text); },
     timezone: TZ,
   };
-  return { deps, notes, setNote, sittings, bots, started, posted };
+  return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes };
 }
 
 const WED = new Date("2026-12-16T10:00:00Z");
@@ -128,8 +131,9 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(f.posted.join("")).not.toMatch(/pricing note|fuel prices/);
     expect(f.notes[`cos:${BOARD_REPORTS_PATH}`]!.content).toContain("you owe a pricing note");
     expect(f.notes[`mw:${BOARD_REPORTS_PATH}`]!.content).toContain("weekly fuel prices");
-    expect(f.bots.filter((b) => b.id !== "mw").every((b) => b.archived)).toBe(true);
-    expect(f.bots.find((b) => b.id === "mw")!.archived).toBe(false);
+    // Destroy means delete (Ray 2026-12-12): the sitting's Sticks are gone, group rows first; Market watch stays.
+    expect(f.bots.map((b) => b.id)).toEqual(["mw"]);
+    expect(f.memberDeletes.length).toBeGreaterThan(0);
   });
 
   it("extra advisory sittings are at most one every 3 days", async () => {
@@ -146,5 +150,15 @@ describe("two boards (Ray 2026-12-11)", () => {
     const all = [...SEATS.advisory, ...SEATS.directors].map((s) => s.card).join(" ") + proxyCard("market", "m", "") + MARKET_WATCH_INSTRUCTIONS +
       sittingPrompt({ board: "directors", reason: "r", agenda: "1. x", operator: true, members: [] });
     expect(all).not.toMatch(/ROKCT|Rakazo/);
+  });
+});
+
+describe("sitting Sticks left archived by older sittings", () => {
+  it("are deleted on the next pass; other archived Sticks are kept", async () => {
+    const f = fakeDeps();
+    f.bots.push({ id: "old-chair", spawnKey: "sticks-board:x:chair", archived: true }, { id: "kept", spawnKey: "other", archived: true });
+    await boardsPass(f.deps, WED);
+    expect(f.bots.some((b) => b.id === "old-chair")).toBe(false);
+    expect(f.bots.some((b) => b.id === "kept")).toBe(true);
   });
 });
