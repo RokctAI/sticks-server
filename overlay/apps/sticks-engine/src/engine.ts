@@ -20,6 +20,7 @@ import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
+import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, tenantTimezone } from "./lead-stick.js";
@@ -1344,6 +1345,31 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       return rows[0];
     };
     // What each board sitting cost, in credits (Ray 2026-12-12), for the Usage page. Owner or member of the space.
+    // Instruction offers (instruction-offers.ts, Ray 2026-12-12): the open card for one Stick, and the owner's answer.
+    const offerSpaceOk = async (org: string | undefined, botId: string) => {
+      const t = await operatorTenant(org);
+      if (!t) return false;
+      return ((await sql(`SELECT 1 FROM bots WHERE id = $1 AND "spaceId" = $2`, [botId, t.space_id])) as unknown[]).length > 0;
+    };
+    handles.app.get("/internal/instruction-offers", async (c) => {
+      const { org } = await ownerOrgOfSession(c);
+      const bot = c.req.query("bot") ?? "";
+      if (org === undefined || !bot || !(await offerSpaceOk(org, bot))) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ offer: await openOffer(sql, bot) });
+    });
+    handles.app.post("/internal/instruction-offers/answer", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const body = (await c.req.json().catch(() => ({}))) as { id?: unknown; decision?: unknown };
+      const bot = typeof body.id === "string" ? await offerBot(sql, body.id) : null;
+      if (!bot || !(await offerSpaceOk(org, bot))) return c.json({ error: "not found" }, 404);
+      try {
+        return c.json(await answerOffer(sql, body.id as string, body.decision));
+      } catch (error) {
+        return c.json({ error: (error as Error).message }, 400);
+      }
+    });
     handles.app.get("/internal/meetings/costs", async (c) => {
       const { org } = await ownerOrgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
@@ -1772,6 +1798,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
+        // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
+        const offersOnce = once(() => collectOffers(sql).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
+        setInterval(() => void offersOnce(), 60_000).unref();
         const sitOnce = once(sit);
         setTimeout(() => void sitOnce(), 90_000).unref();
         setInterval(() => void sitOnce(), 15 * 60_000).unref();
