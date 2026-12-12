@@ -8,10 +8,8 @@ function db() {
   const t = { orgs: [] as Record<string, unknown>[], spaces: [] as Record<string, unknown>[], tenants: [] as Record<string, unknown>[], reserved: [] as Record<string, unknown>[] };
   const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
     if (sql.startsWith("CREATE")) return [];
-    if (sql.startsWith("INSERT INTO organization")) return void t.orgs.push({ id: p[0], name: p[1], slug: p[2] }), [];
-    if (sql.startsWith("INSERT INTO spaces")) return void t.spaces.push({ id: p[0], org: p[1], name: p[2] }), [];
-    if (sql.startsWith("UPDATE organization SET name")) return void t.orgs.filter((r) => r.id === p[0]).forEach((r) => (r.name = p[1])), [];
-    if (sql.startsWith("UPDATE spaces SET name")) return void t.spaces.filter((r) => r.id === p[0]).forEach((r) => (r.name = p[1])), [];
+    if (sql.startsWith("INSERT INTO organization")) return void t.orgs.push({ id: p[0], slug: p[2] }), [];
+    if (sql.startsWith("INSERT INTO spaces")) return void t.spaces.push({ id: p[0], org: p[1] }), [];
     if (sql.startsWith("INSERT INTO sticks_tenants")) {
       const legacy = sql.includes("true");
       const i = t.tenants.findIndex((r) => r.tenant === p[0]);
@@ -46,14 +44,6 @@ describe("many tenants in one engine", () => {
     // Sign-in reads from memory, so a token from an unknown site costs no database call.
     expect(knownTenant("acme.rokct.ai")!.orgId).toBe(a.orgId);
     expect(knownTenant("nobody.rokct.ai")).toBeUndefined();
-  });
-
-  it("registering again under a new company name renames the organization and space", async () => {
-    const { q, t } = db();
-    await registerTenant(q, { tenant: "hub", site: "platform.usesticks.com", company: "Sticks", publicKey: KEY_A });
-    await registerTenant(q, { tenant: "hub", site: "platform.usesticks.com", company: "Sticks Platforms", publicKey: KEY_A });
-    expect(t.orgs.map((o) => o.name)).toEqual(["Sticks Platforms"]);
-    expect(t.spaces.map((x) => x.name)).toEqual(["Sticks Platforms"]);
   });
 
   it("registering again with the same key is harmless; another key, name or site is refused", async () => {

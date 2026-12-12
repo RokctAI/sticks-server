@@ -130,11 +130,6 @@ export async function registerTenant(
     // Create-only: the engine secret is shared by every tenant's Pulsar in one docker, so it must never be able to
     // replace another tenant's key. The same key again is a no-op; a different key is refused.
     if (existing[0].public_key !== publicKey) throw new TenantConflictError("this tenant already has a different key; registration cannot change it");
-    // The company's name follows Pulsar's: the hub's organization was made as "Sticks" before its company became
-    // "Sticks Platforms", and the app showed the old name under each Stick (Ray, 2026-12-12).
-    const name = spaceName(company);
-    await query(`UPDATE organization SET name = $2 WHERE id = $1 AND name <> $2`, [existing[0].org_id, name]);
-    await query(`UPDATE spaces SET name = $2 WHERE id = $1 AND name <> $2`, [existing[0].space_id, name]);
     return remember(toTenant(existing[0]));
   }
   // The organization reserved at signup (its onboarding Stick is already there), else a new one.
