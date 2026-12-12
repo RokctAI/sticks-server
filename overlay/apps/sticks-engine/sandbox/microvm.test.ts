@@ -89,3 +89,10 @@ describe("Job network", () => {
     expect(config["boot-source"].boot_args).toContain("ip=169.254.200.6::169.254.200.5");
   });
 });
+
+describe("Firecracker's group", () => {
+  it("runs Firecracker in the kvm group, not a group named after its uid", () => {
+    expect(vmSettingsFromEnv({ STICKS_VM: "firecracker", STICKS_VM_UID: "199999" })?.vmGid).toBe(990);
+    expect(vmSettingsFromEnv({ STICKS_VM: "firecracker", STICKS_VM_UID: "199999", STICKS_VM_GID: "107" })?.vmGid).toBe(107);
+  });
+});
