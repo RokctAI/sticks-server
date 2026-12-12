@@ -36,7 +36,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
     if (text.startsWith("UPDATE sticks_board_sittings SET seats")) { const s = sittings.find((x) => x.id === v[0])!; Object.assign(s, { seats: JSON.parse(String(v[1])), proxies: JSON.parse(String(v[2])), phase: "sitting", seated_at: v[3] }); return []; }
     if (text.startsWith("UPDATE sticks_board_sittings SET closed_at")) { const s = sittings.find((x) => x.id === v[0])!; s.closed_at = v[1]; s.minutes = v[2]; return []; }
     if (text.startsWith("INSERT INTO bots")) { bots.push({ id: v[0], name: v[3], instructions: v[5], spawnKey: v[7], archived: false }); return []; }
-    if (text.startsWith(`SELECT id FROM bots WHERE "spawnKey" LIKE`)) return bots.filter((b) => String(b.spawnKey).startsWith("sticks-board:") && b.archived).map((b) => ({ id: b.id }));
+    if (text.startsWith(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL`)) return bots.filter((b) => String(b.spawnKey).startsWith("sticks-board:") && b.archived).map((b) => ({ id: b.id }));
     if (text.startsWith("DELETE FROM chat_group_members")) { memberDeletes.push(...(v[0] as string[])); return []; }
     if (text.startsWith("DELETE FROM bots")) { for (const id of v[0] as string[]) { const i = bots.findIndex((b) => b.id === id && String(b.spawnKey).startsWith("sticks-board:")); if (i >= 0) bots.splice(i, 1); } return []; }
     return [];

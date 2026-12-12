@@ -438,7 +438,7 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
   const { query } = deps;
   await query(BOARDS_TABLE_SQL, []);
   // Sittings closed before deletion was the rule left their Sticks archived: delete those too.
-  const left = (await query(`SELECT id FROM bots WHERE "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%' AND "archivedAt" IS NOT NULL`, [])) as Array<{ id: string }>;
+  const left = (await query(`SELECT id FROM bots WHERE "archivedAt" IS NOT NULL AND "spawnKey" LIKE '${BOARD_SPAWN_PREFIX}%'`, [])) as Array<{ id: string }>;
   await deleteSittingSticks(query, left.map((r) => r.id));
   let opened = 0;
   let closed = 0;
