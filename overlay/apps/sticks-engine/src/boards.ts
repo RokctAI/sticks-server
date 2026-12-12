@@ -408,7 +408,8 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
   if (waiting && now.getTime() - new Date(s.seated_at ?? s.opened_at).getTime() < SITTING_MAX_MS) return false;
   const kept = minutes || `${BOARD_TITLE[s.board]} sat for: ${s.reason}. No minutes were written.`;
   await query(`UPDATE sticks_board_sittings SET closed_at = $2, minutes = $3 WHERE id = $1`, [s.id, now, kept]);
-  await deps.postNote(lead, `${BOARD_TITLE[s.board]} minutes\n${kept}`);
+  // A sitting that wrote no minutes posts nothing: an empty "minutes" note only cluttered the lead's page (Ray, 2026-12-12).
+  if (minutes) await deps.postNote(lead, `${BOARD_TITLE[s.board]} minutes\n${minutes}`);
   // Each proxy's private report goes to its permanent Stick's memory only, never into the minutes.
   for (const r of reports) {
     if (r.text) await appendReport(query, { ...lead, id: r.permanent }, `${now.toISOString().slice(0, 10)} ${BOARD_TITLE[s.board]}\n${r.text}`, now);
