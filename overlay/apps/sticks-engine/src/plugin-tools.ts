@@ -52,6 +52,10 @@ export async function runPluginTool(name: string, input: unknown, call: GatewayC
     return await (hit.tool.run as (i: unknown, c: unknown) => Promise<unknown>)(args, ctx);
   } catch (error) {
     if (error instanceof PluginToolError) throw error;
+    // An app the person never connected is an answer, not a failure (Ray, 2026-12-12: Mandy's brief showed Gmail and
+    // M365 as failed tools). The Stick says so in one line and moves on.
+    const message = error instanceof Error ? error.message : String(error);
+    if (/ is not connected$/.test(message)) return { connected: false, note: `${message}. Leave it out, or say so in one line.` };
     throw new PluginToolError(error instanceof Error ? error.message : String(error), 502);
   }
 }
