@@ -100,6 +100,51 @@ def overlay_type_errors(output: str, project_dir: str) -> list[str]:
     return out
 
 
+# ---- Apache-2.0 section 4(b): files we change carry a notice that we changed them ------------
+NOTICE_EXTS = {".ts": "//", ".tsx": "//", ".js": "//", ".mjs": "//", ".cjs": "//"}
+
+
+def patched_files(patch_text: str) -> list[str]:
+    """Upstream files a patch modifies (not files it creates or deletes)."""
+    out, old = [], None
+    for line in patch_text.splitlines():
+        if line.startswith("--- "):
+            old = line[4:].strip()
+        elif line.startswith("+++ ") and old and old != "/dev/null":
+            new = line[4:].strip()
+            if new != "/dev/null" and new.startswith("b/"):
+                out.append(new[2:])
+    return out
+
+
+def with_notice(text: str, patches: list[str]) -> str:
+    """Put a one-line modification notice at the top (after a shebang), once."""
+    note = "// Modified for Sticks by ROKCT INTELLIGENCE (PTY) LTD; see sticks-server patches " + ", ".join(patches) + ".\n"
+    if text.startswith("// Modified for Sticks by"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+    if text.startswith("#!"):
+        first, rest = text.split("\n", 1) if "\n" in text else (text, "")
+        return first + "\n" + note + rest
+    return note + text
+
+
+def stamp_modified(checkout: Path, patches_dir: Path, applied: list[str]) -> list[str]:
+    """Mark every upstream file our patches changed; list them all in STICKS-CHANGES.txt."""
+    changed: dict[str, list[str]] = {}
+    for name in applied:
+        for rel in patched_files((patches_dir / name).read_text(encoding="utf-8")):
+            changed.setdefault(rel, []).append(name[:4])
+    for rel, names in changed.items():
+        path = checkout / rel
+        if path.suffix in NOTICE_EXTS and path.is_file():
+            path.write_text(with_notice(path.read_text(encoding="utf-8"), names), encoding="utf-8", newline="\n")
+    lines = ["Files in this Rakazo release modified for Sticks by ROKCT INTELLIGENCE (PTY) LTD,",
+             "with the sticks-server patches that change each one (Apache License 2.0, section 4(b)).", ""]
+    lines += [f"{rel}  ({', '.join(n)})" for rel, n in sorted(changed.items())]
+    (checkout / "STICKS-CHANGES.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return sorted(changed)
+
+
 def overlay_test_files(files: list[str]) -> list[str]:
     return [f for f in files if any(Path(f).match(g) for g in TEST_GLOBS)]
 
@@ -195,6 +240,8 @@ def main() -> int:
         print("\n".join(problems), file=sys.stderr)
         return EXIT_PATCH
     print(f"applied: {', '.join(applied) or 'none'}")
+    stamped = stamp_modified(checkout, ROOT / "patches", applied)
+    print(f"modification notices: {len(stamped)} files (STICKS-CHANGES.txt)")
 
     overlay_list = overlay_files(OVERLAY) if OVERLAY.is_dir() else []
     step(f"copy overlay ({len(overlay_list)} files)")

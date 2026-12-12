@@ -39,7 +39,10 @@ Work list, one draft PR per line, no CI checks between:
    - Branch `rokct/<topic>` (never `kilo/`), made from the latest `main`.
    - Never stacked, never force-pushed, never pushed to `main`.
    - Do not edit `.github/workflows/ci.yml`.
-4. **Fork forever.** We never follow upstream after v0.11.0. Overlay files may replace upstream files.
+4. **Follow upstream releases, by reviewed PR.** We run one pinned upstream release tag (`upstream.pin`).
+   The weekly sync (`scripts/sync_upstream.py`) proposes each newer tag as a draft PR with our patches
+   re-applied; the pin moves only when that PR is reviewed and merged. Overlay files never replace
+   upstream files (the build refuses a collision); changes to upstream files are patches in `patches/`.
 5. **Files and text.**
    - LF line endings.
    - No secrets anywhere.
@@ -129,7 +132,7 @@ Where a task here needs one of these, build our side against a fake in the tests
    - No personal names or Stick names in code, defaults or tests.
    - No `rakazo` in any new file or folder name. Use `sticks` or `engine`.
 6. **Do not edit upstream files.**
-   - **We fork once and never follow upstream again** (the owner, 11-15). Never add work whose only purpose is keeping up with upstream Rakazo (no sync, no re-sync checks, no exit-code contract work).
+   - **We follow upstream releases through `upstream.pin`** (replaces the 11-15 "fork once" rule; the pin moved v0.11.0 to v0.16.0 on 11-28 and the weekly sync proposes each newer tag). Upstream's own tests must keep passing on our engine (`scripts/upstream_suite.py`).
    - Our TypeScript goes under `overlay/` as new files. Edits to upstream files go in `patches/` (as in 0001). The build keeps refusing overlay files that would replace an upstream file; do not change that. Do not ask about this again.
    - `patches/` stays usable for small edits; no reason line needed.
 7. **Never delete feature code.** If something should go, say so in the PR and leave it.
