@@ -33,7 +33,10 @@ jobs:
         if: steps.watch.outputs.code == '10'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh issue create --title "Upstream watch: security fixes or a copied PR merged ($(date +%F))" --body-file report.md
+        # A block, not a plain line: a plain value with ": " in it is not valid YAML,
+        # and GitHub then never runs this workflow at all.
+        run: |
+          gh issue create --title "Upstream watch: security fixes or a copied PR merged ($(date +%F))" --body-file report.md
       - name: Fail when upstream could not be read
         if: steps.watch.outputs.code != '0' && steps.watch.outputs.code != '10'
         run: |
