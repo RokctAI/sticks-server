@@ -30,13 +30,14 @@ function bearerFor(role: string, nonce: string): string {
 
 /** A fake database: records each statement and answers the few reads the session layer makes. */
 /** `assigned` (default true): the signing-in member has an assigned Stick. */
-function fakeDb(opts: { org?: string; space?: string; guestTokens?: string[]; assigned?: boolean } = {}) {
+function fakeDb(opts: { org?: string; space?: string; guestTokens?: string[]; adminTokens?: string[]; assigned?: boolean } = {}) {
   const calls: Array<{ sql: string; values: unknown[] }> = [];
   const query = async (sql: string, values: unknown[] = []) => {
     calls.push({ sql, values });
     if (sql.includes("FROM organization")) return opts.org ? [{ id: opts.org }] : [];
     if (sql.includes("FROM spaces")) return opts.space ? [{ id: opts.space }] : [];
     if (sql.includes("FROM sticks_assignments")) return opts.assigned === false ? [] : [{}];
+    if (sql.includes('JOIN "user"')) return (opts.adminTokens ?? []).includes(values[0] as string) && values[1] === "ray@hub.example" ? [{}] : [];
     if (sql.includes("JOIN sticks_guest")) return (opts.guestTokens ?? []).includes(values[0] as string) ? [{}] : [];
     return [];
   };
@@ -114,6 +115,24 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
       expect(isClosedAuthPath(path)).toBe(false);
     }
     expect(isClosedAuthPath("/rpc/chat.send")).toBe(false);
+  });
+
+  it("the hub admin's account can't be deleted; anyone else's delete goes on as before (Ray 2026-12-12)", async () => {
+    const before = process.env.HUB_ADMIN_EMAIL;
+    process.env.HUB_ADMIN_EMAIL = "Ray@hub.example";
+    try {
+      const app = front(fakeDb({ adminTokens: ["admintok"] }));
+      const admin = { authorization: `Bearer ${signSessionToken("admintok", SECRET)}` };
+      const res = await app.fetch(post("/api/auth/delete-user", admin), env);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: "hub_admin_cannot_delete" });
+      const asCookie = { cookie: `better-auth.session_token=${signSessionToken("admintok", SECRET)}` };
+      expect((await app.fetch(post("/api/auth/delete-user", asCookie), env)).status).toBe(403);
+      const other = { authorization: `Bearer ${signSessionToken("othertok", SECRET)}` };
+      expect((await app.fetch(post("/api/auth/delete-user", other), env)).status).not.toBe(403);
+    } finally {
+      if (before === undefined) delete process.env.HUB_ADMIN_EMAIL; else process.env.HUB_ADMIN_EMAIL = before;
+    }
   });
 
   it("a guest session may read but not write; other sessions pass through", async () => {
