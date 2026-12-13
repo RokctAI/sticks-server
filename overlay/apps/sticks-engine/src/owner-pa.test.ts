@@ -20,7 +20,8 @@ describe("owner's PA in Operator mode (Ray 2026-12-11)", () => {
     const insert = db.calls.find(([t]) => t.startsWith("INSERT INTO bots"))!;
     expect(insert[1].slice(0, 3)).toEqual([id, "s1", "u1"]);
     expect(insert[1]).toContain(ownerPaSpawnKey("s1"));
-    expect(insert[1]).toContain(OWNER_PA_INSTRUCTIONS);
+    // Pronouns follow the instructions (stick-names.ts).
+    expect((insert[1] as unknown[]).some((v) => typeof v === "string" && v.startsWith(OWNER_PA_INSTRUCTIONS))).toBe(true);
   });
 
   it("does not make a second PA, and brings an archived one back", async () => {
