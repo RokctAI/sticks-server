@@ -93,7 +93,7 @@ describe("raising refund asks", () => {
     expect(await raiseRefundAsks(f.deps)).toBe(1);
     expect(await raiseRefundAsks(f.deps)).toBe(0);
     expect(f.posted).toHaveLength(1);
-    expect(f.posted[0].text).toContain("R250.00");
+    expect(f.posted[0]!.text).toContain("R250.00");
   });
 
   it("leaves out refunds that are not Requested", async () => {
@@ -119,7 +119,7 @@ describe("answering a refund card", () => {
         },
       },
     ]);
-    expect(f.commands[0].requestedBy).not.toBe(LEAD.id);
+    expect(f.commands[0]!.requestedBy).not.toBe(LEAD.id);
     expect(f.closed).toEqual(["run1:approve"]);
     expect(f.notes.at(-1)).toContain("RF-0001 approved");
   });
@@ -129,13 +129,13 @@ describe("answering a refund card", () => {
     await raiseRefundAsks(f.deps);
     await answerRefundAsk(f.deps, answer("decline"));
     expect(f.commands.map((c) => c.cmd)).toEqual(["control:refund_decline"]);
-    expect(f.commands[0].requestedBy).toBe(OWNER_EMAIL);
-    expect(f.commands[0].payload).toEqual({
+    expect(f.commands[0]!.requestedBy).toBe(OWNER_EMAIL);
+    expect(f.commands[0]!.payload).toEqual({
       refund: "RF-0001",
       approver: OWNER_EMAIL,
       approval_proof: refundApprovalProof(SECRET, "decline", "RF-0001", OWNER_EMAIL, NOW),
     });
-    expect(f.commands[0].payload.approval_proof).not.toBe(refundApprovalProof(SECRET, "approve", "RF-0001", OWNER_EMAIL, NOW));
+    expect(f.commands[0]!.payload.approval_proof).not.toBe(refundApprovalProof(SECRET, "approve", "RF-0001", OWNER_EMAIL, NOW));
     expect(f.closed).toEqual(["run1:decline"]);
   });
 
@@ -145,7 +145,7 @@ describe("answering a refund card", () => {
     expect(await answerRefundAsk(f.deps, answer("approve", "someone-else"))).toBe(true);
     expect(f.commands).toEqual([]);
     expect(f.closed).toEqual([]);
-    expect(f.asks[0].answer).toBeNull();
+    expect(f.asks[0]!.answer).toBeNull();
     expect(f.notes.at(-1)).toContain("Only the owner");
   });
 
@@ -164,7 +164,7 @@ describe("answering a refund card", () => {
     expect(f.notes.at(-1)).toContain("stick_cannot_approve");
     expect(f.notes.at(-1)).toContain("still waiting");
     expect(f.closed).toEqual([]);
-    expect(f.asks[0].answer).toBeNull();
+    expect(f.asks[0]!.answer).toBeNull();
   });
 
   it("reports an unreachable hub the same way", async () => {
@@ -176,7 +176,7 @@ describe("answering a refund card", () => {
     await raiseRefundAsks(f.deps);
     await answerRefundAsk(f.deps, answer("approve"));
     expect(f.notes.at(-1)).toContain("connection refused");
-    expect(f.asks[0].answer).toBeNull();
+    expect(f.asks[0]!.answer).toBeNull();
   });
 
   it("ignores an unknown answer and hands other cards on", async () => {
