@@ -80,6 +80,8 @@ import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { answerTenderAsk, raiseTenderAsks, TENDER_ASK_EVERY_MS, type TenderAskDeps } from "./tender-asks.js";
+import { answerRefundAsk, raiseRefundAsks, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
+import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
@@ -1968,6 +1970,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
       };
       appGateway = stickGateway;
+      // Refund asks (refund-asks.ts, Ray 2026-12-13): the hub's Stick shows each Requested refund as an Approve/Decline card.
+      // Plain code: the hub's lead Stick lists the refunds, and the owner's answer goes to the hub as the owner.
+      {
+        const refundSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks refund asks", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const refundDeps: RefundAskDeps = {
+          query: sql,
+          leads: async () =>
+            (await sql(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 AND "archivedAt" IS NULL`, [LEAD_SPAWN_KEY])) as Array<{
+              id: string;
+              spaceId: string;
+              userId: string;
+            }>,
+          requested: async (lead) => {
+            const call = await stickGateway(lead.id, undefined);
+            if (!call) return [];
+            const out = (await call("control:refund_list", { state: "Requested" })) as { ok?: unknown; refunds?: unknown };
+            return out && typeof out === "object" && (out as { ok?: unknown }).ok === true && Array.isArray(out.refunds) ? (out.refunds as HubRefund[]) : [];
+          },
+          postAsk: (lead, text, detail) => refundSys(() => store.postAsk(lead, text, detail, undefined, { actions: REFUND_ACTIONS, task: REFUND_TASK })),
+          postNote: (lead, text) => refundSys(() => store.postNote(lead, text)),
+          closeAsk: (a) => refundSys(() => store.closeAsk(a)),
+          ownerEmail: async (userId) => ((await sql(`SELECT email FROM "user" WHERE id = $1`, [userId])) as Array<{ email?: string }>)[0]?.email,
+          command: async (botId, requestedBy, cmd, payload) => {
+            const call = await stickGateway(botId, requestedBy);
+            if (!call) throw new Error("This Stick has no Pulsar account yet");
+            return call(cmd, payload);
+          },
+        };
+        askAnswerHooks.push((input) => answerRefundAsk(refundDeps, input));
+        const refundLook = once(() => raiseRefundAsks(refundDeps).catch((error) => logger.error("refund asks failed", error)));
+        setTimeout(() => void refundLook(), 90_000).unref();
+        setInterval(() => void refundLook(), REFUND_ASK_EVERY_MS).unref();
+      }
       // Routine watches may check plugin tools (patch 0059): read-only ones only, as the routine's Stick for its user,
       // within the tenant's plan. The lead Stick's inbox watch uses gmail_search this way.
       watchToolProviders.push({
