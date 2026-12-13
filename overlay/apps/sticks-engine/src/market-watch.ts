@@ -15,6 +15,7 @@ import { namedStick, renameRoleNamedStick } from "./stick-names.js";
 export const MARKET_WATCH_SPAWN_PREFIX = "sticks-market-watch:";
 export const marketWatchSpawnKey = (spaceId: string) => `${MARKET_WATCH_SPAWN_PREFIX}${spaceId}`;
 /** The role (description); the Stick itself gets a person's name (stick-names.ts, Ray 2026-12-13). */
+export const MARKET_WATCH_PURPOSE = "Keeps an eye on the market";
 export const MARKET_WATCH_ROLE = "Market watch";
 export const MARKET_WATCH_COLOR = "#F4B860";
 
@@ -51,13 +52,13 @@ export async function marketWatchId(query: SqlQuery, spaceId: string): Promise<s
 export async function ensureMarketWatch(query: SqlQuery, lead: Lead, now: Date = new Date()): Promise<string> {
   const found = await marketWatchId(query, lead.spaceId);
   if (found) {
-    await renameRoleNamedStick(query, found, MARKET_WATCH_ROLE, now);
+    await renameRoleNamedStick(query, found, MARKET_WATCH_ROLE, MARKET_WATCH_PURPOSE, now);
     await query(`UPDATE bots SET "archivedAt" = NULL, "updatedAt" = $2 WHERE id = $1 AND "archivedAt" IS NOT NULL`, [found, now]);
     await ensureStickSetup(query, { id: found, spaceId: lead.spaceId, userId: lead.userId }, now);
     return found;
   }
   const id = randomUUID();
-  const named = namedStick(MARKET_WATCH_ROLE, MARKET_WATCH_INSTRUCTIONS);
+  const named = namedStick(MARKET_WATCH_ROLE, MARKET_WATCH_PURPOSE, MARKET_WATCH_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,

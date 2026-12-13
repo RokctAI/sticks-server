@@ -13,6 +13,7 @@ import { namedStick, renameRoleNamedStick } from "./stick-names.js";
 
 export const RELIABILITY_ENGINEER_SPAWN_KEY = "sticks-hub-reliability-engineer";
 /** The role (description); the Stick itself gets a person's name (stick-names.ts, Ray 2026-12-13). */
+export const RELIABILITY_ENGINEER_PURPOSE = "Finds the cause of new errors";
 export const RELIABILITY_ENGINEER_ROLE = "Reliability engineer";
 export const BUG_RUN_NAME = "New errors";
 export const MAX_SIGNALS = 20;
@@ -29,13 +30,13 @@ type Stick = { id: string; spaceId: string; userId: string };
 export async function ensureReliabilityEngineer(query: SqlQuery, now: Date = new Date()): Promise<Stick | undefined> {
   const found = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [RELIABILITY_ENGINEER_SPAWN_KEY])) as Stick[];
   if (found[0]) {
-    await renameRoleNamedStick(query, found[0].id, RELIABILITY_ENGINEER_ROLE, now);
+    await renameRoleNamedStick(query, found[0].id, RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_PURPOSE, now);
     return found[0];
   }
   const lead = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [LEAD_SPAWN_KEY])) as Stick[];
   if (!lead[0]) return undefined;
   const stick = { id: randomUUID(), spaceId: lead[0].spaceId, userId: lead[0].userId };
-  const named = namedStick(RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_INSTRUCTIONS);
+  const named = namedStick(RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_PURPOSE, RELIABILITY_ENGINEER_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,

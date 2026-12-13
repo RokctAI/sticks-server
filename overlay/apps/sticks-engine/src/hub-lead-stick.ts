@@ -10,6 +10,7 @@ import { namedStick, renameRoleNamedStick } from "./stick-names.js";
 export const HUB_TENANT = "hub";
 export const LEAD_SPAWN_KEY = "sticks-hub-lead";
 /** The role (description); the Stick itself gets a person's name (stick-names.ts, Ray 2026-12-13). */
+export const LEAD_PURPOSE = "Leads the hub's Sticks";
 export const LEAD_ROLE = "Lead";
 export const LEAD_COLOR = "#A97EFE";
 export const LEAD_INSTRUCTIONS =
@@ -28,12 +29,12 @@ export async function ensureLeadStick(query: SqlQuery, spaceId: string, userId: 
     userId: string;
   }>;
   if (found[0]) {
-    await renameRoleNamedStick(query, found[0].id, LEAD_ROLE, now);
+    await renameRoleNamedStick(query, found[0].id, LEAD_ROLE, LEAD_PURPOSE, now);
     await ensureStickSetup(query, found[0], now);
     return found[0].id;
   }
   const id = randomUUID();
-  const named = namedStick(LEAD_ROLE, LEAD_INSTRUCTIONS);
+  const named = namedStick(LEAD_ROLE, LEAD_PURPOSE, LEAD_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
