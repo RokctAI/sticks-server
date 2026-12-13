@@ -17,6 +17,10 @@ export const TENDER_FIND_TRIGGER = "routine";
 export const OLD_TENDER_FIND_TRIGGER = "tender_find";
 
 type Deps = { prisma: PrismaClient; realtime: RealtimeFanout; enqueue: (runId: string) => Promise<void> };
+/** The run's prompt for a tender card (the card has no model turn). */
+const TENDER_TASK = "Tender find (posted without a model turn)";
+/** What a card offers: its buttons and the run's prompt. */
+export type AskCard = { actions: ReadonlyArray<{ id: string; label: string }>; task: string };
 
 async function threadOf(prisma: PrismaClient, botId: string): Promise<string | undefined> {
   const t = await prisma.thread.findFirst({ where: { botId }, select: { id: true } });
@@ -32,7 +36,7 @@ export function tenderAskStore(deps: Deps) {
     return r.count;
   }
 
-  async function postMessage(lead: Lead, blocks: unknown[], waiting: boolean): Promise<PostedAsk | undefined> {
+  async function postMessage(lead: Lead, blocks: unknown[], waiting: boolean, prompt = TENDER_TASK): Promise<PostedAsk | undefined> {
     const threadId = await threadOf(prisma, lead.id);
     if (!threadId) return undefined;
     await keys(lead.spaceId);
@@ -40,7 +44,7 @@ export function tenderAskStore(deps: Deps) {
       let runId: string | undefined;
       if (waiting) {
         const task = await tx.task.create({
-          data: { spaceId: lead.spaceId, botId: lead.id, threadId, userId: lead.userId, prompt: "Tender find (posted without a model turn)", status: "waiting_input" },
+          data: { spaceId: lead.spaceId, botId: lead.id, threadId, userId: lead.userId, prompt, status: "waiting_input" },
         });
         const run = await tx.run.create({
           data: { spaceId: lead.spaceId, botId: lead.id, threadId, taskId: task.id, userId: lead.userId, status: "waiting_input", trigger: TENDER_FIND_TRIGGER },
@@ -65,8 +69,14 @@ export function tenderAskStore(deps: Deps) {
 
   return {
     fixOldTriggers,
-    postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails) =>
-      postMessage(lead, [{ kind: "ask", text, detail, ...(tender ? { tender } : {}), status: "pending", actions: TENDER_ACTIONS.map((a) => ({ ...a })) }], true),
+    /** A card with the tender's Accept/Decline, unless the caller names its own actions and task (refund-asks.ts). */
+    postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails, card?: AskCard) =>
+      postMessage(
+        lead,
+        [{ kind: "ask", text, detail, ...(tender ? { tender } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
+        true,
+        card?.task ?? TENDER_TASK,
+      ),
     postNote: async (lead: Lead, text: string) => {
       await postMessage(lead, [{ kind: "text", text }], false);
     },
