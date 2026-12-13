@@ -8,7 +8,9 @@ import type { JobPublisher } from "../../../packages/adapter-kit/src/index.ts";
 import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 
-/** Rows per category per pass. The next pass (or the timer) picks up the rest. */
+/** Rows read per query. A pass keeps reading pages until a category has nothing more that is due, so
+ *  a large backlog (say after a long outage) is all re-enqueued in the same pass: the timer only waits
+ *  for later items, so a row left behind here could wait hours for the next one. */
 export const BOOT_PASS_BATCH = 500;
 /** setTimeout holds at most 2^31-1 ms; a later due item is reached by re-arming. */
 export const MAX_TIMER_MS = 2_147_483_647;
@@ -35,6 +37,25 @@ export function earliest(times: ReadonlyArray<Date | null | undefined>): Date | 
   return best;
 }
 
+/**
+ * Reads every page of rows ordered by id: `page(afterId)` returns up to `batch` rows with an id above
+ * `afterId` (undefined for the first page). Stops at the first short page. Pure; tested.
+ */
+export async function allPages<T extends { id: string }>(
+  page: (afterId: string | undefined) => Promise<T[]>,
+  batch: number,
+): Promise<T[]> {
+  const all: T[] = [];
+  let afterId: string | undefined;
+  for (;;) {
+    const rows = await page(afterId);
+    all.push(...rows);
+    const last = rows[rows.length - 1];
+    if (!last || rows.length < batch) return all;
+    afterId = last.id;
+  }
+}
+
 /** How long the one timer waits for `at`, clamped to what setTimeout accepts. Pure; tested. */
 export function timerDelay(now: Date, at: Date): number {
   return Math.min(Math.max(at.getTime() - now.getTime(), 0), MAX_TIMER_MS);
@@ -49,6 +70,8 @@ type BootDeps = {
   /** True while the whole engine drains before an update (drain.ts): nothing is enqueued, the timer is not armed,
    *  and resume calls kick() so the held work starts. A deploy that restarts instead picks it up on the new engine. */
   held?: () => boolean;
+  /** Rows per query; tests set it low. Defaults to BOOT_PASS_BATCH. */
+  batch?: number;
 };
 
 /**
@@ -64,27 +87,44 @@ type BootDeps = {
 export async function bootPass(deps: BootDeps): Promise<BootPassResult> {
   const now = deps.now ? deps.now() : new Date();
   const { prisma, jobs } = deps;
+  const batch = deps.batch ?? BOOT_PASS_BATCH;
+  const after = (afterId: string | undefined) => (afterId ? { id: { gt: afterId } } : {});
   if (deps.held?.()) return { leasesRecovered: 0, queuedRecovered: 0, routinesDue: 0, nextDueAt: null };
 
-  const expired = await prisma.run.findMany({
-    where: { status: { in: ["leased", "running"] }, leaseExpiresAt: { lte: now } },
-    select: { id: true },
-    take: BOOT_PASS_BATCH,
-  });
+  const expired = await allPages(
+    (afterId) =>
+      prisma.run.findMany({
+        where: { status: { in: ["leased", "running"] }, leaseExpiresAt: { lte: now }, ...after(afterId) },
+        select: { id: true },
+        orderBy: { id: "asc" },
+        take: batch,
+      }),
+    batch,
+  );
   for (const run of expired) await jobs.enqueue(runContinueJob(run.id));
 
-  const queued = await prisma.run.findMany({
-    where: { status: "queued", OR: [{ wakeAt: null }, { wakeAt: { lte: now } }] },
-    select: { id: true },
-    take: BOOT_PASS_BATCH,
-  });
+  const queued = await allPages(
+    (afterId) =>
+      prisma.run.findMany({
+        where: { status: "queued", OR: [{ wakeAt: null }, { wakeAt: { lte: now } }], ...after(afterId) },
+        select: { id: true },
+        orderBy: { id: "asc" },
+        take: batch,
+      }),
+    batch,
+  );
   for (const run of queued) await jobs.enqueue(runContinueJob(run.id));
 
-  const routines = await prisma.routine.findMany({
-    where: { active: true, nextRunAt: { lte: now } },
-    select: { id: true, nextRunAt: true },
-    take: BOOT_PASS_BATCH,
-  });
+  const routines = await allPages(
+    (afterId) =>
+      prisma.routine.findMany({
+        where: { active: true, nextRunAt: { lte: now }, ...after(afterId) },
+        select: { id: true, nextRunAt: true },
+        orderBy: { id: "asc" },
+        take: batch,
+      }),
+    batch,
+  );
   for (const routine of routines) {
     if (routine.nextRunAt) await jobs.enqueue(routineWakeupJob(routine.id, routine.nextRunAt));
   }
