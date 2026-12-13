@@ -117,6 +117,13 @@ export function validationIn(body: unknown): PulsarValidation | undefined {
   return err && typeof err === "object" && (err as { type?: unknown }).type === "validation" ? (err as PulsarValidation) : undefined;
 }
 
+/**
+ * Added to a refused Pulsar call (Ray, 2026-12-13): a Stick whose reads were all refused answered only "I couldn't
+ * read you", which reads as if the person's own message was not understood.
+ */
+export const STUCK_TELL =
+  "If this stops you, tell the person in plain words what you tried and what was refused, and what they can do. Never answer only that you could not read them or their business.";
+
 /** What the model sees after a refused call: Pulsar's fix plus the tries left, or the order to stop and ask. */
 export function fixItReply(v: PulsarValidation, tries: number): { status: number; body: Record<string, unknown> } {
   const left = Math.max(0, MAX_FIX_TRIES + 1 - tries);

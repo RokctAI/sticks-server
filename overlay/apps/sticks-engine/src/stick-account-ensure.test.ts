@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { ensureStickAccounts } from "./stick-account-ensure.js";
+import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { unseal } from "./stick-pulsar-accounts.js";
 
 /** A tiny fake of the few queries the pass makes. */
@@ -38,5 +38,24 @@ describe("every Stick gets its own Pulsar account (the hub's Sticks never go thr
     const none = db(false);
     expect(await ensureStickAccounts(none.q, "s", async () => ((called = true), { ok: true }))).toEqual([]);
     expect(called).toBe(false);
+  });
+});
+
+describe("the people of a Stick's organization may direct it", () => {
+  it("sends each Stick its organization's people and skips Sticks with nobody or no Pulsar", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const q: SqlQuery = async (sql: string): Promise<unknown[]> => {
+      if (/^\s*CREATE/.test(sql)) return [];
+      if (sql.includes("LEFT JOIN member"))
+        return [
+          { id: "watch", org: "org-hub", people: ["ray@example.com"] },
+          { id: "lonely", org: "org-hub", people: null },
+        ];
+      if (sql.includes("JOIN sticks_tenant_pulsar")) return [{ url: "http://hub-app:8001", site: "platform.usesticks.com" }];
+      return [];
+    };
+    const done = await syncStickDirectors(q, "s", async (_t, body) => (asked.push(body), { ok: true, directors: body.directors }));
+    expect(done).toEqual(["watch"]);
+    expect(asked).toEqual([{ stick: "watch", directors: ["ray@example.com"] }]);
   });
 });
