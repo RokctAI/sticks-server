@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { databaseUrlWithPassword, readSecret } from "./config.js";
+import { databaseUrlWithPassword, readSecret, RUNTIME_LOGIN, runtimeDatabaseUrl } from "./config.js";
 
 describe("secrets from files", () => {
   let dir: string;
@@ -58,10 +58,32 @@ describe("database URL", () => {
   });
 });
 
-describe("the root never creates roles or grants membership (spec 8.2 items 1-3)", () => {
-  it("does not call the runtime-role or job-queue provisioning, nor mention the shared role", async () => {
+describe("the engine's API runs on a runtime login, not the owner (stability check 2026-12-13)", () => {
+  it("provisions only its runtime login and starts upstream on it", async () => {
     const source = await readFile(new URL("./engine.ts", import.meta.url), "utf8");
-    expect(source).not.toMatch(/provisionRuntimeRole|migrateJobQueue|rakazo_app|CREATE ROLE|GRANT/i);
+    // The one shared engine has its own Postgres (Ray 2026-12-07), so the old "never create roles" rule for a
+    // shared tenant Postgres no longer holds; upstream's provisioning makes the one runtime login, nothing else.
+    expect(source).toMatch(/provisionRuntimeRole\(databaseUrl, runtimeUrl\)/);
+    expect(source).toMatch(/databaseUrl: runtimeUrl/);
+    expect(source).not.toMatch(/migrateJobQueue|CREATE ROLE|GRANT /);
     expect(source).toContain("deployMigrations");
+  });
+});
+
+describe("runtimeDatabaseUrl", () => {
+  it("keeps host and database, swaps the login, and derives a stable password", () => {
+    const owner = "postgresql://postgres:s3cret@postgres:5432/sticks_shared";
+    const a = new URL(runtimeDatabaseUrl(owner));
+    expect(a.username).toBe(RUNTIME_LOGIN);
+    expect(a.host).toBe("postgres:5432");
+    expect(a.pathname).toBe("/sticks_shared");
+    expect(a.password).toMatch(/^[0-9a-f]{64}$/);
+    expect(a.password).not.toContain("s3cret");
+    expect(runtimeDatabaseUrl(owner)).toBe(runtimeDatabaseUrl(owner));
+    expect(new URL(runtimeDatabaseUrl(owner.replace("s3cret", "other"))).password).not.toBe(a.password);
+  });
+
+  it("refuses an owner URL without a password", () => {
+    expect(() => runtimeDatabaseUrl("postgresql://postgres@h/db")).toThrow("needs its password");
   });
 });

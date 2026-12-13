@@ -1,5 +1,6 @@
 // Settings for the one-process engine (spec 4.2, 4.3, 8.2, 8.3).
 // Secrets come only from files under /run/secrets/; nothing secret is read from the environment.
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -30,6 +31,22 @@ export function databaseUrlWithPassword(base: string, password: string): string 
   if (url.searchParams.has("schema") || url.searchParams.has("search_path")) {
     throw new Error("the engine keeps the default public schema; remove schema and search_path");
   }
+  url.password = password;
+  return url.toString();
+}
+
+/** The login the engine's API runs on: a member of rakazo_app, no superuser, obeys row-level security. */
+export const RUNTIME_LOGIN = "sticks_engine";
+
+/**
+ * The runtime login's URL, made from the owner's: same host and database, login RUNTIME_LOGIN, and a password
+ * derived from the owner's password (HMAC), so no new secret is needed and a changed db_password rotates it too.
+ */
+export function runtimeDatabaseUrl(ownerUrl: string): string {
+  const url = new URL(ownerUrl);
+  if (!url.password) throw new Error("the owner database URL needs its password");
+  const password = createHmac("sha256", decodeURIComponent(url.password)).update("sticks engine runtime login").digest("hex");
+  url.username = RUNTIME_LOGIN;
   url.password = password;
   return url.toString();
 }
