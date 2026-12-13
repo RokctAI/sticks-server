@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import type { AppHandles } from "../../api/src/app.js";
+import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import { startEngine } from "./engine.js";
 
 // Two layers (README "Testing: two layers"): this file runs here against a Pulsar stand-in, and PlatformStack reruns it
@@ -129,7 +130,7 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     const deadline = Date.now() + 120_000;
     let statuses: string[] = [];
     while (Date.now() < deadline) {
-      const runs = await handles.prisma.run.findMany({ where: { botId }, select: { status: true } });
+      const runs = await asSystem(handles.prisma).run.findMany({ where: { botId }, select: { status: true } });
       statuses = runs.map((run) => run.status);
       if (statuses.filter((s) => s === "completed").length >= count) break;
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -284,9 +285,9 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
     expect(statuses.filter((s) => s === "completed").length).toBeGreaterThanOrEqual(2);
 
     // What step one wrote is what step two stands on: both user messages are stored, first before second.
-    const threads = await handles.prisma.thread.findMany({ where: { botId }, select: { id: true } });
+    const threads = await asSystem(handles.prisma).thread.findMany({ where: { botId }, select: { id: true } });
     expect(threads.length).toBeGreaterThan(0);
-    const messages = await handles.prisma.message.findMany({
+    const messages = await asSystem(handles.prisma).message.findMany({
       where: { threadId: { in: threads.map((t) => t.id) } },
       orderBy: { createdAt: "asc" },
       select: { role: true, blocks: true },

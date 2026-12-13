@@ -15,7 +15,7 @@ const env = loadEnv(process.env);
 const tenant = process.env.STICKS_TENANT?.trim() ?? "";
 const secretsDir = process.env.STICKS_SECRETS_DIR ?? SECRETS_DIR;
 const front = pulsarFront(handles.app, {
-  query: (sql, values = []) => handles.prisma.$queryRawUnsafe<unknown[]>(sql, ...values),
+  query: handles.sql,
   authSecret: env.authSecret,
   publicKey: () => {
     try {

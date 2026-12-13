@@ -9,7 +9,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AppHandles } from "../../api/src/app.js";
 import { allPages, bootPass, earliest, MAX_TIMER_MS, startBootScheduler, timerDelay } from "./boot-pass.js";
 import { startEngine } from "./engine.js";
-import { drainUnscopedDatabaseAccess, runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { asSystem, drainUnscopedDatabaseAccess, runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+const sys = <T>(fn: () => Promise<T>) => runAsSystem("test boot pass", fn);
 
 const ORIGIN = "http://127.0.0.1:5173";
 
@@ -133,7 +134,7 @@ describe("boot pass against the database (brief task 7)", () => {
     await rpc("threads/send", { botId, text: "Hello" });
     const deadline = Date.now() + 120_000;
     while (Date.now() < deadline) {
-      const done = await handles.prisma.run.findFirst({ where: { botId, status: "completed" }, select: { id: true } });
+      const done = await asSystem(handles.prisma).run.findFirst({ where: { botId, status: "completed" }, select: { id: true } });
       if (done) {
         runId = done.id;
         break;
@@ -151,48 +152,48 @@ describe("boot pass against the database (brief task 7)", () => {
   });
 
   it("restart with queued work: the pass re-enqueues the queued run it lost", async () => {
-    await handles.prisma.run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
+    await asSystem(handles.prisma).run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
     const { jobs, publisher } = recorder();
-    const result = await bootPass({ prisma: handles.prisma, jobs: publisher });
+    const result = await sys(() => bootPass({ prisma: handles.prisma, jobs: publisher }));
     expect(result.queuedRecovered).toBeGreaterThanOrEqual(1);
     expect(runJobsFor(jobs, runId).length).toBe(1);
   });
 
   it("a pass with a batch of one still reaches every due run", async () => {
-    await handles.prisma.run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
+    await asSystem(handles.prisma).run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
     const { jobs, publisher } = recorder();
-    const result = await bootPass({ prisma: handles.prisma, jobs: publisher, batch: 1 });
+    const result = await sys(() => bootPass({ prisma: handles.prisma, jobs: publisher, batch: 1 }));
     expect(result.queuedRecovered).toBeGreaterThanOrEqual(1);
     expect(runJobsFor(jobs, runId).length).toBe(1);
   });
 
   it("while draining for an update, queued work is held; once lifted, the same pass enqueues it", async () => {
-    await handles.prisma.run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
+    await asSystem(handles.prisma).run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
     let draining = true;
     const held = recorder();
-    const result = await bootPass({ prisma: handles.prisma, jobs: held.publisher, held: () => draining });
+    const result = await sys(() => bootPass({ prisma: handles.prisma, jobs: held.publisher, held: () => draining }));
     expect(result).toEqual({ leasesRecovered: 0, queuedRecovered: 0, routinesDue: 0, nextDueAt: null });
     expect(runJobsFor(held.jobs, runId).length).toBe(0);
     draining = false;
     const lifted = recorder();
-    await bootPass({ prisma: handles.prisma, jobs: lifted.publisher, held: () => draining });
+    await sys(() => bootPass({ prisma: handles.prisma, jobs: lifted.publisher, held: () => draining }));
     expect(runJobsFor(lifted.jobs, runId).length).toBe(1);
   });
 
   it("crash in the middle of a run: an expired lease is recovered, a live lease is left alone", async () => {
     const now = Date.now();
-    await handles.prisma.run.update({
+    await asSystem(handles.prisma).run.update({
       where: { id: runId },
       data: { status: "running", wakeAt: null, leaseExpiresAt: new Date(now - 60_000) },
     });
     const expired = recorder();
-    await bootPass({ prisma: handles.prisma, jobs: expired.publisher });
+    await sys(() => bootPass({ prisma: handles.prisma, jobs: expired.publisher }));
     expect(runJobsFor(expired.jobs, runId).length).toBe(1);
 
     const liveUntil = new Date(now + 10 * 60_000);
-    await handles.prisma.run.update({ where: { id: runId }, data: { leaseExpiresAt: liveUntil } });
+    await asSystem(handles.prisma).run.update({ where: { id: runId }, data: { leaseExpiresAt: liveUntil } });
     const live = recorder();
-    const result = await bootPass({ prisma: handles.prisma, jobs: live.publisher });
+    const result = await sys(() => bootPass({ prisma: handles.prisma, jobs: live.publisher }));
     expect(runJobsFor(live.jobs, runId).length).toBe(0);
     // The nearest later item is this lease's expiry: the one timer waits for it.
     expect(result.nextDueAt?.getTime()).toBe(liveUntil.getTime());
@@ -200,25 +201,25 @@ describe("boot pass against the database (brief task 7)", () => {
 
   it("lost timer: a wake time whose timer never fired is recovered by the next start's pass", async () => {
     const wakeAt = new Date(Date.now() + 5 * 60_000);
-    await handles.prisma.run.update({ where: { id: runId }, data: { status: "queued", wakeAt, leaseExpiresAt: null } });
+    await asSystem(handles.prisma).run.update({ where: { id: runId }, data: { status: "queued", wakeAt, leaseExpiresAt: null } });
 
     // The timer for wakeAt is lost (process restarted). The pass before it is due does not send it,
     // but reports it as the nearest item for the one timer.
     const beforeDue = recorder();
-    const first = await bootPass({ prisma: handles.prisma, jobs: beforeDue.publisher, now: () => new Date(wakeAt.getTime() - 60_000) });
+    const first = await sys(() => bootPass({ prisma: handles.prisma, jobs: beforeDue.publisher, now: () => new Date(wakeAt.getTime() - 60_000) }));
     expect(runJobsFor(beforeDue.jobs, runId).length).toBe(0);
     expect(first.nextDueAt?.getTime()).toBe(wakeAt.getTime());
 
     // The next start, after wakeAt, recovers it without any timer.
     const afterDue = recorder();
-    await bootPass({ prisma: handles.prisma, jobs: afterDue.publisher, now: () => new Date(wakeAt.getTime() + 1_000) });
+    await sys(() => bootPass({ prisma: handles.prisma, jobs: afterDue.publisher, now: () => new Date(wakeAt.getTime() + 1_000) }));
     expect(runJobsFor(afterDue.jobs, runId).length).toBe(1);
   });
 
   it("the scheduler arms one timer and clears it on stop, and stop can be called twice", async () => {
-    await handles.prisma.run.update({ where: { id: runId }, data: { status: "completed", wakeAt: null, leaseExpiresAt: null } });
+    await asSystem(handles.prisma).run.update({ where: { id: runId }, data: { status: "completed", wakeAt: null, leaseExpiresAt: null } });
     const { publisher } = recorder();
-    const scheduler = startBootScheduler({ prisma: handles.prisma, jobs: publisher });
+    const scheduler = startBootScheduler({ prisma: handles.prisma, asSystem: sys, jobs: publisher });
     const result = await scheduler.ready;
     expect(result.leasesRecovered).toBeGreaterThanOrEqual(0);
     scheduler.stop();

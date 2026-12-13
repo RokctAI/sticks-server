@@ -5,6 +5,7 @@ import { callerScope } from "./caller-keys.js";
 import { timingSafeEqual } from "node:crypto";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { readSecret, SECRETS_DIR } from "./config.js";
+import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 
 export type IdleInputs = {
   /** Runs leased or running right now. */
@@ -66,7 +67,8 @@ export async function readIdleInputs(
   // One tenant (idle?site=): only that organization's runs and routines. Streams and scripts are counted for the
   // whole engine (they carry no tenant), so a busy neighbour can delay a tenant's idle but never hide its work.
   const scope = orgId ? { space: { organizationId: orgId } } : {};
-  const [activeRuns, nextRoutine, nextWait] = await Promise.all([
+  // Spans every tenant (or one org): a system read, so it still sees the runs on a login that obeys row security.
+  const [activeRuns, nextRoutine, nextWait] = await runAsSystem("sticks idle check", () => Promise.all([
     prisma.run.count({ where: { status: { in: ["leased", "running"] }, ...scope } }),
     prisma.routine.findFirst({
       where: { active: true, nextRunAt: { gt: now }, ...scope },
@@ -78,7 +80,7 @@ export async function readIdleInputs(
       orderBy: { wakeAt: "asc" },
       select: { wakeAt: true },
     }),
-  ]);
+  ]));
   const candidates = [nextRoutine?.nextRunAt, nextWait?.wakeAt].filter((d): d is Date => d instanceof Date);
   const nextWakeAt = candidates.length ? new Date(Math.min(...candidates.map((d) => d.getTime()))) : null;
   return { activeRuns, openStreams: streams(), liveScripts: scripts(), nextWakeAt };

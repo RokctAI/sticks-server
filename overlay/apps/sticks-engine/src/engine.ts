@@ -7,9 +7,9 @@ import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
 import { createApp, type AppHandles } from "../../api/src/app.js";
-import { deployMigrations } from "../../../packages/db/src/index.ts";
+import { createDb, deployMigrations, provisionRuntimeRole } from "../../../packages/db/src/index.ts";
 import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/src/index.ts";
-import { databaseUrlWithPassword, readSecret, SECRETS_DIR } from "./config.js";
+import { databaseUrlWithPassword, readSecret, runtimeDatabaseUrl, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
 import { SkillCurator } from "./skill-curator.js";
 import { skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
@@ -125,7 +125,10 @@ export type EngineStartOptions = {
  * Roles stay with the platform: this boot runs only the schema migrations, as the tenant's login.
  * The in-memory job driver needs no queue schema, so the queue step is skipped too.
  */
-export async function startEngine(options: EngineStartOptions = {}): Promise<AppHandles> {
+/** Upstream's handles, plus `sql`: the engine's own SQL on the owner login (setup tables and platform reads). */
+export type EngineHandles = AppHandles & { sql: (text: string, values?: unknown[]) => Promise<unknown[]> };
+
+export async function startEngine(options: EngineStartOptions = {}): Promise<EngineHandles> {
   const env = options.env ?? process.env;
   // STICKS_SECRETS_DIR lets a measurement run point at a temp folder; the product uses /run/secrets.
   const dir = options.secretsDir ?? env.STICKS_SECRETS_DIR ?? SECRETS_DIR;
@@ -160,13 +163,22 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   await deployMigrations({ migrationUrl: databaseUrl, dbPackageDir: DB_PACKAGE_DIR });
 
   const logger = createServiceLogger({ service: SERVICE_NAMES.api });
+  // Stability check 2026-12-13: the engine ran on the owner login, a superuser that skips row-level security.
+  // Upstream's API now runs on its own runtime login (member of rakazo_app: no superuser, obeys the policies),
+  // provisioned here by the owner after migrations. The owner login stays only for the engine's own setup SQL
+  // (ownerSql below: CREATE TABLE IF NOT EXISTS, ALTER TABLE ... ADD COLUMN), which a runtime login may not run.
+  const runtimeUrl = runtimeDatabaseUrl(databaseUrl);
+  const provisioned = await provisionRuntimeRole(databaseUrl, runtimeUrl);
+  if (provisioned.warning) throw new Error(`engine runtime login: ${provisioned.warning}`);
+  const owner = createDb(databaseUrl, { poolMax: 3, idleTimeoutMillis: 30000, applicationName: "sticks-engine-setup" });
+  const ownerSql = async <T = unknown[]>(text: string, values: unknown[] = []) => owner.prisma.$queryRawUnsafe<T>(text, ...values);
   // Set once Pulsar is linked (the plugin tools block below); the hidden-tools route uses it.
   let appGateway: ((stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>) | undefined;
   const sandbox = helperSandboxFromEnv(env);
   const tenderLock = new TenderSubmitLock();
   const realtime = new InMemoryRealtimeFanout();
   const handles = await createApp({
-    databaseUrl,
+    databaseUrl: runtimeUrl,
     encryptionKey: contentKey,
     // Events go to this process only: no Postgres LISTEN connection (spec 4.3, 11.1).
     realtime,
@@ -183,16 +195,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   });
 
   // The engine's own plugin draft table (brief task 21): created if missing, on every start.
-  await ensurePluginDraftTable(async (sql, values = []) => handles.prisma.$queryRawUnsafe<unknown[]>(sql, ...values));
+  await ensurePluginDraftTable(ownerSql);
   // The built-in GitHub plugin (brief task 22): stored as approved if missing; never overwrites a stored one.
-  await seedBuiltinPlugin(sqlDraftRepository(async (q, v = []) => handles.prisma.$queryRawUnsafe<unknown[]>(q, ...v)), GITHUB_PLUGIN_NAME, GITHUB_PLUGIN_DOCUMENT);
+  await seedBuiltinPlugin(sqlDraftRepository(ownerSql), GITHUB_PLUGIN_NAME, GITHUB_PLUGIN_DOCUMENT);
   // Guest sign-ins are recorded here (brief task 9): the front door lets them only read.
-  await handles.prisma.$queryRawUnsafe(GUEST_TABLE_SQL);
+  await ownerSql(GUEST_TABLE_SQL);
 
   // First boot (brief task 10): the tenant's one organization and space, named after the company, and the
   // default block in every active Stick. The block is re-applied every 15 minutes, so a new Stick or one
   // whose block was edited away gets it back (scripts/apply_stick_defaults.py ran nightly before).
-  const sql = async (text: string, values: unknown[] = []) => handles.prisma.$queryRawUnsafe<unknown[]>(text, ...values);
+  const sql = (text: string, values: unknown[] = []) => ownerSql<unknown[]>(text, values);
   // Stick job VMs (sandbox/microvm.ts): each job carries its tenant's site and plan tier, so the VM queue holds each
   // tenant to 2 jobs at once, or 10 on Team/Ultra (Ray 2026-12-07). Team/Ultra = the plan that turns on operator or
   // assigning Sticks to people (features.ts); no plan name reaches the engine.
@@ -2308,6 +2320,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
   const stopUpstream = handles.stop;
   return {
     ...handles,
+    sql,
     stop: async () => {
       scheduler.stop();
       clearInterval(defaultsTimer);
@@ -2315,6 +2328,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       offStreams();
       offScripts();
       await stopUpstream();
+      await owner.prisma.$disconnect().catch(() => undefined);
+      await owner.pool.end().catch(() => undefined);
     },
   };
 }
