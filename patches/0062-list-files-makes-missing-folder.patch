@@ -1,0 +1,26 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Sticks: list_files makes a missing folder and lists it empty (Ray 2026-12-13)
+
+diff --git a/packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts b/packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts
+index a60e3b2..9e0c437 100644
+--- a/packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts
++++ b/packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts
+@@ -367,7 +367,17 @@ export class DesktopSandboxProvider implements SandboxProvider {
+   ): Promise<ComputerFileEntry[]> {
+     const box = this.requiredBox(computer);
+     const relative = normalizeWorkspacePath(directory);
+-    const target = await localWorkspaceTarget(box.home, relative, true);
++    // Sticks: a folder that does not exist yet (a new Stick's own folder) is made on first use and lists empty,
++    // instead of failing the Stick's turn with ENOENT (Ray, 2026-12-13).
++    let target: string;
++    try {
++      target = await localWorkspaceTarget(box.home, relative, true);
++    } catch (error) {
++      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
++      await mkdir(path.join(box.home, relative), { recursive: true, mode: 0o700 });
++      await localWorkspaceTarget(box.home, relative, true); // still inside the workspace, or this throws
++      return [];
++    }
+     const entries = await readdir(target, { withFileTypes: true });
+     const listed = await Promise.all(
+       entries.map(async (entry) => {

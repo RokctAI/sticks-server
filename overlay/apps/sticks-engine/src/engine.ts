@@ -25,7 +25,7 @@ import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./notice
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone, type HasGmail } from "./lead-stick.js";
-import { ensureStickAccounts } from "./stick-account-ensure.js";
+import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { companyName } from "./company-name.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
@@ -61,7 +61,7 @@ import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembl
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
-import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
+import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
@@ -333,7 +333,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       // Each Stick's own Pulsar account, for Sticks made outside signup such as the hub's (stick-account-ensure.ts).
       (async () => {
         const secret = engineSecretFrom(dir);
-        if (secret) await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
+        if (!secret) return;
+        await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
+        // Its organization's people may direct it, or Pulsar refuses every ask they make.
+        await syncStickDirectors(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
       })().catch((error) => logger.error("stick accounts failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
@@ -2054,6 +2057,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
               const reply = unverifiedReply(parsed as Record<string, unknown>, verified);
               return c.json(reply.body, reply.status as 409);
             }
+          }
+          if (!res.ok && res.status !== 404) {
+            const said = (parsed as { error?: unknown; message?: unknown } | undefined) ?? {};
+            const raw = said.error ?? said.message ?? (text.slice(0, 300) || `HTTP ${res.status}`);
+            const why = typeof raw === "string" ? raw : JSON.stringify(raw).slice(0, 300);
+            return c.json({ error: `${why} ${STUCK_TELL}` }, res.status as 403);
           }
           return new Response(text, { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
