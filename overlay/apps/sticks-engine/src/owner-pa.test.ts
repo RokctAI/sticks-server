@@ -49,6 +49,7 @@ describe("owner's PA in Operator mode (Ray 2026-12-11)", () => {
   it("the PA coaches the owner's own money apart from the company's", () => {
     expect(OWNER_PA_INSTRUCTIONS).toContain("apart from the company's");
     expect(OWNER_PA_INSTRUCTIONS).toContain("emergency fund");
+    expect(OWNER_PA_INSTRUCTIONS).toContain("Personal Development Plan on a Page");
     expect(OWNER_PA_INSTRUCTIONS).toContain("calculator");
   });
 });
