@@ -4,11 +4,13 @@
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
+import { namedStick, renameRoleNamedStick } from "./stick-names.js";
 
 /** The tenant name the hub registers under (core: STICKS_TENANT on the hub, PlatformStack #523). */
 export const HUB_TENANT = "hub";
 export const LEAD_SPAWN_KEY = "sticks-hub-lead";
-export const LEAD_STICK_NAME = "Lead";
+/** The role (description); the Stick itself gets a person's name (stick-names.ts, Ray 2026-12-13). */
+export const LEAD_ROLE = "Lead";
 export const LEAD_COLOR = "#A97EFE";
 export const LEAD_INSTRUCTIONS =
   "You are the hub's lead Stick for the Sticks platform. You work with the platform owner: you answer about the " +
@@ -26,14 +28,16 @@ export async function ensureLeadStick(query: SqlQuery, spaceId: string, userId: 
     userId: string;
   }>;
   if (found[0]) {
+    await renameRoleNamedStick(query, found[0].id, LEAD_ROLE, now);
     await ensureStickSetup(query, found[0], now);
     return found[0].id;
   }
   const id = randomUUID();
+  const named = namedStick(LEAD_ROLE, LEAD_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
-    [id, spaceId, userId, LEAD_STICK_NAME, "Leads the hub's Sticks", LEAD_INSTRUCTIONS, LEAD_COLOR, LEAD_SPAWN_KEY, now],
+    [id, spaceId, userId, named.name, named.description, named.instructions, LEAD_COLOR, LEAD_SPAWN_KEY, now],
   );
   await ensureStickSetup(query, { id, spaceId, userId }, now);
   return id;

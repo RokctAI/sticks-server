@@ -9,9 +9,11 @@ import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { ONCE_CRON } from "./personalize.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
+import { namedStick, renameRoleNamedStick } from "./stick-names.js";
 
 export const RELIABILITY_ENGINEER_SPAWN_KEY = "sticks-hub-reliability-engineer";
-export const RELIABILITY_ENGINEER_NAME = "Reliability engineer";
+/** The role (description); the Stick itself gets a person's name (stick-names.ts, Ray 2026-12-13). */
+export const RELIABILITY_ENGINEER_ROLE = "Reliability engineer";
 export const BUG_RUN_NAME = "New errors";
 export const MAX_SIGNALS = 20;
 export const RELIABILITY_ENGINEER_INSTRUCTIONS =
@@ -26,14 +28,18 @@ type Stick = { id: string; spaceId: string; userId: string };
 /** The reliability engineer, made once beside the hub's lead Stick (same space and owner). Undefined until the lead exists. */
 export async function ensureReliabilityEngineer(query: SqlQuery, now: Date = new Date()): Promise<Stick | undefined> {
   const found = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [RELIABILITY_ENGINEER_SPAWN_KEY])) as Stick[];
-  if (found[0]) return found[0];
+  if (found[0]) {
+    await renameRoleNamedStick(query, found[0].id, RELIABILITY_ENGINEER_ROLE, now);
+    return found[0];
+  }
   const lead = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [LEAD_SPAWN_KEY])) as Stick[];
   if (!lead[0]) return undefined;
   const stick = { id: randomUUID(), spaceId: lead[0].spaceId, userId: lead[0].userId };
+  const named = namedStick(RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
-    [stick.id, stick.spaceId, stick.userId, RELIABILITY_ENGINEER_NAME, "Finds the cause of new errors", RELIABILITY_ENGINEER_INSTRUCTIONS, "#E5484D", RELIABILITY_ENGINEER_SPAWN_KEY, now],
+    [stick.id, stick.spaceId, stick.userId, named.name, named.description, named.instructions, "#E5484D", RELIABILITY_ENGINEER_SPAWN_KEY, now],
   );
   await ensureStickSetup(query, stick, now);
   return stick;

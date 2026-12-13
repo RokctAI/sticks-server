@@ -9,11 +9,13 @@ import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
+import { namedStick, renameRoleNamedStick } from "./stick-names.js";
 
 /** One Market watch per space: `sticks-market-watch:<space id>`. */
 export const MARKET_WATCH_SPAWN_PREFIX = "sticks-market-watch:";
 export const marketWatchSpawnKey = (spaceId: string) => `${MARKET_WATCH_SPAWN_PREFIX}${spaceId}`;
-export const MARKET_WATCH_NAME = "Market watch";
+/** The role (description); the Stick itself gets a person's name (stick-names.ts, Ray 2026-12-13). */
+export const MARKET_WATCH_ROLE = "Market watch";
 export const MARKET_WATCH_COLOR = "#F4B860";
 
 export const MARKET_WATCH_INSTRUCTIONS = [
@@ -49,15 +51,17 @@ export async function marketWatchId(query: SqlQuery, spaceId: string): Promise<s
 export async function ensureMarketWatch(query: SqlQuery, lead: Lead, now: Date = new Date()): Promise<string> {
   const found = await marketWatchId(query, lead.spaceId);
   if (found) {
+    await renameRoleNamedStick(query, found, MARKET_WATCH_ROLE, now);
     await query(`UPDATE bots SET "archivedAt" = NULL, "updatedAt" = $2 WHERE id = $1 AND "archivedAt" IS NOT NULL`, [found, now]);
     await ensureStickSetup(query, { id: found, spaceId: lead.spaceId, userId: lead.userId }, now);
     return found;
   }
   const id = randomUUID();
+  const named = namedStick(MARKET_WATCH_ROLE, MARKET_WATCH_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
-    [id, lead.spaceId, lead.userId, MARKET_WATCH_NAME, "Keeps an eye on the market", MARKET_WATCH_INSTRUCTIONS, MARKET_WATCH_COLOR, marketWatchSpawnKey(lead.spaceId), now],
+    [id, lead.spaceId, lead.userId, named.name, named.description, named.instructions, MARKET_WATCH_COLOR, marketWatchSpawnKey(lead.spaceId), now],
   );
   await ensureStickSetup(query, { id, spaceId: lead.spaceId, userId: lead.userId }, now);
   return id;
