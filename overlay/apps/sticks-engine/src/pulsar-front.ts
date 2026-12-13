@@ -11,6 +11,7 @@ import type { FetchApp, NodeEnv } from "./serve.js";
 import { countStream } from "./activity.js";
 import { engineUserId, knownTenant } from "./tenants.js";
 import { ensureLeadStick, HUB_TENANT } from "./hub-lead-stick.js";
+import { ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
 
 import { drainFlag, drainingOrgs, refusedWhileDraining, sessionOrg } from "./drain.js";
 
@@ -76,6 +77,8 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         // The hub never signs up, so it gets no onboarding Stick: its first owner sign-in makes its lead Stick.
         if (registered?.tenant === HUB_TENANT && verified.role === "owner") {
           await ensureLeadStick(deps.query, registered.spaceId, engineUserId(registered, verified.user), at);
+          // Also gives a reliability engineer still named after its role a person's name (Ray 2026-12-13), not only when errors wake it.
+          await ensureReliabilityEngineer(deps.query, at);
         }
         return json(200, { token: session.bearer, expiresAt: session.expiresAt.toISOString() });
       }
