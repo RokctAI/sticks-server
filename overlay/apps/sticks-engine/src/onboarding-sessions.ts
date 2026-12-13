@@ -16,6 +16,18 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { openPulsarSession } from "./pulsar-session.js";
 import { newOrg, reserveTenant } from "./tenants.js";
 
+/**
+ * Business health check added to the onboarding summary: the chief of staff starts on the gaps, not on guesses.
+ * Each line is "known" (with the fact from the chat) or "not yet known"; nothing is filled in that was not said.
+ */
+export const ONBOARDING_HEALTH_CHECK =
+  "Then a list headed 'Health check'. For each item write known (with the fact the tenant gave) or not yet known, " +
+  "never a guess: cost per unit and selling price of the main product or service; cash in the bank and how many " +
+  "months it covers; written contracts for every employee; a privacy notice for customer data; tax registrations " +
+  "(income tax, VAT if sales pass the threshold, PAYE if there are staff); a one-line offer for the main customer; " +
+  "a written plan with goals for the year. End with 'Work first:' and the not yet known items, most urgent first " +
+  "(cash before everything).";
+
 export const ONBOARDING_SESSIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_onboarding_sessions (
   key text PRIMARY KEY,
   token text NOT NULL UNIQUE,
@@ -190,7 +202,9 @@ export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEna
         const summary = (
           await summarise(
             "Summarise this onboarding chat for the assistant who will keep working with this business. In English, as short " +
-              "bullet points: the business, its people, its goals and anything they asked for or worried about. Facts only.\n\n" +
+              "bullet points: the business, its people, its goals and anything they asked for or worried about. Facts only.\n" +
+              ONBOARDING_HEALTH_CHECK +
+              "\n\n" +
               transcript,
           )
         ).trim();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMPANY_TEMPLATES_PATH } from "./company-templates.js";
-import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_INSTRUCTIONS, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH } from "./onboarding-sessions.js";
+import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_INSTRUCTIONS, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH, ONBOARDING_HEALTH_CHECK } from "./onboarding-sessions.js";
 
 function fakeDb() {
   const rows = new Map<string, { token: string; stick_id: string | null }>();
@@ -121,5 +121,14 @@ describe("keepAsChiefOfStaff", () => {
     await keepAsChiefOfStaff(q, "b1", false, async () => "x", now);
     expect(calls.some((c) => c.sql.includes("memory_documents") || c.sql.startsWith("DELETE"))).toBe(false);
     expect(calls.find((c) => c.sql.startsWith("UPDATE bots"))!.p[3]).toBe(now);
+  });
+});
+
+describe("onboarding health check (Engram lessons, 2026-12-13)", () => {
+  it("asks for known or not yet known on each item, never a guess, cash first", () => {
+    expect(ONBOARDING_HEALTH_CHECK).toContain("never a guess");
+    for (const item of ["cost per unit", "cash in the bank", "contracts", "privacy notice", "tax registrations", "offer", "plan"])
+      expect(ONBOARDING_HEALTH_CHECK).toContain(item);
+    expect(ONBOARDING_HEALTH_CHECK).toContain("cash before everything");
   });
 });
