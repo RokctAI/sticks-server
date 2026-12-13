@@ -64,7 +64,8 @@ def uncalculated_numbers(reply, prompt_texts, tool_results):
     for t in list(prompt_texts) + list(tool_results):
         allowed |= numbers_in(t)
     bad = []
-    for n in numbers_in(reply):
+    # Text quoted as code (an error message, a log line) is copied, not worked out (same as number-guard.ts).
+    for n in numbers_in(re.sub(r"```[\s\S]*?```|`[^`\n]*`", " ", reply)):
         whole = n == n.to_integral_value()
         # Allowed: what the person or the training gave, tool results, small counts, years, and round figures
         # (multiples of 100 up to 1,000, such as example amounts or thresholds restated in words).

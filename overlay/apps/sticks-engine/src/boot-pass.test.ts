@@ -7,7 +7,7 @@ import { sessionCookieHeader } from "../../../packages/testkit/src/index.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AppHandles } from "../../api/src/app.js";
-import { bootPass, earliest, MAX_TIMER_MS, startBootScheduler, timerDelay } from "./boot-pass.js";
+import { allPages, bootPass, earliest, MAX_TIMER_MS, startBootScheduler, timerDelay } from "./boot-pass.js";
 import { startEngine } from "./engine.js";
 import { drainUnscopedDatabaseAccess, runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 
@@ -44,6 +44,29 @@ describe("boot pass helpers (pure)", () => {
     await scheduler.ready;
     scheduler.stop();
     expect(calls).toBe(1);
+  });
+
+  it("allPages reads past a full page, so a backlog larger than one batch is not left behind", async () => {
+    const rows = Array.from({ length: 1201 }, (_, i) => ({ id: `r${String(i).padStart(5, "0")}` }));
+    const asked: Array<string | undefined> = [];
+    const page = async (afterId: string | undefined) => {
+      asked.push(afterId);
+      return rows.filter((row) => afterId === undefined || row.id > afterId).slice(0, 500);
+    };
+    const all = await allPages(page, 500);
+    expect(all.map((row) => row.id)).toEqual(rows.map((row) => row.id));
+    expect(asked).toEqual([undefined, "r00499", "r00999"]);
+  });
+
+  it("allPages stops after an exactly full last page with one empty read", async () => {
+    const rows = Array.from({ length: 4 }, (_, i) => ({ id: `r${i}` }));
+    let reads = 0;
+    const all = await allPages(async (afterId) => {
+      reads++;
+      return rows.filter((row) => afterId === undefined || row.id > afterId).slice(0, 2);
+    }, 2);
+    expect(all.length).toBe(4);
+    expect(reads).toBe(3);
   });
 });
 
@@ -131,6 +154,14 @@ describe("boot pass against the database (brief task 7)", () => {
     await handles.prisma.run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
     const { jobs, publisher } = recorder();
     const result = await bootPass({ prisma: handles.prisma, jobs: publisher });
+    expect(result.queuedRecovered).toBeGreaterThanOrEqual(1);
+    expect(runJobsFor(jobs, runId).length).toBe(1);
+  });
+
+  it("a pass with a batch of one still reaches every due run", async () => {
+    await handles.prisma.run.update({ where: { id: runId }, data: { status: "queued", wakeAt: null, leaseExpiresAt: null } });
+    const { jobs, publisher } = recorder();
+    const result = await bootPass({ prisma: handles.prisma, jobs: publisher, batch: 1 });
     expect(result.queuedRecovered).toBeGreaterThanOrEqual(1);
     expect(runJobsFor(jobs, runId).length).toBe(1);
   });
