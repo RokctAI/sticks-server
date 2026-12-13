@@ -9,16 +9,20 @@ on:
 permissions:
   contents: read
   issues: write
-env:
-  # The app repo whose version.json "upstream" is our pin (same owner as this repo).
-  STICKS_APP_REPO: ${{ vars.STICKS_APP_REPO }}
-
 jobs:
   apps:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: App repo name from Occultation production.env
+        env:
+          GH_TOKEN: ${{ secrets.MONOREPO_PAT }}
+        run: |
+          # Only STICKS_APP_REPO is read from that file. Its value names the app repo whose version.json pins upstream.
+          name=$(gh api "repos/${GITHUB_REPOSITORY%%/*}/Occultation/contents/.env/production.env" -H "Accept: application/vnd.github.raw" | sed -n 's/\r$//; s/^STICKS_APP_REPO=//p' | head -1)
+          test -n "$name" || { echo "::error::STICKS_APP_REPO is not set in Occultation production.env"; exit 1; }
+          echo "STICKS_APP_REPO=$name" >> "$GITHUB_ENV"
       - name: Clone upstream (history and tags, no file contents beyond what the diff needs)
         run: git clone --quiet --filter=blob:none --no-checkout https://github.com/elie222/rakazo.git upstream
       - name: List the changes
