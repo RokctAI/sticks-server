@@ -5,7 +5,7 @@ The server follows upstream releases through upstream.pin, and our Dart app copi
 mean work there. This lists the changed files under apps/, grouped by app and area, so that work can be planned.
 
   python scripts/upstream_app_changes.py --repo <path to a clone with both tags> --from v0.11.0 --to v0.13.0
-Without --from, the release the Sticks app has caught up with (the "upstream" field of its version.json) is used; without --to, the newest tag.
+Without --from, the release the Sticks app has caught up with (the "ui_parity" field of its version.json) is used; without --to, the newest tag.
 """
 from __future__ import annotations
 
@@ -177,7 +177,7 @@ def report(old: str, new: str, changes: list[tuple[str, str]], patch_lines: list
             what = "; ".join((notes or {}).get((app, area), [])) or "-"
             lines.append(f"| {area} | {n} | {what} |")
         lines.append("")
-    lines += [f"The pin moves to {new} only after the Sticks app PR that catches up sets \"upstream\": \"{new}\" in its version.json."]
+    lines += [f"The pin moves to {new} only after the Sticks app PR that catches up sets \"ui_parity\": \"{new}\" in its version.json."]
     return "\n".join(lines) + "\n"
 
 
