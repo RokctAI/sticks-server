@@ -11,3 +11,7 @@ RokctAI/shared-workflows `scripts/house_rules/RULES.md`.
 - Never name the engine in product copy; a Stick is never a "bot"; never "by ROKCT".
 - No secrets in code; use MONOREPO_PAT for GitHub access rather than a new secret.
 - PR body says what changed, why, and how it was tested.
+- Engine versions: bump `VERSION` (semver) in the PR that should become a release; on merge the
+  Release workflow tags it `v<VERSION>`. PlatformStack pins both the tag and its commit. Never expose
+  the upstream base version or commit publicly (headers, API fields, pages, release notes); it stays
+  in `upstream.pin`, internal and hub-admin only.
