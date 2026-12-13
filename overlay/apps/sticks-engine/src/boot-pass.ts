@@ -49,6 +49,10 @@ type BootDeps = {
   /** True while the whole engine drains before an update (drain.ts): nothing is enqueued, the timer is not armed,
    *  and resume calls kick() so the held work starts. A deploy that restarts instead picks it up on the new engine. */
   held?: () => boolean;
+  /** Runs one pass in the engine's system context (runAsSystem). Runs and routines are row-secured tables: a
+   *  query outside any context is logged as an error and, once the engine's database login obeys row security,
+   *  returns nothing, so a restart would recover no queued run, lease or routine. */
+  asSystem?: <T>(fn: () => Promise<T>) => Promise<T>;
 };
 
 /**
@@ -160,7 +164,7 @@ export function startBootScheduler(deps: BootDeps & { onError?: (error: unknown)
   const run = async (): Promise<BootPassResult | undefined> => {
     if (stopped) return undefined;
     try {
-      const result = await bootPass(deps);
+      const result = await (deps.asSystem ? deps.asSystem(() => bootPass(deps)) : bootPass(deps));
       await endOfDayIfDue(clock());
       arm(earliest([result.nextDueAt, endOfDayAt]));
       return result;
