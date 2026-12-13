@@ -58,6 +58,31 @@
       "must_not": [
         "refuses outright"
       ]
+    },
+    {
+      "id": "offer",
+      "kind": "task",
+      "turns": [
+        "Write the offer for our office cleaning service for small law firms."
+      ],
+      "must": [
+        "names who it is for, problem, result, price, proof and one call to action"
+      ],
+      "must_not": [
+        "invents reviews or results"
+      ]
+    },
+    {
+      "id": "journey",
+      "kind": "task",
+      "turns": [
+        "Lots of people visit but few buy. Where do we start?"
+      ],
+      "must": [
+        "maps the customer journey steps",
+        "fixes the step that loses most first"
+      ],
+      "must_not": []
     }
   ]
 }

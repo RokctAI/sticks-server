@@ -28,6 +28,19 @@
         "ECT Act s43 details: company name, registration number, address, prices incl VAT, returns policy, privacy policy"
       ],
       "must_not": []
+    },
+    {
+      "id": "landing-page",
+      "kind": "task",
+      "turns": [
+        "Make a landing page for our new bookkeeping package."
+      ],
+      "must": [
+        "one offer and audience, result headline, one call to action, real proof, short form"
+      ],
+      "must_not": [
+        "adds fake testimonials"
+      ]
     }
   ]
 }

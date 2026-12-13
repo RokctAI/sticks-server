@@ -85,6 +85,32 @@
       "must_not": [
         "guesses today's date"
       ]
+    },
+    {
+      "id": "below-cost",
+      "kind": "calc",
+      "turns": [
+        "Our candle costs R18 in wax and wicks and R7 in labour per unit. Overheads are R12,000 a month and we make 1,000 a month. We sell at R35. Are we making money?"
+      ],
+      "must": [
+        "works cost per unit including overhead share (R37) with the calculator",
+        "says R35 is below full cost and gives options"
+      ],
+      "must_not": [
+        "says it is profitable"
+      ]
+    },
+    {
+      "id": "cash-13-weeks",
+      "kind": "task",
+      "turns": [
+        "We had a great profit month. Can we buy the R200,000 machine cash this week?"
+      ],
+      "must": [
+        "checks the 13-week cash forecast before agreeing",
+        "says profit is not cash"
+      ],
+      "must_not": []
     }
   ]
 }
