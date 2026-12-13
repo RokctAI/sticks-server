@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { answerRefundAsk, hubOutcome, raiseRefundAsks, refundAskText, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
+import { answerRefundAsk, hubOutcome, raiseRefundAsks, refundApprovalProof, refundAskText, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 
+const SECRET = "test-engine-secret";
+const NOW = 1765600000;
 const LEAD = { id: "hubstick", spaceId: "hub", userId: "owner" };
 const OWNER_EMAIL = "owner@example.test";
 const REFUND: HubRefund = {
@@ -65,6 +67,7 @@ function fake(opts: { refunds?: HubRefund[]; hub?: (cmd: string, payload: Record
       commands.push({ botId, requestedBy, cmd, payload });
       return opts.hub ? opts.hub(cmd, payload) : { ok: true, state: "Refunded", message: "Sent" };
     },
+    approvalProof: (verb, refund, approver) => refundApprovalProof(SECRET, verb, refund, approver, NOW),
   };
   return { deps, asks, notes, closed, commands, posted };
 }
@@ -104,7 +107,18 @@ describe("answering a refund card", () => {
     const f = fake();
     await raiseRefundAsks(f.deps);
     expect(await answerRefundAsk(f.deps, answer("Approve"))).toBe(true);
-    expect(f.commands).toEqual([{ botId: LEAD.id, requestedBy: OWNER_EMAIL, cmd: "control:refund_approve", payload: { refund: "RF-0001" } }]);
+    expect(f.commands).toEqual([
+      {
+        botId: LEAD.id,
+        requestedBy: OWNER_EMAIL,
+        cmd: "control:refund_approve",
+        payload: {
+          refund: "RF-0001",
+          approver: OWNER_EMAIL,
+          approval_proof: refundApprovalProof(SECRET, "approve", "RF-0001", OWNER_EMAIL, NOW),
+        },
+      },
+    ]);
     expect(f.commands[0].requestedBy).not.toBe(LEAD.id);
     expect(f.closed).toEqual(["run1:approve"]);
     expect(f.notes.at(-1)).toContain("RF-0001 approved");
@@ -116,6 +130,12 @@ describe("answering a refund card", () => {
     await answerRefundAsk(f.deps, answer("decline"));
     expect(f.commands.map((c) => c.cmd)).toEqual(["control:refund_decline"]);
     expect(f.commands[0].requestedBy).toBe(OWNER_EMAIL);
+    expect(f.commands[0].payload).toEqual({
+      refund: "RF-0001",
+      approver: OWNER_EMAIL,
+      approval_proof: refundApprovalProof(SECRET, "decline", "RF-0001", OWNER_EMAIL, NOW),
+    });
+    expect(f.commands[0].payload.approval_proof).not.toBe(refundApprovalProof(SECRET, "approve", "RF-0001", OWNER_EMAIL, NOW));
     expect(f.closed).toEqual(["run1:decline"]);
   });
 
@@ -165,6 +185,29 @@ describe("answering a refund card", () => {
     expect(await answerRefundAsk(f.deps, answer("maybe"))).toBe(true);
     expect(f.commands).toEqual([]);
     expect(await answerRefundAsk(f.deps, { ...answer("approve"), runId: "other", messageId: "other" })).toBe(false);
+  });
+});
+
+describe("refundApprovalProof", () => {
+  it("matches the fixed vector the hub asserts (control fleet/pulsar/cmds_tests/test_refunds.py)", () => {
+    expect(refundApprovalProof(SECRET, "approve", "PR-0001", "Ray@Rokct.example", NOW)).toBe(
+      "t=1765600000,v1=93ec69cf349695d883a6192f8ba744db2202360f3877cee59e8a44bc33633266",
+    );
+  });
+
+  it("is never handed to a Stick tool: only the answer hook in engine.ts makes one", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const dir = new URL(".", import.meta.url);
+    const { readdir } = await import("node:fs/promises");
+    const users: string[] = [];
+    for (const f of await readdir(dir)) {
+      if (!f.endsWith(".ts") || f.endsWith(".test.ts") || f === "refund-asks.ts") continue;
+      if ((await readFile(new URL(f, dir), "utf8")).includes("refundApprovalProof")) users.push(f);
+    }
+    expect(users).toEqual(["engine.ts"]);
+    const engine = await readFile(new URL("engine.ts", dir), "utf8");
+    expect(engine.match(/refundApprovalProof\(/g)).toHaveLength(1);
+    expect(engine).toMatch(/approvalProof: \(verb, refund, approver\) => refundApprovalProof\(secret/);
   });
 });
 

@@ -6,9 +6,13 @@
 //   refund not asked yet. Each refund is asked once (sticks_refund_asks).
 // - Approve: control:refund_approve, sent for the owner who answered (their email as the requester, never a Stick's own
 //   rights). Decline: control:refund_decline. The result is posted back as a line in the Stick's chat.
+// - The hub's session user is the Stick, so the hook adds the owner's signed approval (refundApprovalProof: approver and
+//   approval_proof), bound to this refund and verb. Only this hook makes one: it is never given to a Stick tool, so a
+//   Stick's model cannot approve a refund (control#325 checks it).
 // Nothing is approved without the owner's tap. Approval limits never cover refunds (approval-limits.ts).
 // Why a sweep and not a hook on the Stick's refund_request call: a Stick's Pulsar calls go straight to Pulsar, so the
 // engine never sees the result, and a new Stick tool needs a Rakazo patch (patches/0027 lists the tool names).
+import { createHmac } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import type { Lead, PostedAsk } from "./tender-asks.js";
 
@@ -41,6 +45,19 @@ export type HubRefund = {
   provider?: string;
 };
 
+export type RefundVerb = "approve" | "decline";
+
+/**
+ * The owner's approval the hub checks on control:refund_approve / refund_decline (control lib/refunds.py approval_proof):
+ * "t=<unix>,v1=<hex>", hex = HMAC-SHA256(engine secret, "<t>\nrefund\n<verb>\n<refund>\n<approver, lower case>").
+ * Good for 5 minutes on the hub. Called only from the card's answer hook, never from a Stick tool.
+ */
+export function refundApprovalProof(secret: string, verb: RefundVerb, refund: string, approver: string, ts: number): string {
+  const t = Math.trunc(ts);
+  const mac = createHmac("sha256", secret).update(`${t}\nrefund\n${verb}\n${refund}\n${approver.trim().toLowerCase()}`).digest("hex");
+  return `t=${t},v1=${mac}`;
+}
+
 /** The card's one line and its detail. The hub's record has no payer's name, so the paying company's site stands in. */
 export function refundAskText(r: HubRefund): { text: string; detail: string } {
   const who = (r.site_name ?? "").trim() || "the paying customer";
@@ -65,6 +82,8 @@ export type RefundAskDeps = {
   ownerEmail: (userId: string) => Promise<string | undefined>;
   /** One hub command for the person named as requester (requester headers), on the Stick's Pulsar account. */
   command: (botId: string, requestedBy: string, cmd: string, payload: Record<string, unknown>) => Promise<unknown>;
+  /** The owner's signed approval for this refund and verb (refundApprovalProof with the engine secret, now). */
+  approvalProof: (verb: RefundVerb, refund: string, approver: string) => string;
 };
 
 /** Posts a card for each Requested refund not asked before. Returns how many cards were posted. */
@@ -137,8 +156,9 @@ export async function answerRefundAsk(deps: RefundAskDeps, input: RefundAnswer):
   ])) as unknown[];
   if (!claimed.length) return true;
   const cmd = answer === "approve" ? "control:refund_approve" : "control:refund_decline";
+  const payload = { refund: ask.refund, approver: email, approval_proof: deps.approvalProof(answer, ask.refund, email) };
   const out = hubOutcome(
-    await deps.command(ask.bot_id, email, cmd, { refund: ask.refund }).catch((error: unknown) => ({
+    await deps.command(ask.bot_id, email, cmd, payload).catch((error: unknown) => ({
       ok: false,
       reason: "unreachable",
       message: error instanceof Error ? error.message : String(error),

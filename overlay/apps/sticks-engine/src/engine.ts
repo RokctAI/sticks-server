@@ -80,7 +80,7 @@ import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { answerTenderAsk, raiseTenderAsks, TENDER_ASK_EVERY_MS, type TenderAskDeps } from "./tender-asks.js";
-import { answerRefundAsk, raiseRefundAsks, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
+import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
@@ -1998,6 +1998,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             if (!call) throw new Error("This Stick has no Pulsar account yet");
             return call(cmd, payload);
           },
+          approvalProof: (verb, refund, approver) => refundApprovalProof(secret, verb, refund, approver, Math.floor(Date.now() / 1000)),
         };
         askAnswerHooks.push((input) => answerRefundAsk(refundDeps, input));
         const refundLook = once(() => raiseRefundAsks(refundDeps).catch((error) => logger.error("refund asks failed", error)));
