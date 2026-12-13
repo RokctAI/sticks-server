@@ -1,0 +1,27 @@
+# Tags each engine release. Bump VERSION (semver, no "v") in a PR; when it merges, this tags the merge
+# commit v<VERSION> and opens a GitHub release. PlatformStack pins the engine by that tag and its sha.
+# The tag names our engine only: never put the upstream base version or commit in a tag, release or
+# anything public (security review 2026-12-11). upstream.pin stays the internal record of that.
+name: Release
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+permissions:
+  contents: write
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          v="$(tr -d '[:space:]' < VERSION)"
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "VERSION must be MAJOR.MINOR.PATCH, got '$v'"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null; then
+            echo "v$v already exists: bump VERSION to a new number"; exit 1
+          fi
+          gh release create "v$v" --target "$GITHUB_SHA" --title "v$v" --generate-notes
