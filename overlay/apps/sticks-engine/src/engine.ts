@@ -125,6 +125,9 @@ export type EngineStartOptions = {
  * Roles stay with the platform: this boot runs only the schema migrations, as the tenant's login.
  * The in-memory job driver needs no queue schema, so the queue step is skipped too.
  */
+/** A statement that returns no rows: table and index setup. */
+export const SCHEMA_STATEMENT = /^\s*(CREATE|ALTER|DROP|COMMENT|GRANT|REVOKE)\b/i;
+
 /** Upstream's handles, plus `sql`: the engine's own SQL on the owner login (setup tables and platform reads). */
 export type EngineHandles = AppHandles & { sql: (text: string, values?: unknown[]) => Promise<unknown[]> };
 
@@ -171,7 +174,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   const provisioned = await provisionRuntimeRole(databaseUrl, runtimeUrl);
   if (provisioned.warning) throw new Error(`engine runtime login: ${provisioned.warning}`);
   const owner = createDb(databaseUrl, { poolMax: 3, idleTimeoutMillis: 30000, applicationName: "sticks-engine-setup" });
-  const ownerSql = async <T = unknown[]>(text: string, values: unknown[] = []) => owner.prisma.$queryRawUnsafe<T>(text, ...values);
+  // Schema statements go through $executeRawUnsafe: through $queryRawUnsafe Prisma's pg adapter read the missing
+  // result columns of an ALTER TABLE and threw "Cannot read properties of undefined (reading 'map')", which failed
+  // the credits boot settle and every boards pass (stability check 2026-12-13).
+  const ownerSql = async <T = unknown[]>(text: string, values: unknown[] = []): Promise<T> =>
+    SCHEMA_STATEMENT.test(text)
+      ? ((await owner.prisma.$executeRawUnsafe(text, ...values), []) as T)
+      : owner.prisma.$queryRawUnsafe<T>(text, ...values);
   // Set once Pulsar is linked (the plugin tools block below); the hidden-tools route uses it.
   let appGateway: ((stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>) | undefined;
   const sandbox = helperSandboxFromEnv(env);
