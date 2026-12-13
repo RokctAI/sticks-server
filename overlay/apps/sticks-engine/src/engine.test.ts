@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import type { AppHandles } from "../../api/src/app.js";
+import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import { startEngine } from "./engine.js";
 
 const ORIGIN = "http://127.0.0.1:5173";
@@ -104,7 +105,7 @@ describe("sticks engine root (one process, shared Postgres, scripted model)", ()
     const deadline = Date.now() + 120_000;
     let statuses: string[] = [];
     while (Date.now() < deadline) {
-      const runs = await handles.prisma.run.findMany({ where: { botId }, select: { status: true } });
+      const runs = await asSystem(handles.prisma).run.findMany({ where: { botId }, select: { status: true } });
       statuses = runs.map((run) => run.status);
       if (statuses.includes("completed")) break;
       await new Promise((resolve) => setTimeout(resolve, 500));
