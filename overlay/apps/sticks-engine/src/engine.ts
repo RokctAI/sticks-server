@@ -1,5 +1,6 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
+import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite } from "./caller-keys.js";
 import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { requesterHeaders } from "./pulsar-signing.js";
@@ -1440,6 +1441,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       } catch (error) {
         return c.json({ error: (error as Error).message }, 400);
       }
+    });
+    handles.app.get("/internal/usage/kinds", async (c) => {
+      const { org } = await ownerOrgOfSession(c);
+      const t = org === undefined ? null : await operatorTenant(org);
+      if (!t) return c.json({ error: "unauthorized" }, 401);
+      const kind = c.req.query("kind") as WorkKind;
+      if (!WORK_KINDS.includes(kind)) return c.json({ error: "kind must be one of " + WORK_KINDS.join(", ") }, 400);
+      const range = c.req.query("range") ?? "30d";
+      const days = ({ today: 1, "7d": 7, "30d": 30, all: 3650 } as Record<string, number>)[range] ?? 30;
+      const bot = c.req.query("bot") || undefined;
+      return c.json(await usageByKind(sql, t.space_id, kind, new Date(Date.now() - days * 86_400_000), range, bot));
     });
     handles.app.get("/internal/meetings/costs", async (c) => {
       const { org } = await ownerOrgOfSession(c);
