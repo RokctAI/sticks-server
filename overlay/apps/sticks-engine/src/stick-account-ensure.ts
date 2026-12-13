@@ -5,6 +5,8 @@
 // for, and keeps the token. Runs with the 15-minute pass; a refusal is logged and tried again next pass.
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable, pulsarCall, targetForOrg, type PulsarTarget } from "./pulsar-link.js";
+import { ASSIGNMENTS_TABLE_SQL } from "./assigned-people.js";
+import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
 import { saveStickToken, STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
 
 export type AccountCall = (target: PulsarTarget, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -42,14 +44,27 @@ export async function ensureStickAccounts(query: SqlQuery, secret: string, call?
   return done;
 }
 
-/** The sign-in emails of each organization's people, for the Sticks that already hold a Pulsar token. */
+/**
+ * Who may direct each Stick that holds a Pulsar token (Ray's rulings on assigned Sticks, 2026-12-06/11):
+ * - the owner's PA (owner-pa.ts): only the owner whose PA it is;
+ * - every other Stick: the person who made it, the organization's owners and admins, and, for a Stick assigned to a
+ *   staff member (assigned-people.ts), that person. Plain staff never direct a Stick that is not theirs.
+ * Directing never lends rights: Pulsar still checks the Stick's own role on every call.
+ */
 export async function sticksWithDirectors(query: SqlQuery): Promise<Array<{ id: string; org: string; people: string[] }>> {
   await ensureTable(query, STICK_TOKENS_TABLE_SQL);
+  await ensureTable(query, ASSIGNMENTS_TABLE_SQL);
   const rows = (await query(
     `SELECT b.id, s."organizationId" AS org,
-            COALESCE(array_agg(DISTINCT lower(u.email)) FILTER (WHERE u.email IS NOT NULL), '{}') AS people
+            array_remove(array_agg(DISTINCT lower(x.email)), NULL) AS people
        FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN sticks_pulsar_tokens t ON t.stick_id = b.id
-       LEFT JOIN member m ON m."organizationId" = s."organizationId" LEFT JOIN "user" u ON u.id = m."userId"
+       LEFT JOIN LATERAL (
+         SELECT u.email FROM "user" u WHERE u.id = b."userId"
+         UNION SELECT u.email FROM member m JOIN "user" u ON u.id = m."userId"
+           WHERE m."organizationId" = s."organizationId" AND m.role IN ('owner', 'admin')
+             AND COALESCE(b."spawnKey", '') NOT LIKE '${OWNER_PA_SPAWN_PREFIX}%'
+         UNION SELECT a.person FROM sticks_assignments a WHERE a.bot_id = b.id
+       ) x ON true
       WHERE b."archivedAt" IS NULL GROUP BY b.id, s."organizationId"`,
     [],
   )) as Array<{ id: string; org: string; people: string[] | null }>;
@@ -57,7 +72,7 @@ export async function sticksWithDirectors(query: SqlQuery): Promise<Array<{ id: 
 }
 
 /**
- * The people of a Stick's organization may direct it (Ray, 2026-12-13). An account made by the pass above had no
+ * The right people may direct each Stick (Ray, 2026-12-13; who: sticksWithDirectors). An account made by the pass above had no
  * directors, so Pulsar refused every person's ask ("may not direct") and the Stick could read nothing about the
  * business. Pulsar only adds people (/sticks/directors), never removes, so a tenant admin's own list is kept.
  */
