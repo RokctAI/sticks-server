@@ -1186,10 +1186,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
       const last = recent[0];
       if (!last || last.role !== "bot") return;
       const lastUser = recent.find((m) => m.role === "user");
-      if (!shouldGuard(lastUser ? blocksText(lastUser.blocks) : "")) return;
+      // The run's own task prompt: a routine's or follow-up's text (an error report, a log) the reply may quote.
+      const task = await sys(() => handles.prisma.run.findUnique({ where: { id: e.runId }, select: { task: { select: { prompt: true } } } }));
+      const prompt = task?.task?.prompt ?? "";
+      if (!shouldGuard(prompt, lastUser ? blocksText(lastUser.blocks) : "")) return;
       const reply = blocksText(last.blocks);
       const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const sources = [instructions, ...recent.slice(1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
+      const sources = [instructions, prompt, ...recent.slice(1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
       const bad = uncalculatedNumbers(reply, sources);
       if (!bad.length) return;
       await queueFollowUp(e, run.userId, numberGuardPrompt(bad), 0);

@@ -33,7 +33,8 @@ export function uncalculatedNumbers(reply: string, sources: string[]): string[] 
   const allowed = new Set<string>();
   for (const s of sources) for (const n of numbersIn(s)) allowed.add(n);
   const bad: string[] = [];
-  for (const s of numbersIn(reply)) {
+  // Text quoted as code (an error message, a log line, a file name) is copied, not worked out.
+  for (const s of numbersIn(reply.replace(/```[\s\S]*?```|`[^`\n]*`/g, " "))) {
     const n = Number(s);
     const whole = Number.isInteger(n);
     if (allowed.has(s) || (whole && ((n >= 0 && n <= 31) || (n >= 1990 && n <= 2100) || (n <= 1000 && n % 100 === 0)))) continue;
@@ -49,11 +50,14 @@ export function numberGuardPrompt(bad: string[]): string {
   return [
     `${NUMBER_GUARD_MARKER} Your last reply has figures that did not come from the calculate tool, the person, or your instructions: ${bad.join(", ")}.`,
     "Work each of them out again with the calculate tool (show the expression), or leave a figure out and describe the method instead.",
-    "Then send the corrected reply in full, starting with \"Corrected:\". Do not mention this check.",
+    "Then fix your last reply in place with correct_last_reply: the whole reply with those figures fixed, and what_changed naming the figures.",
+    "Only if correct_last_reply refuses, send the corrected reply in full, starting with \"Corrected:\". Do not mention this check.",
   ].join(" ");
 }
 
-/** Whether this run's reply should get the check: not a reply to the check itself (one try only). */
-export function shouldGuard(lastUserText: string): boolean {
-  return !lastUserText.startsWith(NUMBER_GUARD_MARKER);
+/** Whether this run's reply should get the check: not a run started by the check itself (one try only). The
+ *  check arrives as a follow-up run's task prompt, not a chat message, so pass that prompt (and the last person's
+ *  message, for older follow-ups). */
+export function shouldGuard(...texts: string[]): boolean {
+  return !texts.some((t) => t.startsWith(NUMBER_GUARD_MARKER));
 }

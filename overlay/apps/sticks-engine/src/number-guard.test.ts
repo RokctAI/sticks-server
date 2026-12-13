@@ -18,4 +18,17 @@ describe("number guard", () => {
     expect(shouldGuard(p)).toBe(false);
     expect(shouldGuard("How much VAT?")).toBe(true);
   });
+
+  it("is one try only when the check comes as a follow-up run's prompt", () => {
+    expect(shouldGuard(numberGuardPrompt(["42"]), "Why does the app crash?")).toBe(false);
+  });
+
+  it("asks for an in-place fix with correct_last_reply, not a second message", () => {
+    expect(numberGuardPrompt(["42"])).toContain("correct_last_reply");
+  });
+
+  it("skips figures quoted as code, like an error message", () => {
+    expect(uncalculatedNumbers("The error is `A RenderFlex overflowed by 42 pixels`.", [])).toEqual([]);
+    expect(uncalculatedNumbers("Overflow of 42 pixels.", [])).toEqual(["42"]);
+  });
 });
