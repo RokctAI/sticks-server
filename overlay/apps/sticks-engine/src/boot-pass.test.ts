@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AppHandles } from "../../api/src/app.js";
 import { allPages, bootPass, earliest, MAX_TIMER_MS, startBootScheduler, timerDelay } from "./boot-pass.js";
 import { startEngine } from "./engine.js";
+import { drainUnscopedDatabaseAccess, runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 
 const ORIGIN = "http://127.0.0.1:5173";
 
@@ -25,6 +26,24 @@ describe("boot pass helpers (pure)", () => {
     expect(timerDelay(now, new Date("2026-11-15T09:00:00Z"))).toBe(0);
     expect(timerDelay(now, new Date("2026-11-15T10:00:05Z"))).toBe(5_000);
     expect(timerDelay(now, new Date("2099-01-01T00:00:00Z"))).toBe(MAX_TIMER_MS);
+  });
+
+  it("the scheduler runs each pass through asSystem", async () => {
+    const none = { findMany: async () => [], findFirst: async () => null };
+    const prisma = { run: none, routine: none } as unknown as Parameters<typeof bootPass>[0]["prisma"];
+    const jobs = { enqueue: async () => undefined } as unknown as JobPublisher;
+    let calls = 0;
+    const scheduler = startBootScheduler({
+      prisma,
+      jobs,
+      asSystem: async (fn) => {
+        calls += 1;
+        return fn();
+      },
+    });
+    await scheduler.ready;
+    scheduler.stop();
+    expect(calls).toBe(1);
   });
 
   it("allPages reads past a full page, so a backlog larger than one batch is not left behind", async () => {
@@ -204,5 +223,18 @@ describe("boot pass against the database (brief task 7)", () => {
     expect(result.leasesRecovered).toBeGreaterThanOrEqual(0);
     scheduler.stop();
     scheduler.stop();
+  });
+
+  it("in the system context the pass leaves no run or routine query unscoped", async () => {
+    drainUnscopedDatabaseAccess();
+    const { publisher } = recorder();
+    const scheduler = startBootScheduler({
+      prisma: handles.prisma,
+      jobs: publisher,
+      asSystem: (fn) => runAsSystem("boot pass test", fn),
+    });
+    await scheduler.ready;
+    scheduler.stop();
+    expect(drainUnscopedDatabaseAccess().filter((site) => /^(Run|Routine)\./.test(site))).toEqual([]);
   });
 });

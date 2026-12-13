@@ -294,6 +294,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<App
     prisma: handles.prisma,
     jobs: handles.jobs,
     held: () => drainFlag.draining,
+    asSystem: (fn) => runAsSystem("sticks boot pass", fn),
     endOfDay: endOfDayHookFromEnv(
       env,
       endOfDayDeps,
