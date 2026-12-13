@@ -19,8 +19,8 @@ const NAMES: Record<string, Record<Gender, string[]>> = {
 
 /** A random name for `country` (ISO code; unknown countries use South Africa's list) and gender. */
 export function personName(country: string | null | undefined, gender: Gender, rand: () => number = Math.random): string {
-  const list = (NAMES[(country ?? "").toUpperCase()] ?? NAMES.ZA)[gender];
-  return list[Math.floor(rand() * list.length) % list.length];
+  const list = (NAMES[(country ?? "").toUpperCase()] ?? NAMES.ZA!)[gender];
+  return list[Math.floor(rand() * list.length) % list.length] ?? list[0]!;
 }
 
 export function randomGender(rand: () => number = Math.random): Gender {
