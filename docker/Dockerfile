@@ -78,6 +78,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && rm -rf /var/lib/apt/lists/* && corepack enable
 WORKDIR /src
 COPY . /src
+# The upstream release comes from the app's pin: owner from GITHUB_REPOSITORY, app repo name from STICKS_APP_REPO.
+ARG GITHUB_REPOSITORY
+ARG STICKS_APP_REPO
 # The private hub-token SDK (hub-token.pin) is fetched with a BuildKit secret (build with
 # --secret id=gh_token,env=MONOREPO_PAT). git reads it from env in this step only; it never lands in a layer.
 RUN --mount=type=secret,id=gh_token,required=true \

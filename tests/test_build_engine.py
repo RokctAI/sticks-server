@@ -108,9 +108,9 @@ class EngineAndToolVersions(unittest.TestCase):
         self.assertIn("defineConfig", text)
         self.assertNotIn("packages/", text)
 
-    def test_pin_file_is_readable_by_the_build(self):
-        pin = up.read_pin(ROOT / "upstream.pin")
-        self.assertTrue(up.tag_key(pin["TAG"]))
+    def test_source_file_is_readable_by_the_build(self):
+        pin = up.read_pin(ROOT / up.SOURCE_FILE)
+        self.assertTrue(pin["UPSTREAM_REPO"].startswith("https://"))
 
 
 class PatchOrder(unittest.TestCase):

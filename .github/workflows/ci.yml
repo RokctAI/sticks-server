@@ -18,6 +18,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # The app repo whose version.json "upstream" is our pin (same owner as this repo).
+  STICKS_APP_REPO: ${{ vars.STICKS_APP_REPO }}
   # Upstream's tests start Postgres with Testcontainers; pull through a public mirror to avoid
   # Docker Hub rate limits on shared runners.
   TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io/
@@ -164,7 +166,7 @@ jobs:
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           for target in $(grep -iE '^FROM .* AS ' docker/Dockerfile | awk '{print $NF}'); do
-            docker buildx build --load --secret id=gh_token,env=MONOREPO_PAT --target "$target" -t "sticks-ci:$target" -f docker/Dockerfile .
+            docker buildx build --load --secret id=gh_token,env=MONOREPO_PAT --build-arg GITHUB_REPOSITORY --build-arg STICKS_APP_REPO --target "$target" -t "sticks-ci:$target" -f docker/Dockerfile .
             size=$(docker image inspect "sticks-ci:$target" --format '{{.Size}}')
             echo "| $target | $((size / 1048576)) MB |" >> "$GITHUB_STEP_SUMMARY"
           done

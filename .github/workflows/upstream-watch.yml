@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
   issues: write
+env:
+  # The app repo whose version.json "upstream" is our pin (same owner as this repo).
+  STICKS_APP_REPO: ${{ vars.STICKS_APP_REPO }}
+
 jobs:
   watch:
     runs-on: ubuntu-latest

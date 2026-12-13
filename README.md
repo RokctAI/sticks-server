@@ -6,7 +6,7 @@ No upstream source lives here. Upstream is read straight from https://github.com
 
 | Path | What it is |
 |---|---|
-| `upstream.pin` | The one upstream release tag we run (plus commit and image digests). Moves only by reviewed PR. |
+| `upstream.source` | Where upstream lives and its image names, never a version. The release we run is the Sticks app's pin (`version.json` "upstream" in the repo named by `STICKS_APP_REPO`, same owner), so the server only moves after the app does. |
 | `patches/` | Our ordered patch set (`series`). `0001` adds an idle-timeout option to the database pool (`packages/db/src/client.ts`) and passes it from `apps/api/src/app.ts` (`DB_POOL_IDLE_MS`). `0002` refuses `organizations/create` and `spaces/create` (one organization and one space per tenant). `0010` adds the prompt-injection guards (hidden text stripped from outside content, links read in outside content always ask, browse freely off after outside content, send/delete/pay always a person after outside content, Spam/Junk not read without the owner's word, email sender check, html/zip/program attachments not opened). The overlay sandbox blocks hidden files for its file tools and blocks the plain shell cases (cat .env); it is best effort for shell commands. `0003` removes the app's imports and mounts of the spec 11.2 modules that sit directly under it (account export and import, inbound email, marketing email, plugin submissions, referral email). Messaging, billing, devices and the `@rakazo/adapters` barrel are not cut yet. |
 | `contracts/used-procedures.txt` | The server calls our Dart app makes (generated from the Dart source by `scripts/extract_used_procedures.py`). Checked against every new upstream tag. |
 | `scripts/sync_upstream.py` | Finds the newest upstream tag, applies our patches to it, checks the contract, builds our overlay on it (`build_engine.py --tag`), writes a report. Never pushes. |
@@ -40,7 +40,7 @@ No upstream source lives here. Upstream is read straight from https://github.com
    `20`, `30` or `40`. When both `30` and a build failure happen, the code is `30`. A patch conflict
    (`20`) skips the build.
 5. Never force-pushes, never writes to upstream, never changes `main` except through a merged PR.
-   A new pin is tested on a test instance before the production server. Hub deploys read `upstream.pin`;
+   A new pin is tested on a test instance before the production server. Hub deploys read the app's pin;
    only the control hub controls Docker.
 
 Run it by hand: `python scripts/sync_upstream.py --report report.md` (add `--write-pin` to update the

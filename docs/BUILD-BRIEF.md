@@ -39,7 +39,7 @@ Work list, one draft PR per line, no CI checks between:
    - Branch `rokct/<topic>` (never `kilo/`), made from the latest `main`.
    - Never stacked, never force-pushed, never pushed to `main`.
    - Do not edit `.github/workflows/ci.yml`.
-4. **Follow upstream releases, by reviewed PR.** We run one pinned upstream release tag (`upstream.pin`).
+4. **Follow upstream releases, by reviewed PR.** We run one pinned upstream release tag: the Sticks app's pin (`version.json` "upstream"), so the server only moves after the app catches up.
    The weekly sync (`scripts/sync_upstream.py`) proposes each newer tag as a draft PR with our patches
    re-applied; the pin moves only when that PR is reviewed and merged. Overlay files never replace
    upstream files (the build refuses a collision); changes to upstream files are patches in `patches/`.
