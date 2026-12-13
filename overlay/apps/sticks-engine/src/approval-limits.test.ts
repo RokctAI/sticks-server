@@ -19,8 +19,8 @@ describe("approval limits (Ray 2026-12-11)", () => {
     expect(withinLimit(l, "buy", 5000)).toBe(true);
     expect(withinLimit(l, "buy", 5001)).toBe(false);
     expect(withinLimit(l, "refund", 1)).toBe(false);
-    // A refund always asks the owner, even with a refund limit set (refund-asks.ts).
-    expect(withinLimit({ refund: 100000 }, "refund", 1)).toBe(false);
+    // A business's own customer refunds follow its limit; platform refunds on the hub always ask (refund-asks.ts).
+    expect(withinLimit({ refund: 500 }, "refund", 400)).toBe(true);
     expect(withinLimit(l, "buy", Number.NaN)).toBe(false);
   });
 
@@ -29,7 +29,6 @@ describe("approval limits (Ray 2026-12-11)", () => {
     expect(p).toContain("go ahead up to R5");
     expect(p).toContain("up to 10%");
     expect(p).toContain("Refund a customer: always ask");
-    expect(limitsPrompt({ refund: 500 })).toContain("Refund a customer: always ask");
     expect(p).toContain("Tenders and anything that deletes data: always ask");
   });
 });

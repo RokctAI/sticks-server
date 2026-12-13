@@ -45,12 +45,8 @@ export function parseLimits(v: unknown): Limits {
   return out;
 }
 
-/** Kinds that always ask the owner, whatever limit is set (refund-asks.ts: the hub also insists on the owner's approval). */
-const ALWAYS_ASK: readonly LimitKind[] = ["refund"];
-
 /** Whether an action of [kind] for [amount] may go ahead without asking. Pure; tested. */
 export function withinLimit(limits: Limits, kind: LimitKind, amount: number): boolean {
-  if (ALWAYS_ASK.includes(kind)) return false;
   const cap = limits[kind];
   return cap !== undefined && cap > 0 && Number.isFinite(amount) && amount >= 0 && amount <= cap;
 }
@@ -78,7 +74,7 @@ export function limitsPrompt(limits: Limits): string {
   const lines = (Object.keys(LIMIT_KINDS) as LimitKind[]).map((k) => {
     const cap = limits[k];
     const { unit, label } = LIMIT_KINDS[k];
-    if (!cap || ALWAYS_ASK.includes(k)) return `- ${label}: always ask the owner.`;
+    if (!cap) return `- ${label}: always ask the owner.`;
     const amount = unit === "percent" ? `${cap}%` : unit === "count" ? `${cap}` : `R${cap.toLocaleString("en-ZA")}`;
     return `- ${label}: go ahead up to ${amount}, then tell the owner in the next brief; above that, ask.`;
   });
