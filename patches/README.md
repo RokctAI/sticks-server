@@ -1,7 +1,7 @@
 # Patch set
 
 Our changes on top of upstream, as `git format-patch` style files, listed in `series` (top to
-bottom). Today the set holds 63 patches (0001 to 0065; numbers 0011 and 0013 are unused), applied on
+bottom). Today the set holds 62 patches (0001 to 0065; numbers 0011, 0013 and 0051 are unused), applied on
 the pinned release v0.26.0. `CHANGES.md` lists what each patch changes, and a new patch needs a line
 there in the same PR.
 
