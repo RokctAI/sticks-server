@@ -1,8 +1,9 @@
 # Patch set
 
 Our changes on top of upstream, as `git format-patch` style files, listed in `series` (top to
-bottom). Currently empty: nothing is customised yet (backend customising comes after the app is
-tested).
+bottom). The set holds 65 patches today: what each one changes and why is in `CHANGES.md`. Most are
+ours (product cuts, Stick behaviour, security guards); a few are copies of upstream PRs, marked with an
+`Upstream:` line as described below.
 
 Rules:
 - Small and separate: one purpose per patch, a one-line reason in the commit message.
