@@ -83,7 +83,9 @@ ARG GITHUB_REPOSITORY
 ARG STICKS_APP_REPO
 # The private hub-token SDK (hub-token.pin) is fetched with a BuildKit secret (build with
 # --secret id=gh_token,env=MONOREPO_PAT). git reads it from env in this step only; it never lands in a layer.
+# The same token reads the app's version.json pin (GH_TOKEN, scripts/sync_upstream.py), also only in this step.
 RUN --mount=type=secret,id=gh_token,required=true \
+    GH_TOKEN="$(cat /run/secrets/gh_token)" \
     GIT_CONFIG_COUNT=1 \
     GIT_CONFIG_KEY_0="url.https://x-access-token:$(cat /run/secrets/gh_token)@github.com/RokctAI/users.insteadOf" \
     GIT_CONFIG_VALUE_0=https://github.com/RokctAI/users \
