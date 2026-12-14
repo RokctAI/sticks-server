@@ -370,7 +370,7 @@ export async function runGithubTool(
   }
   // The installation on the repo's owner; the first one when none matches by name.
   const owner = String(args.owner ?? "").trim().toLowerCase();
-  const installation = (installations.find((i) => i.account.toLowerCase() === owner) ?? installations[0]).id;
+  const installation = (installations.find((i) => i.account.toLowerCase() === owner) ?? installations[0]!).id;
   const res = await send(installation);
   const text = await res.text();
   let body: unknown = text;
