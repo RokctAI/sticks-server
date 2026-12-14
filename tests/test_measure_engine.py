@@ -124,8 +124,9 @@ class LoadGate(unittest.TestCase):
         self.assertEqual(m.percentile(values, 0.50), 50.0)
         self.assertEqual(m.percentile([], 0.95), 0.0)
 
-    def _round(self, failures=0, p95=10.0, rss_kb=100_000):
-        return {"served": 1000, "failures": failures, "p50": 5.0, "p95": p95, "p99": 20.0, "rss_kb": rss_kb}
+    def _round(self, failures=0, p95=10.0, rss_kb=100_000, heap_mb=100):
+        return {"served": 1000, "failures": failures, "p50": 5.0, "p95": p95, "p99": 20.0, "rss_kb": rss_kb,
+                "heap_bytes": heap_mb * 1024 * 1024}
 
     def test_clean_rounds_pass(self):
         # Round 1 warms up: growth after it is not a leak.
@@ -137,15 +138,64 @@ class LoadGate(unittest.TestCase):
         self.assertIn("2 failed requests", findings[0])
         self.assertIn("p95 400 ms", findings[1])
 
+    def test_engine_warnings_are_found_once_without_pid(self):
+        text = ("(node:15) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 SIGTERM listeners\n"
+                "(Use `node --trace-warnings ...` to show where the warning was created)\n"
+                "(node:15) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 SIGTERM listeners\n"
+                "plain log line\n")
+        self.assertEqual(m.engine_warnings(text), [
+            "MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 SIGTERM listeners"])
+
+    def test_an_engine_warning_breaks_the_gate(self):
+        last = dict(self._round(), warnings=["PromiseRejectionHandledWarning: Promise rejection was handled asynchronously"])
+        findings = m.gate_findings([self._round(), self._round(), last])
+        self.assertEqual(findings, ["engine warning: PromiseRejectionHandledWarning: Promise rejection was handled asynchronously"])
+
+    def test_heap_growth_over_both_limits_breaks_the_gate(self):
+        findings = m.gate_findings([self._round(), self._round(), self._round(heap_mb=120)])
+        self.assertEqual(len(findings), 1)
+        self.assertIn("heap after collection grew 20% (20.0 MB)", findings[0])
+
+    def test_small_heap_growth_passes(self):
+        # 30 % but only 3 MB: noise on a small heap, not a leak.
+        self.assertEqual(m.gate_findings([self._round(heap_mb=10), self._round(heap_mb=10),
+                                          self._round(heap_mb=13)]), [])
+
+    def test_an_unread_heap_fails_the_gate(self):
+        findings = m.gate_findings([self._round(), self._round(heap_mb=0), self._round()])
+        self.assertEqual(findings, ["the heap after a full collection was not read"])
+
+    def test_probe_writes_heap_after_collection(self):
+        import shutil
+        import subprocess
+        import tempfile
+        import time
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.cjs"
+            probe.write_text(m.HEAP_PROBE_JS, encoding="utf-8")
+            heap_file = Path(tmp) / "heap"
+            proc = subprocess.Popen([node, "--expose-gc", "--require", str(probe), "-e", "setInterval(() => {}, 1000)"],
+                                    env={"STICKS_MEASURE_HEAP_FILE": str(heap_file), "PATH": ""})
+            try:
+                time.sleep(1)
+                self.assertGreater(m.read_heap(proc, heap_file), 0)
+            finally:
+                proc.kill()
+                proc.wait()
+
     def test_rss_growth_is_reported_from_round_2(self):
         rounds = [self._round(rss_kb=50_000), self._round(), self._round(rss_kb=130_000)]
         self.assertAlmostEqual(m.rss_growth(rounds), 0.30)
         self.assertIsNone(m.rss_growth(rounds[:2]))
-        self.assertIn("+30% (reported, not gated yet)", m.format_load(rounds, []))
+        self.assertIn("+30% (reported, not gated)", m.format_load(rounds, []))
 
     def test_summary_names_the_verdict(self):
         text = m.format_load([self._round()], [])
         self.assertIn("| 1 | 1000 |", text)
+        self.assertIn("| 100.0 MB |", text)
         self.assertIn("Gate: passed.", text)
 
     def test_load_round_counts_served_and_5xx(self):
