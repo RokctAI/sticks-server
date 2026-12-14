@@ -1,0 +1,30 @@
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 08:04:40 +0000
+Subject: [PATCH] Sticks: list provider logins without decrypting unrelated
+ vault items
+
+Upstream: elie222/rakazo#8681 (released in v0.28.1). In v0.26.0 the
+provider-login list decrypted every vault item in scope to build previews.
+Ray's queue item 2 (Rakazo complaints), 2026-12-14.
+---
+ apps/api/src/routes/credential-providers.ts | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/apps/api/src/routes/credential-providers.ts b/apps/api/src/routes/credential-providers.ts
+index 4016f4f..6b07ce6 100644
+--- a/apps/api/src/routes/credential-providers.ts
++++ b/apps/api/src/routes/credential-providers.ts
+@@ -235,7 +235,9 @@ export function credentialProviderRoutes(ctx: RouterContext) {
+         const scope = vaultScope(context.actor, input?.scope);
+         await refreshed(scope);
+         const logins: ProviderLogin[] = [];
+-        for (const item of await listVaultItems(deps.prisma, deps.secrets, scope)) {
++        // Sticks: list logins from metadata only, so listing does not decrypt unrelated vault items.
++        const items = await listVaultItems(deps.prisma, deps.secrets, scope, undefined, false);
++        for (const item of items) {
+           if (BotSecretAuth.safeParse(item.auth).data?.type !== "login") continue;
+           // A value no one can open is not a provider login, as the vault's own save reads it.
+           const login = await providerLogin(scope, item.name).catch((error: unknown) => {
+-- 
+2.43.0
+
