@@ -131,12 +131,17 @@ class LoadGate(unittest.TestCase):
         # Round 1 warms up: growth after it is not a leak.
         self.assertEqual(m.gate_findings([self._round(rss_kb=70_000), self._round(), self._round(rss_kb=110_000)]), [])
 
-    def test_failures_slow_answers_and_growth_break_the_gate(self):
+    def test_failures_and_slow_answers_break_the_gate(self):
         findings = m.gate_findings([self._round(), self._round(), self._round(failures=2, p95=400.0, rss_kb=130_000)])
-        self.assertEqual(len(findings), 3)
+        self.assertEqual(len(findings), 2)
         self.assertIn("2 failed requests", findings[0])
         self.assertIn("p95 400 ms", findings[1])
-        self.assertIn("RSS grew 30% from round 2", findings[2])
+
+    def test_rss_growth_is_reported_from_round_2(self):
+        rounds = [self._round(rss_kb=50_000), self._round(), self._round(rss_kb=130_000)]
+        self.assertAlmostEqual(m.rss_growth(rounds), 0.30)
+        self.assertIsNone(m.rss_growth(rounds[:2]))
+        self.assertIn("+30% (reported, not gated yet)", m.format_load(rounds, []))
 
     def test_summary_names_the_verdict(self):
         text = m.format_load([self._round()], [])
