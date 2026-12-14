@@ -354,10 +354,11 @@ def engine_env(db_port: str, secrets_dir: Path, data_dir: Path, api_port: int) -
 
 LOAD_CONCURRENCY = 50
 LOAD_SECONDS = 30
-LOAD_ROUNDS = 3
+LOAD_ROUNDS = 4
 LOAD_TIMEOUT_SECONDS = 5
 # The ready-to-charge gate: no failed request, p95 under 250 ms, and RSS after the last round within
-# 15 % of RSS after the first (a steady climb under the same load is a leak).
+# 15 % of RSS after round 2 (a steady climb under the same load is a leak). Round 1 is the warm-up: V8
+# grows its heap to the load's working size there once (first CI run: 893 MB to 1241 MB, then flat).
 GATE = {"max_failures": 0, "max_p95_ms": 250.0, "max_rss_growth": 0.15}
 EXIT_GATE = 3
 
@@ -416,10 +417,10 @@ def gate_findings(rounds: list[dict]) -> list[str]:
             findings.append(f"round {number}: {r['failures']} failed requests")
         if r["p95"] > GATE["max_p95_ms"]:
             findings.append(f"round {number}: p95 {r['p95']:.0f} ms over {GATE['max_p95_ms']:.0f} ms")
-    if len(rounds) >= 2 and rounds[0]["rss_kb"] > 0:
-        growth = rounds[-1]["rss_kb"] / rounds[0]["rss_kb"] - 1
+    if len(rounds) >= 3 and rounds[1]["rss_kb"] > 0:
+        growth = rounds[-1]["rss_kb"] / rounds[1]["rss_kb"] - 1
         if growth > GATE["max_rss_growth"]:
-            findings.append(f"RSS grew {growth:.0%} from round 1 to round {len(rounds)} (limit {GATE['max_rss_growth']:.0%})")
+            findings.append(f"RSS grew {growth:.0%} from round 2 to round {len(rounds)} (limit {GATE['max_rss_growth']:.0%})")
     return findings
 
 
