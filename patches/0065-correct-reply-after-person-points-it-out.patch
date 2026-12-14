@@ -1,0 +1,53 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Sticks: correct_last_reply works after the person points out the mistake (Ray 2026-12-14)
+
+---
+ .../adapters/src/runs/tools/run-tools-messaging.ts   | 12 +++++++++---
+ .../tools/builtin-conversation.tool-definition.ts    |  2 +-
+ 2 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index e592711..412415e 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -364,15 +364,21 @@ export const messagingTools: ToolHandlers = {
+     if (!what || what.length > 140) {
+       return call.finish({ error: "what_changed is required, one short line (140 characters at most). Nothing was changed." });
+     }
+-    const last = await ctx.deps.prisma.message.findFirst({
++    // The newest two messages: the Stick's reply, and at most the person's one message since, which is the one
++    // pointing out the mistake (a turn always starts with the person writing, so their message is usually newest;
++    // Ray 2026-12-14: "stick failed to use correct last reply tool"). Any more and the reply is locked as proof.
++    const recent = await ctx.deps.prisma.message.findMany({
+       where: { threadId: ctx.thread.id },
+       orderBy: { seq: "desc" },
++      take: 2,
+       select: { id: true, role: true, botId: true, blocks: true },
+     });
+-    if (!last || last.role !== "bot" || last.botId !== ctx.bot.id) {
++    const own = (m: (typeof recent)[number] | undefined) => Boolean(m && m.role === "bot" && m.botId === ctx.bot.id);
++    const last = own(recent[0]) ? recent[0] : recent[0]?.role === "user" && own(recent[1]) ? recent[1] : undefined;
++    if (!last) {
+       return call.finish({
+         error:
+-          "You can only correct your own reply while it is the newest message in this chat. The person has written since, so nothing was changed: say the correction in your next reply instead.",
++          "You can only correct your own newest reply, before the person has written more than once since. Nothing was changed: say the correction in your next reply instead.",
+       });
+     }
+     await ctx.deps.prisma.$executeRawUnsafe(
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index 83e2c13..a6b9b13 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -259,7 +259,7 @@ export const conversationTools: ConnectorTool[] = [
+       "Fix a mistake in your own last reply in this chat. Rules:",
+       "- Only for a real mistake: a wrong fact, a wrong number or date, a broken link, or a claim a check showed you had not verified. Never to reword, shorten or restyle.",
+       "- Use it as soon as you find the mistake, for example when you read back what a tool did and it differs from what you told the person.",
+-      "- It works only while your reply is still the newest message in the chat. Once the person has written anything, that reply is locked as a record: own the mistake and correct it in a new reply. Never try to change an older message.",
++      "- It works on your newest reply while the person has written at most one message since (for example the one telling you about the mistake). When they point out a mistake in that reply, use this tool. After that the reply is locked as a record: own the mistake and correct it in a new reply. Never try to change an older message.",
+       "- At most once per reply. The person can always see what it said before.",
+       "- corrected_text is the whole reply as it should read. what_changed is one short line, like \"removed a release date I had not checked\". The person sees it as \"Edited: <what_changed>\".",
+       "- Do not also send a message about the edit.",
+-- 
+2.43.0
+

@@ -112,49 +112,105 @@ export async function userTokenFromCode(fetcher: Fetch, config: GithubAppConfig,
   return body.access_token;
 }
 
+/** Moves a table made when a company could hold one installation to one row per (company, installation). */
+let installsTableReady = false;
+export async function ensureInstallsTable(query: SqlQuery): Promise<void> {
+  if (installsTableReady) return;
+  await query(GITHUB_INSTALLS_TABLE_SQL, []);
+  const pk = (await query(
+    `SELECT count(*)::int AS n FROM information_schema.key_column_usage WHERE table_name = 'sticks_github_installs' AND constraint_name = 'sticks_github_installs_pkey'`,
+    [],
+  )) as { n: number }[];
+  if ((pk[0]?.n ?? 2) < 2) {
+    await query(`ALTER TABLE sticks_github_installs DROP CONSTRAINT IF EXISTS sticks_github_installs_pkey`, []);
+    await query(`ALTER TABLE sticks_github_installs ADD PRIMARY KEY (org_id, installation_id)`, []);
+  }
+  installsTableReady = true;
+}
+
+/** For tests: the next [ensureInstallsTable] checks the table again. */
+export function resetInstallsTableCheck(): void {
+  installsTableReady = false;
+}
+
 /**
- * Saves the installation GitHub sent back. The id must be in the installing user's own installations of this App
- * (checked with their token), and not already bound to another company.
+ * Saves what GitHub sent back. One company can hold several GitHub accounts (Ray 2026-12-14: he connected RokctAI,
+ * then sticksplatform, and only the second showed). The installing user's own installations of this App are read with
+ * their token, so an id is never trusted alone; the one in the URL (if any) and every other installation of theirs
+ * that no other company holds are saved. GitHub sends no installation id when the App was already on the account,
+ * or when the install waits for an org owner's approval: the first case is caught by this sweep, the second is said.
  */
-export async function saveInstallation(query: SqlQuery, fetcher: Fetch, config: GithubAppConfig, org: string, installationId: string, code: string): Promise<string> {
-  if (!/^\d{1,20}$/.test(installationId)) throw new GithubError("bad installation_id", 400);
+export async function saveInstallation(
+  query: SqlQuery,
+  fetcher: Fetch,
+  config: GithubAppConfig,
+  org: string,
+  installationId: string,
+  code: string,
+  setupAction = "",
+): Promise<string[]> {
+  if (installationId && !/^\d{1,20}$/.test(installationId)) throw new GithubError("bad installation_id", 400);
   const userToken = await userTokenFromCode(fetcher, config, code);
-  let mine: { id: number; account?: { login?: string } } | undefined;
-  for (let page = 1; page <= 10 && !mine; page++) {
+  const mine: { id: number; account?: { login?: string } }[] = [];
+  for (let page = 1; page <= 10; page++) {
     const res = await fetcher(`${API}/user/installations?per_page=100&page=${page}`, { headers: { ...ghHeaders(), authorization: `Bearer ${userToken}` } });
     if (!res.ok) throw new GithubError("GitHub would not list your installations", 502);
     const list = ((await res.json()) as { installations?: { id: number; account?: { login?: string } }[] }).installations ?? [];
-    mine = list.find((i) => String(i.id) === installationId);
+    mine.push(...list);
     if (list.length < 100) break;
   }
-  if (!mine) throw new GithubError("That GitHub installation is not one you can manage. Nothing was saved.", 403);
-  await query(GITHUB_INSTALLS_TABLE_SQL, []);
-  const taken = (await query(`SELECT org_id FROM sticks_github_installs WHERE installation_id = $1 AND org_id <> $2`, [installationId, org])) as unknown[];
-  if (taken.length) throw new GithubError("That GitHub installation is already connected to another company. Nothing was saved.", 403);
-  const account = mine.account?.login ?? null;
-  await query(
-    `INSERT INTO sticks_github_installs (org_id, installation_id, account, updated_at) VALUES ($1, $2, $3, now())
-     ON CONFLICT (org_id) DO UPDATE SET installation_id = EXCLUDED.installation_id, account = EXCLUDED.account, updated_at = now()`,
-    [org, installationId, account],
-  );
-  return account ?? "";
+  if (installationId && !mine.some((i) => String(i.id) === installationId)) {
+    throw new GithubError("That GitHub installation is not one you can manage. Nothing was saved.", 403);
+  }
+  await ensureInstallsTable(query);
+  const saved: string[] = [];
+  for (const i of mine) {
+    const id = String(i.id);
+    const taken = (await query(`SELECT org_id FROM sticks_github_installs WHERE installation_id = $1 AND org_id <> $2`, [id, org])) as unknown[];
+    if (taken.length) {
+      if (id === installationId) throw new GithubError("That GitHub installation is already connected to another company. Nothing was saved.", 403);
+      continue;
+    }
+    const account = i.account?.login ?? null;
+    await query(
+      `INSERT INTO sticks_github_installs (org_id, installation_id, account, updated_at) VALUES ($1, $2, $3, now())
+       ON CONFLICT (org_id, installation_id) DO UPDATE SET account = EXCLUDED.account, updated_at = now()`,
+      [org, id, account],
+    );
+    saved.push(account ?? "");
+  }
+  if (!saved.length) {
+    throw new GithubError(
+      setupAction === "request"
+        ? "GitHub sent your request to the organization's owner. Once they approve it, open Connect GitHub again."
+        : "GitHub did not say which account you installed Sticks on. Open Connect GitHub again and pick the account.",
+      400,
+    );
+  }
+  return saved;
 }
 
-/** For the app's GitHub row: is the App on this server, and has this company installed it. */
-export async function githubStatus(query: SqlQuery, org: string, configured: boolean): Promise<{ configured: boolean; connected: boolean; account: string | null }> {
-  if (!configured) return { configured: false, connected: false, account: null };
-  await query(GITHUB_INSTALLS_TABLE_SQL, []);
-  const rows = (await query(`SELECT account FROM sticks_github_installs WHERE org_id = $1`, [org])) as { account: string | null }[];
-  return { configured: true, connected: rows.length > 0, account: rows[0]?.account ?? null };
+/** For the app's GitHub row: is the App on this server, and which GitHub accounts this company connected. */
+export async function githubStatus(
+  query: SqlQuery,
+  org: string,
+  configured: boolean,
+): Promise<{ configured: boolean; connected: boolean; account: string | null; accounts: string[] }> {
+  if (!configured) return { configured: false, connected: false, account: null, accounts: [] };
+  await ensureInstallsTable(query);
+  const rows = (await query(`SELECT account FROM sticks_github_installs WHERE org_id = $1 ORDER BY updated_at`, [org])) as { account: string | null }[];
+  const accounts = rows.map((r) => r.account ?? "").filter(Boolean);
+  return { configured: true, connected: rows.length > 0, account: accounts.join(", ") || null, accounts };
 }
 
-export async function installationForStick(query: SqlQuery, stickId: string): Promise<string | undefined> {
-  await query(GITHUB_INSTALLS_TABLE_SQL, []);
+/** The Stick's company's installations, with the GitHub account each is on. */
+export async function installationsForStick(query: SqlQuery, stickId: string): Promise<{ id: string; account: string }[]> {
+  await ensureInstallsTable(query);
   const rows = (await query(
-    `SELECT g.installation_id::text AS id FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN sticks_github_installs g ON g.org_id = s."organizationId" WHERE b.id = $1`,
+    `SELECT g.installation_id::text AS id, coalesce(g.account, '') AS account FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN sticks_github_installs g ON g.org_id = s."organizationId" WHERE b.id = $1 ORDER BY g.updated_at`,
     [stickId],
-  )) as { id: string }[];
-  return rows[0]?.id;
+  )) as { id: string; account: string }[];
+  return rows;
 }
 
 // ---- the tools -------------------------------------------------------------------------------------------------
@@ -291,14 +347,31 @@ export async function runGithubTool(
   if (op !== "list_repos" && op !== "attach_repo" && !(await attached()).includes(full)) {
     throw new GithubError(`${full} is not attached to you. Attach it first with github_attach_repo (github_list_repos shows the repos you can attach). Nothing was done.`, 403);
   }
-  const installation = await installationForStick(deps.query, stickId);
-  if (!installation) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
-  const token = await deps.tokens.token(installation);
-  const res = await deps.fetcher(`${API}${call.path}`, {
-    method: call.method,
-    headers: { ...ghHeaders(), authorization: `Bearer ${token}`, ...(call.body ? { "content-type": "application/json" } : {}) },
-    ...(call.body ? { body: JSON.stringify(call.body) } : {}),
-  });
+  const installations = await installationsForStick(deps.query, stickId);
+  if (!installations.length) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
+  const send = async (installation: string) => {
+    const token = await deps.tokens!.token(installation);
+    return deps.fetcher(`${API}${call.path}`, {
+      method: call.method,
+      headers: { ...ghHeaders(), authorization: `Bearer ${token}`, ...(call.body ? { "content-type": "application/json" } : {}) },
+      ...(call.body ? { body: JSON.stringify(call.body) } : {}),
+    });
+  };
+  if (op === "list_repos") {
+    // Every connected account's repos, in one list.
+    const all: unknown[] = [];
+    for (const i of installations) {
+      const r = await send(i.id);
+      if (!r.ok) continue;
+      all.push(...(shapeReply(op, await r.json()) as unknown[]));
+    }
+    const mine = new Set(await attached());
+    return (all as { full_name: string }[]).map((r) => ({ ...r, attached: mine.has(r.full_name.toLowerCase()) }));
+  }
+  // The installation on the repo's owner; the first one when none matches by name.
+  const owner = String(args.owner ?? "").trim().toLowerCase();
+  const installation = (installations.find((i) => i.account.toLowerCase() === owner) ?? installations[0]!).id;
+  const res = await send(installation);
   const text = await res.text();
   let body: unknown = text;
   try {
@@ -316,12 +389,7 @@ export async function runGithubTool(
     await deps.query(`INSERT INTO sticks_github_attached (stick_id, repo, name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [stickId, full, name]);
     return { attached: name, note: `Added ${name} to this chat` };
   }
-  const shaped = shapeReply(op, body);
-  if (op === "list_repos") {
-    const mine = new Set(await attached());
-    return (shaped as { full_name: string }[]).map((r) => ({ ...r, attached: mine.has(r.full_name.toLowerCase()) }));
-  }
-  return shaped;
+  return shapeReply(op, body);
 }
 
 /** A Stick's attached repos, oldest first, only when the signed-in session's active company owns the Stick. */

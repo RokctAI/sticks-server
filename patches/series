@@ -61,3 +61,5 @@
 0061-tender-ask-kind.patch
 0062-list-files-makes-missing-folder.patch
 0063-provider-logins-skip-vault-previews.patch
+0064-say-what-is-missing.patch
+0065-correct-reply-after-person-points-it-out.patch

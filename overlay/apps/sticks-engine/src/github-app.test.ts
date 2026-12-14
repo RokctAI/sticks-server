@@ -38,7 +38,8 @@ function fakeGithub(routes: Record<string, { status?: number; body: unknown }>) 
 function installsQuery(installation?: string, boundTo: Record<string, string> = {}, attached: string[] = []) {
   const writes: unknown[][] = [];
   const query = async (text: string, values: unknown[] = []) => {
-    if (text.startsWith("CREATE TABLE")) return [];
+    if (text.startsWith("CREATE TABLE") || text.startsWith("ALTER TABLE")) return [];
+    if (text.includes("information_schema.key_column_usage")) return [{ n: 2 }];
     if (text.startsWith("SELECT repo FROM sticks_github_attached")) return attached.map((repo) => ({ repo }));
     if (text.startsWith("INSERT INTO sticks_github_attached")) {
       attached.push(String(values[1]));
@@ -56,7 +57,7 @@ function installsQuery(installation?: string, boundTo: Record<string, string> = 
       writes.push(values);
       return [];
     }
-    if (text.includes("FROM bots b")) return installation ? [{ id: installation }] : [];
+    if (text.includes("FROM bots b")) return installation ? [{ id: installation, account: "CompanyA" }] : [];
     throw new Error(`unexpected: ${text}`);
   };
   return { query, writes };
@@ -104,7 +105,7 @@ describe("GitHub through the Sticks GitHub App", () => {
   it("saves an installation the installing user can manage, with their OAuth code", async () => {
     const db = installsQuery();
     const gh = fakeGithub(userA);
-    expect(await saveInstallation(db.query, gh.fetcher, config, "org_A", "77", "code1")).toBe("CompanyA");
+    expect(await saveInstallation(db.query, gh.fetcher, config, "org_A", "77", "code1")).toEqual(["CompanyA"]);
     expect(db.writes[0]).toEqual(["org_A", "77", "CompanyA"]);
     expect(gh.seen[0]?.body).toContain('"client_secret":"cs"');
     expect(gh.seen[1]?.headers?.authorization).toBe("Bearer ghu_A");
@@ -126,6 +127,27 @@ describe("GitHub through the Sticks GitHub App", () => {
     const again = installsQuery(undefined, { "77": "org_A" });
     await saveInstallation(again.query, fakeGithub(userA).fetcher, config, "org_A", "77", "code2");
     expect(again.writes).toHaveLength(1);
+  });
+
+  // Ray 2026-12-14: he connected RokctAI first, then sticksplatform; only the second showed.
+  it("one company holds several GitHub accounts, and an install GitHub sent no id for is still saved", async () => {
+    const two = {
+      ...userA,
+      "GET /user/installations?per_page=100&page=1": {
+        body: { installations: [{ id: 77, account: { login: "CompanyA" } }, { id: 79, account: { login: "CompanyA-labs" } }] },
+      },
+    };
+    const db = installsQuery(undefined, { "80": "org_B" });
+    expect(await saveInstallation(db.query, fakeGithub(two).fetcher, config, "org_A", "79", "code1")).toEqual(["CompanyA", "CompanyA-labs"]);
+    expect(db.writes).toEqual([["org_A", "77", "CompanyA"], ["org_A", "79", "CompanyA-labs"]]);
+    const none = installsQuery();
+    expect(await saveInstallation(none.query, fakeGithub(two).fetcher, config, "org_A", "", "code1", "update")).toHaveLength(2);
+  });
+
+  it("an install waiting for an org owner's approval says so and saves nothing", async () => {
+    const db = installsQuery(undefined, { "77": "org_B" });
+    await expect(saveInstallation(db.query, fakeGithub(userA).fetcher, config, "org_A", "", "code1", "request")).rejects.toThrow(/owner/);
+    expect(db.writes).toHaveLength(0);
   });
 
   it("no code, a refused code or a malformed id saves nothing", async () => {
@@ -220,8 +242,8 @@ describe("attached repos for the chat", () => {
 
   it("status for the app's GitHub row: off without the App, then connected per company", async () => {
     const q = async (text: string, values: unknown[] = []) => (text.startsWith("SELECT account") && values[0] === "org_A" ? [{ account: "CompanyA" }] : []);
-    expect(await githubStatus(q, "org_A", false)).toEqual({ configured: false, connected: false, account: null });
-    expect(await githubStatus(q, "org_A", true)).toEqual({ configured: true, connected: true, account: "CompanyA" });
-    expect(await githubStatus(q, "org_B", true)).toEqual({ configured: true, connected: false, account: null });
+    expect(await githubStatus(q, "org_A", false)).toEqual({ configured: false, connected: false, account: null, accounts: [] });
+    expect(await githubStatus(q, "org_A", true)).toEqual({ configured: true, connected: true, account: "CompanyA", accounts: ["CompanyA"] });
+    expect(await githubStatus(q, "org_B", true)).toEqual({ configured: true, connected: false, account: null, accounts: [] });
   });
 });
