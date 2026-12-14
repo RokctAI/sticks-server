@@ -2269,8 +2269,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const org = verifyState(c.req.query("state") ?? "", secret);
     if (!org) return c.text("This link has expired. Open Connect GitHub again from Sticks.", 400);
     try {
-      const account = await saveInstallation(sql, githubFetch, githubConfig, org, c.req.query("installation_id") ?? "", c.req.query("code") ?? "");
-      return c.text(`GitHub is connected${account ? ` for ${account}` : ""}. Your Sticks can now use the repos you picked. You can close this page.`);
+      const accounts = (
+        await saveInstallation(sql, githubFetch, githubConfig, org, c.req.query("installation_id") ?? "", c.req.query("code") ?? "", c.req.query("setup_action") ?? "")
+      ).filter(Boolean);
+      return c.text(`GitHub is connected${accounts.length ? ` for ${accounts.join(", ")}` : ""}. Your Sticks can now use the repos you picked. You can close this page.`);
     } catch (error) {
       if (error instanceof GithubError) return c.text(error.message, error.status as 400);
       throw error;
