@@ -115,3 +115,54 @@ class AggregateProfile(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoadGate(unittest.TestCase):
+    def test_percentile_nearest_rank(self):
+        values = sorted(float(v) for v in range(1, 101))
+        self.assertEqual(m.percentile(values, 0.95), 95.0)
+        self.assertEqual(m.percentile(values, 0.50), 50.0)
+        self.assertEqual(m.percentile([], 0.95), 0.0)
+
+    def _round(self, failures=0, p95=10.0, rss_kb=100_000):
+        return {"served": 1000, "failures": failures, "p50": 5.0, "p95": p95, "p99": 20.0, "rss_kb": rss_kb}
+
+    def test_clean_rounds_pass(self):
+        self.assertEqual(m.gate_findings([self._round(), self._round(rss_kb=110_000)]), [])
+
+    def test_failures_slow_answers_and_growth_break_the_gate(self):
+        findings = m.gate_findings([self._round(), self._round(failures=2, p95=400.0, rss_kb=130_000)])
+        self.assertEqual(len(findings), 3)
+        self.assertIn("2 failed requests", findings[0])
+        self.assertIn("p95 400 ms", findings[1])
+        self.assertIn("RSS grew 30%", findings[2])
+
+    def test_summary_names_the_verdict(self):
+        text = m.format_load([self._round()], [])
+        self.assertIn("| 1 | 1000 |", text)
+        self.assertIn("Gate: passed.", text)
+
+    def test_load_round_counts_served_and_5xx(self):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(500 if self.path == "/broken" else 200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            served, failed = m.load_round(base + "/ok", 4, 0.5)
+            self.assertGreater(len(served), 0)
+            self.assertEqual(failed, 0)
+            served, failed = m.load_round(base + "/broken", 2, 0.3)
+            self.assertEqual(served, [])
+            self.assertGreater(failed, 0)
+        finally:
+            server.shutdown()
