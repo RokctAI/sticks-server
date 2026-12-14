@@ -169,7 +169,6 @@ class LoadGate(unittest.TestCase):
         import shutil
         import subprocess
         import tempfile
-        import time
         node = shutil.which("node")
         if node is None:
             self.skipTest("node is not installed")
@@ -177,10 +176,14 @@ class LoadGate(unittest.TestCase):
             probe = Path(tmp) / "probe.cjs"
             probe.write_text(m.HEAP_PROBE_JS, encoding="utf-8")
             heap_file = Path(tmp) / "heap"
-            proc = subprocess.Popen([node, "--expose-gc", "--require", str(probe), "-e", "setInterval(() => {}, 1000)"],
-                                    env={"STICKS_MEASURE_HEAP_FILE": str(heap_file), "PATH": ""})
+            # -e runs after --require, so "ready" means the probe's SIGUSR2 handler is installed. Signalling
+            # earlier hits node's default SIGUSR2 action on a slow runner and the heap is never written.
+            proc = subprocess.Popen([node, "--expose-gc", "--require", str(probe), "-e",
+                                     "console.log('ready'); setInterval(() => {}, 1000)"],
+                                    env={"STICKS_MEASURE_HEAP_FILE": str(heap_file), "PATH": ""},
+                                    stdout=subprocess.PIPE, text=True)
             try:
-                time.sleep(1)
+                self.assertEqual(proc.stdout.readline().strip(), "ready")
                 self.assertGreater(m.read_heap(proc, heap_file), 0)
             finally:
                 proc.kill()
