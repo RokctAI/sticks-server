@@ -64,6 +64,10 @@ subfolders after v0.11.0 (for example `packages/adapters/src/runs/...`, `package
 split `packages/contracts/src/rpc.ts` into per-area `*-rpc.ts` files, so all ten patches were re-fitted and the
 overlay's deep imports updated. All 131 procedures the app calls still exist. Details: docs/repin-v0.16.0.md.
 
+Pin moved to `v0.26.0` and stays there until 2027: we do not follow each upstream release. Security fixes
+from newer releases are brought over by hand as patches (the weekly `upstream_watch.py` report lists them).
+The patch set is in `patches/` (63 patches, see `patches/CHANGES.md`).
+
 ## Licence
 Apache License 2.0 (see `LICENSE`), the same licence as upstream Rakazo. `NOTICE` records the
 copyright and the upstream attribution. Any build or image made from upstream source plus our
