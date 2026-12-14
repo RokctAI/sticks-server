@@ -1,5 +1,5 @@
 # Weekly: list which parts of upstream's apps/ changed since the release our Dart app last caught up with
-# ("upstream" in the Sticks app's version.json, read with the MONOREPO_PAT org secret). Watch only: nothing from apps/ is synced into this repo (the server follows releases through upstream.pin).
+# ("upstream" in the Sticks app's version.json, read with the MONOREPO_PAT org secret). Watch only: nothing from apps/ is synced into this repo (the server runs the release that field pins).
 # Changes to features the app leaves out on purpose (RokctAI/agent docs/sticks/left-out-on-purpose.md) are marked skipped, not gaps.
 name: Upstream apps changes
 on:
@@ -15,6 +15,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: App repo name from Occultation production.env
+        env:
+          GH_TOKEN: ${{ secrets.MONOREPO_PAT }}
+        run: |
+          # Only STICKS_APP_REPO is read from that file. Its value names the app repo whose version.json pins upstream.
+          name=$(gh api "repos/${GITHUB_REPOSITORY%%/*}/Occultation/contents/.env/production.env" -H "Accept: application/vnd.github.raw" | sed -n 's/\r$//; s/^STICKS_APP_REPO=//p' | head -1)
+          test -n "$name" || { echo "::error::STICKS_APP_REPO is not set in Occultation production.env"; exit 1; }
+          echo "STICKS_APP_REPO=$name" >> "$GITHUB_ENV"
       - name: Clone upstream (history and tags, no file contents beyond what the diff needs)
         run: git clone --quiet --filter=blob:none --no-checkout https://github.com/elie222/rakazo.git upstream
       - name: List the changes

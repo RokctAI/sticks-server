@@ -2,7 +2,7 @@
 """Check upstream (elie222/rakazo) for a newer release tag and test our patch set against it.
 
 Read-only with respect to every remote: it never pushes and never force-pushes. Upstream is read
-directly from UPSTREAM_REPO in upstream.pin (no mirror dependency; MIRROR_REPO is optional). It clones the new tag into a temporary folder, applies patches/series on top of it, checks
+directly from UPSTREAM_REPO in upstream.source (no mirror dependency; MIRROR_REPO is optional). It clones the new tag into a temporary folder, applies patches/series on top of it, checks
 that every procedure in contracts/used-procedures.txt still exists, collects the upstream
 changelog entries since the pin, compares the pinned version with the new one by area (mobile, web,
 desktop, server, contract, infra...) and writes a report.
@@ -59,10 +59,16 @@ def parse_series(text: str) -> list[str]:
     return [l.strip() for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
 
 
-# The Sticks app records the upstream release it has caught up with in its own version.json ("upstream": "vX.Y.Z").
-# The pin may only move to a release the app has reached. Read with GH_TOKEN (the app repo is private);
-# any failure reads as "not reviewed", so the pin never moves on a guess.
-PARITY_REPO, PARITY_PATH, PARITY_REF = "RokctAI/sticks", "version.json", "main"
+# The pin is the Sticks app's: the "upstream" field of version.json at the root of the app repo is the
+# upstream release we run, so the server never moves unless the app moved first (Ray 2026-12-13). The app
+# repo is never named in code: its name comes from STICKS_APP_REPO and its owner is this repo's own owner
+# (GITHUB_REPOSITORY, else the origin remote). Read with GH_TOKEN or MONOREPO_PAT when one is set.
+APP_PIN_PATH = "version.json"
+SOURCE_FILE = "upstream.source"  # where upstream lives and its image names; never a version
+
+
+class PinError(RuntimeError):
+    """The app's pin could not be read. There is no fallback pin."""
 
 
 def parse_parity(text: str) -> str:
@@ -74,21 +80,63 @@ def parse_parity(text: str) -> str:
     return value if isinstance(value, str) and re.fullmatch(r"v\d+\.\d+\.\d+", value) else ""
 
 
+def own_owner(environ: dict[str, str] | None = None) -> str:
+    """This repo's owner: from GITHUB_REPOSITORY, else from the origin remote."""
+    env = os.environ if environ is None else environ
+    repo = env.get("GITHUB_REPOSITORY", "").strip()
+    if "/" in repo:
+        return repo.split("/", 1)[0]
+    r = subprocess.run(["git", "-C", str(ROOT), "remote", "get-url", "origin"], capture_output=True, text=True)
+    m = re.search(r"github\.com[:/]([\w.-]+)/", r.stdout) if r.returncode == 0 else None
+    if m:
+        return m.group(1)
+    raise PinError("cannot tell this repo's owner: set GITHUB_REPOSITORY (owner/name) or an origin remote")
+
+
+def app_repo(environ: dict[str, str] | None = None) -> str:
+    """owner/name of the app repo that holds the pin."""
+    env = os.environ if environ is None else environ
+    name = env.get("STICKS_APP_REPO", "").strip()
+    if not re.fullmatch(r"[\w.-]+", name):
+        raise PinError("STICKS_APP_REPO is not set to a repo name")
+    return f"{own_owner(env)}/{name}"
+
+
 def reviewed_tag(path: Path | None = None) -> str:
-    """The upstream release the Sticks app has caught up with, or "" when it cannot be read."""
+    """The upstream release in the app's pin, or "" when it cannot be read."""
+    try:
+        return pinned_tag(path)
+    except PinError:
+        return ""
+
+
+def pinned_tag(path: Path | None = None) -> str:
+    """The upstream release tag we run, from the app's version.json. Raises PinError; never guesses."""
     local = path or (Path(os.environ["STICKS_PARITY_FILE"]) if os.environ.get("STICKS_PARITY_FILE") else None)
     if local is not None:
-        return parse_parity(local.read_text(encoding="utf-8")) if local.is_file() else ""
-    url = f"https://api.github.com/repos/{PARITY_REPO}/contents/{PARITY_PATH}?ref={PARITY_REF}"
-    headers = {"Accept": "application/vnd.github.raw", "User-Agent": "sticks-server-ci"}
-    token = os.environ.get("GH_TOKEN", "")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
-            return parse_parity(r.read().decode("utf-8"))
-    except Exception:
-        return ""
+        text = local.read_text(encoding="utf-8") if local.is_file() else ""
+    else:
+        url = f"https://api.github.com/repos/{app_repo()}/contents/{APP_PIN_PATH}"
+        headers = {"Accept": "application/vnd.github.raw", "User-Agent": "sticks-server-ci"}
+        token = os.environ.get("GH_TOKEN", "") or os.environ.get("MONOREPO_PAT", "")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=20) as r:
+                text = r.read().decode("utf-8")
+        except Exception as exc:
+            raise PinError(f"could not read the app's {APP_PIN_PATH}: {exc}") from exc
+    tag = parse_parity(text)
+    if not tag:
+        raise PinError(f'the app\'s {APP_PIN_PATH} has no release tag in "upstream"')
+    return tag
+
+
+def current_pin() -> dict[str, str]:
+    """Where upstream lives (upstream.source) plus TAG, the release the app pins."""
+    pin = read_pin(ROOT / SOURCE_FILE)
+    pin["TAG"] = pinned_tag()
+    return pin
 
 
 UPSTREAM_PR_RE = re.compile(r"^Upstream:\s*([\w.-]+/[\w.-]+)#(\d+)\s*$", re.MULTILINE)
@@ -555,37 +603,24 @@ def build_overlay(tag: str, workdir: Path, skip: list[str] | None = None) -> tup
     return r.returncode, f"The build of `{tag}` exited {r.returncode} (0 = builds, typechecks and overlay tests pass).\n\n```\n{tail}\n```"
 
 
-def write_pin(path: Path, pin: dict[str, str], tag: str, commit: str) -> None:
-    pin = dict(pin)
-    pin["TAG"], pin["COMMIT"] = tag, commit
-    pin["APP_IMAGE_DIGEST"] = image_digest(pin.get("APP_IMAGE", ""), tag)
-    pin["COMPUTER_IMAGE_DIGEST"] = image_digest(pin.get("COMPUTER_IMAGE", ""), tag)
-    missing = [k for k in ("APP_IMAGE_DIGEST", "COMPUTER_IMAGE_DIGEST") if not pin[k]]
-    if missing:  # never write a pin that falls back to a movable tag
-        raise RuntimeError(f"no image digest found for {tag} ({', '.join(missing)}); not writing the pin")
-    header = [l for l in path.read_text().splitlines() if l.startswith("#")]
-    body = [f"{k}={v}" for k, v in pin.items()]
-    path.write_text("\n".join(header + body) + "\n", newline="\n")  # LF always, also on Windows
-
-
 # ---- main -----------------------------------------------------------------------------------
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--report", help="write the markdown report here (default: stdout)")
-    ap.add_argument("--write-pin", action="store_true", help="on exit 10, rewrite upstream.pin to the new tag")
     ap.add_argument("--tag", help="test this tag instead of the newest one")
     args = ap.parse_args()
 
     if args.tag and not tag_key(args.tag):
         print(f"--tag {args.tag!r} is not a release tag like v0.9.0", file=sys.stderr)
         return 2
-    pin = read_pin(ROOT / "upstream.pin")
-    pinned = pin.get("TAG", "")
-    if not tag_key(pinned):
-        print("upstream.pin has no valid TAG", file=sys.stderr)
+    try:
+        pin = current_pin()
+    except PinError as exc:
+        print(exc, file=sys.stderr)
         return 2
+    pinned = pin["TAG"]
     new_tag, source = (args.tag, "--tag") if args.tag else find_new_tag(pin)
     if not new_tag:
         print("no release tag reachable on upstream", file=sys.stderr)
@@ -612,7 +647,6 @@ def main() -> int:
     try:
         checkout = work / "up"
         clone_tag(pin, new_tag, checkout)
-        commit = run(["git", "rev-parse", "HEAD"], cwd=checkout).stdout.strip()
 
         # A patch copied from an upstream PR that the new tag already holds is not applied on it.
         applied, problems = apply_patches(checkout, ROOT / "patches", [n for n in series if n not in in_new_tag])
@@ -655,26 +689,8 @@ def main() -> int:
 
         if code == 10:
             status, result = "NEWER TAG READY", f"`{new_tag}` is newer than `{pinned}` and our patches and contract check pass."
-            steps = "Open a DRAFT PR moving the pin (the robot does this), test on a test instance, then let the gatekeeper review."
-            if args.write_pin and not app_reviewed_for(new_tag):
-                code = 2
-                status, result = "NOT READY", (
-                    f"`{new_tag}` passes our checks but the pin was NOT written: the Sticks app is not yet marked "
-                    f"updated for it (its version.json \"upstream\" is `{reviewed_tag() or 'unreadable'}`)."
-                )
-                steps = ("Read the upstream apps report (Upstream apps changes workflow), update the Sticks app, and set "
-                         f"\"upstream\": \"{new_tag}\" in {PARITY_REPO}:{PARITY_PATH} in that app PR; then re-run.")
-            elif args.write_pin:
-                try:
-                    write_pin(ROOT / "upstream.pin", pin, new_tag, commit)
-                    if in_new_tag:
-                        drop_patches(ROOT / "patches", in_new_tag)
-                        result += f" Dropped, because `{new_tag}` holds them: {', '.join(in_new_tag)}."
-                except RuntimeError as exc:
-                    code = 2
-                    status, result = "NOT READY", f"`{new_tag}` passes our checks but the pin was NOT written: {exc}."
-                    steps = ("Upstream may not have published images for this tag yet. Wait and re-run; "
-                             "the pin only moves with image digests.")
+            steps = (f"Update the Sticks app for `{new_tag}` and set \"upstream\": \"{new_tag}\" in its {APP_PIN_PATH}; "
+                     "the server follows on its next build.")
         elif code == 20:
             status, result = "CONFLICT", f"`{new_tag}` is newer but at least one patch does not apply. The pin does NOT move."
             steps = "Rebase the failing patch on the new tag by hand (or drop it if upstream took the change), update patches/, re-run."

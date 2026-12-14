@@ -96,11 +96,27 @@ class SyncTests(unittest.TestCase):
         self.assertIn("No change in the mobile, web or desktop apps.", text)
         self.assertNotIn("CHECK BY HAND", text)
 
-    def test_pin_file_and_render(self):
-        pin = s.read_pin(Path(__file__).resolve().parent.parent / "upstream.pin")
-        self.assertTrue(s.tag_key(pin["TAG"]))
-        out = render_env.render(pin)
-        self.assertIn(f"RAKAZO_IMAGE_TAG={pin['TAG']}@sha256:", out)
+    def test_source_file_has_no_version_and_renders(self):
+        pin = s.read_pin(Path(__file__).resolve().parent.parent / s.SOURCE_FILE)
+        self.assertEqual(set(pin), {"UPSTREAM_REPO", "APP_IMAGE", "COMPUTER_IMAGE"})
+        pin.update(TAG="v0.9.0", APP_IMAGE_DIGEST="sha256:1", COMPUTER_IMAGE_DIGEST="sha256:2")
+        self.assertIn("RAKAZO_IMAGE_TAG=v0.9.0@sha256:1", render_env.render(pin))
+
+    def test_app_pin_comes_from_the_named_app_repo(self):
+        env = {"GITHUB_REPOSITORY": "acme/server", "STICKS_APP_REPO": "app"}
+        self.assertEqual(s.app_repo(env), "acme/app")
+        with self.assertRaises(s.PinError):
+            s.app_repo({"GITHUB_REPOSITORY": "acme/server"})
+
+    def test_app_pin_has_no_fallback(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "version.json")
+            f.write_text('{"upstream": "v0.26.0"}')
+            self.assertEqual(s.pinned_tag(f), "v0.26.0")
+            f.write_text('{"version": "1.0.0"}')
+            with self.assertRaises(s.PinError):
+                s.pinned_tag(f)
 
     def test_used_procedures_file_parses(self):
         text = (Path(__file__).resolve().parent.parent / "contracts" / "used-procedures.txt").read_text()

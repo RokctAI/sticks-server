@@ -4,7 +4,7 @@
 Proves our patches keep upstream's behaviour, except where we changed it on purpose.
 
 Steps:
-  1. clone the pinned tag (upstream.pin) into <workdir>/plain, install, `pnpm run check`, `vitest run`;
+  1. clone the tag the Sticks app pins into <workdir>/plain, install, `pnpm run check`, `vitest run`;
   2. build our engine into <workdir>/ours with scripts/build_engine.py --no-tests, `vitest run`;
   3. compare test by test. Only tests that PASS on plain upstream are judged (so upstream's own
      environment failures never count against us). Our overlay tests are not judged here.
@@ -29,16 +29,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import sync_upstream as sync  # noqa: E402
 DIFFS = ROOT / "contracts" / "upstream-test-differences.txt"
-
-
-def read_pin() -> dict[str, str]:
-    pin = {}
-    for line in (ROOT / "upstream.pin").read_text().splitlines():
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            pin[k.strip()] = v.strip()
-    return pin
 
 
 def read_differences(text: str) -> dict[tuple[str, str], tuple[str, str]]:
@@ -101,7 +94,7 @@ def main() -> int:
             ap.error("--workdir is required")
         work = Path(args.workdir).resolve()
         work.mkdir(parents=True, exist_ok=True)
-        pin = read_pin()
+        pin = sync.current_pin()
         plain_dir, ours_dir = work / "plain", work / "ours"
         if run(["git", "clone", "-q", "--depth", "1", "-b", pin["TAG"], pin["UPSTREAM_REPO"], str(plain_dir)], work):
             return 2

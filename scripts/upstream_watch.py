@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Weekly upstream watch: we stay on the pinned release (Ray 2026-12-12) and only borrow from newer ones.
 
-Reports, for the releases newer than upstream.pin:
+Reports, for the releases newer than the app's pin:
   - Security: every changelog "Security" entry, to port as our own patch;
   - Ideas: every changelog "Added" entry, to borrow as our own patch if worth it;
   - Copied upstream PRs: for each patch with an `Upstream: owner/repo#N` header, whether that PR is
@@ -67,7 +67,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--report")
     args = ap.parse_args()
-    pin = up.read_pin(ROOT / "upstream.pin")
+    pin = up.current_pin()
     try:
         tags = newer_tags(up.ls_remote_tags(pin["UPSTREAM_REPO"]), pin["TAG"])
     except Exception as e:  # noqa: BLE001

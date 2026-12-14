@@ -2,7 +2,7 @@
 """Build the engine: upstream at the pinned tag, plus our patches, plus our overlay.
 
 Steps (spec 11.4):
-  1. clone the pinned tag (upstream.pin) into <workdir>/up;
+  1. clone the tag the Sticks app pins (its version.json "upstream") into <workdir>/up;
   2. apply patches/series in order;
   3. copy overlay/ on top at the same relative paths. Refuse (exit 2) if any overlay file would
      overwrite a file that already exists in upstream;
@@ -22,7 +22,7 @@ Exit codes:
 Usage:
   python scripts/build_engine.py --workdir <empty or missing folder> [--tag vX.Y.Z]
 
---tag builds a different release tag than upstream.pin (the weekly sync uses it to test a newer tag
+--tag builds a different release tag than the app's pin (the weekly sync uses it to test a newer tag
 before the pin moves). The pin file itself is never changed here.
 """
 from __future__ import annotations
@@ -68,7 +68,7 @@ def collisions(files: list[str], upstream_root: Path) -> list[str]:
 
 
 def chosen_tag(pin_tag: str, override: str | None) -> str:
-    """The tag to build: the --tag override when given, otherwise the one in upstream.pin."""
+    """The tag to build: the --tag override when given, otherwise the app's pin."""
     return override or pin_tag
 
 
@@ -202,7 +202,7 @@ def step(msg: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--workdir", required=True, help="folder to build in (missing or empty)")
-    ap.add_argument("--tag", help="build this release tag instead of upstream.pin's TAG")
+    ap.add_argument("--tag", help="build this release tag instead of the app's pin")
     ap.add_argument("--skip-patch", action="append",
                     help="leave out this patch (one copied from an upstream PR the tag already holds); repeatable")
     ap.add_argument("--no-tests", action="store_true",
@@ -211,10 +211,15 @@ def main() -> int:
                     help="run only overlay test files whose path contains this text (platformstack's platform test); repeatable")
     args = ap.parse_args()
 
-    pin = up.read_pin(ROOT / "upstream.pin")
-    tag = chosen_tag(pin.get("TAG", ""), args.tag)
+    pin = up.read_pin(ROOT / up.SOURCE_FILE)
+    try:
+        pin["TAG"] = args.tag or up.pinned_tag()
+    except up.PinError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    tag = chosen_tag(pin["TAG"], args.tag)
     if not up.tag_key(tag):
-        print(f"no valid release tag (got {tag!r}; upstream.pin TAG or --tag)", file=sys.stderr)
+        print(f"no valid release tag (got {tag!r}; the app's pin or --tag)", file=sys.stderr)
         return EXIT_REFUSED
 
     work = Path(args.workdir).resolve()

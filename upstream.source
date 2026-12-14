@@ -1,0 +1,5 @@
+# Where upstream lives and its image names. Never a version: the release we run is the one the Sticks
+# app pins (version.json "upstream" in the app repo named by STICKS_APP_REPO, same owner as this repo).
+UPSTREAM_REPO=https://github.com/elie222/rakazo
+APP_IMAGE=ghcr.io/elie222/rakazo/app
+COMPUTER_IMAGE=ghcr.io/elie222/rakazo/computer
