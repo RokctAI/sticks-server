@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoModelChooser, choosePrompt, familyIn, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { isSimpleAsk, autoModelChooser, choosePrompt, familyIn, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 
 const RAW = "acme/acme-lite-1-2, acme/acme-mid-1-2, acme/acme-max-1-2";
 
@@ -39,7 +39,7 @@ describe("auto model chooser", () => {
   });
 
   it("asks again for a new task in the same chat", async () => {
-    let text = "Hi";
+    let text = "Write hi";
     let asked = 0;
     const choose = autoModelChooser({ tiers, task: async () => text, ask: async () => (asked++, asked === 1 ? "lite" : "mid") });
     expect(await choose(run)).toBeUndefined();
@@ -49,9 +49,9 @@ describe("auto model chooser", () => {
 
   it("leaves a Stick on a chosen model alone, and stays cheap on any failure", async () => {
     const ask = async () => "max";
-    expect(await autoModelChooser({ tiers, task: async () => "x", ask })({ ...run, id: "acme-mid-1-2" })).toBeUndefined();
-    expect(await autoModelChooser({ tiers, task: async () => "x", ask: async () => { throw new Error("down"); } })(run)).toBeUndefined();
-    expect(await autoModelChooser({ tiers, task: async () => "x", ask: async () => "no idea" })(run)).toBeUndefined();
+    expect(await autoModelChooser({ tiers, task: async () => "Write x", ask })({ ...run, id: "acme-mid-1-2" })).toBeUndefined();
+    expect(await autoModelChooser({ tiers, task: async () => "Write x", ask: async () => { throw new Error("down"); } })(run)).toBeUndefined();
+    expect(await autoModelChooser({ tiers, task: async () => "Write x", ask: async () => "no idea" })(run)).toBeUndefined();
     expect(await autoModelChooser({ tiers, task: async () => undefined, ask })(run)).toBeUndefined();
   });
 });
@@ -67,5 +67,26 @@ describe("gateway ask", () => {
     expect(await ask({ provider: "anthropic", id: "acme-lite-1-2", family: "lite" }, "q")).toBe("mid");
     expect(seen[0]?.url).toBe("https://gw/anthropic/v1/messages");
     expect(seen[0]?.body.max_tokens).toBe(8);
+  });
+});
+
+describe("simple asks skip the chooser", () => {
+  const tiers = parseAutoTiers(RAW);
+  const run = { runId: "r1", threadId: "t1", provider: "acme", id: "acme-lite-1-2" };
+
+  it("flags short one-line asks and not hard work", () => {
+    expect(isSimpleAsk("Add a note: call Sam")).toBe(true);
+    expect(isSimpleAsk("Write the bid")).toBe(false);
+    expect(isSimpleAsk("a\nb")).toBe(false);
+    expect(isSimpleAsk("x".repeat(121))).toBe(false);
+  });
+
+  it("stays on the cheapest without asking", async () => {
+    let asked = 0;
+    const seen: string[] = [];
+    const choose = autoModelChooser({ tiers, task: async () => "Add a note: call Sam", ask: async () => (asked++, "max"), record: (c) => seen.push(c.reason) });
+    expect(await choose(run)).toBeUndefined();
+    expect(asked).toBe(0);
+    expect(seen).toEqual(["simple ask, no chooser call"]);
   });
 });
