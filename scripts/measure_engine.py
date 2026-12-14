@@ -359,7 +359,8 @@ LOAD_CONCURRENCY = 50
 LOAD_SECONDS = 30
 LOAD_ROUNDS = 4
 LOAD_TIMEOUT_SECONDS = 5
-# The ready-to-charge gate: no failed request, p95 under 250 ms, and the heap still in use after a full
+# The ready-to-charge gate: no failed request, p95 under 250 ms, no Node process warning on the engine's
+# stderr (engine_warnings), and the heap still in use after a full
 # collection grows at most 10 % and 5 MB from round 2 to the last round (round 1 is the warm-up). RSS is
 # reported only: it follows V8's collection timing (two CI runs: 893 > 1241 > 1244 MB, then
 # 724 > 797 > 822 > 931 MB), so it cannot tell a leak from a late collection.
@@ -452,6 +453,22 @@ def read_heap(proc: subprocess.Popen, heap_file: Path) -> int:
     return 0
 
 
+def engine_warnings(stderr_text: str) -> list[str]:
+    """Node's process warnings in the engine's stderr, each kind once, without the pid.
+
+    MaxListenersExceededWarning (handlers added again and again), PromiseRejectionHandledWarning and
+    unhandled rejections all mean code that will misbehave under long load, so each one fails the gate.
+    """
+    found: list[str] = []
+    for line in stderr_text.splitlines():
+        if "Warning:" not in line and "UnhandledPromiseRejection" not in line:
+            continue
+        text = line.split(") ", 1)[1] if line.startswith("(node:") and ") " in line else line
+        if text not in found:
+            found.append(text)
+    return found
+
+
 def gate_findings(rounds: list[dict]) -> list[str]:
     """What breaks the gate, in words; empty when every round passes."""
     findings = []
@@ -460,6 +477,8 @@ def gate_findings(rounds: list[dict]) -> list[str]:
             findings.append(f"round {number}: {r['failures']} failed requests")
         if r["p95"] > GATE["max_p95_ms"]:
             findings.append(f"round {number}: p95 {r['p95']:.0f} ms over {GATE['max_p95_ms']:.0f} ms")
+    for warning in (w for r in rounds for w in r.get("warnings", [])):
+        findings.append(f"engine warning: {warning}")
     growth = heap_growth(rounds)
     if growth is None:
         findings.append("the heap after a full collection was not read")
@@ -556,6 +575,8 @@ def measure_run(label: str, argv: list[str], checkout: Path, db_port: str, tmp: 
                                  "heap_bytes": read_heap(proc, data_dir.parent / "heap-used") if proc.poll() is None else 0})
                     if proc.poll() is not None:
                         break
+                if load:
+                    load[-1]["warnings"] = engine_warnings(stderr_path.read_text(encoding="utf-8"))
             return rss, count, cold_seconds
         finally:
             if proc is not None and proc.poll() is None:

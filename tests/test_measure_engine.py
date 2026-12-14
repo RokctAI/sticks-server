@@ -138,6 +138,19 @@ class LoadGate(unittest.TestCase):
         self.assertIn("2 failed requests", findings[0])
         self.assertIn("p95 400 ms", findings[1])
 
+    def test_engine_warnings_are_found_once_without_pid(self):
+        text = ("(node:15) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 SIGTERM listeners\n"
+                "(Use `node --trace-warnings ...` to show where the warning was created)\n"
+                "(node:15) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 SIGTERM listeners\n"
+                "plain log line\n")
+        self.assertEqual(m.engine_warnings(text), [
+            "MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 SIGTERM listeners"])
+
+    def test_an_engine_warning_breaks_the_gate(self):
+        last = dict(self._round(), warnings=["PromiseRejectionHandledWarning: Promise rejection was handled asynchronously"])
+        findings = m.gate_findings([self._round(), self._round(), last])
+        self.assertEqual(findings, ["engine warning: PromiseRejectionHandledWarning: Promise rejection was handled asynchronously"])
+
     def test_heap_growth_over_both_limits_breaks_the_gate(self):
         findings = m.gate_findings([self._round(), self._round(), self._round(heap_mb=120)])
         self.assertEqual(len(findings), 1)
