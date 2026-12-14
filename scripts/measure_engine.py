@@ -13,11 +13,14 @@ Steps:
      engine's process tree (Linux /proc);
   5. run the built bundle once more with --heap-prof, outside the RSS runs, and add the 15 largest
      packages at idle (a sampling heap profile, grouped by the package of the allocating frame);
-  6. write the markdown tables to --summary (CI passes $GITHUB_STEP_SUMMARY).
+  6. load the built engine (the ready-to-charge gate): LOAD_ROUNDS rounds of LOAD_CONCURRENCY clients
+     asking GET /health for LOAD_SECONDS each; record latency percentiles, failures (5xx, timeouts,
+     refused) and the tree's RSS after each round, then check them against GATE;
+  7. write the markdown tables to --summary (CI passes $GITHUB_STEP_SUMMARY).
 
 The numbers are only meaningful on the CI runner. This script is run by CI's Measurements job.
 
-Exit codes: 0 measured; 1 an engine did not start or answer; 2 the build, the bundle or the
+Exit codes: 0 measured and the load gate passed; 3 measured but the load gate failed; 1 an engine did not start or answer; 2 the build, the bundle or the
 environment is not usable.
 
 Usage:
@@ -35,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -348,6 +352,103 @@ def engine_env(db_port: str, secrets_dir: Path, data_dir: Path, api_port: int) -
     return env
 
 
+LOAD_CONCURRENCY = 50
+LOAD_SECONDS = 30
+LOAD_ROUNDS = 4
+LOAD_TIMEOUT_SECONDS = 5
+# The ready-to-charge gate: no failed request and p95 under 250 ms. RSS growth after the warm-up round
+# (round 1) is reported but does not fail the run yet: RSS follows V8's collection timing (two CI runs:
+# 893 > 1241 > 1244 MB, then 724 > 797 > 822 > 931 MB), so it cannot tell a leak from a late collection.
+# It becomes a gate once the heap is read after a full collection.
+GATE = {"max_failures": 0, "max_p95_ms": 250.0}
+EXIT_GATE = 3
+
+
+def percentile(sorted_values: list[float], fraction: float) -> float:
+    """Nearest-rank percentile of an already sorted list; 0.0 for an empty one."""
+    if not sorted_values:
+        return 0.0
+    rank = max(1, min(len(sorted_values), int(-(-fraction * len(sorted_values) // 1))))
+    return sorted_values[rank - 1]
+
+
+def load_round(url: str, concurrency: int, seconds: float) -> tuple[list[float], int]:
+    """concurrency clients ask url in a loop for seconds. Returns (latencies in ms, failures).
+
+    A failure is a 5xx answer, a timeout or a refused or dropped connection; 2xx-4xx answers count as served.
+    """
+    import threading
+
+    latencies: list[float] = []
+    failures = [0]
+    lock = threading.Lock()
+    deadline = time.monotonic() + seconds
+
+    def client() -> None:
+        while time.monotonic() < deadline:
+            started = time.monotonic()
+            ok = True
+            try:
+                with urllib.request.urlopen(url, timeout=LOAD_TIMEOUT_SECONDS) as response:
+                    response.read()
+            except urllib.error.HTTPError as exc:
+                ok = exc.code < 500
+            except Exception:
+                ok = False
+            elapsed = (time.monotonic() - started) * 1000
+            with lock:
+                if ok:
+                    latencies.append(elapsed)
+                else:
+                    failures[0] += 1
+
+    threads = [threading.Thread(target=client, daemon=True) for _ in range(concurrency)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return sorted(latencies), failures[0]
+
+
+def rss_growth(rounds: list[dict]) -> float | None:
+    """RSS growth from round 2 (after the warm-up) to the last round, or None with fewer than 3 rounds."""
+    if len(rounds) < 3 or rounds[1]["rss_kb"] <= 0:
+        return None
+    return rounds[-1]["rss_kb"] / rounds[1]["rss_kb"] - 1
+
+
+def gate_findings(rounds: list[dict]) -> list[str]:
+    """What breaks the gate, in words; empty when every round passes."""
+    findings = []
+    for number, r in enumerate(rounds, 1):
+        if r["failures"] > GATE["max_failures"]:
+            findings.append(f"round {number}: {r['failures']} failed requests")
+        if r["p95"] > GATE["max_p95_ms"]:
+            findings.append(f"round {number}: p95 {r['p95']:.0f} ms over {GATE['max_p95_ms']:.0f} ms")
+    return findings
+
+
+def format_load(rounds: list[dict], findings: list[str]) -> str:
+    lines = [
+        "## Engine under load (scripts/measure_engine.py)",
+        "",
+        f"Built engine, {LOAD_CONCURRENCY} clients asking GET /health for {LOAD_SECONDS} s per round.",
+        "",
+        "| Round | Served | Per second | p50 | p95 | p99 | Failed | RSS after |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for number, r in enumerate(rounds, 1):
+        lines.append(f"| {number} | {r['served']} | {r['served'] / LOAD_SECONDS:.0f} | {r['p50']:.0f} ms | "
+                     f"{r['p95']:.0f} ms | {r['p99']:.0f} ms | {r['failures']} | {r['rss_kb'] / 1024:.1f} MB |")
+    growth = rss_growth(rounds)
+    if growth is not None:
+        lines.append("")
+        lines.append(f"RSS from round 2 to round {len(rounds)}: {growth:+.0%} (reported, not gated yet).")
+    lines.append("")
+    lines.append("Gate: " + ("passed." if not findings else "FAILED: " + "; ".join(findings) + "."))
+    return "\n".join(lines) + "\n"
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -370,7 +471,8 @@ def wait_for_health(api_port: int, proc: subprocess.Popen) -> bool:
     return False
 
 
-def measure_run(label: str, argv: list[str], checkout: Path, db_port: str, tmp: Path) -> tuple[int, int, float]:
+def measure_run(label: str, argv: list[str], checkout: Path, db_port: str, tmp: Path,
+                load: list[dict] | None = None) -> tuple[int, int, float]:
     """Start the engine with argv, wait for /health, settle, read the tree's RSS, stop it.
 
     Returns (RSS in kB, processes in the tree, cold start in seconds: spawn to the first healthy response).
@@ -398,6 +500,19 @@ def measure_run(label: str, argv: list[str], checkout: Path, db_port: str, tmp: 
             step(f"{label}: first healthy response in {cold_seconds:.2f} s; settle {SETTLE_SECONDS} s, then read RSS")
             time.sleep(SETTLE_SECONDS)
             rss, count = tree_rss_kb(proc.pid)
+            if load is not None:
+                url = f"http://127.0.0.1:{api_port}/health"
+                for number in range(1, LOAD_ROUNDS + 1):
+                    step(f"{label}: load round {number} of {LOAD_ROUNDS}")
+                    latencies, failures = load_round(url, LOAD_CONCURRENCY, LOAD_SECONDS)
+                    if proc.poll() is not None:
+                        failures += 1
+                    load.append({"served": len(latencies), "failures": failures,
+                                 "p50": percentile(latencies, 0.50), "p95": percentile(latencies, 0.95),
+                                 "p99": percentile(latencies, 0.99),
+                                 "rss_kb": tree_rss_kb(proc.pid)[0] if proc.poll() is None else 0})
+                    if proc.poll() is not None:
+                        break
             return rss, count, cold_seconds
         finally:
             if proc is not None and proc.poll() is None:
@@ -454,7 +569,9 @@ def main() -> int:
         write_secrets(tmp / "secrets", db_password)
         try:
             tsx_rss, tsx_count, tsx_cold = measure_run("tsx (source)", [str(tsx), ENGINE_ENTRY], checkout, db_port, tmp)
-            built_rss, built_count, built_cold = measure_run("built (plain node)", [node, BUNDLE_OUT], checkout, db_port, tmp)
+            load: list[dict] = []
+            built_rss, built_count, built_cold = measure_run("built (plain node)", [node, BUNDLE_OUT], checkout, db_port,
+                                                             tmp, load)
             profile_table = profile_run(checkout, node, db_port, tmp)
         except RuntimeError as exc:
             print(str(exc), file=sys.stderr)
@@ -463,10 +580,12 @@ def main() -> int:
             ("tsx (source, as before)", tsx_rss, tsx_count, tsx_cold),
             ("built (esbuild bundle, plain node)", built_rss, built_count, built_cold),
         ])
+        findings = gate_findings(load)
+        load_table = format_load(load, findings)
         with open(args.summary, "a", encoding="utf-8", newline="\n") as summary:
-            summary.write(table + "\n" + profile_table)
-        print(table + "\n" + profile_table)
-        return EXIT_OK
+            summary.write(table + "\n" + profile_table + "\n" + load_table)
+        print(table + "\n" + profile_table + "\n" + load_table)
+        return EXIT_OK if not findings else EXIT_GATE
     finally:
         if cid:
             subprocess.run(["docker", "rm", "-f", cid], capture_output=True, check=False)
