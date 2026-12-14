@@ -2,6 +2,7 @@
 // so it does not depend on @hono/node-server; the conversion is the standard Node one.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
+import { accessScope, pathOnly, requestId, writeAccessLine, type AccessRecord } from "./access-log.js";
 
 /**
  * What the Node side hands to app.fetch as its environment. Hono's getConnInfo (used by upstream's
@@ -85,14 +86,33 @@ export async function writeResponse(response: Response, res: ServerResponse): Pr
 
 /** Listens on host:port and hands each request to app.fetch. Returns the Node server. */
 export function serveFetch(app: FetchApp, port: number, host: string): Server {
-  const server = createServer(async (req, res) => {
-    try {
-      const response = await app.fetch(toRequest(req), { incoming: req, outgoing: res });
-      await writeResponse(response, res);
-    } catch {
-      if (!res.headersSent) res.statusCode = 500;
-      res.end();
-    }
+  const server = createServer((req, res) => {
+    // Every request gets an access-log line (access-log.ts), written when the response finishes or the client goes.
+    const record: AccessRecord = { id: requestId(req.headers["x-request-id"]) };
+    const started = performance.now();
+    let bytes = 0;
+    const write = res.write.bind(res);
+    res.write = ((chunk: unknown, ...rest: unknown[]) => {
+      if (chunk && typeof (chunk as { length?: unknown }).length === "number") bytes += (chunk as { length: number }).length;
+      return (write as (...a: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof res.write;
+    res.setHeader("x-request-id", record.id);
+    res.once("close", () => {
+      writeAccessLine({
+        kind: "access", at: new Date().toISOString(), ...record, method: req.method ?? "GET", path: pathOnly(req.url),
+        status: res.writableFinished ? res.statusCode : 499, bytes, ms: Math.round(performance.now() - started),
+        ip: req.socket.remoteAddress,
+      });
+    });
+    void accessScope.run(record, async () => {
+      try {
+        const response = await app.fetch(toRequest(req), { incoming: req, outgoing: res });
+        await writeResponse(response, res);
+      } catch {
+        if (!res.headersSent) res.statusCode = 500;
+        res.end();
+      }
+    });
   });
   server.listen(port, host);
   return server;

@@ -74,6 +74,7 @@ import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } fr
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
+import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
@@ -403,6 +404,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
       throw error;
     }
+    noteAccessor({ caller });
     return callerScope.run({ bearer: h }, () => next());
   });
   handles.app.post("/internal/settings", async (c) => {

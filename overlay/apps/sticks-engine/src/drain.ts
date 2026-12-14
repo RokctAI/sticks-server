@@ -89,3 +89,12 @@ export async function sessionOrg(query: SqlQuery, rawToken: string): Promise<str
   )) as Array<{ org: string | null; member_org: string | null }>;
   return rows[0]?.org ?? rows[0]?.member_org ?? undefined;
 }
+
+/** The user and org of a session, for the access log; empty when the token names no session. */
+export async function sessionIdentity(query: SqlQuery, rawToken: string): Promise<{ user?: string; org?: string }> {
+  const rows = (await query(
+    `SELECT s."userId" AS user_id, s."activeOrganizationId" AS org FROM session s WHERE s.token = $1 LIMIT 1`,
+    [rawToken],
+  )) as Array<{ user_id: string | null; org: string | null }>;
+  return { user: rows[0]?.user_id ?? undefined, org: rows[0]?.org ?? undefined };
+}
