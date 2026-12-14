@@ -65,3 +65,4 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0060 | tender find asks carry a `tender` object so the owner sees what it is before Accept (Ray 2026-12-12) |
 | 0061 | tender find asks say whether they are a tender, grant or equity, so the ask carries a label (Ray 2026-12-12) |
 | 0062 | list_files makes a missing folder (a new Stick's own) and lists it empty instead of failing the turn with ENOENT (Ray 2026-12-13) |
+| 0063 | a Stick missing a tool or connection (GitHub not connected) or hit by a failed call says so and points to Plugins, never makes up output or errors (Ray 2026-12-14) |
