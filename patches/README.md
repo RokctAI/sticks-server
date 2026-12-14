@@ -1,8 +1,8 @@
 # Patch set
 
 Our changes on top of upstream, as `git format-patch` style files, listed in `series` (top to
-bottom). Currently empty: nothing is customised yet (backend customising comes after the app is
-tested).
+bottom). Currently 65 patches (0001 to 0065; a few numbers are unused). Each one is listed in `CHANGES.md`
+with what it changes, and every new patch needs a line there in the same PR.
 
 Rules:
 - Small and separate: one purpose per patch, a one-line reason in the commit message.
