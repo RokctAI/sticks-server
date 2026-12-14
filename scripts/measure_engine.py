@@ -15,7 +15,7 @@ Steps:
      packages at idle (a sampling heap profile, grouped by the package of the allocating frame);
   6. load the built engine (the ready-to-charge gate): LOAD_ROUNDS rounds of LOAD_CONCURRENCY clients
      asking GET /health for LOAD_SECONDS each; record latency percentiles, failures (5xx, timeouts,
-     refused) and the tree's RSS after each round, then check them against GATE;
+     refused), the tree's RSS and the heap after a full collection after each round, then check GATE;
   7. write the markdown tables to --summary (CI passes $GITHUB_STEP_SUMMARY).
 
 The numbers are only meaningful on the CI runner. This script is run by CI's Measurements job.
@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import secrets
+import signal
 import shutil
 import socket
 import subprocess
@@ -348,6 +349,8 @@ def engine_env(db_port: str, secrets_dir: Path, data_dir: Path, api_port: int) -
         # Sign-in by Pulsar token (task 9): the tenant id in tokens and the sender id. No token is sent here.
         "STICKS_TENANT": "measure-tenant",
         "STICKS_TENANT_SITE": "measure.invalid",
+        # Read only by the heap probe (HEAP_PROBE_JS), never by the engine.
+        "STICKS_MEASURE_HEAP_FILE": str(data_dir.parent / "heap-used"),
     })
     return env
 
@@ -356,11 +359,22 @@ LOAD_CONCURRENCY = 50
 LOAD_SECONDS = 30
 LOAD_ROUNDS = 4
 LOAD_TIMEOUT_SECONDS = 5
-# The ready-to-charge gate: no failed request and p95 under 250 ms. RSS growth after the warm-up round
-# (round 1) is reported but does not fail the run yet: RSS follows V8's collection timing (two CI runs:
-# 893 > 1241 > 1244 MB, then 724 > 797 > 822 > 931 MB), so it cannot tell a leak from a late collection.
-# It becomes a gate once the heap is read after a full collection.
-GATE = {"max_failures": 0, "max_p95_ms": 250.0}
+# The ready-to-charge gate: no failed request, p95 under 250 ms, and the heap still in use after a full
+# collection grows at most 10 % and 5 MB from round 2 to the last round (round 1 is the warm-up). RSS is
+# reported only: it follows V8's collection timing (two CI runs: 893 > 1241 > 1244 MB, then
+# 724 > 797 > 822 > 931 MB), so it cannot tell a leak from a late collection.
+GATE = {"max_failures": 0, "max_p95_ms": 250.0, "max_heap_growth": 0.10, "max_heap_growth_mb": 5.0}
+# Loaded into the built engine with --require (and --expose-gc): on SIGUSR2 it runs a full collection and
+# writes the heap still in use, in bytes, to the file named by STICKS_MEASURE_HEAP_FILE. Not engine code.
+HEAP_PROBE_JS = """'use strict';
+const fs = require('node:fs');
+process.on('SIGUSR2', () => {
+  global.gc();
+  global.gc();
+  fs.writeFileSync(process.env.STICKS_MEASURE_HEAP_FILE, String(process.memoryUsage().heapUsed));
+});
+"""
+HEAP_PROBE_WAIT_SECONDS = 15
 EXIT_GATE = 3
 
 
@@ -417,6 +431,27 @@ def rss_growth(rounds: list[dict]) -> float | None:
     return rounds[-1]["rss_kb"] / rounds[1]["rss_kb"] - 1
 
 
+def heap_growth(rounds: list[dict]) -> tuple[float, float] | None:
+    """Heap-after-collection growth from round 2 to the last round: (fraction, MB); None if not read."""
+    if len(rounds) < 3 or not rounds[1].get("heap_bytes") or not rounds[-1].get("heap_bytes"):
+        return None
+    first, last = rounds[1]["heap_bytes"], rounds[-1]["heap_bytes"]
+    return last / first - 1, (last - first) / 1024 / 1024
+
+
+def read_heap(proc: subprocess.Popen, heap_file: Path) -> int:
+    """Ask the probe for the heap after a full collection; 0 if it does not answer in time."""
+    heap_file.unlink(missing_ok=True)
+    proc.send_signal(signal.SIGUSR2)
+    deadline = time.monotonic() + HEAP_PROBE_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            return int(heap_file.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            time.sleep(0.2)
+    return 0
+
+
 def gate_findings(rounds: list[dict]) -> list[str]:
     """What breaks the gate, in words; empty when every round passes."""
     findings = []
@@ -425,6 +460,12 @@ def gate_findings(rounds: list[dict]) -> list[str]:
             findings.append(f"round {number}: {r['failures']} failed requests")
         if r["p95"] > GATE["max_p95_ms"]:
             findings.append(f"round {number}: p95 {r['p95']:.0f} ms over {GATE['max_p95_ms']:.0f} ms")
+    growth = heap_growth(rounds)
+    if growth is None:
+        findings.append("the heap after a full collection was not read")
+    elif growth[0] > GATE["max_heap_growth"] and growth[1] > GATE["max_heap_growth_mb"]:
+        findings.append(f"heap after collection grew {growth[0]:.0%} ({growth[1]:.1f} MB) from round 2 to round "
+                        f"{len(rounds)} (limit {GATE['max_heap_growth']:.0%} and {GATE['max_heap_growth_mb']:.0f} MB)")
     return findings
 
 
@@ -434,16 +475,17 @@ def format_load(rounds: list[dict], findings: list[str]) -> str:
         "",
         f"Built engine, {LOAD_CONCURRENCY} clients asking GET /health for {LOAD_SECONDS} s per round.",
         "",
-        "| Round | Served | Per second | p50 | p95 | p99 | Failed | RSS after |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Round | Served | Per second | p50 | p95 | p99 | Failed | RSS after | Heap after collection |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for number, r in enumerate(rounds, 1):
         lines.append(f"| {number} | {r['served']} | {r['served'] / LOAD_SECONDS:.0f} | {r['p50']:.0f} ms | "
-                     f"{r['p95']:.0f} ms | {r['p99']:.0f} ms | {r['failures']} | {r['rss_kb'] / 1024:.1f} MB |")
+                     f"{r['p95']:.0f} ms | {r['p99']:.0f} ms | {r['failures']} | {r['rss_kb'] / 1024:.1f} MB | "
+                     f"{r.get('heap_bytes', 0) / 1024 / 1024:.1f} MB |")
     growth = rss_growth(rounds)
     if growth is not None:
         lines.append("")
-        lines.append(f"RSS from round 2 to round {len(rounds)}: {growth:+.0%} (reported, not gated yet).")
+        lines.append(f"RSS from round 2 to round {len(rounds)}: {growth:+.0%} (reported, not gated).")
     lines.append("")
     lines.append("Gate: " + ("passed." if not findings else "FAILED: " + "; ".join(findings) + "."))
     return "\n".join(lines) + "\n"
@@ -510,7 +552,8 @@ def measure_run(label: str, argv: list[str], checkout: Path, db_port: str, tmp: 
                     load.append({"served": len(latencies), "failures": failures,
                                  "p50": percentile(latencies, 0.50), "p95": percentile(latencies, 0.95),
                                  "p99": percentile(latencies, 0.99),
-                                 "rss_kb": tree_rss_kb(proc.pid)[0] if proc.poll() is None else 0})
+                                 "rss_kb": tree_rss_kb(proc.pid)[0] if proc.poll() is None else 0,
+                                 "heap_bytes": read_heap(proc, data_dir.parent / "heap-used") if proc.poll() is None else 0})
                     if proc.poll() is not None:
                         break
             return rss, count, cold_seconds
@@ -570,7 +613,10 @@ def main() -> int:
         try:
             tsx_rss, tsx_count, tsx_cold = measure_run("tsx (source)", [str(tsx), ENGINE_ENTRY], checkout, db_port, tmp)
             load: list[dict] = []
-            built_rss, built_count, built_cold = measure_run("built (plain node)", [node, BUNDLE_OUT], checkout, db_port,
+            probe = tmp / "heap-probe.cjs"
+            probe.write_text(HEAP_PROBE_JS, encoding="utf-8", newline="\n")
+            built_argv = [node, "--expose-gc", "--require", str(probe), BUNDLE_OUT]
+            built_rss, built_count, built_cold = measure_run("built (plain node)", built_argv, checkout, db_port,
                                                              tmp, load)
             profile_table = profile_run(checkout, node, db_port, tmp)
         except RuntimeError as exc:
