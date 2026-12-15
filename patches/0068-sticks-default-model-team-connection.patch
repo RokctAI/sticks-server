@@ -1,0 +1,46 @@
+From b241b7b4c49d0277922b21912ebeb6286597d1b0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 14:42:07 +0000
+Subject: [PATCH] Sticks: models/setDefault accepts the member's team
+ connection
+
+---
+ apps/api/src/routes/models.ts | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/apps/api/src/routes/models.ts b/apps/api/src/routes/models.ts
+index 0740c95..13e51fb 100644
+--- a/apps/api/src/routes/models.ts
++++ b/apps/api/src/routes/models.ts
+@@ -637,9 +637,26 @@ export function modelsRoutes(ctx: RouterContext) {
+             async (tx) => {
+               const { preferences, candidates } = await loadModelState(tx);
+               if (candidates.length === 0) {
+-                throw new ORPCError("NOT_FOUND", {
+-                  message: `No model credential is connected for ${input.provider}.`,
++                // A team connection (the member's organization's) has no row of the member's own, but the
++                // app shows it as connected. Save the default on it: no credential id, as a deployment's.
++                const team = await tx.spaceMember.findUnique({
++                  where: {
++                    spaceId_userId: { spaceId: context.actor.spaceId, userId: context.actor.userId },
++                  },
++                  select: { organizationModelConnectionId: true, organizationModelProvider: true },
+                 });
++                if (
++                  !team?.organizationModelConnectionId ||
++                  team.organizationModelProvider !== input.provider
++                ) {
++                  throw new ORPCError("NOT_FOUND", {
++                    message: `No model credential is connected for ${input.provider}.`,
++                  });
++                }
++                await writeModelRole(tx, await modelRoleTarget(tx, context.actor), "main", {
++                  primary: { provider: input.provider, modelId, thinkingLevel: null },
++                });
++                return;
+               }
+               if (thinking.secret) {
+                 const current = await tx.secret.findFirst({
+-- 
+2.43.0
+
