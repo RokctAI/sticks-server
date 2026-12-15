@@ -9,8 +9,8 @@ describe("session revoke (breach containment)", () => {
       return [{ token: "a" }, { token: "b" }];
     }) as never;
     await expect(revokeSessions(query, { user: " u-42 " })).resolves.toBe(2);
-    expect(seen[0].sql).toContain('WHERE "userId" = $1');
-    expect(seen[0].args).toEqual(["u-42"]);
+    expect(seen[0]!.sql).toContain('WHERE "userId" = $1');
+    expect(seen[0]!.args).toEqual(["u-42"]);
   });
 
   it("deletes one session by token", async () => {
