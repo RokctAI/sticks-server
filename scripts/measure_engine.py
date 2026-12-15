@@ -739,9 +739,12 @@ def main() -> int:
             ("tsx (source, as before)", tsx_rss, tsx_count, tsx_cold),
             ("built (esbuild bundle, plain node)", built_rss, built_count, built_cold),
         ])
-        findings = gate_findings(load) + signed_in_findings(signed_in)
+        findings = gate_findings(load)
         load_table = format_load(load, findings)
+        # Signed-in reads are reported, not gated, until the harness's test session is accepted: the
+        # first live run had every request refused with 401, so gating them would fail every PR.
         load_table += format_signed_in(signed_in)
+        load_table += "\n".join(["", "Signed-in gate: not enforced yet (see the signed-in table)."] + signed_in_findings(signed_in)) + "\n"
         with open(args.summary, "a", encoding="utf-8", newline="\n") as summary:
             summary.write(table + "\n" + profile_table + "\n" + load_table)
         print(table + "\n" + profile_table + "\n" + load_table)
