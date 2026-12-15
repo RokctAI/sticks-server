@@ -137,10 +137,6 @@ export type TenderAskDeps = {
   postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails) => Promise<PostedAsk | undefined>;
   /** Posts one plain line from the Stick (no card, no run). */
   postNote: (lead: Lead, text: string) => Promise<void>;
-  /** Posts one line the owner sees and the Stick's model never does (patch 0066). */
-  postOwnerNote: (lead: Lead, text: string) => Promise<void>;
-  /** Posts the owner-only pick card (the question card with lettered options) for the round's other matches. */
-  postList: (lead: Lead, text: string, options: Array<{ id: string; label: string }>) => Promise<PostedAsk | undefined>;
   /** Marks the card answered and ends its waiting run. */
   closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
   /** Starts the Stick (a normal queued run) with this prompt. */
@@ -169,8 +165,8 @@ export function bestFirst(found: Array<{ kind: TenderAskKind; m: TenderMatch & {
 
 /**
  * One look for every lead Stick (Ray 2026-12-11: never flood the owner). The daily round, once a day from
- * TENDER_ROUND_HOUR local time, posts the best TENDER_ASKS_PER_ROUND new matches as cards and one plain line for the
- * rest ("4 more matches..."). Between rounds only an urgent match (closing within a week) may come, at most one a day.
+ * TENDER_ROUND_HOUR local time, posts the best TENDER_ASKS_PER_ROUND new matches as cards, one by one; the rest come on later
+ * days (Ray 2026-12-15: no count line). Between rounds only an urgent match (closing within a week) may come, at most one a day.
  * A tender is never raised twice. Returns how many cards were posted.
  */
 export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: string; hour: number }): Promise<number> {
@@ -218,73 +214,12 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
       posted++;
     }
     if (roundDue) {
-      const rest = ranked.filter((f) => !pick.includes(f));
-      if (rest.length) await postMoreList(deps, lead, localNow.day, rest);
       await markRound(deps, lead.id, localNow.day, "round_day");
     } else {
       await markRound(deps, lead.id, localNow.day, "urgent_day");
     }
   }
   return posted;
-}
-
-/** How many of the round's other matches the pick card lists; the rest are on the Tenders and grants screen. */
-export const MORE_LIST_OPTIONS = 8;
-/** sticks_tender_asks kind for the daily pick card (its slug is the day). */
-export const LIST_KIND = "list";
-
-/**
- * The question on the daily pick card for matches past the round's cards (Ray 2026-12-15: use the card with the
- * options, like "RFQ 52 Christmas lights", and call them opportunities). Owner-only, no model: picking one posts its
- * Accept/Decline card. The Stick has no tool to list matches (patch 0054), so it never offers to show them.
- */
-export function moreLine(n: number): string {
-  // Short, so the card shows it whole (two lines); the full list is on the Tenders and grants screen.
-  return `${n} more ${n === 1 ? "opportunity" : "opportunities"} today. Pick one to see it.`;
-}
-
-/** One option: the opportunity and who issued it, e.g. "RFQ 52 Christmas lights (City)". */
-export function optionLabel(kind: TenderAskKind, m: TenderMatch): string {
-  const { title, issuer } = tenderDetails(kind, m);
-  return clip(issuer ? `${title} (${issuer})` : title, 120);
-}
-
-async function postMoreList(deps: TenderAskDeps, lead: Lead, day: string, rest: Array<{ kind: TenderAskKind; m: TenderMatch }>): Promise<void> {
-  const options = rest.slice(0, MORE_LIST_OPTIONS).map(({ kind, m }) => ({ id: `${kind}:${str(m.slug)}`, label: optionLabel(kind, m) }));
-  const ask = await deps.postList(lead, moreLine(rest.length), options);
-  if (!ask) return;
-  await deps.query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
-    lead.id,
-    LIST_KIND,
-    day,
-    ask.runId,
-    ask.messageId,
-  ]);
-}
-
-/** A pick on the daily card: post that opportunity's Accept/Decline card, free. */
-async function pickFromList(deps: TenderAskDeps, lead: Lead, answer: string): Promise<void> {
-  const [kind, ...rest] = answer.split(":");
-  const slug = rest.join(":");
-  if (!(TENDER_ASK_KINDS as readonly string[]).includes(kind ?? "") || !slug) return;
-  const got = (await deps.pulsar(lead.id, "api.sticks.tenders.matches", { kind }).catch(() => undefined)) as { matches?: TenderMatch[] } | undefined;
-  const m = (got?.matches ?? []).find((x) => str(x.slug) === slug);
-  if (!m) {
-    await deps.postOwnerNote(lead, "That opportunity is no longer open. Tenders and grants in your profile shows the ones that are.");
-    return;
-  }
-  const seen = (await deps.query(`SELECT 1 FROM sticks_tender_asks WHERE bot_id = $1 AND kind = $2 AND slug = $3`, [lead.id, kind, slug])) as unknown[];
-  if (seen.length) return;
-  const { text, detail, tender } = tenderAskText(kind as TenderAskKind, m);
-  const ask = await deps.postAsk(lead, text, detail, tender);
-  if (!ask) return;
-  await deps.query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
-    lead.id,
-    kind,
-    slug,
-    ask.runId,
-    ask.messageId,
-  ]);
 }
 
 async function markRound(deps: TenderAskDeps, botId: string, day: string, column: "round_day" | "urgent_day"): Promise<void> {
@@ -320,19 +255,8 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
   )) as Array<{ bot_id: string; kind: TenderAskKind; slug: string; answer: string | null; space_id: string; user_id: string }>;
   const ask = rows[0];
   if (!ask) return false;
-  if (ask.answer || ask.space_id !== input.spaceId || ask.user_id !== input.answeredByUserId) return true;
-  if ((ask.kind as string) === LIST_KIND) {
-    const claimedList = (await deps.query(`UPDATE sticks_tender_asks SET answer = $3 WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [
-      input.runId,
-      input.messageId,
-      input.answer.trim(),
-    ])) as unknown[];
-    if (!claimedList.length) return true;
-    await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer: input.answer.trim() });
-    await pickFromList(deps, { id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id }, input.answer.trim());
-    return true;
-  }
   const answer = input.answer.trim().toLowerCase();
+  if (ask.answer || ask.space_id !== input.spaceId || ask.user_id !== input.answeredByUserId) return true;
   if (answer !== "accept" && answer !== "decline") return true;
   const claimed = (await deps.query(`UPDATE sticks_tender_asks SET answer = $3 WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [
     input.runId,
