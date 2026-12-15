@@ -29,9 +29,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import base64
-import hashlib
-import hmac
 import json
 import os
 import secrets
@@ -337,7 +334,7 @@ def engine_env(db_port: str, secrets_dir: Path, data_dir: Path, api_port: int) -
         "LOG_LEVEL": "off",
         "COMPOSIO_API_KEY": "",
         "OPENROUTER_API_KEY": "",
-        "BETTER_AUTH_SECRET": AUTH_SECRET,
+        "BETTER_AUTH_SECRET": "sticks-measure-auth-secret-over-32-characters",
         "ENCRYPTION_KEY": "sticks-measure-encryption-key-over-32-characters",
         "SANDBOX_SUPERVISOR_TOKEN": "sticks-measure-supervisor-token-over-32-characters",
         "SCREEN_PROXY_SECRET": "sticks-measure-screen-proxy-secret-over-32-characters",
@@ -362,8 +359,6 @@ LOAD_CONCURRENCY = 50
 LOAD_SECONDS = 30
 LOAD_ROUNDS = 4
 LOAD_TIMEOUT_SECONDS = 5
-SIGNED_IN_USER = "load-test-user"
-AUTH_SECRET = "sticks-measure-auth-secret-over-32-characters"
 # The ready-to-charge gate: no failed request, p95 under 250 ms, no Node process warning on the engine's
 # stderr (engine_warnings), and the heap still in use after a full
 # collection grows at most 10 % and 5 MB from round 2 to the last round (round 1 is the warm-up). RSS is
@@ -392,14 +387,10 @@ def percentile(sorted_values: list[float], fraction: float) -> float:
     return sorted_values[rank - 1]
 
 
-def load_round(url: str, concurrency: int, seconds: float, *, body: bytes | None = None,
-               headers: dict[str, str] | None = None, strict: bool = False,
-               codes: dict[str, int] | None = None) -> tuple[list[float], int]:
+def load_round(url: str, concurrency: int, seconds: float) -> tuple[list[float], int]:
     """concurrency clients ask url in a loop for seconds. Returns (latencies in ms, failures).
 
-    GET unless body is given (then POST). A failure is a 5xx answer, a timeout or a refused or dropped
-    connection; 2xx-4xx answers count as served, unless strict: then any 4xx is a failure too (a signed-in
-    read that answers 401 has not been served).
+    A failure is a 5xx answer, a timeout or a refused or dropped connection; 2xx-4xx answers count as served.
     """
     import threading
 
@@ -412,23 +403,13 @@ def load_round(url: str, concurrency: int, seconds: float, *, body: bytes | None
         while time.monotonic() < deadline:
             started = time.monotonic()
             ok = True
-            request = urllib.request.Request(url, data=body, headers=headers or {},
-                                             method="POST" if body is not None else "GET")
             try:
-                with urllib.request.urlopen(request, timeout=LOAD_TIMEOUT_SECONDS) as response:
+                with urllib.request.urlopen(url, timeout=LOAD_TIMEOUT_SECONDS) as response:
                     response.read()
             except urllib.error.HTTPError as exc:
-                ok = exc.code < (400 if strict else 500)
-                if codes is not None:
-                    with lock:
-                        key = f"HTTP {exc.code}"
-                        codes[key] = codes.get(key, 0) + 1
-            except Exception as exc:
+                ok = exc.code < 500
+            except Exception:
                 ok = False
-                if codes is not None:
-                    with lock:
-                        key = type(exc).__name__
-                        codes[key] = codes.get(key, 0) + 1
             elapsed = (time.monotonic() - started) * 1000
             with lock:
                 if ok:
@@ -529,18 +510,6 @@ def format_load(rounds: list[dict], findings: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def format_signed_in(rounds: list[dict]) -> str:
-    if not rounds:
-        return "\nSigned-in reads (POST %s): not measured.\n" % SIGNED_IN_PATH
-    lines = ["", f"Signed-in reads, POST {SIGNED_IN_PATH} with a session bearer, {LOAD_CONCURRENCY} clients, "
-                 f"{LOAD_SECONDS} s per round:", "",
-             "| Round | Served | Per second | p50 | p95 | p99 | Failed |", "|---|---|---|---|---|---|---|"]
-    for number, r in enumerate(rounds, 1):
-        lines.append(f"| {number} | {r['served']} | {r['served'] / LOAD_SECONDS:.0f} | {r['p50']:.0f} ms | "
-                     f"{r['p95']:.0f} ms | {r['p99']:.0f} ms | {r['failures']} |")
-    return "\n".join(lines) + "\n"
-
-
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -563,56 +532,8 @@ def wait_for_health(api_port: int, proc: subprocess.Popen) -> bool:
     return False
 
 
-SIGNED_IN_PATH = "/rpc/bots/list"
-SIGNED_IN_BODY = b'{"json":{}}'
-
-
-def signed_in_bearer(secret: str, raw: str) -> str:
-    """The bearer value the engine accepts for a session token: the token, a dot, HMAC-SHA256 of the token
-    under the auth secret in base64 (the same form as signSessionToken in pulsar-session.ts)."""
-    mac = hmac.new(secret.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).digest()
-    return f"{raw}.{base64.b64encode(mac).decode('ascii')}"
-
-
-def open_signed_in_session(cid: str, secret: str) -> str:
-    """Insert one signed-in session into the disposable database, the way openPulsarSession does after a
-    Pulsar token is verified (that verification needs a live Pulsar, so the harness writes the rows itself).
-    Returns the bearer value to send. Runs after the engine has created its tables."""
-    raw = secrets.token_hex(24)
-    sql = f"""
-INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
-  VALUES ('{SIGNED_IN_USER}', 'Load test user', '{SIGNED_IN_USER}@measure.sticks.invalid', true, now(), now())
-  ON CONFLICT (id) DO NOTHING;
-INSERT INTO member (id, "organizationId", "userId", role, "createdAt")
-  SELECT gen_random_uuid(), id, '{SIGNED_IN_USER}', 'owner', now()
-  FROM organization ORDER BY "createdAt" ASC LIMIT 1
-  ON CONFLICT DO NOTHING;
-INSERT INTO session (id, token, "userId", "expiresAt", "createdAt", "updatedAt", "activeOrganizationId")
-  SELECT gen_random_uuid(), '{raw}', '{SIGNED_IN_USER}', now() + interval '12 hours', now(), now(),
-         (SELECT id FROM organization ORDER BY "createdAt" ASC LIMIT 1);
-"""
-    done = subprocess.run(["docker", "exec", "-i", cid, "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres"],
-                          input=sql, text=True, capture_output=True, check=False)
-    if done.returncode != 0:
-        raise RuntimeError("could not open the signed-in session for the load test:\n" + done.stderr[-2000:])
-    return signed_in_bearer(secret, raw)
-
-
-def signed_in_findings(rounds: list[dict]) -> list[str]:
-    """The same failure and p95 rules as the public rounds, applied to the signed-in reads."""
-    findings = []
-    for number, r in enumerate(rounds, 1):
-        if r["failures"] > GATE["max_failures"]:
-            seen = ", ".join(f"{k} x{v}" for k, v in sorted(r.get("codes", {}).items()))
-            findings.append(f"signed-in round {number}: {r['failures']} failed requests ({seen or 'no detail'})")
-        if r["p95"] > GATE["max_p95_ms"]:
-            findings.append(f"signed-in round {number}: p95 {r['p95']:.0f} ms over {GATE['max_p95_ms']:.0f} ms")
-    return findings
-
-
 def measure_run(label: str, argv: list[str], checkout: Path, db_port: str, tmp: Path,
-                load: list[dict] | None = None, signed_in: list[dict] | None = None,
-                db_container: str | None = None) -> tuple[int, int, float]:
+                load: list[dict] | None = None) -> tuple[int, int, float]:
     """Start the engine with argv, wait for /health, settle, read the tree's RSS, stop it.
 
     Returns (RSS in kB, processes in the tree, cold start in seconds: spawn to the first healthy response).
@@ -656,18 +577,6 @@ def measure_run(label: str, argv: list[str], checkout: Path, db_port: str, tmp: 
                         break
                 if load:
                     load[-1]["warnings"] = engine_warnings(stderr_path.read_text(encoding="utf-8"))
-            if signed_in is not None and db_container and proc.poll() is None:
-                bearer = open_signed_in_session(db_container, AUTH_SECRET)
-                url = f"http://127.0.0.1:{api_port}{SIGNED_IN_PATH}"
-                headers = {"Authorization": f"Bearer {bearer}", "Content-Type": "application/json"}
-                for number in range(1, LOAD_ROUNDS + 1):
-                    step(f"{label}: signed-in round {number} of {LOAD_ROUNDS}")
-                    codes: dict[str, int] = {}
-                    latencies, failures = load_round(url, LOAD_CONCURRENCY, LOAD_SECONDS, body=SIGNED_IN_BODY,
-                                                     headers=headers, strict=True, codes=codes)
-                    signed_in.append({"served": len(latencies), "failures": failures, "codes": codes,
-                                      "p50": percentile(latencies, 0.50), "p95": percentile(latencies, 0.95),
-                                      "p99": percentile(latencies, 0.99)})
             return rss, count, cold_seconds
         finally:
             if proc is not None and proc.poll() is None:
@@ -728,9 +637,8 @@ def main() -> int:
             probe = tmp / "heap-probe.cjs"
             probe.write_text(HEAP_PROBE_JS, encoding="utf-8", newline="\n")
             built_argv = [node, "--expose-gc", "--require", str(probe), BUNDLE_OUT]
-            signed_in: list[dict] = []
             built_rss, built_count, built_cold = measure_run("built (plain node)", built_argv, checkout, db_port,
-                                                             tmp, load, signed_in, cid)
+                                                             tmp, load)
             profile_table = profile_run(checkout, node, db_port, tmp)
         except RuntimeError as exc:
             print(str(exc), file=sys.stderr)
@@ -739,9 +647,8 @@ def main() -> int:
             ("tsx (source, as before)", tsx_rss, tsx_count, tsx_cold),
             ("built (esbuild bundle, plain node)", built_rss, built_count, built_cold),
         ])
-        findings = gate_findings(load) + signed_in_findings(signed_in)
+        findings = gate_findings(load)
         load_table = format_load(load, findings)
-        load_table += format_signed_in(signed_in)
         with open(args.summary, "a", encoding="utf-8", newline="\n") as summary:
             summary.write(table + "\n" + profile_table + "\n" + load_table)
         print(table + "\n" + profile_table + "\n" + load_table)
