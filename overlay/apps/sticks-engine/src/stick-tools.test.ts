@@ -12,6 +12,7 @@ import {
   findOperation,
   hiddenStickTools,
   PULSAR_TOOL_AREAS,
+  pluginOn,
   STICK_TOOLS,
   StickToolError,
   stickToolRequest,
@@ -95,8 +96,8 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     expect(stickToolRequest("tenders_prefs", { kind: "grant" }, ids, on).path).toBe("/internal/tenders/prefs?kind=grant&stick=stick_1&thread=thread_1");
   });
 
-  it("Pulsar tools pick the area's plugin, which must be approved", () => {
-    expect(() => stickToolRequest("pulsar_find", { area: "crm", doctype: "Lead" }, ids, none)).toThrow(/pulsar-crm/);
+  it("Pulsar tools pick the area's plugin, which is on by default", () => {
+    expect(() => stickToolRequest("pulsar_find", { area: "crm", doctype: "Lead" }, ids, none)).not.toThrow();
     const on = new Set(["pulsar-crm"]);
     expect(hiddenStickTools(on)).not.toContain("pulsar_find");
     const r = stickToolRequest("pulsar_create", { area: "crm", doctype: "Lead", fields: { lead_name: "Thabo" } }, ids, on);
@@ -127,5 +128,13 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
   it("reads approved plugins from plugin_draft; a missing table means none", async () => {
     expect(await approvedPlugins(async () => [{ name: "email" }])).toEqual(new Set(["email"]));
     expect(await approvedPlugins(async () => { throw new Error("relation does not exist"); })).toEqual(new Set());
+  });
+});
+
+describe("Pulsar SDK plugins are on by default", () => {
+  it("treats pulsar-crm and pulsar-accounts as on with no approval", () => {
+    expect(pluginOn("pulsar-crm", new Set())).toBe(true);
+    expect(pluginOn("pulsar-accounts", new Set())).toBe(true);
+    expect(pluginOn("github", new Set())).toBe(false);
   });
 });
