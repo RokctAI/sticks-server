@@ -12,6 +12,7 @@ import {
   findOperation,
   hiddenStickTools,
   PULSAR_TOOL_AREAS,
+  pluginOn,
   STICK_TOOLS,
   StickToolError,
   stickToolRequest,
@@ -127,5 +128,13 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
   it("reads approved plugins from plugin_draft; a missing table means none", async () => {
     expect(await approvedPlugins(async () => [{ name: "email" }])).toEqual(new Set(["email"]));
     expect(await approvedPlugins(async () => { throw new Error("relation does not exist"); })).toEqual(new Set());
+  });
+});
+
+describe("Pulsar SDK plugins are on by default", () => {
+  it("treats pulsar-crm and pulsar-accounts as on with no approval", () => {
+    expect(pluginOn("pulsar-crm", new Set())).toBe(true);
+    expect(pluginOn("pulsar-accounts", new Set())).toBe(true);
+    expect(pluginOn("github", new Set())).toBe(false);
   });
 });
