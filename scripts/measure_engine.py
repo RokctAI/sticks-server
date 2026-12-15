@@ -393,7 +393,8 @@ def percentile(sorted_values: list[float], fraction: float) -> float:
 
 
 def load_round(url: str, concurrency: int, seconds: float, *, body: bytes | None = None,
-               headers: dict[str, str] | None = None, strict: bool = False) -> tuple[list[float], int]:
+               headers: dict[str, str] | None = None, strict: bool = False,
+               codes: dict[str, int] | None = None) -> tuple[list[float], int]:
     """concurrency clients ask url in a loop for seconds. Returns (latencies in ms, failures).
 
     GET unless body is given (then POST). A failure is a 5xx answer, a timeout or a refused or dropped
@@ -418,8 +419,16 @@ def load_round(url: str, concurrency: int, seconds: float, *, body: bytes | None
                     response.read()
             except urllib.error.HTTPError as exc:
                 ok = exc.code < (400 if strict else 500)
-            except Exception:
+                if codes is not None:
+                    with lock:
+                        key = f"HTTP {exc.code}"
+                        codes[key] = codes.get(key, 0) + 1
+            except Exception as exc:
                 ok = False
+                if codes is not None:
+                    with lock:
+                        key = type(exc).__name__
+                        codes[key] = codes.get(key, 0) + 1
             elapsed = (time.monotonic() - started) * 1000
             with lock:
                 if ok:
@@ -594,7 +603,8 @@ def signed_in_findings(rounds: list[dict]) -> list[str]:
     findings = []
     for number, r in enumerate(rounds, 1):
         if r["failures"] > GATE["max_failures"]:
-            findings.append(f"signed-in round {number}: {r['failures']} failed requests")
+            seen = ", ".join(f"{k} x{v}" for k, v in sorted(r.get("codes", {}).items()))
+            findings.append(f"signed-in round {number}: {r['failures']} failed requests ({seen or 'no detail'})")
         if r["p95"] > GATE["max_p95_ms"]:
             findings.append(f"signed-in round {number}: p95 {r['p95']:.0f} ms over {GATE['max_p95_ms']:.0f} ms")
     return findings
@@ -652,9 +662,10 @@ def measure_run(label: str, argv: list[str], checkout: Path, db_port: str, tmp: 
                 headers = {"Authorization": f"Bearer {bearer}", "Content-Type": "application/json"}
                 for number in range(1, LOAD_ROUNDS + 1):
                     step(f"{label}: signed-in round {number} of {LOAD_ROUNDS}")
+                    codes: dict[str, int] = {}
                     latencies, failures = load_round(url, LOAD_CONCURRENCY, LOAD_SECONDS, body=SIGNED_IN_BODY,
-                                                     headers=headers, strict=True)
-                    signed_in.append({"served": len(latencies), "failures": failures,
+                                                     headers=headers, strict=True, codes=codes)
+                    signed_in.append({"served": len(latencies), "failures": failures, "codes": codes,
                                       "p50": percentile(latencies, 0.50), "p95": percentile(latencies, 0.95),
                                       "p99": percentile(latencies, 0.99)})
             return rss, count, cold_seconds

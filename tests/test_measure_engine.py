@@ -244,9 +244,9 @@ class SignedInLoad(unittest.TestCase):
     def test_signed_in_rounds_fail_on_failures_and_slow_answers(self):
         ok = {"served": 10, "failures": 0, "p50": 5.0, "p95": 20.0, "p99": 30.0}
         self.assertEqual(m.signed_in_findings([ok]), [])
-        bad = dict(ok, failures=3, p95=400.0)
+        bad = dict(ok, failures=3, p95=400.0, codes={"HTTP 401": 3})
         self.assertEqual(m.signed_in_findings([bad]), [
-            "signed-in round 1: 3 failed requests",
+            "signed-in round 1: 3 failed requests (HTTP 401 x3)",
             "signed-in round 1: p95 400 ms over 250 ms"])
 
     def test_strict_load_counts_401_as_failed(self):
