@@ -51,6 +51,18 @@ export async function mintCaller(query: SqlQuery, name: unknown): Promise<string
   return key;
 }
 
+/**
+ * Revokes one caller's key at once (breach containment, platformstack audit-logs/CONTAINMENT.md). The key row goes, so
+ * the docker's next call is refused; its site bindings stay, so the docker can be re-keyed without re-binding.
+ * Returns false when no such caller exists.
+ */
+export async function revokeCaller(query: SqlQuery, name: unknown): Promise<boolean> {
+  if (typeof name !== "string" || !NAME_RE.test(name)) throw new CallerKeyError("name is invalid", 400);
+  await ensure(query);
+  const rows = (await query(`DELETE FROM sticks_callers WHERE name = $1 RETURNING name`, [name])) as Array<{ name: string }>;
+  return rows.length > 0;
+}
+
 /** The caller a bearer key belongs to, or undefined. */
 export async function callerOfKey(query: SqlQuery, key: string): Promise<string | undefined> {
   if (!key.startsWith("sck_")) return undefined;

@@ -1,7 +1,7 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
 import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
-import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite } from "./caller-keys.js";
+import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
 import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
@@ -436,6 +436,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
   });
   // A site set up for a docker, before the docker registers it (caller-keys.ts): {caller, site}, engine secret only.
+  handles.app.post("/internal/callers/revoke", async (c) => {
+    const s = engineSecretFrom(dir);
+    // Engine secret only, as minting is: a revoke is a containment step, never open to a caller key.
+    if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown };
+    try {
+      const revoked = await revokeCaller(sql, body.name);
+      return revoked ? c.json({ revoked: true }) : c.json({ error: "no such caller" }, 404);
+    } catch (error) {
+      if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
+
   handles.app.post("/internal/callers/sites", async (c) => {
     const s = engineSecretFrom(dir);
     if (s === undefined || !bearerMatches(c.req.header("authorization"), s)) return c.json({ error: "unauthorized" }, 401);
