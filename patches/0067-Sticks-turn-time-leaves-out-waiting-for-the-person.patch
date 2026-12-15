@@ -1,0 +1,95 @@
+From 3bc0e17b505045b18a7731bffb5040cc0a90ceee Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 10:13:50 +0000
+Subject: [PATCH] Sticks: turn time leaves out waiting for the person
+
+Ray 2026-12-15: a turn showed 225m because the clock ran from the run's start while it sat paused on an
+Ask user question. Waits between attempts are now taken off; they cost nothing, no model runs.
+---
+ packages/db/src/threads/events.test.ts | 12 +++++++++++
+ packages/db/src/threads/events.ts      | 30 ++++++++++++++++++++++++--
+ 2 files changed, 40 insertions(+), 2 deletions(-)
+
+diff --git a/packages/db/src/threads/events.test.ts b/packages/db/src/threads/events.test.ts
+index 37f5e8b..8bcc3cc 100644
+--- a/packages/db/src/threads/events.test.ts
++++ b/packages/db/src/threads/events.test.ts
+@@ -106,6 +106,18 @@ describe("finalizeRun", () => {
+     expect(completedRunBlocks(blocks, null, new Date())).toBe(blocks);
+   });
+ 
++  it("leaves the time spent waiting for the person out of the turn time", () => {
++    const blocks = [{ kind: "steps" as const, steps: [] }];
++    expect(
++      completedRunBlocks(
++        blocks,
++        new Date("2026-09-01T12:00:00.000Z"),
++        new Date("2026-09-01T15:45:17.000Z"),
++        3 * 60 * 60_000 + 44 * 60_000,
++      ),
++    ).toEqual([{ kind: "steps", steps: [], durationMs: 77_000 }]);
++  });
++
+   it("stamps a turn that used no tools with an empty steps block that carries the time", () => {
+     const blocks = [{ kind: "text" as const, text: "Hello." }];
+ 
+diff --git a/packages/db/src/threads/events.ts b/packages/db/src/threads/events.ts
+index 496bc98..14ea059 100644
+--- a/packages/db/src/threads/events.ts
++++ b/packages/db/src/threads/events.ts
+@@ -856,9 +856,11 @@ export function completedRunBlocks(
+   blocks: MessageBlock[],
+   startedAt: Date | null,
+   completedAt: Date,
++  waitedMs = 0,
+ ): MessageBlock[] {
+   if (!startedAt) return blocks;
+-  const durationMs = completedAt.getTime() - startedAt.getTime();
++  // Time the run sat paused for the person (ask_user, takeover) is not work: leave it out.
++  const durationMs = completedAt.getTime() - startedAt.getTime() - Math.max(0, waitedMs);
+   if (!Number.isFinite(durationMs) || durationMs < 0) return blocks;
+   const index = blocks.findLastIndex((block) => block.kind === "steps");
+   // A turn that used no tools has no steps block yet. Give it an empty one that carries the time, so every
+@@ -875,6 +877,25 @@ export function completedRunBlocks(
+   );
+ }
+ 
++/**
++ * How long a run sat paused between its attempts, waiting for the person (an ask_user answer or a
++ * takeover). A pause finishes the attempt and the answer starts a new one, so the gaps are the waits.
++ */
++async function runWaitedMs(tx: Prisma.TransactionClient, runId: string, startedAt: Date | null): Promise<number> {
++  if (!startedAt) return 0;
++  const attempts = await tx.attempt.findMany({
++    where: { runId, startedAt: { gte: startedAt } },
++    select: { startedAt: true, finishedAt: true },
++    orderBy: { startedAt: "asc" },
++  });
++  let waited = 0;
++  for (let i = 1; i < attempts.length; i++) {
++    const end = attempts[i - 1].finishedAt;
++    if (end) waited += Math.max(0, attempts[i].startedAt.getTime() - end.getTime());
++  }
++  return waited;
++}
++
+ // The thread lock is shared with snapshot reads that may hold it for up to 15s. Prisma's 5s
+ // default counts that wait, and expiring would fail a run whose work already finished.
+ const FINALIZE_TRANSACTION_OPTIONS = { maxWait: 5_000, timeout: 20_000 };
+@@ -965,7 +986,12 @@ async function finalizeRunOnce(
+     // Clients get the blocks without the kept calls, in the message and in its event alike.
+     const { blocks: replyBlocks, toolHistory: steps } = splitToolHistory(
+       input.outcome === "completed"
+-        ? completedRunBlocks(input.blocks, writableRun?.startedAt ?? null, now)
++        ? completedRunBlocks(
++            input.blocks,
++            writableRun?.startedAt ?? null,
++            now,
++            await runWaitedMs(tx, input.runId, writableRun?.startedAt ?? null),
++          )
+         : (input.partialReply ?? []),
+     );
+     const toolHistory =
+-- 
+2.43.0
+
