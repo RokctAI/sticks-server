@@ -2,6 +2,7 @@
 // so it does not depend on @hono/node-server; the conversion is the standard Node one.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
+import { startHeapGuard } from "./heap-guard.js";
 import { accessScope, pathOnly, requestId, writeAccessLine, type AccessRecord } from "./access-log.js";
 
 /**
@@ -115,5 +116,6 @@ export function serveFetch(app: FetchApp, port: number, host: string): Server {
     });
   });
   server.listen(port, host);
+  startHeapGuard(server);
   return server;
 }
