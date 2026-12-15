@@ -1,5 +1,5 @@
 From: Claude <noreply@anthropic.com>
-Subject: [PATCH] Correct reply: stop creating the audit table at runtime
+Subject: [PATCH] Sticks: correct reply stops creating the audit table at runtime
 
 The engine creates sticks_message_edits at boot with the owner login (engine.ts). The runtime role cannot create tables in schema public, so this CREATE TABLE call failed with 42501 even when the table existed. Removing the call; the INSERT and count stay.
 
