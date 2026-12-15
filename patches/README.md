@@ -1,9 +1,9 @@
 # Patch set
 
 Our changes on top of upstream, as `git format-patch` style files, listed in `series` (top to
-bottom). Today the set holds 62 patches (0001 to 0065; numbers 0011, 0013 and 0051 are unused), applied on
-the pinned release v0.26.0. `CHANGES.md` lists what each patch changes, and a new patch needs a line
-there in the same PR.
+bottom). The set holds 65 patches today: what each one changes and why is in `CHANGES.md`. Most are
+ours (product cuts, Stick behaviour, security guards); a few are copies of upstream PRs, marked with an
+`Upstream:` line as described below.
 
 Rules:
 - Small and separate: one purpose per patch, a one-line reason in the commit message.

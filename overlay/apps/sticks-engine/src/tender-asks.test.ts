@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerTenderAsk, moreLine, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { answerTenderAsk, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner" };
 
@@ -72,8 +72,15 @@ describe("tender asks (no model until Accept)", () => {
   it("words the card as the Stick's own find, without the source", () => {
     const { text, detail } = tenderAskText("tender", { ...T("Build a hall"), source_card: "sources/x.md", compliance_gaps: ["CIDB grading"] } as never);
     expect(text).toBe("I found a tender that fits you: Build a hall, from City. It closes on 2026-12-30. Shall I take it on?");
-    expect(detail).toBe("Missing: CIDB grading");
+    expect(detail.split("\n").at(-1)).toBe("Missing: CIDB grading");
     expect(text + detail).not.toContain("sources");
+  });
+
+  it("the card carries value, where and what it requires, not just the title (Ray 2026-12-15)", () => {
+    const { detail } = tenderAskText("tender", { ...T("Build a hall"), estimated_value: "R2 million", place_required: "Gauteng", conditions: "CIDB 5 grading; Tax clearance" } as never);
+    expect(detail).toContain("Value: R2 million");
+    expect(detail).toContain("Where: Gauteng");
+    expect(detail).toContain("Requires: CIDB 5 grading; Tax clearance");
   });
 
   it("gives the owner enough to decide, with document links only", () => {
@@ -96,11 +103,11 @@ describe("tender asks (no model until Accept)", () => {
     expect(JSON.stringify(tender)).not.toMatch(/portal\.example|sources/);
   });
 
-  it("posts the best three once a day, one line for the rest, and never the same tender twice", async () => {
+  it("posts the best three once a day, no count line, and never the same tender twice", async () => {
     const f = fake({ tender: [T("a"), T("b"), T("c"), T("d")], grant: [T("g")] });
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 7 })).toBe(0);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 })).toBe(3);
-    expect(f.notes).toEqual([moreLine(2)]);
+    expect(f.notes).toEqual([]);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 9 })).toBe(0);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-12", hour: 8 })).toBe(2);
     expect(f.asks.map((a) => a.slug).sort()).toEqual(["a", "b", "c", "d", "g"]);

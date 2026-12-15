@@ -9,6 +9,8 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { DELETE_USER_PATH, guestMayDo, isClosedAuthPath, isHubAdminSession, isGuestSession, openPulsarSession, sessionTokenFrom, sessionTokensFrom } from "./pulsar-session.js";
 import type { FetchApp, NodeEnv } from "./serve.js";
 import { countStream } from "./activity.js";
+import { noteAccessor, sessionFingerprint } from "./access-log.js";
+import { sessionIdentity } from "./drain.js";
 import { engineUserId, knownTenant } from "./tenants.js";
 import { ensureLeadStick, HUB_TENANT } from "./hub-lead-stick.js";
 import { ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
@@ -65,6 +67,7 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         // User ids inside the engine carry the tenant ("acme/Administrator"), so a Pulsar user name with a slash could
         // land on another tenant's user id. Refused for every tenant.
         if (verified.user.includes("/")) return json(401, { error: "unauthorized" });
+        noteAccessor({ user: registered ? engineUserId(registered, verified.user) : verified.user, org: registered?.orgId ?? verified.tenant });
         if (registered && drainingOrgs.has(registered.orgId)) return json(503, { error: "moving", retry: true });
         // Only the owner, admins and people with an assigned Stick sign in (Ray 2026-12-06; assigned-people.ts).
         if (!signInAllowed(verified.role, verified.role === "owner" || verified.role === "admin" ? false : await hasAssignedStick(deps.query, verified.user, registered?.spaceId))) {
@@ -89,6 +92,9 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         }
       }
       if (isClosedAuthPath(url.pathname)) return json(404, { error: "not found" });
+      // Who is asking goes on this request's access-log line (access-log.ts).
+      const presented = sessionTokenFrom(request.headers);
+      if (presented) noteAccessor({ session: sessionFingerprint(presented), ...(await sessionIdentity(deps.query, presented).catch(() => ({}))) });
       // During a docker move nothing new starts; the app retries after resume (drain.ts).
       if (refusedWhileDraining(drainFlag.draining, request.method, url.pathname)) return json(503, { error: "moving", retry: true });
       // One tenant being moved (drain {site}): only its own writes are refused; other tenants keep working.

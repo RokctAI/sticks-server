@@ -1,0 +1,136 @@
+From 6a86f9463b36b9b699f150830d0db8ff74fd633e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 08:51:33 +0000
+Subject: [PATCH] Sticks: tender finds are shown to the person only, never sent
+ to the Stick
+
+Ray 2026-12-15: "Tenders ask showing in chat should not be visible to the stick". The tender finder's cards
+and its daily line are posted by plain code; the Stick read them as its own words and said it did not know
+where they came from. A block marked displayOnly (and any ask with a tender) is left out of the model's history.
+---
+ .../src/runs/assembly/run-assembly-history.ts |  7 +++--
+ .../contracts/src/threads/message-blocks.ts   |  4 +++
+ packages/core/src/messages/attachments.ts     | 15 +++++++++
+ .../src/messages/display-only-sticks.test.ts  | 31 +++++++++++++++++++
+ 4 files changed, 55 insertions(+), 2 deletions(-)
+ create mode 100644 packages/core/src/messages/display-only-sticks.test.ts
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-history.ts b/packages/adapters/src/runs/assembly/run-assembly-history.ts
+index 57e6efb..b17fa17 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-history.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-history.ts
+@@ -1,6 +1,6 @@
+ import type { SemanticMemoryResult } from "@rakazo/adapter-kit";
+ import { isModelImageBlock } from "@rakazo/contracts";
+-import { botMessageAllowsSilence, sliceWellFormed, userTurnMessageForRun } from "@rakazo/core";
++import { botMessageAllowsSilence, isDisplayOnlyMessage, sliceWellFormed, userTurnMessageForRun } from "@rakazo/core";
+ import {
+   isPartialReplyClientNonce,
+   loadCurrentRunImageMessages,
+@@ -59,7 +59,10 @@ export async function readThreadHistory(hold: RunHold, parts: { records: RunReco
+           })
+         ).historyCompactedUpToSeq
+       : null;
+-  const readable = cursor == null ? messages : messages.filter((message) => message.seq > cursor);
++  // Sticks (patch 0066): the tender finder's cards and lines are for the person only, never the Stick's history.
++  const readable = (cursor == null ? messages : messages.filter((message) => message.seq > cursor)).filter(
++    (message) => !isDisplayOnlyMessage(storedMessageBlocks(message)),
++  );
+   const boundedReplay = historyReach === "recent";
+   // Group threads and spaces several people share: who wrote each message, so the model can
+   // tell the bots and the people apart. A personal space's direct chat stays plain turns.
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index f9a5aee..fd4af76 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -149,6 +149,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     text: z.string(),
+     /** A peer turn's reply the person needs to see in their own chat. */
+     peerInline: z.literal(true).optional(),
++    /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
++    displayOnly: z.literal(true).optional(),
+   }),
+   z.object({
+     kind: z.literal("card"),
+@@ -163,6 +165,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     app: z.string().max(200).optional(),
+     /** Sticks: the ERP document this ask sends, so the app shows and asks for its print template. */
+     print: z.object({ doc_type: z.string().max(140), name: z.string().max(140).optional() }).optional(),
++    /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
++    displayOnly: z.literal(true).optional(),
+     /** Sticks: what a tender or grant find is, so the owner can decide before Accept (Ray 2026-12-12). */
+     tender: z
+       .object({
+diff --git a/packages/core/src/messages/attachments.ts b/packages/core/src/messages/attachments.ts
+index 6af11b3..4940541 100644
+--- a/packages/core/src/messages/attachments.ts
++++ b/packages/core/src/messages/attachments.ts
+@@ -230,6 +230,20 @@ export function toolStepOutcomeText(step: { count: number; outcomes?: unknown })
+   return counts.map(({ outcome, count }) => `${count} ${outcome}`).join(", ");
+ }
+ 
++/**
++ * Sticks: a block the person sees and the model never does (Ray 2026-12-15: "Tenders ask showing in chat should not
++ * be visible to the stick"). The tender finder's cards and lines are posted by plain code, so the Stick must not read
++ * them as its own words. An ask with a tender carries the mark even when posted before displayOnly existed.
++ */
++export function isDisplayOnlyBlock(block: MessageBlock): boolean {
++  return (block as { displayOnly?: unknown }).displayOnly === true || (block.kind === "ask" && Boolean((block as { tender?: unknown }).tender));
++}
++
++/** Sticks: a message made only of display-only blocks is left out of the model's history. */
++export function isDisplayOnlyMessage(blocks: MessageBlock[]): boolean {
++  return blocks.length > 0 && blocks.every(isDisplayOnlyBlock);
++}
++
+ export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
+   return blocks.map(blockHistoryText).filter(Boolean).join("\n");
+ }
+@@ -267,6 +281,7 @@ export function blocksToAgentHistorySegments(blocks: MessageBlock[]): AgentHisto
+ }
+ 
+ function blockHistoryText(block: MessageBlock): string {
++  if (isDisplayOnlyBlock(block)) return "";
+   if (block.kind === "text") return block.text;
+   if (block.kind === "feedback_receipt") return JSON.stringify({ ...block, status: "submitted" });
+   // The tools a reply used, and what the bot wrote before each, are kept out of its text;
+diff --git a/packages/core/src/messages/display-only-sticks.test.ts b/packages/core/src/messages/display-only-sticks.test.ts
+new file mode 100644
+index 0000000..71398ad
+--- /dev/null
++++ b/packages/core/src/messages/display-only-sticks.test.ts
+@@ -0,0 +1,31 @@
++import { expect, it } from "vitest";
++import { blocksToAgentHistoryText, isDisplayOnlyMessage } from "./attachments.js";
++
++const card = {
++  kind: "ask",
++  text: "I found a tender that fits you: Road repairs. Shall I take it on?",
++  status: "pending",
++  actions: [
++    { id: "accept", label: "Accept" },
++    { id: "decline", label: "Decline" },
++  ],
++  tender: { kind: "tender", title: "Road repairs" },
++} as never;
++
++it("keeps a tender card out of the model's history", () => {
++  expect(blocksToAgentHistoryText([card])).toBe("");
++  expect(isDisplayOnlyMessage([card])).toBe(true);
++});
++
++it("keeps a display-only line out of the model's history", () => {
++  const line = { kind: "text", text: "2 more matches are waiting today.", displayOnly: true } as never;
++  expect(blocksToAgentHistoryText([line])).toBe("");
++  expect(isDisplayOnlyMessage([line])).toBe(true);
++});
++
++it("still sends ordinary replies", () => {
++  const reply = { kind: "text", text: "Done." } as never;
++  expect(blocksToAgentHistoryText([reply])).toBe("Done.");
++  expect(isDisplayOnlyMessage([reply])).toBe(false);
++  expect(isDisplayOnlyMessage([])).toBe(false);
++});
+-- 
+2.43.0
+

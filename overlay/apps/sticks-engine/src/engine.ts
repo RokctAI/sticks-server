@@ -19,6 +19,7 @@ import { createBrowserProvider } from "../../../packages/adapters/src/browser/br
 import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
+import { grantMessageEditsToRuntime, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
@@ -74,6 +75,7 @@ import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } fr
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
+import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
@@ -211,6 +213,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   await seedBuiltinPlugin(sqlDraftRepository(ownerSql), GITHUB_PLUGIN_NAME, GITHUB_PLUGIN_DOCUMENT);
   // Guest sign-ins are recorded here (brief task 9): the front door lets them only read.
   await ownerSql(GUEST_TABLE_SQL);
+  // Corrected replies keep an audit row here (the runtime login cannot create it): see message-edits-table.ts.
+  await ownerSql(MESSAGE_EDITS_TABLE_SQL);
+  await grantMessageEditsToRuntime(ownerSql);
 
   // First boot (brief task 10): the tenant's one organization and space, named after the company, and the
   // default block in every active Stick. The block is re-applied every 15 minutes, so a new Stick or one
@@ -403,6 +408,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (error instanceof CallerKeyError) return c.json({ error: error.message }, error.status);
       throw error;
     }
+    noteAccessor({ caller });
     return callerScope.run({ bearer: h }, () => next());
   });
   handles.app.post("/internal/settings", async (c) => {

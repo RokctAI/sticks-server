@@ -150,9 +150,17 @@ export function tenderAskText(kind: TenderAskKind, m: TenderMatch): { text: stri
   const { title, issuer: who, closes } = tenderDetails(kind, m);
   // Worded as the Stick's own find (Ray 2026-12-11: the Stick gets the credit), from a template, no model.
   const text = `I found a ${kind} that fits you: ${title}${who ? `, from ${who}` : ""}${closes ? `. It closes on ${closes}` : ""}. Shall I take it on?`;
+  const tender = tenderDetails(kind, m);
   const gaps = Array.isArray(m.compliance_gaps) ? m.compliance_gaps.map(str).filter(Boolean) : [];
-  const detail = gaps.length ? `Missing: ${gaps.join("; ")}` : "The documents on file cover it.";
-  return { text, detail, tender: tenderDetails(kind, m) };
+  // The card carries what the owner needs to decide, not just the title (Ray 2026-12-15: "thin before I tap accept").
+  const lines = [
+    tender.summary,
+    tender.value ? `Value: ${tender.value}` : "",
+    tender.location ? `Where: ${tender.location}` : "",
+    tender.requirements.length ? `Requires: ${tender.requirements.join("; ")}` : "",
+    gaps.length ? `Missing: ${gaps.join("; ")}` : "The documents on file cover it.",
+  ].filter(Boolean);
+  return { text, detail: lines.join("\n"), tender };
 }
 
 /** Matches ranked best first by Pulsar (ranked() in the tenders plugin): urgent ones first, then the given order. */
@@ -165,8 +173,8 @@ export function bestFirst(found: Array<{ kind: TenderAskKind; m: TenderMatch & {
 
 /**
  * One look for every lead Stick (Ray 2026-12-11: never flood the owner). The daily round, once a day from
- * TENDER_ROUND_HOUR local time, posts the best TENDER_ASKS_PER_ROUND new matches as cards and one plain line for the
- * rest ("4 more matches..."). Between rounds only an urgent match (closing within a week) may come, at most one a day.
+ * TENDER_ROUND_HOUR local time, posts the best TENDER_ASKS_PER_ROUND new matches as cards, one by one; the rest come on later
+ * days (Ray 2026-12-15: no count line). Between rounds only an urgent match (closing within a week) may come, at most one a day.
  * A tender is never raised twice. Returns how many cards were posted.
  */
 export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: string; hour: number }): Promise<number> {
@@ -214,19 +222,12 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
       posted++;
     }
     if (roundDue) {
-      const more = ranked.length - pick.length;
-      if (more > 0) await deps.postNote(lead, moreLine(more));
       await markRound(deps, lead.id, localNow.day, "round_day");
     } else {
       await markRound(deps, lead.id, localNow.day, "urgent_day");
     }
   }
   return posted;
-}
-
-/** The one line for matches past the round's cards; the owner opens them by asking, or on the Tenders screen. */
-export function moreLine(n: number): string {
-  return `I found ${n} more ${n === 1 ? "match" : "matches"} today. Ask me to show ${n === 1 ? "it" : "them"}, or open Tenders and grants in your profile.`;
 }
 
 async function markRound(deps: TenderAskDeps, botId: string, day: string, column: "round_day" | "urgent_day"): Promise<void> {
@@ -241,8 +242,10 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
   return [
     `The owner accepted this ${kind}. Pulsar made the project; here is its brief as JSON:`,
     JSON.stringify(brief ?? {}),
-    `Work it with the tender-assistant skill: compliance first (name any document the owner must get), then the`,
-    `responses and forms. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
+    `Work the bid in this order: 1) bid or no-bid, with your reason; 2) a compliance checklist from the brief`,
+    `(tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
+    `must still get; 3) the returnable forms (SBD/MBD) filled from what you know; 4) the pricing schedule; 5) the`,
+    `final pack, ready to send. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
     `owner approves the Submit card. Never from your own address or any platform email.`,
   ].join(" ");
 }

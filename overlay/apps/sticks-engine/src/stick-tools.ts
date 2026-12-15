@@ -118,8 +118,12 @@ export function stickToolRequest(
   return { plugin: entry.plugin, method: "POST", path, body: { ...args, stick_id: ids.stickId, thread_id: ids.threadId } };
 }
 
+/** The Pulsar SDK plugins (pulsar-crm, pulsar-accounts, ...). They come with Pulsar itself, so they are on by default
+ * for any company running Pulsar: no Sticks Admin has to approve them (Ray 2026-12-15). The plan still gates the routes. */
+export const PULSAR_SDK_PLUGINS = PULSAR_TOOL_AREAS.map((area) => pluginName(area));
+
 export function pluginOn(plugin: string, approved: ReadonlySet<string>): boolean {
-  return (SYSTEM_PLUGINS as readonly string[]).includes(plugin) || approved.has(plugin);
+  return (SYSTEM_PLUGINS as readonly string[]).includes(plugin) || (PULSAR_SDK_PLUGINS as readonly string[]).includes(plugin) || approved.has(plugin);
 }
 
 /** The tool names a Stick's run should NOT get, given the approved plugins (patch 0027 hides these). */
