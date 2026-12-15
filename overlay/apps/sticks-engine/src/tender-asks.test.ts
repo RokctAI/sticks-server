@@ -53,7 +53,10 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
       n++;
       return { runId: `run${n}`, messageId: `msg${n}` };
     },
-    postNote: async (_lead, text) => {
+    postNote: async () => {
+      throw new Error("tender lines are owner-only");
+    },
+    postOwnerNote: async (_lead, text) => {
       notes.push(text);
     },
     closeAsk: async (a) => {
@@ -101,6 +104,7 @@ describe("tender asks (no model until Accept)", () => {
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 7 })).toBe(0);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 })).toBe(3);
     expect(f.notes).toEqual([moreLine(2)]);
+    expect(moreLine(2)).toBe("2 more matches are waiting today. Open Tenders and grants in your profile to see them.");
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 9 })).toBe(0);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-12", hour: 8 })).toBe(2);
     expect(f.asks.map((a) => a.slug).sort()).toEqual(["a", "b", "c", "d", "g"]);

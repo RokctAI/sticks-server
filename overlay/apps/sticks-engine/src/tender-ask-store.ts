@@ -73,12 +73,17 @@ export function tenderAskStore(deps: Deps) {
     postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails, card?: AskCard) =>
       postMessage(
         lead,
-        [{ kind: "ask", text, detail, ...(tender ? { tender } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
+        // A tender card is for the owner only: the Stick never sees it (patch 0066, Ray 2026-12-15). Refund cards stay visible.
+        [{ kind: "ask", text, detail, ...(tender ? { tender, displayOnly: true } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
         true,
         card?.task ?? TENDER_TASK,
       ),
     postNote: async (lead: Lead, text: string) => {
       await postMessage(lead, [{ kind: "text", text }], false);
+    },
+    /** A line for the owner only, never sent to the Stick's model (patch 0066). */
+    postOwnerNote: async (lead: Lead, text: string) => {
+      await postMessage(lead, [{ kind: "text", text, displayOnly: true }], false);
     },
     closeAsk: async (a: { runId: string; messageId: string; answer: string }) => {
       const message = await prisma.message.findUnique({ where: { id: a.messageId } });

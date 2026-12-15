@@ -137,6 +137,8 @@ export type TenderAskDeps = {
   postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails) => Promise<PostedAsk | undefined>;
   /** Posts one plain line from the Stick (no card, no run). */
   postNote: (lead: Lead, text: string) => Promise<void>;
+  /** Posts one line the owner sees and the Stick's model never does (patch 0066). */
+  postOwnerNote: (lead: Lead, text: string) => Promise<void>;
   /** Marks the card answered and ends its waiting run. */
   closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
   /** Starts the Stick (a normal queued run) with this prompt. */
@@ -215,7 +217,7 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
     }
     if (roundDue) {
       const more = ranked.length - pick.length;
-      if (more > 0) await deps.postNote(lead, moreLine(more));
+      if (more > 0) await deps.postOwnerNote(lead, moreLine(more));
       await markRound(deps, lead.id, localNow.day, "round_day");
     } else {
       await markRound(deps, lead.id, localNow.day, "urgent_day");
@@ -224,9 +226,13 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
   return posted;
 }
 
-/** The one line for matches past the round's cards; the owner opens them by asking, or on the Tenders screen. */
+/**
+ * The one line for matches past the round's cards, posted once a day with the round. The Stick has no tool to list
+ * matches (patch 0054), so the line points only at the Tenders and grants screen, which lists them free (Ray 2026-12-15:
+ * "Ask me to show them" promised a model turn that cannot show them and costs credits).
+ */
 export function moreLine(n: number): string {
-  return `I found ${n} more ${n === 1 ? "match" : "matches"} today. Ask me to show ${n === 1 ? "it" : "them"}, or open Tenders and grants in your profile.`;
+  return `${n} more ${n === 1 ? "match is" : "matches are"} waiting today. Open Tenders and grants in your profile to see ${n === 1 ? "it" : "them"}.`;
 }
 
 async function markRound(deps: TenderAskDeps, botId: string, day: string, column: "round_day" | "urgent_day"): Promise<void> {

@@ -1873,6 +1873,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           },
           postAsk: (lead, text, detail, tender) => tenderSys(() => store.postAsk(lead, text, detail, tender)),
           postNote: (lead, text) => tenderSys(() => store.postNote(lead, text)),
+          postOwnerNote: (lead, text) => tenderSys(() => store.postOwnerNote(lead, text)),
           closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
           startStick: (lead, prompt) => tenderSys(() => store.startStick(lead, prompt)),
         };
