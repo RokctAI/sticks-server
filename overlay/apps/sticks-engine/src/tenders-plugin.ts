@@ -22,7 +22,7 @@ export function tendersPluginDocument(engineUrl: string): unknown {
       title: "Tenders and grants (built-in plugin)",
       version: "1.0.0",
       description:
-        "Tenders and grants the owner accepted. Submitting a bid: by email only from the person's own connected mailbox (email_send with the bid pack as attachments), never from your own address or any platform email; on a portal only after the owner taps Submit.",
+        "Tenders and grants the owner accepted. Never search for tenders, grants or opportunities yourself: the platform finds them automatically and shows the best ones in this chat as Accept or Decline asks. If asked to find some, say so in one short line and point to Tenders and grants in the profile to change what is looked for. Submitting a bid: by email only from the person's own connected mailbox (email_send with the bid pack as attachments), never from your own address or any platform email; on a portal only after the owner taps Submit.",
     },
     servers: [{ url: engineUrl }],
     paths: {
