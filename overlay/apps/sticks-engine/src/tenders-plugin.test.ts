@@ -9,6 +9,7 @@ describe("tenders plugin", () => {
     const d = tendersPluginDocument("http://engine") as { info: { description: string } };
     expect(d.info.description).toContain("Never search for tenders, grants or opportunities yourself");
     expect(d.info.description).toContain("Tenders and grants in the profile");
+    expect(d.info.description).toContain("you already find opportunities for them and show them from time to time when available");
   });
   it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit and submitted; submit asks the owner", () => {
     const d = draftFromOpenApi("tenders", tendersPluginDocument("https://e.example"));
