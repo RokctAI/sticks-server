@@ -72,8 +72,15 @@ describe("tender asks (no model until Accept)", () => {
   it("words the card as the Stick's own find, without the source", () => {
     const { text, detail } = tenderAskText("tender", { ...T("Build a hall"), source_card: "sources/x.md", compliance_gaps: ["CIDB grading"] } as never);
     expect(text).toBe("I found a tender that fits you: Build a hall, from City. It closes on 2026-12-30. Shall I take it on?");
-    expect(detail).toBe("Missing: CIDB grading");
+    expect(detail.split("\n").at(-1)).toBe("Missing: CIDB grading");
     expect(text + detail).not.toContain("sources");
+  });
+
+  it("the card carries value, where and what it requires, not just the title (Ray 2026-12-15)", () => {
+    const { detail } = tenderAskText("tender", { ...T("Build a hall"), estimated_value: "R2 million", place_required: "Gauteng", conditions: "CIDB 5 grading; Tax clearance" } as never);
+    expect(detail).toContain("Value: R2 million");
+    expect(detail).toContain("Where: Gauteng");
+    expect(detail).toContain("Requires: CIDB 5 grading; Tax clearance");
   });
 
   it("gives the owner enough to decide, with document links only", () => {

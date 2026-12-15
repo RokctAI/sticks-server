@@ -150,9 +150,17 @@ export function tenderAskText(kind: TenderAskKind, m: TenderMatch): { text: stri
   const { title, issuer: who, closes } = tenderDetails(kind, m);
   // Worded as the Stick's own find (Ray 2026-12-11: the Stick gets the credit), from a template, no model.
   const text = `I found a ${kind} that fits you: ${title}${who ? `, from ${who}` : ""}${closes ? `. It closes on ${closes}` : ""}. Shall I take it on?`;
+  const tender = tenderDetails(kind, m);
   const gaps = Array.isArray(m.compliance_gaps) ? m.compliance_gaps.map(str).filter(Boolean) : [];
-  const detail = gaps.length ? `Missing: ${gaps.join("; ")}` : "The documents on file cover it.";
-  return { text, detail, tender: tenderDetails(kind, m) };
+  // The card carries what the owner needs to decide, not just the title (Ray 2026-12-15: "thin before I tap accept").
+  const lines = [
+    tender.summary,
+    tender.value ? `Value: ${tender.value}` : "",
+    tender.location ? `Where: ${tender.location}` : "",
+    tender.requirements.length ? `Requires: ${tender.requirements.join("; ")}` : "",
+    gaps.length ? `Missing: ${gaps.join("; ")}` : "The documents on file cover it.",
+  ].filter(Boolean);
+  return { text, detail: lines.join("\n"), tender };
 }
 
 /** Matches ranked best first by Pulsar (ranked() in the tenders plugin): urgent ones first, then the given order. */
