@@ -234,8 +234,10 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
   return [
     `The owner accepted this ${kind}. Pulsar made the project; here is its brief as JSON:`,
     JSON.stringify(brief ?? {}),
-    `Work it with the tender-assistant skill: compliance first (name any document the owner must get), then the`,
-    `responses and forms. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
+    `Work the bid in this order: 1) bid or no-bid, with your reason; 2) a compliance checklist from the brief`,
+    `(tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
+    `must still get; 3) the returnable forms (SBD/MBD) filled from what you know; 4) the pricing schedule; 5) the`,
+    `final pack, ready to send. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
     `owner approves the Submit card. Never from your own address or any platform email.`,
   ].join(" ");
 }
