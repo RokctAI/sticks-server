@@ -139,6 +139,8 @@ export type TenderAskDeps = {
   postNote: (lead: Lead, text: string) => Promise<void>;
   /** Posts one line the owner sees and the Stick's model never does (patch 0066). */
   postOwnerNote: (lead: Lead, text: string) => Promise<void>;
+  /** Posts the owner-only pick card (the question card with lettered options) for the round's other matches. */
+  postList: (lead: Lead, text: string, options: Array<{ id: string; label: string }>) => Promise<PostedAsk | undefined>;
   /** Marks the card answered and ends its waiting run. */
   closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
   /** Starts the Stick (a normal queued run) with this prompt. */
@@ -216,8 +218,8 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
       posted++;
     }
     if (roundDue) {
-      const more = ranked.length - pick.length;
-      if (more > 0) await deps.postOwnerNote(lead, moreLine(more));
+      const rest = ranked.filter((f) => !pick.includes(f));
+      if (rest.length) await postMoreList(deps, lead, localNow.day, rest);
       await markRound(deps, lead.id, localNow.day, "round_day");
     } else {
       await markRound(deps, lead.id, localNow.day, "urgent_day");
@@ -226,13 +228,64 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
   return posted;
 }
 
+/** How many of the round's other matches the pick card lists; the rest are on the Tenders and grants screen. */
+export const MORE_LIST_OPTIONS = 8;
+/** sticks_tender_asks kind for the daily pick card (its slug is the day). */
+export const LIST_KIND = "list";
+
 /**
- * The one line for matches past the round's cards, posted once a day with the round. The Stick has no tool to list
- * matches (patch 0054), so the line points only at the Tenders and grants screen, which lists them free (Ray 2026-12-15:
- * "Ask me to show them" promised a model turn that cannot show them and costs credits).
+ * The question on the daily pick card for matches past the round's cards (Ray 2026-12-15: use the card with the
+ * options, like "RFQ 52 Christmas lights", and call them opportunities). Owner-only, no model: picking one posts its
+ * Accept/Decline card. The Stick has no tool to list matches (patch 0054), so it never offers to show them.
  */
 export function moreLine(n: number): string {
-  return `${n} more ${n === 1 ? "match is" : "matches are"} waiting today. Open Tenders and grants in your profile to see ${n === 1 ? "it" : "them"}.`;
+  return n > MORE_LIST_OPTIONS
+    ? `${n} more opportunities today. Pick one to see it; all of them are in Tenders and grants in your profile.`
+    : `${n} more ${n === 1 ? "opportunity" : "opportunities"} today. Pick one to see it.`;
+}
+
+/** One option: the opportunity and who issued it, e.g. "RFQ 52 Christmas lights (City)". */
+export function optionLabel(kind: TenderAskKind, m: TenderMatch): string {
+  const { title, issuer } = tenderDetails(kind, m);
+  return clip(issuer ? `${title} (${issuer})` : title, 120);
+}
+
+async function postMoreList(deps: TenderAskDeps, lead: Lead, day: string, rest: Array<{ kind: TenderAskKind; m: TenderMatch }>): Promise<void> {
+  const options = rest.slice(0, MORE_LIST_OPTIONS).map(({ kind, m }) => ({ id: `${kind}:${str(m.slug)}`, label: optionLabel(kind, m) }));
+  const ask = await deps.postList(lead, moreLine(rest.length), options);
+  if (!ask) return;
+  await deps.query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
+    lead.id,
+    LIST_KIND,
+    day,
+    ask.runId,
+    ask.messageId,
+  ]);
+}
+
+/** A pick on the daily card: post that opportunity's Accept/Decline card, free. */
+async function pickFromList(deps: TenderAskDeps, lead: Lead, answer: string): Promise<void> {
+  const [kind, ...rest] = answer.split(":");
+  const slug = rest.join(":");
+  if (!(TENDER_ASK_KINDS as readonly string[]).includes(kind ?? "") || !slug) return;
+  const got = (await deps.pulsar(lead.id, "api.sticks.tenders.matches", { kind }).catch(() => undefined)) as { matches?: TenderMatch[] } | undefined;
+  const m = (got?.matches ?? []).find((x) => str(x.slug) === slug);
+  if (!m) {
+    await deps.postOwnerNote(lead, "That opportunity is no longer open. Tenders and grants in your profile shows the ones that are.");
+    return;
+  }
+  const seen = (await deps.query(`SELECT 1 FROM sticks_tender_asks WHERE bot_id = $1 AND kind = $2 AND slug = $3`, [lead.id, kind, slug])) as unknown[];
+  if (seen.length) return;
+  const { text, detail, tender } = tenderAskText(kind as TenderAskKind, m);
+  const ask = await deps.postAsk(lead, text, detail, tender);
+  if (!ask) return;
+  await deps.query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
+    lead.id,
+    kind,
+    slug,
+    ask.runId,
+    ask.messageId,
+  ]);
 }
 
 async function markRound(deps: TenderAskDeps, botId: string, day: string, column: "round_day" | "urgent_day"): Promise<void> {
@@ -268,8 +321,19 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
   )) as Array<{ bot_id: string; kind: TenderAskKind; slug: string; answer: string | null; space_id: string; user_id: string }>;
   const ask = rows[0];
   if (!ask) return false;
-  const answer = input.answer.trim().toLowerCase();
   if (ask.answer || ask.space_id !== input.spaceId || ask.user_id !== input.answeredByUserId) return true;
+  if ((ask.kind as string) === LIST_KIND) {
+    const claimedList = (await deps.query(`UPDATE sticks_tender_asks SET answer = $3 WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [
+      input.runId,
+      input.messageId,
+      input.answer.trim(),
+    ])) as unknown[];
+    if (!claimedList.length) return true;
+    await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer: input.answer.trim() });
+    await pickFromList(deps, { id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id }, input.answer.trim());
+    return true;
+  }
+  const answer = input.answer.trim().toLowerCase();
   if (answer !== "accept" && answer !== "decline") return true;
   const claimed = (await deps.query(`UPDATE sticks_tender_asks SET answer = $3 WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [
     input.runId,

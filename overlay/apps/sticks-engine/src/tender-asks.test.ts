@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerTenderAsk, moreLine, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { answerTenderAsk, moreLine, optionLabel, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner" };
 
@@ -8,6 +8,7 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
   const rounds = new Map<string, { round_day: string | null; urgent_day: string | null }>();
   const posted: string[] = [];
   const notes: string[] = [];
+  const lists: Array<{ text: string; options: Array<{ id: string; label: string }> }> = [];
   const closed: string[] = [];
   const started: string[] = [];
   const pulsarCalls: Array<[string, Record<string, unknown>]> = [];
@@ -59,6 +60,11 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
     postOwnerNote: async (_lead, text) => {
       notes.push(text);
     },
+    postList: async (_lead, text, options) => {
+      lists.push({ text, options });
+      n++;
+      return { runId: `run${n}`, messageId: `msg${n}` };
+    },
     closeAsk: async (a) => {
       closed.push(`${a.runId}:${a.answer}`);
     },
@@ -66,7 +72,7 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
       started.push(prompt);
     },
   };
-  return { deps, posted, notes, closed, started, pulsarCalls, asks };
+  return { deps, posted, notes, lists, closed, started, pulsarCalls, asks };
 }
 
 const T = (slug: string, extra: Record<string, unknown> = {}) => ({ slug, title: `Tender Opportunity: ${slug}`, institution: "City", closing_date: "2026-12-30", ...extra });
@@ -99,15 +105,31 @@ describe("tender asks (no model until Accept)", () => {
     expect(JSON.stringify(tender)).not.toMatch(/portal\.example|sources/);
   });
 
-  it("posts the best three once a day, one line for the rest, and never the same tender twice", async () => {
+  it("posts the best three once a day, one pick card for the rest, and never the same tender twice", async () => {
     const f = fake({ tender: [T("a"), T("b"), T("c"), T("d")], grant: [T("g")] });
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 7 })).toBe(0);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 })).toBe(3);
-    expect(f.notes).toEqual([moreLine(2)]);
-    expect(moreLine(2)).toBe("2 more matches are waiting today. Open Tenders and grants in your profile to see them.");
+    expect(f.notes).toEqual([]);
+    expect(f.lists).toEqual([
+      { text: "2 more opportunities today. Pick one to see it.", options: [{ id: "tender:d", label: "d (City)" }, { id: "grant:g", label: "g (City)" }] },
+    ]);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 9 })).toBe(0);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-12", hour: 8 })).toBe(2);
-    expect(f.asks.map((a) => a.slug).sort()).toEqual(["a", "b", "c", "d", "g"]);
+    expect(f.asks.filter((a) => a.kind !== "list").map((a) => a.slug).sort()).toEqual(["a", "b", "c", "d", "g"]);
+  });
+
+  it("a pick on the daily card posts that opportunity's Accept/Decline card, with no model", async () => {
+    const f = fake({ tender: [T("a"), T("b"), T("c"), T("d")] });
+    await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+    const list = { spaceId: "sp1", runId: "run4", messageId: "msg4", answeredByUserId: "owner", answer: "tender:d" };
+    expect(await answerTenderAsk(f.deps, list)).toBe(true);
+    expect(await answerTenderAsk(f.deps, list)).toBe(true);
+    expect(f.closed).toEqual(["run4:tender:d"]);
+    expect(f.posted.at(-1)).toContain(": d, from City");
+    expect(f.posted).toHaveLength(4);
+    expect(f.started).toEqual([]);
+    expect(moreLine(34)).toBe("34 more opportunities today. Pick one to see it; all of them are in Tenders and grants in your profile.");
+    expect(optionLabel("tender", T("RFQ 52 Christmas lights") as never)).toBe("RFQ 52 Christmas lights (City)");
   });
 
   it("lets one urgent match through between rounds", async () => {

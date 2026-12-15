@@ -81,6 +81,9 @@ export function tenderAskStore(deps: Deps) {
     postNote: async (lead: Lead, text: string) => {
       await postMessage(lead, [{ kind: "text", text }], false);
     },
+    /** The owner-only pick card: a question card with one option per opportunity (patch 0066 keeps it from the Stick). */
+    postList: (lead: Lead, text: string, options: Array<{ id: string; label: string }>) =>
+      postMessage(lead, [{ kind: "ask", text, status: "pending", actions: options, displayOnly: true }], true, TENDER_TASK),
     /** A line for the owner only, never sent to the Stick's model (patch 0066). */
     postOwnerNote: async (lead: Lead, text: string) => {
       await postMessage(lead, [{ kind: "text", text, displayOnly: true }], false);
