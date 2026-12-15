@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerTenderAsk, moreLine, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { answerTenderAsk, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner" };
 
@@ -96,11 +96,11 @@ describe("tender asks (no model until Accept)", () => {
     expect(JSON.stringify(tender)).not.toMatch(/portal\.example|sources/);
   });
 
-  it("posts the best three once a day, one line for the rest, and never the same tender twice", async () => {
+  it("posts the best three once a day, no count line, and never the same tender twice", async () => {
     const f = fake({ tender: [T("a"), T("b"), T("c"), T("d")], grant: [T("g")] });
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 7 })).toBe(0);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 })).toBe(3);
-    expect(f.notes).toEqual([moreLine(2)]);
+    expect(f.notes).toEqual([]);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 9 })).toBe(0);
     expect(await raiseTenderAsks(f.deps, { day: "2026-12-12", hour: 8 })).toBe(2);
     expect(f.asks.map((a) => a.slug).sort()).toEqual(["a", "b", "c", "d", "g"]);

@@ -68,3 +68,4 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0063 | provider-login list reads vault metadata only, so it no longer decrypts unrelated items (upstream #8681, Ray's Rakazo complaints item, 2026-12-14) |
 | 0064 | a Stick missing a tool or connection (GitHub not connected) or hit by a failed call says so and points to Plugins, never makes up output or errors (Ray 2026-12-14) |
 | 0065 | correct_last_reply works on the Stick's newest reply when the person has written once since (the message pointing out the mistake); before, a turn's own trigger message always locked it (Ray 2026-12-14) |
+| 0066 | tender find cards and the daily "more matches" line are shown to the owner only, never sent to the Stick's model (displayOnly; Ray 2026-12-15) |

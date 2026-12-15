@@ -165,8 +165,8 @@ export function bestFirst(found: Array<{ kind: TenderAskKind; m: TenderMatch & {
 
 /**
  * One look for every lead Stick (Ray 2026-12-11: never flood the owner). The daily round, once a day from
- * TENDER_ROUND_HOUR local time, posts the best TENDER_ASKS_PER_ROUND new matches as cards and one plain line for the
- * rest ("4 more matches..."). Between rounds only an urgent match (closing within a week) may come, at most one a day.
+ * TENDER_ROUND_HOUR local time, posts the best TENDER_ASKS_PER_ROUND new matches as cards, one by one; the rest come on later
+ * days (Ray 2026-12-15: no count line). Between rounds only an urgent match (closing within a week) may come, at most one a day.
  * A tender is never raised twice. Returns how many cards were posted.
  */
 export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: string; hour: number }): Promise<number> {
@@ -214,19 +214,12 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
       posted++;
     }
     if (roundDue) {
-      const more = ranked.length - pick.length;
-      if (more > 0) await deps.postNote(lead, moreLine(more));
       await markRound(deps, lead.id, localNow.day, "round_day");
     } else {
       await markRound(deps, lead.id, localNow.day, "urgent_day");
     }
   }
   return posted;
-}
-
-/** The one line for matches past the round's cards; the owner opens them by asking, or on the Tenders screen. */
-export function moreLine(n: number): string {
-  return `I found ${n} more ${n === 1 ? "match" : "matches"} today. Ask me to show ${n === 1 ? "it" : "them"}, or open Tenders and grants in your profile.`;
 }
 
 async function markRound(deps: TenderAskDeps, botId: string, day: string, column: "round_day" | "urgent_day"): Promise<void> {

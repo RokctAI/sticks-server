@@ -73,7 +73,8 @@ export function tenderAskStore(deps: Deps) {
     postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails, card?: AskCard) =>
       postMessage(
         lead,
-        [{ kind: "ask", text, detail, ...(tender ? { tender } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
+        // A tender card is for the owner only: the Stick never sees it (patch 0066, Ray 2026-12-15). Refund cards stay visible.
+        [{ kind: "ask", text, detail, ...(tender ? { tender, displayOnly: true } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
         true,
         card?.task ?? TENDER_TASK,
       ),
