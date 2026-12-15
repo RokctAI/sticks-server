@@ -5,6 +5,12 @@ import { seedTendersPlugin, tendersGatewayRequest, tendersPluginDocument, Tender
 const repoOver = (store: Map<string, any>) => ({ get: async (n: string) => store.get(n), put: async (p: { name: string }) => void store.set(p.name, p) }) as never;
 
 describe("tenders plugin", () => {
+  it("tells the Stick never to search for tenders itself (Ray 2026-12-15)", () => {
+    const d = tendersPluginDocument("http://engine") as { info: { description: string } };
+    expect(d.info.description).toContain("Never search for tenders, grants or opportunities yourself");
+    expect(d.info.description).toContain("Tenders and grants in the profile");
+    expect(d.info.description).toContain("you already find opportunities for them and show them from time to time when available");
+  });
   it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit and submitted; submit asks the owner", () => {
     const d = draftFromOpenApi("tenders", tendersPluginDocument("https://e.example"));
     expect(d.status).toBe("draft");
