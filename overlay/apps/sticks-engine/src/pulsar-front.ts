@@ -9,6 +9,7 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { DELETE_USER_PATH, guestMayDo, isClosedAuthPath, isHubAdminSession, isGuestSession, openPulsarSession, sessionTokenFrom, sessionTokensFrom } from "./pulsar-session.js";
 import type { FetchApp, NodeEnv } from "./serve.js";
 import { countStream } from "./activity.js";
+import { bearerIs, revokeSessions, SessionRevokeError, type RevokeTarget } from "./session-revoke.js";
 import { noteAccessor, sessionFingerprint } from "./access-log.js";
 import { sessionIdentity } from "./drain.js";
 import { engineUserId, knownTenant } from "./tenants.js";
@@ -18,6 +19,7 @@ import { ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { drainFlag, drainingOrgs, refusedWhileDraining, sessionOrg } from "./drain.js";
 
 export const SIGN_IN_PATH = "/internal/pulsar/sign-in";
+export const REVOKE_SESSIONS_PATH = "/internal/sessions/revoke";
 
 export type FrontDeps = {
   query: SqlQuery;
@@ -28,6 +30,8 @@ export type FrontDeps = {
   tenant: string;
   nonces?: NonceCache;
   now?: () => Date;
+  /** The engine secret, read per request; only it may revoke sessions (session-revoke.ts). */
+  engineSecret?: () => string | undefined;
 };
 
 const json = (status: number, body: unknown) =>
@@ -84,6 +88,17 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           await ensureReliabilityEngineer(deps.query, at);
         }
         return json(200, { token: session.bearer, expiresAt: session.expiresAt.toISOString() });
+      }
+      // Breach containment: end one user's sessions, or one session (session-revoke.ts). Engine secret only.
+      if (url.pathname === REVOKE_SESSIONS_PATH && request.method === "POST") {
+        if (!bearerIs(request.headers.get("authorization") ?? undefined, deps.engineSecret?.())) return json(401, { error: "unauthorized" });
+        const body = (await request.json().catch(() => ({}))) as RevokeTarget;
+        try {
+          return json(200, { revoked: await revokeSessions(deps.query, body) });
+        } catch (error) {
+          if (error instanceof SessionRevokeError) return json(error.status, { error: error.message });
+          throw error;
+        }
       }
       // The hub admin's account is never deleted (Ray 2026-12-12), whatever the delete route's state below.
       if (url.pathname === DELETE_USER_PATH) {

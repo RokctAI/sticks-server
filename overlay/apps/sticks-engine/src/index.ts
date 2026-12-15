@@ -3,6 +3,7 @@ import { loadEnv } from "../../api/src/env.js";
 import { startEngine } from "./engine.js";
 import { serveFetch } from "./serve.js";
 import { readSecret, SECRETS_DIR } from "./config.js";
+import { engineSecretFrom } from "./idle.js";
 import { pulsarFront } from "./pulsar-front.js";
 import { publicKeyFromRawBase64 } from "@rokct/hub-token";
 import { senderFromTenantSite } from "./sticks-roles.js";
@@ -26,6 +27,7 @@ const front = pulsarFront(handles.app, {
   },
   sender: tenant ? senderFromTenantSite(process.env.STICKS_TENANT_SITE ?? "") : { kind: "site", id: "" },
   tenant,
+  engineSecret: () => engineSecretFrom(secretsDir),
 });
 const server = serveFetch(front, env.port, env.apiHost);
 console.log(JSON.stringify({ msg: "sticks engine listening", port: env.port, host: env.apiHost }));
