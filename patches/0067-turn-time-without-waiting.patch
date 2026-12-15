@@ -1,4 +1,4 @@
-From 3bc0e17b505045b18a7731bffb5040cc0a90ceee Mon Sep 17 00:00:00 2001
+From b2445e4c0e9d0950d9b249ba644d134987aa23a5 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 15 Dec 2026 10:13:50 +0000
 Subject: [PATCH] Sticks: turn time leaves out waiting for the person
@@ -34,7 +34,7 @@ index 37f5e8b..8bcc3cc 100644
      const blocks = [{ kind: "text" as const, text: "Hello." }];
  
 diff --git a/packages/db/src/threads/events.ts b/packages/db/src/threads/events.ts
-index 496bc98..14ea059 100644
+index 496bc98..0f16186 100644
 --- a/packages/db/src/threads/events.ts
 +++ b/packages/db/src/threads/events.ts
 @@ -856,9 +856,11 @@ export function completedRunBlocks(
@@ -66,10 +66,10 @@ index 496bc98..14ea059 100644
 +    orderBy: { startedAt: "asc" },
 +  });
 +  let waited = 0;
-+  for (let i = 1; i < attempts.length; i++) {
-+    const end = attempts[i - 1].finishedAt;
-+    if (end) waited += Math.max(0, attempts[i].startedAt.getTime() - end.getTime());
-+  }
++  attempts.forEach((attempt, i) => {
++    const end = i > 0 ? attempts[i - 1]?.finishedAt : null;
++    if (end) waited += Math.max(0, attempt.startedAt.getTime() - end.getTime());
++  });
 +  return waited;
 +}
 +
