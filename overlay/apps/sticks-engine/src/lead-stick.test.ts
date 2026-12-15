@@ -55,9 +55,10 @@ describe("lead Stick morning brief (owner's ruling 27 Nov: the top Stick is proa
     const db = fakeDb(team, [{ id: "r1", botId: "kabelo", name: BRIEF_NAME }]);
     expect(await ensureMorningBrief(db.query, "UTC", async () => {})).toBe(0);
     expect(db.inserted).toEqual([]);
-    // An unedited owner brief gets the tender-finds line (the SQL only touches the old default wording).
+    // An unedited owner brief gets the current wording (no tender reporting; the platform finds tenders).
     expect(db.updated).toEqual([["r1", briefPrompt("owner")]]);
-    expect(briefPrompt("owner")).toContain("Found 3 tenders this week");
+    expect(briefPrompt("owner")).not.toContain("tender");
+    expect(briefPrompt("owner")).toContain("Skip a plugin that is not connected");
   });
 
   it("each tenant's space gets its own lead and brief, and nothing of another's", async () => {
