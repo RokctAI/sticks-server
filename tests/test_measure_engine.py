@@ -225,3 +225,52 @@ class LoadGate(unittest.TestCase):
             self.assertGreater(failed, 0)
         finally:
             server.shutdown()
+
+
+class SignedInLoad(unittest.TestCase):
+    def test_bearer_matches_the_engine_signature(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not installed")
+        raw = "ab" * 24
+        expected = subprocess.run(
+            [node, "-e", "const c=require('node:crypto');process.stdout.write(process.argv[1]+'.'+"
+                         "c.createHmac('sha256',process.argv[2]).update(process.argv[1]).digest('base64'))",
+             raw, m.AUTH_SECRET], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(m.signed_in_bearer(m.AUTH_SECRET, raw), expected)
+
+    def test_signed_in_rounds_fail_on_failures_and_slow_answers(self):
+        ok = {"served": 10, "failures": 0, "p50": 5.0, "p95": 20.0, "p99": 30.0}
+        self.assertEqual(m.signed_in_findings([ok]), [])
+        bad = dict(ok, failures=3, p95=400.0)
+        self.assertEqual(m.signed_in_findings([bad]), [
+            "signed-in round 1: 3 failed requests",
+            "signed-in round 1: p95 400 ms over 250 ms"])
+
+    def test_strict_load_counts_401_as_failed(self):
+        import http.server
+        import threading
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(401 if self.headers.get("Authorization") is None else 200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/rpc/bots/list"
+            served, failed = m.load_round(url, 2, 0.3, body=m.SIGNED_IN_BODY, strict=True)
+            self.assertEqual(served, [])
+            self.assertGreater(failed, 0)
+            served, failed = m.load_round(url, 2, 0.3, body=m.SIGNED_IN_BODY,
+                                          headers={"Authorization": "Bearer x"}, strict=True)
+            self.assertGreater(len(served), 0)
+            self.assertEqual(failed, 0)
+        finally:
+            server.shutdown()
