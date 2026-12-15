@@ -128,7 +128,7 @@ describe("tender asks (no model until Accept)", () => {
     expect(f.posted.at(-1)).toContain(": d, from City");
     expect(f.posted).toHaveLength(4);
     expect(f.started).toEqual([]);
-    expect(moreLine(34)).toBe("34 more opportunities today. Pick one to see it; all of them are in Tenders and grants in your profile.");
+    expect(moreLine(34)).toBe("34 more opportunities today. Pick one to see it.");
     expect(optionLabel("tender", T("RFQ 52 Christmas lights") as never)).toBe("RFQ 52 Christmas lights (City)");
   });
 

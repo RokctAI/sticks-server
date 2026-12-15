@@ -239,9 +239,8 @@ export const LIST_KIND = "list";
  * Accept/Decline card. The Stick has no tool to list matches (patch 0054), so it never offers to show them.
  */
 export function moreLine(n: number): string {
-  return n > MORE_LIST_OPTIONS
-    ? `${n} more opportunities today. Pick one to see it; all of them are in Tenders and grants in your profile.`
-    : `${n} more ${n === 1 ? "opportunity" : "opportunities"} today. Pick one to see it.`;
+  // Short, so the card shows it whole (two lines); the full list is on the Tenders and grants screen.
+  return `${n} more ${n === 1 ? "opportunity" : "opportunities"} today. Pick one to see it.`;
 }
 
 /** One option: the opportunity and who issued it, e.g. "RFQ 52 Christmas lights (City)". */
