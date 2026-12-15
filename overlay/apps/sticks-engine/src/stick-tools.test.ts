@@ -96,8 +96,8 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     expect(stickToolRequest("tenders_prefs", { kind: "grant" }, ids, on).path).toBe("/internal/tenders/prefs?kind=grant&stick=stick_1&thread=thread_1");
   });
 
-  it("Pulsar tools pick the area's plugin, which must be approved", () => {
-    expect(() => stickToolRequest("pulsar_find", { area: "crm", doctype: "Lead" }, ids, none)).toThrow(/pulsar-crm/);
+  it("Pulsar tools pick the area's plugin, which is on by default", () => {
+    expect(() => stickToolRequest("pulsar_find", { area: "crm", doctype: "Lead" }, ids, none)).not.toThrow();
     const on = new Set(["pulsar-crm"]);
     expect(hiddenStickTools(on)).not.toContain("pulsar_find");
     const r = stickToolRequest("pulsar_create", { area: "crm", doctype: "Lead", fields: { lead_name: "Thabo" } }, ids, on);
