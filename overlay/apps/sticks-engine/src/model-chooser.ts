@@ -56,6 +56,13 @@ export function familyIn(tiers: AutoTier[], answer: string): AutoTier | undefine
   return hits.length === 1 ? hits[0] : undefined;
 }
 
+const COMPLEX_WORDS = /\b(analy[sz]e|compare|research|plan|strategy|proposal|tender|report|audit|refactor|migrate|design|draft|write|build|implement|review|summari[sz]e|reconcile|forecast|step[- ]by[- ]step)\b/i;
+
+/** A short, one-line ask with no hard-work word ("add a note", "what's on today"): it goes straight to the cheapest model, no chooser call. */
+export function isSimpleAsk(task: string): boolean {
+  return task.length <= 120 && !task.includes("\n") && !COMPLEX_WORDS.test(task);
+}
+
 export type ChooserDeps = {
   tiers: AutoTier[];
   /** The newest message the person wrote in the chat (the task), or undefined. */
@@ -82,6 +89,10 @@ export function autoModelChooser(d: ChooserDeps) {
       if (!task) return undefined;
       const kept = memory.get(input.threadId);
       let chosen = kept && kept.task === task ? kept.chosen : undefined;
+      if (!chosen && isSimpleAsk(task)) {
+        d.record?.({ runId: input.runId, threadId: input.threadId, family: cheap.family, reason: "simple ask, no chooser call" });
+        return undefined;
+      }
       if (!chosen) {
         chosen = familyIn(d.tiers, await d.ask(cheap, choosePrompt(d.tiers, cheap.family, task))) ?? cheap;
         memory.delete(input.threadId);
