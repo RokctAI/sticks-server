@@ -19,7 +19,7 @@ import { createBrowserProvider } from "../../../packages/adapters/src/browser/br
 import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
-import { MESSAGE_EDITS_GRANT_SQL, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
+import { grantMessageEditsToRuntime, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
@@ -215,7 +215,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   await ownerSql(GUEST_TABLE_SQL);
   // Corrected replies keep an audit row here (the runtime login cannot create it): see message-edits-table.ts.
   await ownerSql(MESSAGE_EDITS_TABLE_SQL);
-  await ownerSql(MESSAGE_EDITS_GRANT_SQL);
+  await grantMessageEditsToRuntime(ownerSql);
 
   // First boot (brief task 10): the tenant's one organization and space, named after the company, and the
   // default block in every active Stick. The block is re-applied every 15 minutes, so a new Stick or one
