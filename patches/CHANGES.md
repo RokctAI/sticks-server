@@ -71,3 +71,4 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0066 | tender find cards and the daily "more matches" line are shown to the owner only, never sent to the Stick's model (displayOnly; Ray 2026-12-15) |
 | 0067 | a turn's time leaves out the time it sat paused waiting for the person (Ask user, takeover); before, a turn answered hours later showed 225m (Ray 2026-12-15) |
 | 0068 | Auto and other models can be saved as the default when the member has a team connection: models/setDefault saves on it, as a deployment key (the app shows it as connected; before, every save returned "No model credential is connected"; Ray 2026-12-15) |
+| 0069 | correct_last_reply stops creating its audit table at runtime: the app role cannot create tables in schema public, so every correction failed with 42501 even when the table existed; the engine creates the table at boot (Ray 2026-12-15) |

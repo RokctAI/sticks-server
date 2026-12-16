@@ -1,0 +1,20 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Sticks: correct reply stops creating the audit table at runtime
+
+The engine creates sticks_message_edits at boot with the owner login (engine.ts). The runtime role cannot create tables in schema public, so this CREATE TABLE call failed with 42501 even when the table existed. Removing the call; the INSERT and count stay.
+
+---
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index 412415e..fd72658 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -381,9 +381,6 @@ export const messagingTools: ToolHandlers = {
+           "You can only correct your own newest reply, before the person has written more than once since. Nothing was changed: say the correction in your next reply instead.",
+       });
+     }
+-    await ctx.deps.prisma.$executeRawUnsafe(
+-      "CREATE TABLE IF NOT EXISTS sticks_message_edits (message_id text NOT NULL, thread_id text NOT NULL, bot_id text NOT NULL, original_blocks jsonb NOT NULL, what_changed text NOT NULL, edited_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (message_id, edited_at))",
+-    );
+     const done = (await ctx.deps.prisma.$queryRawUnsafe(
+       "SELECT count(*)::int AS n FROM sticks_message_edits WHERE message_id = $1",
+       last.id,
