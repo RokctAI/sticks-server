@@ -67,6 +67,16 @@ EXIT_OK, EXIT_NO_ENGINE, EXIT_ENV = 0, 1, 2
 BUNDLER_JS = """\
 // Written by scripts/measure_engine.py into the build checkout. Not part of the repository.
 import * as esbuild from "esbuild";
+import { createHash } from "node:crypto";
+import { globSync, readFileSync } from "node:fs";
+const PROMPT_GLOBS = ["packages/*/src/**/*.prompt.ts", "packages/*/src/**/*.tool-definition.ts", "apps/*/src/**/*.prompt.ts", "apps/*/src/**/*.tool-definition.ts"];
+function promptSourceVersionAtBuild() {
+  const files = globSync(PROMPT_GLOBS).map((f) => f.split("\\\\").join("/")).sort();
+  if (files.length === 0) throw new Error("no prompt definitions in the checkout at bundle time");
+  const hash = createHash("sha256");
+  for (const f of files) hash.update(JSON.stringify([f, readFileSync(f, "utf8").replaceAll("\\r\\n", "\\n")]));
+  return hash.digest("hex");
+}
 const NODE_MODULES = /[\\\\/]node_modules[\\\\/]/;
 for (const [entry, out] of [["%(entry)s", "%(out)s"], ["%(org_entry)s", "%(org_out)s"], ["%(sandbox_entry)s", "%(sandbox_out)s"]]) await esbuild.build({
   entryPoints: [entry],
@@ -76,6 +86,9 @@ for (const [entry, out] of [["%(entry)s", "%(out)s"], ["%(org_entry)s", "%(org_o
   format: "esm",
   target: "node24",
   logLevel: "warning",
+  // The prompt-version stamp: upstream reads it from the source tree when no define is set, and the image has no
+  // source tree at run time (rm -rf /src), so every follow-up run failed with "No prompt definitions found".
+  define: { __RAKAZO_PROMPT_SOURCE_VERSION__: JSON.stringify(promptSourceVersionAtBuild()) },
   banner: {
     js: 'import { createRequire as __sticksCreateRequire } from "node:module"; const require = __sticksCreateRequire(import.meta.url);',
   },
