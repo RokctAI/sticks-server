@@ -1,11 +1,31 @@
 From: Claude <noreply@anthropic.com>
-Subject: [PATCH] Sticks: model lists show the team connection that runs the main model
+Subject: [PATCH] Sticks: model lists and pickers show the team connection that runs the main model
 
-The member's team connection (organization model connection) runs their main model without a credential row of their own. models/credentials listed only the member's own rows, so the account picker and the chat picker showed no model from it. listModelCredentials now lists that connection as its own entry when the main model is asked for.
+The member's team connection (organization model connection) runs their main model without a credential row of their own. models/credentials, the model catalog (chatCatalog) and so the account and chat pickers read only the member's own rows, so they showed no model from it (only Everyday). Now the team connection is listed as its own credential entry when the main model is asked for, and its model is offered as a catalog selection read by organization id.
 
-Not tested: the Sticks app and the hub against a real team connection (no database here); the unit test covers the listing only.
+Not tested: a real team connection end to end (no database or hub here). Unit tests run: packages/adapters src/models, with the team-membership lookup added to the test fakes; the one failure (model-context.test.ts, context budget) also fails without this change.
 
 ---
+diff --git a/packages/adapters/src/models/model-choice.test.ts b/packages/adapters/src/models/model-choice.test.ts
+index 798bb83..d41d52f 100644
+--- a/packages/adapters/src/models/model-choice.test.ts
++++ b/packages/adapters/src/models/model-choice.test.ts
+@@ -130,6 +130,7 @@ function connected(providers: string[]) {
+     userPreferences: [],
+   }));
+   const prisma = {
++    spaceMember: { findUnique: async () => null },
+     userModelCredential: { findMany: vi.fn(async () => credentials) },
+     secret: {
+       findMany: vi.fn(async () =>
+@@ -214,6 +215,7 @@ function customServer(
+     ],
+   };
+   const prisma = {
++    spaceMember: { findUnique: async () => null },
+     userModelCredential: { findMany: vi.fn(async () => [credential]) },
+     secret: { findMany: vi.fn(async () => [{ id: "secret-custom", ciphertext: "fake" }]) },
+   };
 diff --git a/packages/adapters/src/models/model-credential-list.test.ts b/packages/adapters/src/models/model-credential-list.test.ts
 new file mode 100644
 index 0000000..5b8075d
@@ -139,3 +159,151 @@ index b5fe77b..9896472 100644
      }),
    );
  }
+diff --git a/packages/adapters/src/models/model-selection.test.ts b/packages/adapters/src/models/model-selection.test.ts
+index 2fa570a..92288c6 100644
+--- a/packages/adapters/src/models/model-selection.test.ts
++++ b/packages/adapters/src/models/model-selection.test.ts
+@@ -66,6 +66,7 @@ it("checks approval readiness with one connection scan and one read per secret",
+     ciphertext: where.id,
+   }));
+   const prisma = {
++    spaceMember: { findUnique: async () => null },
+     userModelCredential: { findMany },
+     userModelPreference: { findMany: vi.fn(async () => []), findFirst: vi.fn(async () => null) },
+     secret: { findFirst },
+@@ -334,6 +335,7 @@ describe("space catalog auth", () => {
+     );
+     const secretFindMany = vi.fn().mockResolvedValue(options.secrets);
+     const prisma = {
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: {
+         findMany: credentialFindMany,
+         findFirst: vi.fn().mockResolvedValue(null),
+@@ -1108,6 +1110,7 @@ describe("connected model credential selection", () => {
+         ),
+         upsert: vi.fn(),
+       },
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: { findMany: vi.fn(async () => [alternate, selected]) },
+       secret: {
+         findFirst: vi.fn(async ({ where }: { where: { id: string } }) => ({
+@@ -1181,6 +1184,7 @@ describe("connected model validation", () => {
+     const catalogPrisma = {
+       secret: { findFirst: async () => null },
+       userModelPreference: { findFirst: async () => null },
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: {
+         findMany: vi.fn(async () => []),
+         findFirst: async () => credential("xai", null),
+@@ -1225,6 +1229,7 @@ describe("connected model validation", () => {
+     );
+     const customPrisma = {
+       userModelPreference: { findFirst: preferenceFindFirst },
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: { findMany: vi.fn(async () => []), findFirst: async () => null },
+       secret: { findFirst: async () => null },
+     } as unknown as PrismaClient;
+@@ -1259,6 +1264,7 @@ describe("connected model validation", () => {
+ 
+     const disconnectedPrisma = {
+       userModelPreference: { findFirst: async () => null },
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: { findMany: vi.fn(async () => []), findFirst: async () => null },
+     } as unknown as PrismaClient;
+     await expect(
+@@ -1318,6 +1324,7 @@ describe("enabled openai-compatible models", () => {
+           };
+         },
+       },
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: { findMany: vi.fn(async () => []), findFirst: async () => null },
+       secret: {
+         findFirst: vi.fn(async () =>
+@@ -1440,6 +1447,7 @@ describe("bot model change validation", () => {
+           };
+         },
+       },
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: {
+         findFirst: async (args: { where: { provider?: string } }) =>
+           connected[args.where.provider ?? ""] ?? null,
+@@ -1538,6 +1546,7 @@ describe("bot model change validation", () => {
+     const deps = changeDeps({});
+     const prisma = {
+       ...deps.prisma,
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: {
+         findFirst: async ({ where }: { where: { id?: string; userId: string } }) =>
+           where.id === main.id && where.userId === scope.userId
+@@ -1620,6 +1629,7 @@ describe("live-only catalog validation", () => {
+       spaceModelRoleChoice: { findMany: async () => [] },
+       deploymentSettings: { findFirst: async () => null },
+       userModelPreference: { findFirst: async () => null, findMany: async () => [] },
++      spaceMember: { findUnique: async () => null },
+       userModelCredential: {
+         findMany: async () => [{ ...selected, userPreferences: [] }],
+         findFirst: async () => selected,
+@@ -1779,6 +1789,7 @@ describe("a bot's preferred connection", () => {
+   });
+   const prisma = {
+     userModelPreference: { findMany: vi.fn(async () => []) },
++    spaceMember: { findUnique: async () => null },
+     userModelCredential: {
+       findMany: vi.fn(async () => [row("key")]),
+       findFirst: vi.fn(async ({ where }: { where: { id: string; userId: string } }) =>
+diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
+index f9df3ac..a9e6cee 100644
+--- a/packages/adapters/src/models/model-selection.ts
++++ b/packages/adapters/src/models/model-selection.ts
+@@ -16,6 +16,8 @@ import {
+   GUEST_ROLE,
+   modelCredentialProviderFilter,
+   organizationForMember,
++  organizationModelConnectionIn,
++  runAsSystem,
+ } from "@rakazo/db";
+ import {
+   assertPersonalCliAvailable,
+@@ -338,6 +340,42 @@ export async function modelCredentialAuthKindsForSpace(
+         choice.preference.modelId === requestedModelId,
+     });
+   }
++  // The member's team connection runs its model without a row of the member's own. Its model is
++  // offered as a selection of its own, so the pickers list it; the run reads it by organization id.
++  const team = await runAsSystem("read the team model connection for a Space member", async () => {
++    const member = await prisma.spaceMember.findUnique({
++      where: { spaceId_userId: { spaceId: scope.spaceId, userId: scope.userId } },
++      select: {
++        organizationModelConnectionId: true,
++        organizationModelProvider: true,
++        organizationModelId: true,
++      },
++    });
++    if (
++      !member?.organizationModelConnectionId ||
++      !member.organizationModelProvider ||
++      !member.organizationModelId
++    )
++      return null;
++    const row = await prisma.organizationModelConnection.findFirst({
++      where: {
++        id: member.organizationModelConnectionId,
++        provider: member.organizationModelProvider,
++        modelId: member.organizationModelId,
++        ...organizationModelConnectionIn(scope, member.organizationModelConnectionId),
++      },
++      select: { secretId: true },
++    });
++    return row
++      ? {
++          provider: canonicalPiProviderId(member.organizationModelProvider),
++          modelId: member.organizationModelId,
++          secretId: row.secretId,
++        }
++      : null;
++  });
++  if (team && modelProviderAllowed(allowlist, team.provider))
++    selections.push({ ...team, modelSpecific: true });
+   const empty: SpaceCatalogAuth = {
+     managedProvider: hosted ? hostedProvider : undefined,
+     ...(modelCreditOfferings() ? { managedProviders } : {}),
