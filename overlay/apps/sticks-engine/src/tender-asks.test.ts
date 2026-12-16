@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { answerTenderAsk, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner" };
@@ -132,6 +132,20 @@ describe("tender asks (no model until Accept)", () => {
     expect(f.pulsarCalls.at(-1)).toEqual(["api.sticks.tenders.answer", { kind: "tender", slug: "a", answer: "decline" }]);
     expect(f.closed).toEqual(["run1:decline"]);
     expect(f.started).toEqual([]);
+  });
+
+  it("accept stays answered when the Stick fails to start", async () => {
+    const f = fake({ tender: [T("a")] });
+    await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+    f.deps.startStick = async () => {
+      throw new Error("engine busy");
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const input = { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "owner", answer: "accept" };
+    expect(await answerTenderAsk(f.deps, input)).toBe(true);
+    expect(f.closed).toEqual(["run1:accept"]);
+    expect(errors).toHaveBeenCalled();
+    errors.mockRestore();
   });
 
   it("accept starts the Stick with the brief, once", async () => {
