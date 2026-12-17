@@ -195,7 +195,9 @@ export function runCreditsTransport(query: SqlQuery, secret: string, socketPath?
         const rows = (await query(`SELECT org FROM sticks_credit_run_org WHERE run_id = $1`, [run])) as Array<{ org: string }>;
         org = rows[0]?.org;
       }
-      const answer = await callTarget(await targetForOrg(query, org, socketPath), path, secret, body);
+      // A balance asked for a run goes to that run's tenant; Pulsar's /credits/balance takes no run, so it is left out.
+      const sent = path === "/credits/balance" ? Object.fromEntries(Object.entries(body).filter(([k]) => k !== "run")) : body;
+      const answer = await callTarget(await targetForOrg(query, org, socketPath), path, secret, sent);
       if (path === "/credits/settle" && run && answer.ok) await query(`DELETE FROM sticks_credit_run_org WHERE run_id = $1`, [run]);
       return answer;
     },

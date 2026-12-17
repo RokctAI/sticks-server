@@ -117,6 +117,19 @@ charges only what ran.
 
 Each model call takes its maximum cost off the block in memory, with no call to Pulsar. Below 20 percent left, the engine extends. Runs are kept in `sticks_credit_runs`. At boot the engine settles every run that has no `settled_at`, so a crash before settle is still charged.
 
+**Wrap up before the limit (Ray 2026-12-17; `credits-wrap-up.ts`).** At a run's start, at each extend and every five
+minutes of a long run, the engine asks `/credits/balance` for the run's tenant (the transport routes on `run` and
+leaves it out of the body). When `used_percent` reaches `STICKS_CREDITS_WRAP_UP_PERCENT` (default 90), or the balance
+is less than two of the tenant's big runs (the 90th percentile of its settled runs in the last 30 days, once it has
+10), the run is given one note after its next tool calls (patch 0071): finish the step, leave a short note for the
+owner of where it got to, and stop. Keep-going leaves the Stick alone, its routines skip, and it is paused with
+reason `credits_wrap_up` until the renewal wakes it in the same chat, from its note. `GET /internal/credits` then
+says `low`, not `out`. At zero, before each extend, the engine refuses when the balance is spent and never adds more
+to the block than is left, so a run stops before its next model call, never inside a step. Running on credit past
+zero (the wallet's overdraft, queue item 49) is the owner's choice: `GET /internal/credits/settings` answers
+`{owner, run_on_credit}` and `POST {run_on_credit}` (owner only) sets it in `sticks_credit_settings`. With it on,
+Sticks neither wrap up nor stop at zero. The wallet's overdraft itself is unchanged and stays capped at 1%.
+
 ## 5a. Storage quota (Ray, 2026-12-06; engine side built, Pulsar side RokctAI/core#1834)
 
 | Call | Body | Answer |

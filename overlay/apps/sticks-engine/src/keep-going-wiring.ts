@@ -97,6 +97,8 @@ export type KeepGoingDeps = {
   onDuty: (botId: string, at: Date) => Promise<boolean>;
   /** True while the docker (or this tenant) is being moved: nothing new is started. */
   draining?: (e: RunFinished) => boolean;
+  /** True when the run ended near the credit limit: the Stick wrapped up and waits for the renewal. */
+  creditsHold?: (e: RunFinished) => boolean;
   /** Queues one follow-up run for the Stick with this prompt, after the delay. */
   queueFollowUp: (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => Promise<void>;
   now?: () => Date;
@@ -107,6 +109,7 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
   const now = deps.now?.() ?? new Date();
   if (e.outcome !== "completed") return "not completed";
   if (deps.draining?.(e)) return "moving";
+  if (deps.creditsHold?.(e)) return "credits wrap-up";
   if (!(await deps.onDuty(e.botId, now))) return "resting";
   const got = await snapshotFor(deps.read, deps.query, e);
   if (!got) return "no run";

@@ -177,14 +177,22 @@ export class RunCredits {
     return typeof this.usage.costUsd === "number" ? Math.ceil(this.usage.costUsd * 1_000_000) : this.used;
   }
 
+  /**
+   * Asked before each extend (credits-run-hook.ts): may refuse (throw CreditsRefused) or answer the most to add, so a
+   * run never spends past what is left unless the owner lets Sticks run on credit. Undefined adds the whole block.
+   */
+  beforeExtend: (() => Promise<number | undefined>) | undefined;
+
   private extend(): Promise<void> {
     this.extending ??= (async () => {
       try {
+        const most = await this.beforeExtend?.();
         const r = await this.t.call("/credits/extend", { run: this.runId });
         if (!r.ok || !r.block_micros) throw new CreditsRefused(r.reason ?? "credits exhausted");
-        this.remaining += r.block_micros;
-        this.block = r.block_micros;
-        await this.query(`UPDATE sticks_credit_runs SET block_micros = block_micros + $2 WHERE run_id = $1`, [this.runId, r.block_micros]);
+        const added = most === undefined ? r.block_micros : Math.max(0, Math.min(r.block_micros, most));
+        this.remaining += added;
+        this.block = added || r.block_micros;
+        await this.query(`UPDATE sticks_credit_runs SET block_micros = block_micros + $2 WHERE run_id = $1`, [this.runId, added]);
       } finally {
         this.extending = undefined;
       }
@@ -244,7 +252,8 @@ export type PausedRun = { runId: string; threadId: string; spaceId: string; user
 
 /** Records that a Stick stopped for credits. Only credit reasons are recorded; an outage is not. */
 export async function recordCreditPause(query: SqlQuery, botId: string, reason: string, where?: PausedRun): Promise<boolean> {
-  if (!["tenant_credits_exhausted", "credits exhausted", "stick_daily_cap"].includes(reason)) return false;
+  // credits_wrap_up: the Stick wrapped up near the limit (credits-wrap-up.ts) and carries on after the renewal.
+  if (!["tenant_credits_exhausted", "credits exhausted", "stick_daily_cap", "credits_wrap_up"].includes(reason)) return false;
   await query(CREDIT_PAUSED_TABLE_SQL, []);
   await query(CREDIT_PAUSED_WHERE_SQL, []);
   await query(
@@ -263,7 +272,7 @@ export async function recordCreditPause(query: SqlQuery, botId: string, reason: 
 export async function resumeAfterRenewal(
   query: SqlQuery,
   scope: "cycle" | "day" | "all",
-  wake: (botId: string, where?: PausedRun) => Promise<void>,
+  wake: (botId: string, where?: PausedRun, reason?: string) => Promise<void>,
   org?: string,
 ): Promise<string[]> {
   await query(CREDIT_PAUSED_TABLE_SQL, []);
@@ -282,7 +291,7 @@ export async function resumeAfterRenewal(
         row.run_id && row.thread_id && row.space_id && row.user_id
           ? { runId: row.run_id, threadId: row.thread_id, spaceId: row.space_id, userId: row.user_id }
           : undefined;
-      await wake(row.bot_id, where);
+      await wake(row.bot_id, where, row.reason);
       await query(`DELETE FROM sticks_credit_paused WHERE bot_id = $1`, [row.bot_id]);
       woken.push(row.bot_id);
     } catch {
@@ -385,11 +394,13 @@ export async function creditsState(query: SqlQuery, org?: string): Promise<Credi
   // The bundled engine's single row and the tenant's own row: the later renewal counts.
   const cycle = Math.max(-Infinity, ...renewed.map((x) => at(x.cycle_at)));
   const day = Math.max(-Infinity, ...renewed.map((x) => at(x.day_at)));
-  const stillOut = paused.some((p) => {
+  const waiting = paused.filter((p) => {
     const renewedAt = p.reason === "stick_daily_cap" ? Math.max(day, cycle) : cycle;
     return renewedAt < new Date(p.paused_at).getTime();
   });
-  return { state: stillOut ? "out" : "back" };
+  if (waiting.length === 0) return { state: "back" };
+  // Sticks that only wrapped up near the limit (credits-wrap-up.ts) have credits left: the app shows "low", not "out".
+  return { state: waiting.every((p) => p.reason === "credits_wrap_up") ? "low" : "out" };
 }
 
 /**
