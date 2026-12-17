@@ -56,6 +56,8 @@ jobs:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.MONOREPO_PAT }}@github.com/RokctAI/users.insteadOf
       GIT_CONFIG_VALUE_0: https://github.com/RokctAI/users
+      # pinned_tag() reads the app's version.json with this token, so the read is not rate limited.
+      MONOREPO_PAT: ${{ secrets.MONOREPO_PAT }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -80,7 +82,8 @@ jobs:
       - if: steps.has.outputs.run == 'true'
         uses: actions/setup-node@v5
         with:
-          node-version: 24
+          # Upstream needs ^24.24.0; a bare "24" can resolve to an older cached 24.x on the runner.
+          node-version: "24.24"
       - if: steps.has.outputs.run == 'true'
         name: Enable corepack (uses the pnpm version upstream pins in package.json)
         run: corepack enable
@@ -96,6 +99,8 @@ jobs:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.MONOREPO_PAT }}@github.com/RokctAI/users.insteadOf
       GIT_CONFIG_VALUE_0: https://github.com/RokctAI/users
+      # pinned_tag() reads the app's version.json with this token, so the read is not rate limited.
+      MONOREPO_PAT: ${{ secrets.MONOREPO_PAT }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -115,7 +120,8 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v5
         with:
-          node-version: 24
+          # Upstream needs ^24.24.0; a bare "24" can resolve to an older cached 24.x on the runner.
+          node-version: "24.24"
       - run: corepack enable
       - name: Upstream suite on plain upstream and on our engine
         run: python scripts/upstream_suite.py --workdir "$RUNNER_TEMP/suite" --report "$RUNNER_TEMP/upstream-suite.md"
@@ -129,6 +135,8 @@ jobs:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.MONOREPO_PAT }}@github.com/RokctAI/users.insteadOf
       GIT_CONFIG_VALUE_0: https://github.com/RokctAI/users
+      # pinned_tag() reads the app's version.json with this token, so the read is not rate limited.
+      MONOREPO_PAT: ${{ secrets.MONOREPO_PAT }}
     needs: engine
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -154,7 +162,8 @@ jobs:
       - if: steps.has.outputs.run == 'true'
         uses: actions/setup-node@v5
         with:
-          node-version: 24
+          # Upstream needs ^24.24.0; a bare "24" can resolve to an older cached 24.x on the runner.
+          node-version: "24.24"
       - if: steps.has.outputs.run == 'true'
         run: corepack enable
       - if: steps.has.outputs.run == 'true'
