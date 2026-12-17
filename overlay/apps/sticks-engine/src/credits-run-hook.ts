@@ -11,7 +11,7 @@
 // Calls with no run id (not part of a chat run) pass through unmetered, as before.
 import type { ModelCallObserver } from "../../../packages/adapter-kit/src/index.ts";
 import { creditCapReached, recordRunBot } from "./assigned-credits.js";
-import { bigRunMicros, orgOfBot, readRunOnCredit, WRAP_UP_NOTE, WRAP_UP_PERCENT_DEFAULT, wrapUpDue } from "./credits-wrap-up.js";
+import { bigRunMicros, hubAllowsCredit, orgOfBot, WRAP_UP_NOTE, WRAP_UP_PERCENT_DEFAULT, wrapUpDue } from "./credits-wrap-up.js";
 import { CreditsRefused, onCreditsRefused, recordCreditPause, RunCredits, type CreditsTransport, type PausedRun } from "./pulsar-credits.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -57,15 +57,15 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
 
   /**
    * Where the run's tenant stands: marks the run for wrap-up when due, and answers the balance (micro-dollars) and
-   * whether the owner lets Sticks run on credit. Pulsar unreachable: nothing changes and nothing is refused.
+   * whether the hub lets the tenant run on credit. Pulsar unreachable: nothing changes and nothing is refused.
    */
   const check = async (runId: string, stickId: string): Promise<{ balance?: number; onCredit: boolean }> => {
     checkedAt.set(runId, now());
-    const org = await orgOfBot(query, stickId).catch(() => undefined);
-    const onCredit = await readRunOnCredit(query, org).catch(() => false);
-    if (onCredit) return { onCredit };
     const r = await t.call("/credits/balance", { run: runId }).catch(() => undefined);
-    if (!r?.ok) return { onCredit };
+    if (!r?.ok) return { onCredit: false };
+    const onCredit = hubAllowsCredit(r);
+    if (onCredit) return { onCredit };
+    const org = await orgOfBot(query, stickId).catch(() => undefined);
     const balance = typeof r.balance_micros === "number" ? r.balance_micros : undefined;
     const due = wrapUpDue({ usedPercent: r.used_percent, balanceMicros: balance, bigRunMicros: org ? await bigRun(org).catch(() => undefined) : undefined, percent });
     if (due && !zone.has(runId)) zone.set(runId, now());

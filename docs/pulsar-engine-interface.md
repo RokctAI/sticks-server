@@ -101,7 +101,7 @@ The engine calls Pulsar over the unix socket in `STICKS_PULSAR_SOCKET`. Each cal
 | `/credits/reserve` | `{run, stick, user}` | `{ok: true, block_micros}`, or `{ok: false, reason}`. The run does not start, and the user sees the reason. |
 | `/credits/extend` | `{run}` | `{ok: true, block_micros}` adds a block, or `{ok: false, reason}` stops the run with "credits exhausted". |
 | `/credits/settle` | `{run, used_micros, usage}` | `{ok: true}`. Idempotent on `run`: Pulsar must accept a repeat and charge once. |
-| `/credits/balance` | `{}` | `{ok: true, balance_micros, low, renews_at}` (`low`: true when the tenant is near the end of its credits; `renews_at`: ISO time of the next renewal), or `{ok: false, reason}`. The app reads it through `GET /internal/credits`; if Pulsar does not answer, the app simply gets no `low`, no `renews_at` and no `balance`. |
+| `/credits/balance` | `{}` | `{ok: true, balance_micros, low, renews_at, used_percent?, run_on_credit?}` (`low`: true when the tenant is near the end of its credits; `renews_at`: ISO time of the next renewal), or `{ok: false, reason}`. The app reads it through `GET /internal/credits`; if Pulsar does not answer, the app simply gets no `low`, no `renews_at` and no `balance`. |
 | `/credits/packs` | `{}` | `{ok: true, packs: [{product_id, credits}]}`: the top-up packs on sale, each a Google Play consumable product. Google Play prices them in the app. The app reads them through `GET /internal/credits/packs`. |
 | `/credits/checkout` | `{product_id, save_card?}` | `{ok: true, order, checkout: {url, fields}}`: a once-off PayFast payment made by the hub. With `save_card` the hub keeps the card for later packs (card tokens stay in the hub, Ray 2026-12-04). The browser posts `fields` to `url`; afterwards the app calls `/credits/top_up` with `purchase_token = order` (`"pf:<id>"`). Packs sold on the web carry `web_price_zar` in `/credits/packs`. The app calls it through `POST /internal/credits/checkout`. |
 | `/credits/top_up` | `{product_id, purchase_token, user}` | `{ok: true, added_micros, balance_micros}`, or `{ok: false, reason}`. Pulsar checks the token with Google Play, consumes it, and adds the pack to the tenant wallet. It must be idempotent on `purchase_token`, because the app retries after a dropped answer. A repeat of a claimed token answers the same `{ok: true, added_micros, balance_micros}` and adds nothing. Refusals include `unknown_pack`, `purchase_not_valid` (not paid, or not this pack) and `service_unavailable` (no hub). Top-up credits do not reset at renewal. The app calls it through `POST /internal/credits/top_up`. |
@@ -126,9 +126,11 @@ owner of where it got to, and stop. Keep-going leaves the Stick alone, its routi
 reason `credits_wrap_up` until the renewal wakes it in the same chat, from its note. `GET /internal/credits` then
 says `low`, not `out`. At zero, before each extend, the engine refuses when the balance is spent and never adds more
 to the block than is left, so a run stops before its next model call, never inside a step. Running on credit past
-zero (the wallet's overdraft, queue item 49) is the owner's choice: `GET /internal/credits/settings` answers
-`{owner, run_on_credit}` and `POST {run_on_credit}` (owner only) sets it in `sticks_credit_settings`. With it on,
-Sticks neither wrap up nor stop at zero. The wallet's overdraft itself is unchanged and stays capped at 1%.
+zero (the wallet's overdraft, queue item 49) is Sticks Platforms' decision per tenant, made in the hub (Ray 2026-12-17: "We
+should decide we giving credit or not"): `/credits/balance` answers `run_on_credit: true` for a tenant the hub lets
+run on credit. Anything else, a missing field included, is no. With it on, Sticks neither wrap up nor stop at zero,
+and the wallet's overdraft caps the run as before. The wallet should give a tenant no overdraft unless the hub has
+turned this on, so a run that could not read the balance cannot go over either.
 
 ## 5a. Storage quota (Ray, 2026-12-06; engine side built, Pulsar side RokctAI/core#1834)
 

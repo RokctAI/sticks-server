@@ -1,5 +1,5 @@
 // Wrap up before the credits run out (Ray 2026-12-17, "Taking your way"). It replaces running on credit as the
-// default; running on credit stays as the owner's choice.
+// default; running on credit stays, as Sticks Platforms' decision per tenant in the hub.
 //   1. Wrap up. When the tenant has used WRAP_UP_PERCENT of the period's credits (default 90), or what is left is less
 //      than two of its big runs (the 90th percentile of its own runs in the last 30 days), each run gets one note
 //      after its next batch of tool calls (patch 0071): finish the step you are on, write a short note of where you
@@ -9,8 +9,9 @@
 //      for no more credits once the balance is spent, and never adds more to a run's block than is left
 //      (credits-run-hook.ts). The pause and the wake after the renewal are the existing ones (pulsar-credits.ts).
 //   3. Run on credit. The hub's wallet can let a turn finish past zero, up to 1% of the plan's grant (queue item 49,
-//      Ray 2026-12-13). That is now the owner's choice for the organization (sticks_credit_settings.run_on_credit,
-//      off by default): with it on, Sticks neither wrap up nor stop at zero, as before.
+//      Ray 2026-12-13). That is now Sticks Platforms' decision per tenant (Ray 2026-12-17: "We should decide we giving
+//      credit or not"): the hub answers run_on_credit: true in /credits/balance for a tenant it lets run on credit,
+//      and only then do Sticks neither wrap up nor stop at zero. Off unless the hub says so.
 // Why 90 and two big runs: the low warning already shows at 80% used (Ray 2026-12-01, "warning at 20% left"), plan
 // grants are not set yet, and the engine has no usage history to go on until it runs. So the percent is a setting
 // (STICKS_CREDITS_WRAP_UP_PERCENT) and the tenant's own run sizes move the point earlier when its runs are big.
@@ -49,32 +50,12 @@ export const WRAP_UP_NOTE =
 /** What the renewal tells a Stick that wrapped up (the text of its follow-up run). */
 export const WRAP_UP_RESUME = "Credits have renewed. Read the note you left when you wrapped up and carry on from where you got to.";
 
-// The owner's choice per organization. A row only exists once the owner changed it; no row is off.
-export const CREDIT_SETTINGS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_settings (
-  org text PRIMARY KEY,
-  run_on_credit boolean NOT NULL DEFAULT false,
-  updated_by text,
-  updated_at timestamptz NOT NULL DEFAULT now()
-)`;
-
-export async function readRunOnCredit(query: SqlQuery, org: string | undefined): Promise<boolean> {
-  if (!org) return false;
-  await query(CREDIT_SETTINGS_TABLE_SQL, []);
-  const rows = (await query(`SELECT run_on_credit FROM sticks_credit_settings WHERE org = $1`, [org])) as Array<{ run_on_credit: boolean }>;
-  return rows[0]?.run_on_credit === true;
-}
-
-export class CreditSettingsError extends Error {}
-
-export async function saveRunOnCredit(query: SqlQuery, org: string, on: unknown, user: string): Promise<boolean> {
-  if (typeof on !== "boolean") throw new CreditSettingsError("run_on_credit must be true or false");
-  await query(CREDIT_SETTINGS_TABLE_SQL, []);
-  await query(
-    `INSERT INTO sticks_credit_settings (org, run_on_credit, updated_by) VALUES ($1, $2, $3)
-     ON CONFLICT (org) DO UPDATE SET run_on_credit = EXCLUDED.run_on_credit, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-    [org, on, user],
-  );
-  return on;
+/**
+ * Whether Sticks Platforms lets this tenant run on credit past its limit (Ray 2026-12-17: "We should decide we giving credit or
+ * not"). The hub decides per tenant and says so in its /credits/balance answer; anything but `run_on_credit: true` is no.
+ */
+export function hubAllowsCredit(answer: { run_on_credit?: unknown } | undefined): boolean {
+  return answer?.run_on_credit === true;
 }
 
 /** The organization a Stick belongs to. */
