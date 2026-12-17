@@ -6,7 +6,8 @@ The Sticks app's version.json moves to v0.32.0 in the matching RokctAI/sticks PR
 all 134 procedures in contracts/used-procedures.txt exist in v0.32.0.
 
 ## Patch set
-- 64 patches, re-fitted one by one with a 3-way apply onto v0.32.0 and regenerated with `git format-patch`.
+- 65 patches, re-fitted one by one with a 3-way apply onto v0.32.0 and regenerated with `git format-patch`
+  (0070, merged on main the same day, re-fitted too).
 - Dropped 0012 (upstream #6915) and 0063 (upstream #8681): upstream merged both, in v0.28.1 and v0.29.0.
 - 0008 no longer edits apps/web (tool activity view): the web app is not built any more.
 - Conflicts that needed a decision (the Sticks side is kept in each):

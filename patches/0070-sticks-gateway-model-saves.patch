@@ -1,0 +1,72 @@
+From 2f6751c2f19824442e02bc39ac4533fb97066b99 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 11:12:32 +0000
+Subject: [PATCH] Sticks: gateway models can be saved for a Stick and as the
+ default
+
+The app shows the gateway's model as connected (managed), but bots/update
+refused it ("Connect that model provider first") because the engine's
+billing is off, and models/setDefault refused it ("No model credential is
+connected") because the member has no key row of their own. The hub's
+Pulsar wallet pays for and prices these runs, so both now accept it.
+Fixed by Claude Duet (Ray 2026-12-17).
+---
+ apps/api/src/routes/models.ts                   | 10 ++++++----
+ packages/adapters/src/models/model-selection.ts |  7 +++++--
+ 2 files changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/apps/api/src/routes/models.ts b/apps/api/src/routes/models.ts
+index 24b65c660..6979fee8a 100644
+--- a/apps/api/src/routes/models.ts
++++ b/apps/api/src/routes/models.ts
+@@ -24,6 +24,7 @@ import {
+   selectDefaultCredentialId,
+   serializeModelSecret,
+   setMediaModel,
++  sticksHostedProvider,
+   storedOpenAiCompatibleProbeHeaders,
+   storedOpenAiCompatibleProbeKey,
+   subscriptionSignInChoice,
+@@ -668,10 +669,11 @@ export function modelsRoutes(ctx: RouterContext) {
+                   },
+                   select: { organizationModelConnectionId: true, organizationModelProvider: true },
+                 });
+-                if (
+-                  !team?.organizationModelConnectionId ||
+-                  team.organizationModelProvider !== input.provider
+-                ) {
++                // The gateway's model (the hub pays) has no member row either; save the default on it the same way.
++                const teamConnection =
++                  Boolean(team?.organizationModelConnectionId) &&
++                  team?.organizationModelProvider === input.provider;
++                if (!teamConnection && sticksHostedProvider() !== input.provider) {
+                   throw new ORPCError("NOT_FOUND", {
+                     message: `No model credential is connected for ${input.provider}.`,
+                   });
+diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
+index 3a1943537..437bad4d3 100644
+--- a/packages/adapters/src/models/model-selection.ts
++++ b/packages/adapters/src/models/model-selection.ts
+@@ -886,9 +886,11 @@ export async function validateBotModelChange(
+     if (!modelProviderAllowed(modelProviderAllowlist(), provider)) {
+       return { ok: false, error: MODEL_PROVIDER_NOT_ALLOWED_ERROR };
+     }
++    // Sticks: the hub pays for the gateway's models, so they are hosted even with the engine's billing off.
++    const hostedProvider = deps.hostedProvider ?? sticksHostedProvider();
+     const hosted =
+       !credentialId &&
+-      Boolean(deps.hostedProvider) &&
++      Boolean(hostedProvider) &&
+       (await hasHostedModelCredits(deps.prisma, scope, provider));
+     const credential = hosted
+       ? null
+@@ -902,7 +904,8 @@ export async function validateBotModelChange(
+           ? approvedModelCreditOffering(provider, model)
+           : isCatalogModelChoice(provider, model))
+       ) {
+-        if (!creditsCanPriceModel({ provider, id: model }))
++        // Sticks: the hub's Pulsar wallet prices each run, not the engine's credits.
++        if (!process.env.STICKS_GATEWAY_URL && !creditsCanPriceModel({ provider, id: model }))
+           return { ok: false, error: MODEL_UNPRICED_FOR_CREDITS_ERROR };
+         const allowed = listPiCatalog().find(
+           (entry) => entry.provider === provider && entry.id === model,
