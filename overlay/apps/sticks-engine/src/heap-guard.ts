@@ -1,4 +1,6 @@
-// Heap ceiling for the engine (Rakazo #8572, #6204: the api leaks memory on v0.26 and upstream has no fix).
+// Heap ceiling for the engine (Rakazo #8572, #6204: the api leaked memory on v0.26). Upstream v0.28.0 reduced
+// memory growth in long subscriptions and repeated MCP calls, but neither issue is marked fixed and we have not
+// measured it on our engine, so the guard stays until the heap log shows flat growth.
 // Once a minute it logs the heap, one JSON line, so growth per hour can be read off the journal. When the
 // heap in use passes a share of V8's limit, it stops taking new requests, lets running ones finish (up to a
 // grace period), then exits so the container restarts before the out-of-memory kill.

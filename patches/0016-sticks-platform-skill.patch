@@ -5,18 +5,20 @@ Subject: [PATCH] Sticks: sticks platform skill
 
 ---
 diff --git a/packages/adapters/src/tools/builtin-skills.prompt.ts b/packages/adapters/src/tools/builtin-skills.prompt.ts
-index 1f5ac9ad8..cdd6b2610 100644
+index c2f6ef0d6..5ffe65029 100644
 --- a/packages/adapters/src/tools/builtin-skills.prompt.ts
 +++ b/packages/adapters/src/tools/builtin-skills.prompt.ts
-@@ -56,15 +56,9 @@ Ask one question at a time.
+@@ -60,17 +60,9 @@ Ask one question at a time.
  If a question can be answered by exploring the codebase or available context, explore it instead of asking.`,
    },
    {
 -    name: "Rakazo",
 -    description: "What Rakazo is and how to use it: chat apps, computers, billing, hosting",
--    body: `Answer questions about Rakazo itself from its docs. Fetch the matching page with web_fetch before answering, then answer briefly in your own words and link the page. If fetching fails or is unavailable, answer only what this index says and link the page. Never invent menus, buttons, or steps the page doesn't show. Account-specific facts (credit balance, plan, usage) aren't in the docs: point to the screen that shows them.
+-    body: `Answer questions about Rakazo itself from its docs. Fetch the matching page with web_fetch before answering, then answer briefly in your own words and link the page. If fetching fails or is unavailable, use only this index and currentRun and link the page. Never invent menus, buttons, or steps the page doesn't show. Account-specific facts (credit balance, plan, usage) aren't in the docs: point to the screen that shows them.
 -
 -${RAKAZO_DOCS.map(([topics, url]) => `- ${topics}: ${url}`).join("\n")}
+-
+-Check currentRun and find_tool. Verify menus before suggesting them. Supported providers may be unconfigured. A working computer can lack dev sandboxes.
 -
 -In the release notes, entries under Unreleased are not in a release yet, and a self-hosted server may run an older release than the newest one listed.
 -

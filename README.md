@@ -64,9 +64,14 @@ subfolders after v0.11.0 (for example `packages/adapters/src/runs/...`, `package
 split `packages/contracts/src/rpc.ts` into per-area `*-rpc.ts` files, so all ten patches were re-fitted and the
 overlay's deep imports updated. All 131 procedures the app calls still exist. Details: docs/repin-v0.16.0.md.
 
-The pin is now `v0.26.0`, and it stays there until 2027. We no longer follow every upstream release:
-security fixes from later upstream versions are brought over as patches (with an `Upstream:` line, see
-`patches/README.md`) instead of moving the pin. The patch set and what each patch does: `patches/CHANGES.md`.
+The pin is now `v0.32.0` (moved from `v0.26.0` on 2026-12-17, Ray's ask). All patches were re-fitted;
+two upstream PR copies were dropped because upstream merged them. Between pin moves, security fixes from
+later upstream versions are brought over as patches (with an `Upstream:` line, see `patches/README.md`).
+The patch set and what each patch does: `patches/CHANGES.md`.
+
+Upstream's web app (`apps/web`) is never built or run (Ray, 2026-12-17: Sticks uses its own Dart app).
+`scripts/build_engine.py` deletes it from the checkout after patching, and refuses any patch or overlay
+file that touches it; the upstream suite drops it from the plain checkout too, so the two runs match.
 
 ## Licence
 Apache License 2.0 (see `LICENSE`), the same licence as upstream Rakazo. `NOTICE` records the

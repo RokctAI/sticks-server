@@ -8,26 +8,26 @@ Ray 2026-12-15: "Tenders ask showing in chat should not be visible to the stick"
 and its daily line are posted by plain code; the Stick read them as its own words and said it did not know
 where they came from. A block marked displayOnly (and any ask with a tender) is left out of the model's history.
 ---
- .../src/runs/assembly/run-assembly-history.ts |  7 +++--
+ .../src/runs/assembly/run-assembly-history.ts |  6 +++-
  .../contracts/src/threads/message-blocks.ts   |  4 +++
  packages/core/src/messages/attachments.ts     | 15 +++++++++
  .../src/messages/display-only-sticks.test.ts  | 31 +++++++++++++++++++
- 4 files changed, 55 insertions(+), 2 deletions(-)
+ 4 files changed, 55 insertions(+), 1 deletion(-)
  create mode 100644 packages/core/src/messages/display-only-sticks.test.ts
 
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-history.ts b/packages/adapters/src/runs/assembly/run-assembly-history.ts
-index 57e6efb..b17fa17 100644
+index c1cfb1e9e..abfb547de 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-history.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-history.ts
-@@ -1,6 +1,6 @@
- import type { SemanticMemoryResult } from "@rakazo/adapter-kit";
- import { isModelImageBlock } from "@rakazo/contracts";
--import { botMessageAllowsSilence, sliceWellFormed, userTurnMessageForRun } from "@rakazo/core";
-+import { botMessageAllowsSilence, isDisplayOnlyMessage, sliceWellFormed, userTurnMessageForRun } from "@rakazo/core";
+@@ -3,6 +3,7 @@ import { isModelImageBlock } from "@rakazo/contracts";
  import {
-   isPartialReplyClientNonce,
-   loadCurrentRunImageMessages,
-@@ -59,7 +59,10 @@ export async function readThreadHistory(hold: RunHold, parts: { records: RunReco
+   botMessageAllowsSilence,
+   expandSkillReferencesInPrompt,
++  isDisplayOnlyMessage,
+   sliceWellFormed,
+   userTurnMessageForRun,
+ } from "@rakazo/core";
+@@ -64,7 +65,10 @@ export async function readThreadHistory(hold: RunHold, parts: { records: RunReco
            })
          ).historyCompactedUpToSeq
        : null;
@@ -40,7 +40,7 @@ index 57e6efb..b17fa17 100644
    // Group threads and spaces several people share: who wrote each message, so the model can
    // tell the bots and the people apart. A personal space's direct chat stays plain turns.
 diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
-index f9a5aee..fd4af76 100644
+index 037e69d69..368d4f585 100644
 --- a/packages/contracts/src/threads/message-blocks.ts
 +++ b/packages/contracts/src/threads/message-blocks.ts
 @@ -149,6 +149,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
@@ -62,10 +62,10 @@ index f9a5aee..fd4af76 100644
      tender: z
        .object({
 diff --git a/packages/core/src/messages/attachments.ts b/packages/core/src/messages/attachments.ts
-index 6af11b3..4940541 100644
+index 3255cb2ba..90cab7b92 100644
 --- a/packages/core/src/messages/attachments.ts
 +++ b/packages/core/src/messages/attachments.ts
-@@ -230,6 +230,20 @@ export function toolStepOutcomeText(step: { count: number; outcomes?: unknown })
+@@ -232,6 +232,20 @@ export function toolStepOutcomeText(step: { count: number; outcomes?: unknown })
    return counts.map(({ outcome, count }) => `${count} ${outcome}`).join(", ");
  }
  
@@ -86,7 +86,7 @@ index 6af11b3..4940541 100644
  export function blocksToAgentHistoryText(blocks: MessageBlock[]): string {
    return blocks.map(blockHistoryText).filter(Boolean).join("\n");
  }
-@@ -267,6 +281,7 @@ export function blocksToAgentHistorySegments(blocks: MessageBlock[]): AgentHisto
+@@ -269,6 +283,7 @@ export function blocksToAgentHistorySegments(blocks: MessageBlock[]): AgentHisto
  }
  
  function blockHistoryText(block: MessageBlock): string {
@@ -96,7 +96,7 @@ index 6af11b3..4940541 100644
    // The tools a reply used, and what the bot wrote before each, are kept out of its text;
 diff --git a/packages/core/src/messages/display-only-sticks.test.ts b/packages/core/src/messages/display-only-sticks.test.ts
 new file mode 100644
-index 0000000..71398ad
+index 000000000..71398ade9
 --- /dev/null
 +++ b/packages/core/src/messages/display-only-sticks.test.ts
 @@ -0,0 +1,31 @@
@@ -131,6 +131,3 @@ index 0000000..71398ad
 +  expect(isDisplayOnlyMessage([reply])).toBe(false);
 +  expect(isDisplayOnlyMessage([])).toBe(false);
 +});
--- 
-2.43.0
-

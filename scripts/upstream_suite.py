@@ -4,7 +4,9 @@
 Proves our patches keep upstream's behaviour, except where we changed it on purpose.
 
 Steps:
-  1. clone the tag the Sticks app pins into <workdir>/plain, install, `pnpm run check`, `vitest run`;
+  1. clone the tag the Sticks app pins into <workdir>/plain, drop the upstream apps our engine never builds
+     (build_engine.NOT_BUILT, so their tests are not counted as missing on ours), install, `pnpm run check`,
+     `vitest run`;
   2. build our engine into <workdir>/ours with scripts/build_engine.py --no-tests, `vitest run`;
   3. compare test by test. Only tests that PASS on plain upstream are judged (so upstream's own
      environment failures never count against us). Our overlay tests are not judged here.
@@ -30,6 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import build_engine  # noqa: E402
 import sync_upstream as sync  # noqa: E402
 DIFFS = ROOT / "contracts" / "upstream-test-differences.txt"
 
@@ -98,6 +101,7 @@ def main() -> int:
         plain_dir, ours_dir = work / "plain", work / "ours"
         if run(["git", "clone", "-q", "--depth", "1", "-b", pin["TAG"], pin["UPSTREAM_REPO"], str(plain_dir)], work):
             return 2
+        build_engine.remove_not_built(plain_dir)
         for cmd in (["pnpm", "install", "--frozen-lockfile"], ["pnpm", "run", "check"]):
             if run(cmd, plain_dir):
                 return 2

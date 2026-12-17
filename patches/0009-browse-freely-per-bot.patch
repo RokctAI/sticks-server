@@ -5,10 +5,10 @@ Subject: [PATCH] Sticks: browse freely per bot
 
 ---
 diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
-index 0af62c699..7708122b2 100644
+index 0bbb6fcf4..cb58c733a 100644
 --- a/packages/adapters/src/runs/tools/run-tool-gate.ts
 +++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
-@@ -248,6 +248,7 @@ export async function gateToolCall(
+@@ -250,6 +250,7 @@ export async function gateToolCall(
              (await ctx.trust.loadTrustedSites()).has(fetchSite),
            rules: await ctx.trust.loadApprovalRules(),
            toolName: name,
@@ -30,10 +30,10 @@ index 0f8749d9b..685327479 100644
    createdAt: z.string(),
  });
 diff --git a/packages/contracts/src/integrations/integrations-rpc.ts b/packages/contracts/src/integrations/integrations-rpc.ts
-index cb2e8acf6..886d2cad8 100644
+index c6f30d605..dcea26291 100644
 --- a/packages/contracts/src/integrations/integrations-rpc.ts
 +++ b/packages/contracts/src/integrations/integrations-rpc.ts
-@@ -354,7 +354,8 @@ export const integrationsRpc = {
+@@ -471,7 +471,8 @@ export const integrationsRpc = {
          approvalWriteInput
            .extend({
              effect: z.enum(["always_allow", "require_approval", "deny"]),
@@ -44,10 +44,10 @@ index cb2e8acf6..886d2cad8 100644
            })
            .refine(
 diff --git a/packages/core/src/runs/action-approval.test.ts b/packages/core/src/runs/action-approval.test.ts
-index f3fcb550b..51fbfa225 100644
+index 8d512ea7f..1e4d37981 100644
 --- a/packages/core/src/runs/action-approval.test.ts
 +++ b/packages/core/src/runs/action-approval.test.ts
-@@ -1462,3 +1462,18 @@ describe("unattendedApprovalExpireAfterMs", () => {
+@@ -1468,3 +1468,18 @@ describe("unattendedApprovalExpireAfterMs", () => {
      }
    });
  });
@@ -67,10 +67,10 @@ index f3fcb550b..51fbfa225 100644
 +  });
 +});
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index fa0f12937..fe7f9b75f 100644
+index 6b3c46c7a..4593060bf 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -505,6 +505,22 @@ export function clicksBeforeTyping(args: Record<string, unknown>): boolean {
+@@ -516,6 +516,22 @@ export function clicksBeforeTyping(args: Record<string, unknown>): boolean {
    );
  }
  
@@ -93,7 +93,7 @@ index fa0f12937..fe7f9b75f 100644
  /**
   * web_fetch sends its whole URL, query string included, to the site it names, so a site this run
   * was not given is a new destination that injected text could have picked. Trusted sites (named in
-@@ -517,8 +533,12 @@ export function outboundSiteGate(input: {
+@@ -528,8 +544,12 @@ export function outboundSiteGate(input: {
    trusted: boolean;
    rules: ActionApprovalRule[];
    toolName: string;

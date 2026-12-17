@@ -6,14 +6,14 @@ Subject: [PATCH] Sticks: built-in onboarding tools for onboarding Sticks only,
 
 The engine's built-in plugins are stored but never offered to a Stick, so the onboarding Stick had no tools. These three built-ins reach the engine over loopback with the engine secret and this Stick's id; every other Stick has them switched off.
 ---
- .../assembly/run-assembly-capabilities.ts     |  4 +-
+ .../assembly/run-assembly-capabilities.ts     |  9 +++-
  .../src/runs/tools/run-tools-messaging.ts     | 42 ++++++++++++++++++-
  .../builtin-conversation.tool-definition.ts   | 24 +++++++++++
  packages/contracts/src/bots/builtin-tools.ts  |  8 ++++
- 4 files changed, 76 insertions(+), 2 deletions(-)
+ 4 files changed, 81 insertions(+), 2 deletions(-)
 
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-index da1f8525a..2fb0b868a 100644
+index 337dec884..ccc0e1f25 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 @@ -1,6 +1,11 @@
@@ -29,7 +29,7 @@ index da1f8525a..2fb0b868a 100644
  import {
    BACKGROUND_HELPER_TRIGGER,
    chatAppConnectNote,
-@@ -603,6 +608,8 @@ export async function resolveRunCapabilities(
+@@ -598,6 +603,8 @@ export async function resolveRunCapabilities(
    const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
    const pageBrowserAllowed = graphical && browser.describe().capabilities.page && !heldForTakeover;
    const disabledBuiltinTools = disabledBuiltinToolSet(bot.disabledBuiltinTools);
@@ -39,7 +39,7 @@ index da1f8525a..2fb0b868a 100644
    const emailName = deps.inboundEmailDomain
      ? await deps.prisma.botEmailAddress.findUnique({
 diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-index 849df18d2..89f91d083 100644
+index 03e0fb1d0..bd1a811c1 100644
 --- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
 @@ -1,4 +1,5 @@
@@ -49,7 +49,7 @@ index 849df18d2..89f91d083 100644
  import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
  import {
    BOT_MESSAGE_MAX_LENGTH,
-@@ -329,6 +330,17 @@ export const messagingTools: ToolHandlers = {
+@@ -331,6 +332,17 @@ export const messagingTools: ToolHandlers = {
      );
      return call.finish({ ok: true, reacted: emoji, messageId: target.id });
    },
@@ -67,7 +67,7 @@ index 849df18d2..89f91d083 100644
    async message_user(ctx, call) {
      const { args } = call;
      const { reply } = ctx.state;
-@@ -520,3 +532,31 @@ export const messagingTools: ToolHandlers = {
+@@ -527,3 +539,31 @@ export const messagingTools: ToolHandlers = {
      return call.finish(result);
    },
  };
@@ -100,7 +100,7 @@ index 849df18d2..89f91d083 100644
 +  }
 +}
 diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-index 2e3b3ac65..091cf8e70 100644
+index 3def7fa13..7db976d48 100644
 --- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
 @@ -208,6 +208,30 @@ export const conversationTools: ConnectorTool[] = [
@@ -135,10 +135,10 @@ index 2e3b3ac65..091cf8e70 100644
      name: "request_secret",
      get description() {
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 18d8ff696..e1562e2a7 100644
+index 8702825e7..77f4c3dd4 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -43,6 +43,10 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -44,6 +44,10 @@ export const BUILTIN_TOOL_NAMES = [
    "message_user",
    // Sticks (patch 0021): a Stick reacts to the owner's message with one emoji.
    "react",
@@ -149,7 +149,7 @@ index 18d8ff696..e1562e2a7 100644
    "request_secret",
    "generate_secret",
    "list_secrets",
-@@ -147,6 +151,10 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
+@@ -158,6 +162,10 @@ export function isBuiltinToolName(name: string): name is BuiltinToolName {
    return builtinToolNameSet.has(name);
  }
  

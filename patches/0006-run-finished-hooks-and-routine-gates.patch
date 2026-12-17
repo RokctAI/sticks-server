@@ -5,10 +5,10 @@ Subject: [PATCH] Sticks: run finished hooks and routine gates
 
 ---
 diff --git a/packages/adapters/src/runs/assembly/run-routines.ts b/packages/adapters/src/runs/assembly/run-routines.ts
-index ae02e0242..5414b15f4 100644
+index 1ce50cbb7..d44818732 100644
 --- a/packages/adapters/src/runs/assembly/run-routines.ts
 +++ b/packages/adapters/src/runs/assembly/run-routines.ts
-@@ -152,6 +152,18 @@ async function isMemberChat(deps: ExecutorDeps, threadId: string): Promise<boole
+@@ -157,6 +157,18 @@ async function isMemberChat(deps: ExecutorDeps, threadId: string): Promise<boole
    return Boolean(thread?.memberUserId);
  }
  
@@ -27,7 +27,7 @@ index ae02e0242..5414b15f4 100644
  export async function wakeRoutine(deps: ExecutorDeps, routineId: string, scheduledFor: string) {
    const scheduledAt = new Date(scheduledFor);
    if (!Number.isFinite(scheduledAt.getTime())) return;
-@@ -188,7 +200,8 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
+@@ -193,7 +205,8 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
      if (skipped.count && nextRunAt)
        await deps.jobs.enqueue(routineWakeupJob(routine.id, nextRunAt));
    };
@@ -38,7 +38,7 @@ index ae02e0242..5414b15f4 100644
      where: { id: routine.botId },
      include: { thread: true },
 diff --git a/packages/db/src/threads/events.ts b/packages/db/src/threads/events.ts
-index ba8a54fc4..c19b0938e 100644
+index 5fad96582..941dc7f14 100644
 --- a/packages/db/src/threads/events.ts
 +++ b/packages/db/src/threads/events.ts
 @@ -812,6 +812,14 @@ async function insertEventAlone(prisma: PrismaClient, input: AppendEventInput) {
@@ -65,6 +65,6 @@ index ba8a54fc4..c19b0938e 100644
 +      .then(() => hook({ runId: input.runId, outcome: String(input.outcome), spaceId: input.spaceId, threadId: input.threadId, botId: input.botId }))
 +      .catch((error: unknown) => getLogger().error("run finished hook failed", { "run.id": input.runId, error: String(error) }));
 +  }
-   return { continuationRunId: committed.continuationRunId };
- }
- 
+   return {
+     continuationRunId: committed.continuationRunId,
+     ...(committed.messageId ? { messageId: committed.messageId } : {}),

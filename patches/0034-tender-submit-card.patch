@@ -12,10 +12,10 @@ The tenders_submit approval card: 'Submit this tender?', Submit / Don't submit, 
  4 files changed, 44 insertions(+)
 
 diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
-index a6c178302..d5b3872be 100644
+index d542cafe0..556446e37 100644
 --- a/packages/adapters/src/approvals/approval-ask.test.ts
 +++ b/packages/adapters/src/approvals/approval-ask.test.ts
-@@ -757,3 +757,18 @@ describe("approval card arguments", () => {
+@@ -823,3 +823,18 @@ describe("approval card arguments", () => {
      );
    });
  });
@@ -35,7 +35,7 @@ index a6c178302..d5b3872be 100644
 +  });
 +});
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index 4bbb1721a..cbe43631d 100644
+index 44197efbf..86066a701 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
 @@ -80,6 +80,28 @@ export function buildApprovalAskBlock(
@@ -84,10 +84,10 @@ index e027d732a..53183fa93 100644
      name: "tenders_skip",
      description: "Record that the owner declined a match, so it is not raised again.",
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 4e55aa1f5..2484eddd5 100644
+index dd41182b3..137df9293 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -73,6 +73,7 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -74,6 +74,7 @@ export const BUILTIN_TOOL_NAMES = [
    "tenders_accept",
    "tenders_skip",
    "tenders_submit",
@@ -95,7 +95,7 @@ index 4e55aa1f5..2484eddd5 100644
    "documents_types",
    "documents_parse",
    "documents_result",
-@@ -228,6 +229,7 @@ export const STICKS_TOOL_NAMES = [
+@@ -239,6 +240,7 @@ export const STICKS_TOOL_NAMES = [
    "tenders_accept",
    "tenders_skip",
    "tenders_submit",

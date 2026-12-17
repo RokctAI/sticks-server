@@ -41,10 +41,10 @@ index 5051472ee..0c41db7eb 100644
  export function choosePhoneError(
    phones: readonly { id: string; name: string }[],
 diff --git a/packages/adapters/src/runs/assembly/run-instructions.prompt.ts b/packages/adapters/src/runs/assembly/run-instructions.prompt.ts
-index 00c9499e7..ac7d7c324 100644
+index 573852dca..1a0bd99b0 100644
 --- a/packages/adapters/src/runs/assembly/run-instructions.prompt.ts
 +++ b/packages/adapters/src/runs/assembly/run-instructions.prompt.ts
-@@ -330,7 +330,7 @@ function userComputerInstruction(state: UserComputerState): string | undefined {
+@@ -376,7 +376,7 @@ function userComputerInstruction(state: UserComputerState): string | undefined {
  export function userComputerTurnInstruction(connected: boolean): string {
    return connected
      ? "The user's computer is connected."
@@ -53,7 +53,7 @@ index 00c9499e7..ac7d7c324 100644
  }
  
  function toolUsageLine(parts: {
-@@ -526,7 +526,7 @@ export function userTurnInstructions(parts: {
+@@ -572,7 +572,7 @@ export function userTurnInstructions(parts: {
        offeredBuiltinClause(
          parts.disabledBuiltinTools,
          "skill_read",

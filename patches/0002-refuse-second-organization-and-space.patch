@@ -5,10 +5,10 @@ Subject: [PATCH] Sticks: refuse second organization and space
 
 ---
 diff --git a/apps/api/src/routes/organizations.ts b/apps/api/src/routes/organizations.ts
-index 7a7c54c07..ef8926334 100644
+index 71ca1f3a8..f0d9c11cd 100644
 --- a/apps/api/src/routes/organizations.ts
 +++ b/apps/api/src/routes/organizations.ts
-@@ -34,6 +34,14 @@ function invitationUrl(deps: RouterDeps, invitationId: string): string {
+@@ -37,6 +37,14 @@ function invitationUrl(deps: RouterDeps, invitationId: string): string {
    return new URL(`/join/${invitationId}`, deps.env.webOrigin).toString();
  }
  
@@ -23,7 +23,7 @@ index 7a7c54c07..ef8926334 100644
  export function organizationsRoutes(ctx: RouterContext) {
    const { deps, authed } = ctx;
  
-@@ -66,6 +74,7 @@ export function organizationsRoutes(ctx: RouterContext) {
+@@ -92,6 +100,7 @@ export function organizationsRoutes(ctx: RouterContext) {
        ),
        create: authed.organizations.create.handler(({ context, input }) =>
          runAsSystem("create an organization for its owner", async () => {
@@ -32,10 +32,10 @@ index 7a7c54c07..ef8926334 100644
            try {
              organization = await createOrganizationForUser(deps.prisma, {
 diff --git a/apps/api/src/routes/spaces.ts b/apps/api/src/routes/spaces.ts
-index eae74406d..ca367020e 100644
+index 330bc91c3..a0af3d7ef 100644
 --- a/apps/api/src/routes/spaces.ts
 +++ b/apps/api/src/routes/spaces.ts
-@@ -48,6 +48,14 @@ import { resolveThreadTarget } from "../threads/thread-target.js";
+@@ -56,6 +56,14 @@ import { resolveThreadTarget } from "../threads/thread-target.js";
  import type { RouterContext } from "./context.js";
  import { meDto } from "./shared.js";
  
@@ -50,7 +50,7 @@ index eae74406d..ca367020e 100644
  /**
   * Runs `fn` scoped to another of the actor's Spaces. Membership is checked first,
   * so a client-supplied Space id never opens that Space's rows on its own.
-@@ -113,6 +121,7 @@ export function spacesRoutes(ctx: RouterContext) {
+@@ -187,6 +195,7 @@ export function spacesRoutes(ctx: RouterContext) {
        // Seeds a Space whose id does not exist yet; the member limit is checked inside.
        create: authed.spaces.create.handler(({ context, input }) =>
          runAsSystem("create a Space for its member", async () => {

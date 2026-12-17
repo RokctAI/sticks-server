@@ -7,10 +7,10 @@ Expose the Space memory resolver on AppHandles so the Sticks engine can run upst
 for the end-of-day summary (overlay/apps/sticks-engine/src/end-of-day-wiring.ts).
 ---
 diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
-index 76a413a3d..dd6af374f 100644
+index 970ee94d1..ef3bdabbe 100644
 --- a/apps/api/src/app.ts
 +++ b/apps/api/src/app.ts
-@@ -187,6 +187,8 @@ function settleWithTimeout(task: Promise<unknown> | undefined, timeoutMs: number
+@@ -171,6 +171,8 @@ import { mountWebhookHttpRoutes } from "./webhooks/webhook.js";
  const REQUEST_DRAIN_MS = 20_000;
  
  export interface AppHandles extends AppLifecycle {
@@ -19,7 +19,7 @@ index 76a413a3d..dd6af374f 100644
    app: Hono;
    prisma: PrismaClient;
    jobs: JobPublisher;
-@@ -870,6 +872,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -843,6 +845,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
  
    let stopped: Promise<void> | undefined;
    return {

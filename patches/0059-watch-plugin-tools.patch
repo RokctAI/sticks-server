@@ -7,10 +7,10 @@ repo's tools (gmail_search and the like): a provider claims a tool by name, says
 reads (writes are refused like any watch), and runs it as the routine's Stick for its user.
 ---
 diff --git a/packages/adapters/src/routines/routine-watch.ts b/packages/adapters/src/routines/routine-watch.ts
-index a768906..31f04a0 100644
+index 60a96b9fd..54ec8be76 100644
 --- a/packages/adapters/src/routines/routine-watch.ts
 +++ b/packages/adapters/src/routines/routine-watch.ts
-@@ -550,12 +550,60 @@ async function run(
+@@ -568,6 +568,52 @@ async function run(
    return { stdout, stderr, code };
  }
  
@@ -63,21 +63,27 @@ index a768906..31f04a0 100644
  async function readTool(
    deps: RoutineWatchDeps,
    routine: RoutineWatchTarget,
-   watch: RoutineWatch,
-   now: Date,
- ): Promise<Reading> {
+@@ -576,6 +622,8 @@ async function readTool(
+   scheduledAt?: Date,
+ ): Promise<Reading & WatchBinding> {
+   if (transferredToolWatch(routine.watch)) throw new RoutineWatchError(TRANSFERRED_WATCH_ERROR);
 +  const provided = watchProvider(watch.tool ?? "");
 +  if (provided) return readProvidedTool(provided, routine, watch, now);
    const connector = deps.connector;
    if (!connector) throw new RoutineWatchError("No integrations are available to check.");
    const ctx = await toolContext(deps.prisma, routine);
-@@ -880,6 +928,10 @@ export async function validateRoutineWatch(
+@@ -942,6 +990,15 @@ export async function validateRoutineWatch(
+     for (const path of watch.paths ?? [])
+       resolveWatchPath(parseComputerMode(computer.scope), target.botId, path);
    }
-   // The API composition root has a registry, not the run's authorized connector.
-   // Without that provider, tool metadata must be checked by readTool at runtime.
++  // The API composition root has a registry, not the run's authorized connector.
++  // Without that provider, tool metadata must be checked by readTool at runtime.
 +  if (watch.kind === "tool") {
 +    const provided = watchProvider(watch.tool ?? "");
-+    if (provided) return assertWatchToolReadOnly(watch.tool ?? "", provided.readOnly(watch.tool ?? ""));
++    if (provided) {
++      assertWatchToolReadOnly(watch.tool ?? "", provided.readOnly(watch.tool ?? ""));
++      return undefined;
++    }
 +  }
    if (watch.kind !== "tool" || !deps.connector) return;
    const routine = { ...target, id: "validate", watch, watchState: null };

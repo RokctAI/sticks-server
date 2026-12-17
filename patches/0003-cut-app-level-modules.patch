@@ -29,27 +29,27 @@ index 5a00d8ca1..cd715f50c 100644
    mountBotsExportRoute(app, deps);
  }
 diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
-index 67e711575..ed73b2d1b 100644
+index 39c362c06..516e1aea9 100644
 --- a/apps/api/src/app.ts
 +++ b/apps/api/src/app.ts
-@@ -70,7 +70,7 @@ import {
+@@ -69,7 +69,7 @@ import {
    verifyModelServesAgents,
    withHostComputerScreen,
  } from "@rakazo/adapters";
 -import { createAuth, emailCopyAvailable, isBlockedAuthPath } from "@rakazo/auth";
 +import { createAuth, isBlockedAuthPath } from "@rakazo/auth";
  import type { ModelCredential } from "@rakazo/contracts";
- import { isLocalhostOrLoopbackIp, SERVER_BUILD_HEADER } from "@rakazo/contracts";
- import { encryptionKeyWarning } from "@rakazo/core/node/secrets-guard";
+ import { SERVER_BUILD_HEADER } from "@rakazo/contracts";
+ import { settleWithTimeout } from "@rakazo/core";
 @@ -97,7 +97,6 @@ import { MarkdownMemoryStore } from "@rakazo/memory";
  import { Hono } from "hono";
  import { cors } from "hono/cors";
  import { finishStalledOrganizationDeletions } from "./account/account-deletion.js";
--import { mountAccountImportRoute } from "./account/account-import.js";
+-import { mountAccountImportRoute } from "./account/account-import-route.js";
  import { mountExportRoutes } from "./account/export-routes.js";
  import { mountAuthCapabilities } from "./auth/auth-capabilities.js";
  import {
-@@ -121,15 +120,11 @@ import { homeRetentionSweep } from "./computers/home-retention.js";
+@@ -123,15 +122,11 @@ import { startHomeCleanup } from "./computers/home-cleanup.js";
  import { localSignupAdmitter, mountLocalComputerHost } from "./computers/local-settings.js";
  import { mountScreenTarget } from "./computers/screen-proxy.js";
  import { mountArtifactHttpRoutes } from "./content/artifact-routes.js";
@@ -65,7 +65,7 @@ index 67e711575..ed73b2d1b 100644
  import type { AppEnv } from "./env.js";
  import { loadEnv, withEnvOverrides } from "./env.js";
  import { mountAppAssociation } from "./http/app-association.js";
-@@ -152,7 +147,6 @@ import { SYSTEM_CONTEXT_PATHS } from "./http/system-context-routes.js";
+@@ -154,7 +149,6 @@ import { SYSTEM_CONTEXT_PATHS } from "./http/system-context-routes.js";
  import { moveMcpArgsIntoSecrets } from "./integrations/mcp-args-migration.js";
  import {
    isPublicPluginSubmissionPath,
@@ -73,7 +73,7 @@ index 67e711575..ed73b2d1b 100644
    withListedServers,
  } from "./integrations/plugin-submissions.js";
  import { mountMeetingCalendarHttp } from "./meetings/calendar/calendar-routes.js";
-@@ -495,21 +489,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -485,21 +479,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
      email,
      logger: authLibraryLogger("auth.request.failed"),
      onEmailError,
@@ -95,13 +95,13 @@ index 67e711575..ed73b2d1b 100644
      extraOrigins: [...mobileAuthOrigins(env.nodeEnv), ...env.extraAuthOrigins],
      androidAppCertFingerprints: env.passkeyAndroidCertFingerprints,
      ...accountLifecycleHooks({
-@@ -628,21 +607,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -618,21 +597,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
        )
      : undefined;
    reconciler?.start();
 -  const stopReferralEmails =
 -    email && billing?.referralsEnabled && emailCopyAvailable("referral")
--      ? startHourlySweep(
+-      ? startPeriodicSweep(
 -          sendReferralEmails({
 -            prisma,
 -            email,
@@ -114,13 +114,13 @@ index 67e711575..ed73b2d1b 100644
 -        )
 -      : undefined;
 -
-   // Self-hosted deployments without billing keep every saved home.
-   const onRetentionError = emailErrorLogger("saved home retention failed");
-   const stopHomeRetention =
-@@ -803,17 +767,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+   const stopHomeCleanup = startHomeCleanup(
+     home,
+     { pool: created.pool, sandbox },
+@@ -789,17 +753,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
      ),
    );
-   app.route("/", cspReportRoutes(requestClientIp));
+   app.route("/", cspReportRoutes(requestClientIp)).route("/", desktopSsoRoutes(analytics));
 -  app.route(
 -    "/",
 -    pluginSubmissionRoutes({
@@ -135,7 +135,7 @@ index 67e711575..ed73b2d1b 100644
    mountApiRequestBodyLimits(app);
    mountScreenTarget(app, prisma, env.screenProxySecret);
    mountScriptAssets(app);
-@@ -875,29 +828,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -861,29 +814,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
    mountExportRoutes(app, { prisma, auth, artifacts, home, sessionActor, env });
    mountArtifactHttpRoutes(app, routerDeps, sessionActor, env);
    mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw), env);
@@ -165,11 +165,11 @@ index 67e711575..ed73b2d1b 100644
    if (billing && billingProvider) {
      mountBillingRoutes(app, {
        billing,
-@@ -979,7 +913,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+@@ -971,7 +905,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
          auth.disposeOidcDiscovery();
          await userDeviceHub?.close();
          await oauthLogins.abortAll();
 -        await stopReferralEmails?.();
-         await stopHomeRetention?.();
+         const cacheCleanup = await stoppingHomeCleanup;
          await stopOrganizationDeletions();
          await reconciler?.stop();

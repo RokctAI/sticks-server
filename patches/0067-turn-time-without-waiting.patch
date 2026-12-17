@@ -11,7 +11,7 @@ Ask user question. Waits between attempts are now taken off; they cost nothing, 
  2 files changed, 40 insertions(+), 2 deletions(-)
 
 diff --git a/packages/db/src/threads/events.test.ts b/packages/db/src/threads/events.test.ts
-index 37f5e8b..8bcc3cc 100644
+index 5cd682680..29488b9bc 100644
 --- a/packages/db/src/threads/events.test.ts
 +++ b/packages/db/src/threads/events.test.ts
 @@ -106,6 +106,18 @@ describe("finalizeRun", () => {
@@ -34,10 +34,10 @@ index 37f5e8b..8bcc3cc 100644
      const blocks = [{ kind: "text" as const, text: "Hello." }];
  
 diff --git a/packages/db/src/threads/events.ts b/packages/db/src/threads/events.ts
-index 496bc98..0f16186 100644
+index 8fc9755bc..b649b786d 100644
 --- a/packages/db/src/threads/events.ts
 +++ b/packages/db/src/threads/events.ts
-@@ -856,9 +856,11 @@ export function completedRunBlocks(
+@@ -859,9 +859,11 @@ export function completedRunBlocks(
    blocks: MessageBlock[],
    startedAt: Date | null,
    completedAt: Date,
@@ -50,7 +50,7 @@ index 496bc98..0f16186 100644
    if (!Number.isFinite(durationMs) || durationMs < 0) return blocks;
    const index = blocks.findLastIndex((block) => block.kind === "steps");
    // A turn that used no tools has no steps block yet. Give it an empty one that carries the time, so every
-@@ -875,6 +877,25 @@ export function completedRunBlocks(
+@@ -878,6 +880,25 @@ export function completedRunBlocks(
    );
  }
  
@@ -76,7 +76,7 @@ index 496bc98..0f16186 100644
  // The thread lock is shared with snapshot reads that may hold it for up to 15s. Prisma's 5s
  // default counts that wait, and expiring would fail a run whose work already finished.
  const FINALIZE_TRANSACTION_OPTIONS = { maxWait: 5_000, timeout: 20_000 };
-@@ -965,7 +986,12 @@ async function finalizeRunOnce(
+@@ -967,7 +988,12 @@ async function finalizeRunOnce(
      // Clients get the blocks without the kept calls, in the message and in its event alike.
      const { blocks: replyBlocks, toolHistory: steps } = splitToolHistory(
        input.outcome === "completed"
@@ -90,6 +90,3 @@ index 496bc98..0f16186 100644
          : (input.partialReply ?? []),
      );
      const toolHistory =
--- 
-2.43.0
-

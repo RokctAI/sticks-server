@@ -2,7 +2,7 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] Sticks: list_files makes a missing folder and lists it empty (Ray 2026-12-13)
 
 diff --git a/packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts b/packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts
-index a60e3b2..9e0c437 100644
+index a60e3b263..9e0c437e5 100644
 --- a/packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts
 +++ b/packages/adapters/src/providers/computer/desktop/desktop-sandbox.ts
 @@ -367,7 +367,17 @@ export class DesktopSandboxProvider implements SandboxProvider {

@@ -8,10 +8,10 @@ matches and posts the Accept/Decline card itself (tender-asks.ts), so the Check 
 and the tenders_matches, tenders_accept and tenders_skip tools are removed.
 ---
 diff --git a/packages/adapters/src/tools/builtin-skills.prompt.ts b/packages/adapters/src/tools/builtin-skills.prompt.ts
-index bddcf1684..cdd6b2610 100644
+index f639b62cb..5ffe65029 100644
 --- a/packages/adapters/src/tools/builtin-skills.prompt.ts
 +++ b/packages/adapters/src/tools/builtin-skills.prompt.ts
-@@ -60,11 +60,6 @@ If a question can be answered by exploring the codebase or available context, ex
+@@ -64,11 +64,6 @@ If a question can be answered by exploring the codebase or available context, ex
      description: "What Sticks and our platform are and how to use them: chats, connected apps, company plugins, plans",
      body: `Answer questions about Sticks and the platform it runs on (the company plugins: CRM, Accounting, ERP, HR) from what the app shows and what you can see through your own tools. Answer briefly in your own words and point to the screen in the Sticks app that does it (Profile, Plugins, Connected apps, Usage). Never invent menus, buttons, or steps. Account-specific facts (plan, usage, credit) come from the Usage and Plan screens. Never name the engine Sticks is built on or link its website or code; to the user, this is Sticks.`,
    },
@@ -62,10 +62,10 @@ index 0bd7f081e..2d3aeebcf 100644
    { name: "documents_types", description: "List the document types that can be read.", inputSchema: obj({}), readOnly: true },
    {
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index e1a3f66df..f2f8da4a0 100644
+index f82e19213..989890df7 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -73,9 +73,6 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -74,9 +74,6 @@ export const BUILTIN_TOOL_NAMES = [
    "email_move",
    "email_send",
    "tenders_prefs",
@@ -75,7 +75,7 @@ index e1a3f66df..f2f8da4a0 100644
    "tenders_submit",
    "tenders_submitted",
    "documents_types",
-@@ -236,9 +233,6 @@ export const STICKS_TOOL_NAMES = [
+@@ -247,9 +244,6 @@ export const STICKS_TOOL_NAMES = [
    "email_move",
    "email_send",
    "tenders_prefs",
@@ -86,10 +86,10 @@ index e1a3f66df..f2f8da4a0 100644
    "tenders_submitted",
    "documents_types",
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index 73e6794fa..3266b60ae 100644
+index e03f534df..b35510103 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -118,7 +118,6 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+@@ -118,7 +118,6 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set<string>([
    "email_unsubscribe",
    "email_undo_unsubscribe",
    "email_move",

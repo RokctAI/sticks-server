@@ -5,7 +5,7 @@ Subject: [PATCH] Sticks: remove building a plugin docs entry
 
 ---
 diff --git a/packages/adapters/src/tools/builtin-skills.prompt.ts b/packages/adapters/src/tools/builtin-skills.prompt.ts
-index b2441bdc2..1f5ac9ad8 100644
+index dedeb93f0..c2f6ef0d6 100644
 --- a/packages/adapters/src/tools/builtin-skills.prompt.ts
 +++ b/packages/adapters/src/tools/builtin-skills.prompt.ts
 @@ -32,7 +32,6 @@ const RAKAZO_DOCS: ReadonlyArray<readonly [topics: string, url: string]> = [
@@ -13,6 +13,6 @@ index b2441bdc2..1f5ac9ad8 100644
    ["Mobile app", "https://rakazo.com/docs/mobile-app.md"],
    ["Bots that create and manage bots", "https://rakazo.com/docs/fleet-management.md"],
 -  ["Building a plugin", "https://rakazo.com/docs/build-a-plugin.md"],
-   ["Self-hosting", "https://rakazo.com/docs/self-host.md"],
-   ["Self-hosted server configuration", "https://rakazo.com/docs/self-host-configuration.md"],
-   ["Release notes, what changed in each version", "https://rakazo.com/changelog.md"],
+   [
+     "Self-hosted computer providers and dev sandboxes",
+     "https://rakazo.com/docs/self-host-sandbox-providers.md",

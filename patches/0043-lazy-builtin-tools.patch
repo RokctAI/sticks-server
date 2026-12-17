@@ -37,10 +37,10 @@ index 19503f2c8..69cd46507 100644
        if (
          fakeAgentState.lastToolResult &&
 diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-dispatch.test.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-dispatch.test.ts
-index a2972ac8d..ad7649411 100644
+index 69340980b..a4d621ce0 100644
 --- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-dispatch.test.ts
 +++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-dispatch.test.ts
-@@ -1574,13 +1574,14 @@ describe("Pi connector tool dispatch", () => {
+@@ -1575,13 +1575,14 @@ describe("Pi connector tool dispatch", () => {
      );
      // A concurrent batch can read the routine list before schedule_create writes
      // the row, so the bot reports "no schedules" for a reminder it just made.
@@ -61,18 +61,18 @@ index a2972ac8d..ad7649411 100644
      expect(modes.get("computer_act")).toBe("sequential");
      expect(modes.get("browser_act")).toBe("sequential");
 diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
-index 6cc4401c4..bb6ca92b6 100644
+index 9f2d6e3ce..f17d25916 100644
 --- a/packages/adapters/src/tools/builtin-tool-bridge.ts
 +++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
-@@ -5,7 +5,6 @@ import type {
-   ToolSearchResult,
+@@ -6,7 +6,6 @@ import type {
  } from "@rakazo/adapter-kit";
  import { FLEET_TOOL_NAMES, STICKS_PLUGIN_TOOL_NAMES } from "@rakazo/contracts";
+ import { DEV_SANDBOX_TOOL } from "../computers/dev-sandboxes/dev-sandbox.tool-definition.js";
 -import { READ_MEETING_TRANSCRIPT } from "../meetings/meeting-chat.tool-definition.js";
  import { BUILTIN_AGENT_TOOL_NAMES } from "../runs/tools/run-tool-selection.js";
  import { bridgeToolDefinitions } from "./builtin.tool-definition.js";
  import type { CatalogEntry } from "./lazy-tool-catalog.js";
-@@ -28,6 +27,8 @@ const FIND_TOOL_LIMIT_PER_SOURCE = 3;
+@@ -29,6 +28,8 @@ const FIND_TOOL_LIMIT_PER_SOURCE = 3;
   * Built-in tools the model always sees with full schemas: everyday work, and every tool the
   * runtime answers itself. Other built-ins offered to a run are reached through find_tool and
   * use_tool, so the listed tools stay small and never change mid-run.
@@ -81,7 +81,7 @@ index 6cc4401c4..bb6ca92b6 100644
   */
  export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
    "shell",
-@@ -48,27 +49,18 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+@@ -49,28 +50,19 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
    "ask_user",
    "message_user",
    "request_takeover",
@@ -90,6 +90,7 @@ index 6cc4401c4..bb6ca92b6 100644
    "run_subagent",
 +  "update_bot",
    "message_bot",
+   "handoff_to_bot",
    "skill_read",
 -  "update_bot",
 -  "update_preferences",

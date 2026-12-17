@@ -5,16 +5,16 @@ Subject: [PATCH] Sticks: name the mailbox (Gmail or Email) on email send asks
 
 The Sticks app's Email card says "Sent from your <app>" from the ask's app field (agent #997/#998). Gmail send/reply tools get app Gmail; the core email connector's email_send gets app Email. Adds an optional app string to the ask block schema.
 ---
- .../src/approvals/approval-ask.test.ts        | 11 +++++++++
- .../adapters/src/approvals/approval-ask.ts    | 23 +++++++++++++++++++
+ .../src/approvals/approval-ask.test.ts        | 11 ++++++++
+ .../adapters/src/approvals/approval-ask.ts    | 27 +++++++++++++++++--
  .../contracts/src/threads/message-blocks.ts   |  2 ++
- 3 files changed, 36 insertions(+)
+ 3 files changed, 38 insertions(+), 2 deletions(-)
 
 diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
-index d5b3872be..592e49f1f 100644
+index 556446e37..d3f40f982 100644
 --- a/packages/adapters/src/approvals/approval-ask.test.ts
 +++ b/packages/adapters/src/approvals/approval-ask.test.ts
-@@ -772,3 +772,14 @@ describe("Sticks tender submit card", () => {
+@@ -838,3 +838,14 @@ describe("Sticks tender submit card", () => {
      expect(b.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
    });
  });
@@ -30,7 +30,7 @@ index d5b3872be..592e49f1f 100644
 +  });
 +});
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index cbe43631d..e01931dc2 100644
+index 86066a701..8bd8baa28 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
 @@ -75,11 +75,36 @@ export type ApprovalCardOptions = {
@@ -80,10 +80,10 @@ index cbe43631d..e01931dc2 100644
    const draft = options?.allowOutgoingDraft
      ? outgoingDraftForApproval(options, args, secrets)
 diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
-index b5b9e260d..18704a276 100644
+index f0eae840a..d3c77526b 100644
 --- a/packages/contracts/src/threads/message-blocks.ts
 +++ b/packages/contracts/src/threads/message-blocks.ts
-@@ -158,6 +158,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+@@ -159,6 +159,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
      text: z.string(),
      approvalEffectId: Id.optional(),
      outgoingDraft: OutgoingDraft.optional(),

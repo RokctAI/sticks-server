@@ -3,9 +3,10 @@ Subject: [PATCH] Sticks: tender find asks say tender, grant or equity (Ray 2026-
 
 ---
 diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index 1a1cc3812..037e69d69 100644
 --- a/packages/contracts/src/threads/message-blocks.ts
 +++ b/packages/contracts/src/threads/message-blocks.ts
-@@ -166,6 +166,7 @@
+@@ -166,6 +166,7 @@ export const MessageBlock = z.discriminatedUnion("kind", [
      /** Sticks: what a tender or grant find is, so the owner can decide before Accept (Ray 2026-12-12). */
      tender: z
        .object({

@@ -8,10 +8,10 @@ Sticks: let a Stick on Auto move to another model for one task before the run st
 a chooser failure keeps upstream's choice.
 ---
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-index 0b3219f52..7e09f1fde 100644
+index 48f8f96c7..87b1c0a08 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-@@ -117,6 +117,14 @@ import { BOT_DIRECTORY_LIMIT } from "./run-instructions.prompt.js";
+@@ -124,6 +124,14 @@ import { BOT_DIRECTORY_LIMIT } from "./run-instructions.prompt.js";
  import { runReplyMode } from "./run-replies.prompt.js";
  import { createRunTrustLoaders } from "./run-trust.js";
  
@@ -26,7 +26,7 @@ index 0b3219f52..7e09f1fde 100644
  /** Undefined when the run cannot start its model: it was failed instead of starting a turn. */
  export async function startTurnModel(
    hold: RunHold,
-@@ -165,8 +173,26 @@ export async function startTurnModel(
+@@ -172,8 +180,26 @@ export async function startTurnModel(
            : undefined,
          defaults,
        });
@@ -55,7 +55,7 @@ index 0b3219f52..7e09f1fde 100644
    // A missing or refused connection of the user's own fails every scheduled run alike.
    const failRunBeforeModel = async (message: string, accountFailure = false) => {
      const failed = await failRunBeforeTurn(
-@@ -221,8 +247,8 @@ export async function startTurnModel(
+@@ -228,8 +254,8 @@ export async function startTurnModel(
      {
        provider: selectedProvider,
        id: selectedModelId,

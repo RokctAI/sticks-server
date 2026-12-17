@@ -9,11 +9,11 @@ tool list, the model's definitions, the connected apps area and, for writes, own
  packages/adapters/src/tools/builtin-tool-bridge.ts     | 4 +++-
  packages/adapters/src/tools/builtin.tool-definition.ts | 3 +++
  packages/contracts/src/bots/builtin-tools.ts           | 8 ++++++++
- packages/core/src/runs/action-approval.ts              | 4 +++-
- 4 files changed, 17 insertions(+), 2 deletions(-)
+ packages/core/src/runs/action-approval.ts              | 3 +++
+ 4 files changed, 17 insertions(+), 1 deletion(-)
 
 diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
-index 386cb8ecf..6cc4401c4 100644
+index 5541cb799..9f2d6e3ce 100644
 --- a/packages/adapters/src/tools/builtin-tool-bridge.ts
 +++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
 @@ -4,7 +4,7 @@ import type {
@@ -22,10 +22,10 @@ index 386cb8ecf..6cc4401c4 100644
  } from "@rakazo/adapter-kit";
 -import { FLEET_TOOL_NAMES } from "@rakazo/contracts";
 +import { FLEET_TOOL_NAMES, STICKS_PLUGIN_TOOL_NAMES } from "@rakazo/contracts";
+ import { DEV_SANDBOX_TOOL } from "../computers/dev-sandboxes/dev-sandbox.tool-definition.js";
  import { READ_MEETING_TRANSCRIPT } from "../meetings/meeting-chat.tool-definition.js";
  import { BUILTIN_AGENT_TOOL_NAMES } from "../runs/tools/run-tool-selection.js";
- import { bridgeToolDefinitions } from "./builtin.tool-definition.js";
-@@ -100,6 +100,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+@@ -102,6 +102,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
    ["tenders", (name) => name.startsWith("tenders_")],
    // Sticks (patch 0032)
    ["GitHub", (name) => name.startsWith("github_")],
@@ -33,12 +33,12 @@ index 386cb8ecf..6cc4401c4 100644
 +  ["connected apps", (name) => (STICKS_PLUGIN_TOOL_NAMES as readonly string[]).includes(name)],
    ["goals and duty", (name) => /^(set_goal|complete_goal|set_duty)$/.test(name)],
    ["cloud agents", (name) => name.startsWith("cloud_agent_")],
-   ["purchases", (name) => name.includes("purchase") || name === "paid_request"],
+   ["sandboxes", (name) => name === DEV_SANDBOX_TOOL],
 diff --git a/packages/adapters/src/tools/builtin.tool-definition.ts b/packages/adapters/src/tools/builtin.tool-definition.ts
-index dd39e6159..ea3a74675 100644
+index 8f9329b79..52f50fd29 100644
 --- a/packages/adapters/src/tools/builtin.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin.tool-definition.ts
-@@ -14,6 +14,7 @@ import { fleetTools } from "./builtin-fleet.tool-definition.js";
+@@ -20,6 +20,7 @@ import { fleetTools } from "./builtin-fleet.tool-definition.js";
  import { memoryTools } from "./builtin-memory.tool-definition.js";
  import { serviceTools } from "./builtin-services.tool-definition.js";
  import { sticksTools } from "./builtin-sticks.tool-definition.js";
@@ -46,7 +46,7 @@ index dd39e6159..ea3a74675 100644
  import { workTools } from "./builtin-work.tool-definition.js";
  
  export const DELEGATION_TOOL_NAMES = new Set<string>([
-@@ -42,6 +43,8 @@ export const builtinAgentTools: ConnectorTool[] = [
+@@ -58,6 +59,8 @@ export const builtinAgentTools: ConnectorTool[] = [
    ...fleetTools,
    // Sticks (patch 0027)
    ...sticksTools,
@@ -56,7 +56,7 @@ index dd39e6159..ea3a74675 100644
  
  export const FIND_TOOL = "find_tool";
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 2484eddd5..62a06a1cb 100644
+index 137df9293..a966fadb2 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
 @@ -1,4 +1,8 @@
@@ -68,7 +68,7 @@ index 2484eddd5..62a06a1cb 100644
  
  /** Fleet management tools. Only list_fleet is read-only. */
  export const FLEET_TOOL_NAMES = [
-@@ -97,6 +101,8 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -98,6 +102,8 @@ export const BUILTIN_TOOL_NAMES = [
    "github_create_pull_request",
    "github_get_pull_request",
    "github_merge_pull_request",
@@ -77,7 +77,7 @@ index 2484eddd5..62a06a1cb 100644
    "request_secret",
    "generate_secret",
    "list_secrets",
-@@ -253,6 +259,8 @@ export const STICKS_TOOL_NAMES = [
+@@ -264,6 +270,8 @@ export const STICKS_TOOL_NAMES = [
    "github_create_pull_request",
    "github_get_pull_request",
    "github_merge_pull_request",
@@ -87,23 +87,23 @@ index 2484eddd5..62a06a1cb 100644
  
  export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index a572a6834..c58f733cc 100644
+index 58a5afdf7..8eb4b8a23 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -3,6 +3,7 @@ import {
-   ALLOW_ANY_SITE_ANSWER,
+@@ -4,6 +4,7 @@ import {
    ANY_SITE_RULE_VALUE,
+   NATIVE_DEVICE_WRITES,
    parseConnectionToolRuleValue,
 +  STICKS_PLUGIN_WRITE_TOOLS,
  } from "@rakazo/contracts";
  
  export { isSecretAskBlock } from "../asks/ask-kind.js";
-@@ -128,6 +129,8 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+@@ -128,6 +129,8 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set<string>([
    "github_comment_on_issue",
    "github_create_pull_request",
    "github_merge_pull_request",
 +  // Sticks (patch 0040): plugin tools that send, post or change data ask the owner each time.
 +  ...STICKS_PLUGIN_WRITE_TOOLS,
  ]);
- const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
-   // Permanent: the owner sees the exact address before it is theirs for good.
+ // Speaks as the owner to someone else, so no mode or rule sends it without them.
+ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set(["send_mac_message"]);

@@ -4,6 +4,10 @@ Rakazo is Apache-2.0. Every file a patch below touches is a modified file; this 
 change notice for them (with each patch's own Subject line). Add a line here in the same PR
 as a new patch; the house-rules check rejects a new patch that is missing from this list.
 
+Re-fitted on 2026-12-17 onto the newest upstream release. 0012 and 0063 were copies of upstream PRs
+that upstream has since merged, so they are gone. 0008 no longer touches the web app, which our
+engine never builds.
+
 | Patch | What it changes |
 |---|---|
 | 0001 | Pool idle timeout option |
@@ -16,7 +20,6 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0008 | Stamp turn time on every reply |
 | 0009 | Browse freely per bot |
 | 0010 | Prompt injection guards |
-| 0012 | Reject malformed content length headers in bounded |
 | 0014 | Refuse add_mcp_server unless an operator allows Stick installs |
 | 0015 | Ask the person before a Stick's shell installs software or runs a download |
 | 0016 | Sticks platform skill |
@@ -65,7 +68,6 @@ as a new patch; the house-rules check rejects a new patch that is missing from t
 | 0060 | tender find asks carry a `tender` object so the owner sees what it is before Accept (Ray 2026-12-12) |
 | 0061 | tender find asks say whether they are a tender, grant or equity, so the ask carries a label (Ray 2026-12-12) |
 | 0062 | list_files makes a missing folder (a new Stick's own) and lists it empty instead of failing the turn with ENOENT (Ray 2026-12-13) |
-| 0063 | provider-login list reads vault metadata only, so it no longer decrypts unrelated items (upstream #8681, Ray's Rakazo complaints item, 2026-12-14) |
 | 0064 | a Stick missing a tool or connection (GitHub not connected) or hit by a failed call says so and points to Plugins, never makes up output or errors (Ray 2026-12-14) |
 | 0065 | correct_last_reply works on the Stick's newest reply when the person has written once since (the message pointing out the mistake); before, a turn's own trigger message always locked it (Ray 2026-12-14) |
 | 0066 | tender find cards and the daily "more matches" line are shown to the owner only, never sent to the Stick's model (displayOnly; Ray 2026-12-15) |

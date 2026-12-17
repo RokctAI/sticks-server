@@ -11,10 +11,10 @@ Subject: [PATCH] Sticks: name the ERP document on a pulsar_submit ask (print
  3 files changed, 31 insertions(+), 1 deletion(-)
 
 diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
-index 592e49f1f..bcc0dc304 100644
+index d3f40f982..7565e786b 100644
 --- a/packages/adapters/src/approvals/approval-ask.test.ts
 +++ b/packages/adapters/src/approvals/approval-ask.test.ts
-@@ -783,3 +783,14 @@ describe("Sticks mailbox app on email asks", () => {
+@@ -849,3 +849,14 @@ describe("Sticks mailbox app on email asks", () => {
      expect(buildApprovalAskBlock("eff_4", "send_email", { to: "a@b.co" }, [])).not.toHaveProperty("app");
    });
  });
@@ -30,7 +30,7 @@ index 592e49f1f..bcc0dc304 100644
 +  });
 +});
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index e01931dc2..28d6585fd 100644
+index 8bd8baa28..d3574fa33 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
 @@ -86,6 +86,21 @@ export function sticksMailboxApp(toolName: string): string | undefined {
@@ -68,10 +68,10 @@ index e01931dc2..28d6585fd 100644
  
  function buildApprovalAskBlockUpstream(
 diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
-index 18704a276..b8e1facdf 100644
+index d3c77526b..ba224c2b3 100644
 --- a/packages/contracts/src/threads/message-blocks.ts
 +++ b/packages/contracts/src/threads/message-blocks.ts
-@@ -160,6 +160,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+@@ -161,6 +161,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
      outgoingDraft: OutgoingDraft.optional(),
      /** Sticks: the app the action runs in (e.g. "Gmail", "Email"), so apps can say where an email goes from. */
      app: z.string().max(200).optional(),

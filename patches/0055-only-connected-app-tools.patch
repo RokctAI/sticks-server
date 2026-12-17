@@ -10,10 +10,10 @@ A Stick was offered every plugin app's tools and called Gmail and M365 that nobo
  2 files changed, 10 insertions(+), 4 deletions(-)
 
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-index 7e09f1fde..793501765 100644
+index 87b1c0a08..db4a64d72 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-@@ -641,7 +641,11 @@ export async function resolveRunCapabilities(
+@@ -636,7 +636,11 @@ export async function resolveRunCapabilities(
    // Sticks (patch 0026): the lesson script tool belongs to live lesson hosts only.
    if (!bot.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) disabledBuiltinTools.add("lesson_script_so_far");
    // Sticks (patch 0027): the engine's plugin tools (only STICKS_TOOL_NAMES; never the onboarding or lesson tools), less the plugins nobody switched on.

@@ -45,10 +45,10 @@ index 5ddfdc6e1..da3e88731 100644
 +  { name: "github_merge_pull_request", description: "GitHub: merge a pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
  ];
 diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
-index 134a73121..386cb8ecf 100644
+index cc99221c0..5541cb799 100644
 --- a/packages/adapters/src/tools/builtin-tool-bridge.ts
 +++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
-@@ -98,6 +98,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+@@ -100,6 +100,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
    // Sticks (patch 0027)
    ["Pulsar records", (name) => name.startsWith("pulsar_") || name.startsWith("documents_") || name.includes("record")],
    ["tenders", (name) => name.startsWith("tenders_")],
@@ -56,12 +56,12 @@ index 134a73121..386cb8ecf 100644
 +  ["GitHub", (name) => name.startsWith("github_")],
    ["goals and duty", (name) => /^(set_goal|complete_goal|set_duty)$/.test(name)],
    ["cloud agents", (name) => name.startsWith("cloud_agent_")],
-   ["purchases", (name) => name.includes("purchase") || name === "paid_request"],
+   ["sandboxes", (name) => name === DEV_SANDBOX_TOOL],
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 90cfda3d1..70dbbcd7f 100644
+index 7f524288b..6fbeb4341 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -81,6 +81,19 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -82,6 +82,19 @@ export const BUILTIN_TOOL_NAMES = [
    "pulsar_create",
    "pulsar_update",
    "pulsar_submit",
@@ -81,7 +81,7 @@ index 90cfda3d1..70dbbcd7f 100644
    "request_secret",
    "generate_secret",
    "list_secrets",
-@@ -221,6 +234,19 @@ export const STICKS_TOOL_NAMES = [
+@@ -232,6 +245,19 @@ export const STICKS_TOOL_NAMES = [
    "pulsar_create",
    "pulsar_update",
    "pulsar_submit",
@@ -102,10 +102,10 @@ index 90cfda3d1..70dbbcd7f 100644
  
  export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index ccb510c5a..a572a6834 100644
+index 1c0ac0e7e..58a5afdf7 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -122,6 +122,12 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+@@ -122,6 +122,12 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set<string>([
    "pulsar_create",
    "pulsar_update",
    "pulsar_submit",
@@ -116,5 +116,5 @@ index ccb510c5a..a572a6834 100644
 +  "github_create_pull_request",
 +  "github_merge_pull_request",
  ]);
- const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
-   // Permanent: the owner sees the exact address before it is theirs for good.
+ // Speaks as the owner to someone else, so no mode or rule sends it without them.
+ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set(["send_mac_message"]);
