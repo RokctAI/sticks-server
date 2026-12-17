@@ -59,6 +59,8 @@ import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
+import { sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
+import { CreditSettingsError, readRunOnCredit, saveRunOnCredit, WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
@@ -493,8 +495,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // refusal records the pause with its chat. Off when there is no socket or secret (runs are unmetered, as before).
   const runCredits =
     meterRuns
-      ? creditsRunHook(runTransport(), sql, async (runId) =>
-          (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
+      ? creditsRunHook(
+          runTransport(),
+          sql,
+          async (runId) =>
+            (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
+          // Wrap up near the limit (credits-wrap-up.ts, Ray 2026-12-17): the percent of the period's credits used.
+          { percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT) },
         )
       : undefined;
   // Auto is a router (Ray 2026-12-06): when a run starts on the cheapest model, that model reads the user's task and
@@ -528,6 +535,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
 
   if (runCredits) {
     sticksCallObservers.push(runCredits.observer);
+    // Near the limit each run is asked once to wrap up, after its tools (patch 0071).
+    sticksTurnSteers.push(runCredits.steer);
+    // A Stick that wrapped up waits for the renewal: its routines skip until then (the schedule is kept).
+    routineGates.push(async (routine) => !(await wrappedUp(sql, routine.botId)));
     const lowTransport = runTransport();
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
@@ -540,7 +551,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     });
   }
   // Set once the follow-up deps exist (below): continues a paused Stick in the chat where it stopped.
-  let wakePaused: ((botId: string, where: PausedRun) => Promise<void>) | undefined;
+  let wakePaused: ((botId: string, where: PausedRun, reason?: string) => Promise<void>) | undefined;
 
   // Delete account (account-delete.ts): the person's Pulsar posts {site, user} after deleting the Pulsar account.
   handles.app.post("/internal/users/delete", async (c) => {
@@ -581,9 +592,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
     await recordRenewal(sql, scope, new Date(), org);
     await clearLowMarker(sql);
-    const woken = await resumeAfterRenewal(sql, scope, async (botId, where) => {
+    const woken = await resumeAfterRenewal(sql, scope, async (botId, where, reason) => {
       if (!where || !wakePaused) throw new Error("no chat recorded for this pause, or follow-ups are not ready");
-      await wakePaused(botId, where);
+      await wakePaused(botId, where, reason);
     }, org);
     return c.json({ woken });
   });
@@ -1150,10 +1161,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const queueFollowUp = async (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => {
       await queueFollowUpDurable(followUps, e, userId, prompt, delaySeconds);
     };
-    wakePaused = async (botId, where) => {
+    wakePaused = async (botId, where, reason) => {
       const e = { runId: where.runId, outcome: "credits_renewed", spaceId: where.spaceId, threadId: where.threadId, botId };
       await learnOrg(e.spaceId);
-      const queued = await queueFollowUpDurable(followUps, e, where.userId, "Credits have renewed. Carry on where you stopped.", 0);
+      // A Stick that wrapped up near the limit carries on from the note it left (credits-wrap-up.ts).
+      const prompt = reason === "credits_wrap_up" ? WRAP_UP_RESUME : "Credits have renewed. Carry on where you stopped.";
+      const queued = await queueFollowUpDurable(followUps, e, where.userId, prompt, 0);
       if (!queued) throw new Error("tenant is draining; the pause stays for the next renewal");
     };
     // Teach a Stick (Chrome extension; teach-link.ts). The app asks for a link with its own session
@@ -1216,6 +1229,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           settings: () => settings.get().keepGoing,
           onDuty: async (botId, at) => dutyState(await duty.get(botId), at).on_duty,
           draining: (ev) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
+          // Near the credit limit the Stick wraps up and waits for the renewal (credits-wrap-up.ts).
+          creditsHold: (ev) => runCredits?.holding(ev.runId) ?? false,
           queueFollowUp,
         },
         e,
@@ -1406,6 +1421,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const org = await orgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json({ cleared: await acknowledgeCreditsBack(sql, org) });
+    });
+    // Run on credit (credits-wrap-up.ts, Ray 2026-12-17): GET /internal/credits/settings -> {owner, run_on_credit};
+    // POST {run_on_credit: true | false} sets it, owner only. Off: Sticks wrap up near the limit and stop at zero.
+    handles.app.get("/internal/credits/settings", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ owner, run_on_credit: await readRunOnCredit(sql, org) });
+    });
+    handles.app.post("/internal/credits/settings", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined || user === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      try {
+        return c.json({ run_on_credit: await saveRunOnCredit(sql, org, body.run_on_credit, user) });
+      } catch (error) {
+        if (error instanceof CreditSettingsError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
     });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.

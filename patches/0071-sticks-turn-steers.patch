@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Thu, 17 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: the engine can steer a run with a note after its
+ tools
+
+Sticks: lets the engine put a note in front of a run's next model call after a batch of tool calls
+(overlay/apps/sticks-engine/src/credits-wrap-up.ts: near the credit limit a Stick is asked to wrap up).
+---
+ packages/adapters/src/runtime/pi/pi-runtime.ts    |  5 ++++-
+ .../adapters/src/runtime/pi/tools/turn-budget.ts  | 15 +++++++++++++++
+ 2 files changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime.ts b/packages/adapters/src/runtime/pi/pi-runtime.ts
+index 95fe6ee..153b737 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime.ts
+@@ -64,7 +64,7 @@ import {
+   toAgentTools,
+   toolCallBudgetFor,
+ } from "./tools/pi-runtime-tools.js";
+-import { turnBudget } from "./tools/turn-budget.js";
++import { sticksTurnSteer, turnBudget } from "./tools/turn-budget.js";
+ import { withPiTelemetry } from "./usage/pi-telemetry.js";
+ import { observedPiStream } from "./usage/pi-usage.js";
+ 
+@@ -610,6 +610,9 @@ export class PiAgentRuntime implements AgentRuntime {
+               const next = budget.afterTools();
+               if (next?.action === "end") return next;
+               if (next) agent.steer({ role: "user", content: next.content, timestamp: Date.now() });
++              // Sticks (patch 0071): the engine's note for this run (credits wrap-up), after the tools.
++              const sticksNote = sticksTurnSteer(request.runId);
++              if (sticksNote) agent.steer({ role: "user", content: sticksNote, timestamp: Date.now() });
+             }
+             // Steered, so the output reaches the next model request like a tool result. A
+             // follow-up waits until the model stops and then costs one model turn each.
+diff --git a/packages/adapters/src/runtime/pi/tools/turn-budget.ts b/packages/adapters/src/runtime/pi/tools/turn-budget.ts
+index 08e8a20..5878506 100644
+--- a/packages/adapters/src/runtime/pi/tools/turn-budget.ts
++++ b/packages/adapters/src/runtime/pi/tools/turn-budget.ts
+@@ -3,6 +3,21 @@ import { WRAP_UP_PROMPT } from "../../../runs/assembly/continuation.prompt.js";
+ import type { ToolCallBudget } from "./pi-runtime-tools.js";
+ import { toolCallBudgetWarningFor } from "./pi-runtime-tools.js";
+ 
++/**
++ * Sticks (patch 0071): notes the engine asks to put in front of a run's next model call, after a batch of tool
++ * calls (the credits wrap-up). Each hook answers a note or nothing; it decides itself whether a run gets it once.
++ */
++export const sticksTurnSteers: Array<(run: { runId: string }) => string | undefined> = [];
++
++/** The first Sticks note for this run, if any hook has one. */
++export function sticksTurnSteer(runId: string): string | undefined {
++  for (const steer of sticksTurnSteers) {
++    const note = steer({ runId });
++    if (note) return note;
++  }
++  return undefined;
++}
++
+ /** Warn once, then give the model one chance to answer after the wrap-up request. */
+ export function turnBudget(budget: ToolCallBudget, wrapUpAfter: number | undefined) {
+   let phase: "open" | "warned" | "wrapping" | "ignored" = "open";
+-- 
+2.43.0
+
