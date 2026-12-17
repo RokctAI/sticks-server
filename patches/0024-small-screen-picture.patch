@@ -7,10 +7,10 @@ Sticks: computer/preview takes small: true and answers with a small JPEG (long e
 for the Live screen, which reads it every 2 seconds while a person watches. Only people see it; no model does.
 ---
 diff --git a/apps/api/src/routes/computer.ts b/apps/api/src/routes/computer.ts
-index 5ddb0f102..e07d2b3d7 100644
+index aa628830d..b8acbace1 100644
 --- a/apps/api/src/routes/computer.ts
 +++ b/apps/api/src/routes/computer.ts
-@@ -24,6 +24,7 @@ import {
+@@ -31,6 +31,7 @@ import {
    scheduleComputerSleep,
    screenLeaseIdForRun,
    sleepDeferReason,
@@ -18,7 +18,7 @@ index 5ddb0f102..e07d2b3d7 100644
    toComputerRef,
    touchRunningComputer,
    unwrapObjectAgentHomeStore,
-@@ -841,6 +842,15 @@ export function computerRoutes(ctx: RouterContext) {
+@@ -915,6 +916,15 @@ export function computerRoutes(ctx: RouterContext) {
              return null;
            });
          if (!observation || !(await stillWaiting())) return { image: null };
@@ -35,13 +35,13 @@ index 5ddb0f102..e07d2b3d7 100644
          return { image: `data:${observation.mimeType};base64,${data}` };
        }),
 diff --git a/packages/adapters/src/index.ts b/packages/adapters/src/index.ts
-index 887087802..d93734d8b 100644
+index eb1f8f80c..290d83b21 100644
 --- a/packages/adapters/src/index.ts
 +++ b/packages/adapters/src/index.ts
-@@ -140,6 +140,7 @@ export * from "./media/media-model-choices.js";
- export { imageConnectionProvider } from "./media/media-sources.js";
+@@ -146,6 +146,7 @@ export { imageConnectionProvider } from "./media/media-sources.js";
  export * from "./media/media-usage.js";
  export * from "./media/media-video-poll.js";
+ export * from "./meetings/calendar/calendar-accounts.js";
 +export * from "./media/screen-picture.js";
  export * from "./meetings/calendar/calendar-notifications.js";
  export * from "./meetings/calendar/calendar-service.js";

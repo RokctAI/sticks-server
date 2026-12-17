@@ -5,7 +5,7 @@ Subject: [PATCH] Sticks: catalogue through gateway
 
 ---
 diff --git a/packages/adapters/src/runtime/pi/pi-runtime-models.ts b/packages/adapters/src/runtime/pi/pi-runtime-models.ts
-index 3993b8031..8c881296e 100644
+index 9f8edb9ff..0ff293903 100644
 --- a/packages/adapters/src/runtime/pi/pi-runtime-models.ts
 +++ b/packages/adapters/src/runtime/pi/pi-runtime-models.ts
 @@ -40,13 +40,90 @@ import {

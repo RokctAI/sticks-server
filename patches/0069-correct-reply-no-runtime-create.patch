@@ -5,10 +5,10 @@ The engine creates sticks_message_edits at boot with the owner login (engine.ts)
 
 ---
 diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-index 412415e..fd72658 100644
+index bef5a92fa..006ebb825 100644
 --- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-@@ -381,9 +381,6 @@ export const messagingTools: ToolHandlers = {
+@@ -383,9 +383,6 @@ export const messagingTools: ToolHandlers = {
            "You can only correct your own newest reply, before the person has written more than once since. Nothing was changed: say the correction in your next reply instead.",
        });
      }

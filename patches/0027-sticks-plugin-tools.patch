@@ -7,19 +7,19 @@ Subject: [PATCH] Sticks: the engine's built-in plugins as built-in tools,
 Nothing read plugin_draft, so calculator, duty, goal, record-confirm, email, tenders, documents and the Pulsar areas never reached a Stick. These built-ins call the engine's /internal/stick-tools/call over loopback; plugins nobody switched on are hidden. Also passes the run's own disabled set to tool selection, so the onboarding (0025) and lesson host (0026) hides take effect.
 ---
  .../assembly/run-assembly-capabilities.ts     |   8 +-
- .../src/runs/tools/run-tools-sticks.ts        |  68 +++++++
+ .../src/runs/tools/run-tools-sticks.ts        |  68 ++++++
  packages/adapters/src/runs/tools/run-tools.ts |   3 +
- .../tools/builtin-sticks.tool-definition.ts   | 185 ++++++++++++++++++
+ .../tools/builtin-sticks.tool-definition.ts   | 197 ++++++++++++++++++
  .../adapters/src/tools/builtin-tool-bridge.ts |   6 +
  .../src/tools/builtin.tool-definition.ts      |   3 +
- packages/contracts/src/bots/builtin-tools.ts  |  57 ++++++
- packages/core/src/runs/action-approval.ts     |  19 ++
- 8 files changed, 347 insertions(+), 2 deletions(-)
+ packages/contracts/src/bots/builtin-tools.ts  |  61 ++++++
+ packages/core/src/runs/action-approval.ts     |  20 ++
+ 8 files changed, 364 insertions(+), 2 deletions(-)
  create mode 100644 packages/adapters/src/runs/tools/run-tools-sticks.ts
  create mode 100644 packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-index e57767431..0b3219f52 100644
+index e505c828a..48f8f96c7 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 @@ -1,5 +1,6 @@
@@ -29,7 +29,7 @@ index e57767431..0b3219f52 100644
  import {
    APP_USAGE_TODAY,
    disabledBuiltinToolSet,
-@@ -613,6 +614,8 @@ export async function resolveRunCapabilities(
+@@ -608,6 +609,8 @@ export async function resolveRunCapabilities(
    if (!bot.spawnKey?.startsWith(ONBOARDING_SPAWN_PREFIX)) for (const name of ONBOARDING_TOOL_NAMES) disabledBuiltinTools.add(name);
    // Sticks (patch 0026): the lesson script tool belongs to live lesson hosts only.
    if (!bot.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) disabledBuiltinTools.add("lesson_script_so_far");
@@ -38,7 +38,7 @@ index e57767431..0b3219f52 100644
    const replyMode = runReplyMode(run.trigger, bot.replyMode, disabledBuiltinTools);
    const emailName = deps.inboundEmailDomain
      ? await deps.prisma.botEmailAddress.findUnique({
-@@ -854,9 +857,10 @@ export async function selectRunTools(
+@@ -858,9 +861,10 @@ export async function selectRunTools(
        messagingChannelRun: nonOwnerChatRun,
        voiceCall,
        // Every member already got a message that names nobody, so a handoff only repeats it.
@@ -126,10 +126,10 @@ index 000000000..261025229
 +
 +export const sticksTools: ToolHandlers = Object.fromEntries(STICKS_TOOL_NAMES.map((name) => [name, sticksTool(name)]));
 diff --git a/packages/adapters/src/runs/tools/run-tools.ts b/packages/adapters/src/runs/tools/run-tools.ts
-index 6b629a7de..9fc137b06 100644
+index 5793dd860..060dda3db 100644
 --- a/packages/adapters/src/runs/tools/run-tools.ts
 +++ b/packages/adapters/src/runs/tools/run-tools.ts
-@@ -72,6 +72,7 @@ import { fleetTools } from "./run-tools-fleet.js";
+@@ -75,6 +75,7 @@ import { fleetTools } from "./run-tools-fleet.js";
  import { cloudAgentTool, connectorTool, integrationTools } from "./run-tools-integrations.js";
  import { memoryTools } from "./run-tools-memory.js";
  import { messagingTools } from "./run-tools-messaging.js";
@@ -137,7 +137,7 @@ index 6b629a7de..9fc137b06 100644
  import { pageTools } from "./run-tools-pages.js";
  import { phoneCallTools } from "./run-tools-phone-calls.js";
  import { preferenceTools } from "./run-tools-preferences.js";
-@@ -114,6 +115,8 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
+@@ -118,6 +119,8 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
      },
    ],
    ...Object.entries(integrationTools),
@@ -350,10 +350,10 @@ index 000000000..5ddfdc6e1
 +  },
 +];
 diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
-index d07c20fc1..134a73121 100644
+index 2d043b0d2..cc99221c0 100644
 --- a/packages/adapters/src/tools/builtin-tool-bridge.ts
 +++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
-@@ -70,6 +70,8 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+@@ -72,6 +72,8 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
    "read_email",
    "send_email",
    "end_call",
@@ -362,7 +362,7 @@ index d07c20fc1..134a73121 100644
  ]);
  
  const FLEET_NAMES: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
-@@ -93,6 +95,10 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+@@ -95,6 +97,10 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
      (name) =>
        name.startsWith("generate_") || ["render_plot", "show_products", "save_page"].includes(name),
    ],
@@ -371,13 +371,13 @@ index d07c20fc1..134a73121 100644
 +  ["tenders", (name) => name.startsWith("tenders_")],
 +  ["goals and duty", (name) => /^(set_goal|complete_goal|set_duty)$/.test(name)],
    ["cloud agents", (name) => name.startsWith("cloud_agent_")],
+   ["sandboxes", (name) => name === DEV_SANDBOX_TOOL],
    ["purchases", (name) => name.includes("purchase") || name === "paid_request"],
-   ["email", (name) => name.includes("email")],
 diff --git a/packages/adapters/src/tools/builtin.tool-definition.ts b/packages/adapters/src/tools/builtin.tool-definition.ts
-index d35e1a99c..dd39e6159 100644
+index a98daaf51..8f9329b79 100644
 --- a/packages/adapters/src/tools/builtin.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin.tool-definition.ts
-@@ -13,6 +13,7 @@ import { conversationTools } from "./builtin-conversation.tool-definition.js";
+@@ -19,6 +19,7 @@ import { conversationTools } from "./builtin-conversation.tool-definition.js";
  import { fleetTools } from "./builtin-fleet.tool-definition.js";
  import { memoryTools } from "./builtin-memory.tool-definition.js";
  import { serviceTools } from "./builtin-services.tool-definition.js";
@@ -385,9 +385,9 @@ index d35e1a99c..dd39e6159 100644
  import { workTools } from "./builtin-work.tool-definition.js";
  
  export const DELEGATION_TOOL_NAMES = new Set<string>([
-@@ -39,6 +40,8 @@ export const builtinAgentTools: ConnectorTool[] = [
-   phoneAppUsageTool,
+@@ -55,6 +56,8 @@ export const builtinAgentTools: ConnectorTool[] = [
    readUsageTool,
+   ...macAppTools,
    ...fleetTools,
 +  // Sticks (patch 0027)
 +  ...sticksTools,
@@ -395,10 +395,10 @@ index d35e1a99c..dd39e6159 100644
  
  export const FIND_TOOL = "find_tool";
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index d34d60089..f115df81b 100644
+index 4ab941554..c2ffd5822 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -49,6 +49,36 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -50,6 +50,36 @@ export const BUILTIN_TOOL_NAMES = [
    "onboarding_state",
    "onboarding_save_answer",
    "onboarding_finish",
@@ -435,7 +435,7 @@ index d34d60089..f115df81b 100644
    "request_secret",
    "generate_secret",
    "list_secrets",
-@@ -159,6 +189,37 @@ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answe
+@@ -170,6 +200,37 @@ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answe
  
  /** Sticks (patch 0026): only Sticks whose spawn key starts with this get lesson_script_so_far. */
  export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
@@ -474,10 +474,10 @@ index d34d60089..f115df81b 100644
  export function disabledBuiltinToolSet(names: readonly string[] | undefined): Set<string> {
    const disabled = new Set<string>();
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index afdc172c0..201a839db 100644
+index a8dc9840e..ef72cb46f 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -63,6 +63,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+@@ -65,6 +65,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",
@@ -486,7 +486,7 @@ index afdc172c0..201a839db 100644
    "purchase_status",
    "read_email",
    "read_file",
-@@ -108,6 +110,16 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
+@@ -108,6 +110,16 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set<string>([
    "send_email",
    "create_space",
    "set_child_bot_model",
@@ -501,9 +501,9 @@ index afdc172c0..201a839db 100644
 +  "pulsar_update",
 +  "pulsar_submit",
  ]);
- const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
-   // Permanent: the owner sees the exact address before it is theirs for good.
-@@ -345,6 +357,14 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+ // Speaks as the owner to someone else, so no mode or rule sends it without them.
+ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set(["send_mac_message"]);
+@@ -354,6 +366,14 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",

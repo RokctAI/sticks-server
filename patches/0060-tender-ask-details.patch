@@ -3,9 +3,10 @@ Subject: [PATCH] Sticks: tender details on a tender find ask (Ray 2026-12-12)
 
 ---
 diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index ba224c2b3..1a1cc3812 100644
 --- a/packages/contracts/src/threads/message-blocks.ts
 +++ b/packages/contracts/src/threads/message-blocks.ts
-@@ -163,6 +163,26 @@
+@@ -163,6 +163,26 @@ export const MessageBlock = z.discriminatedUnion("kind", [
      app: z.string().max(200).optional(),
      /** Sticks: the ERP document this ask sends, so the app shows and asks for its print template. */
      print: z.object({ doc_type: z.string().max(140), name: z.string().max(140).optional() }).optional(),

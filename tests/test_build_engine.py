@@ -63,6 +63,36 @@ class OverlayRules(unittest.TestCase):
             "apps/sticks-engine/src/b.test.tsx",
         ])
 
+    def test_web_app_is_never_built(self):
+        # Ray 2026-12-17: Sticks uses its own Dart app, so the engine build drops upstream's web app.
+        self.assertIn("apps/web", b.NOT_BUILT)
+
+    def test_under_not_built_matches_the_folder_and_its_files_only(self):
+        paths = ["apps/web", "apps/web/src/a.ts", "apps/webhooks/x.ts", "apps/api/src/web.ts"]
+        self.assertEqual(b.under_not_built(paths), ["apps/web", "apps/web/src/a.ts"])
+
+    def test_remove_not_built_deletes_the_web_app_and_keeps_the_rest(self):
+        self.write(self.tmp, "apps/web/package.json")
+        self.write(self.tmp, "apps/api/package.json")
+        self.assertEqual(b.remove_not_built(self.tmp), ["apps/web"])
+        self.assertFalse((self.tmp / "apps/web").exists())
+        self.assertTrue((self.tmp / "apps/api/package.json").exists())
+        self.assertEqual(b.remove_not_built(self.tmp), [])
+
+    def test_touched_files_counts_created_deleted_and_renamed_files(self):
+        text = ("diff --git a/apps/web/new.ts b/apps/web/new.ts\nnew file mode 100644\n--- /dev/null\n"
+                "diff --git a/old.ts b/apps/web/moved.ts\nrename from old.ts\n")
+        self.assertEqual(b.touched_files(text), ["apps/web/new.ts", "old.ts", "apps/web/moved.ts"])
+
+    def test_no_patch_in_the_series_touches_an_app_we_never_build(self):
+        series = up.parse_series((ROOT / "patches" / "series").read_text(encoding="utf-8"))
+        hits = [f"{n}: {f}" for n in series
+                for f in b.under_not_built(b.touched_files((ROOT / "patches" / n).read_text(encoding="utf-8")))]
+        self.assertEqual(hits, [])
+
+    def test_no_overlay_file_sits_in_an_app_we_never_build(self):
+        self.assertEqual(b.under_not_built(b.overlay_files(ROOT / "overlay")), [])
+
     def test_checked_in_overlay_code_lives_under_apps(self):
         # Every file in overlay/ is copied into the engine build. Code must sit under apps/, so a stray
         # file at the top level (or a root package.json that would change the lockfile) is caught here.

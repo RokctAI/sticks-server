@@ -5,21 +5,21 @@ Subject: [PATCH] Sticks: gateway models are hosted
 
 ---
 diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
-index 11c63c493..e393fdfc1 100644
+index eec6b8c36..799694a6d 100644
 --- a/packages/adapters/src/models/model-selection.ts
 +++ b/packages/adapters/src/models/model-selection.ts
-@@ -250,6 +250,8 @@ export async function modelCredentialAuthKindsForSpace(
-   scope: Pick<Actor, "userId" | "spaceId">,
+@@ -275,6 +275,8 @@ export async function modelCredentialAuthKindsForSpace(
    hostedProvider?: string,
+   mode: "display" | "runnable" = "runnable",
  ): Promise<SpaceCatalogAuth> {
 +  // Sticks: the hub's Pulsar wallet pays for gateway models, so the deployment's provider is hosted.
 +  hostedProvider ??= sticksHostedProvider();
    const allowlist = modelProviderAllowlist();
    const providers =
      modelCreditOfferings()?.offerings.map((entry) => entry.provider) ??
-@@ -1249,6 +1251,13 @@ export function pinnedModelCredentialError(
+@@ -1314,6 +1316,13 @@ export function pinnedModelCredentialError(
   * A server key is available only to a funded organization and only for its configured provider.
-  * A personal connection takes precedence over hosted credits in every funding mode.
+  * An allowed personal key takes precedence over hosted credits in every funding mode.
   */
 +/** Sticks: the deployment's provider when the model gateway runs it (the hub pays), else undefined. */
 +export function sticksHostedProvider(): string | undefined {
@@ -31,7 +31,7 @@ index 11c63c493..e393fdfc1 100644
  export async function hasHostedModelCredits(
    prisma: PrismaClient,
    scope: { userId: string; spaceId: string },
-@@ -1263,6 +1272,15 @@ export async function hasHostedModelCredits(
+@@ -1328,6 +1337,15 @@ export async function hasHostedModelCredits(
        : deployment.provider !== provider)
    )
      return false;
@@ -40,7 +40,7 @@ index 11c63c493..e393fdfc1 100644
 +    return (
 +      allowPersonal ||
 +      !(await prisma.userModelCredential.findFirst({
-+        where: { userId: scope.userId, provider: modelCredentialProviderFilter(provider) },
++        where: personalModelIn(scope, provider),
 +        select: { id: true },
 +      }))
 +    );

@@ -15,10 +15,10 @@ Calm replies: a Stick never repeats swearing to another Stick; the owner's text 
  create mode 100644 packages/adapters/src/bots/swear-filter.ts
 
 diff --git a/packages/adapters/src/bots/group-handoff.ts b/packages/adapters/src/bots/group-handoff.ts
-index 020725d7d..cfb8ac6cf 100644
+index 5c5c48145..9dda34581 100644
 --- a/packages/adapters/src/bots/group-handoff.ts
 +++ b/packages/adapters/src/bots/group-handoff.ts
-@@ -21,6 +21,7 @@ import {
+@@ -23,6 +23,7 @@ import {
  import { runLeaseFor } from "../runs/assembly/run-messages.js";
  import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
  import { wakeRun } from "../runs/wakeups/wake-run.js";
@@ -26,7 +26,7 @@ index 020725d7d..cfb8ac6cf 100644
  
  export async function handoffToGroupBot(
    deps: Pick<ExecutorDeps, "prisma" | "events" | "jobs" | "runLease">,
-@@ -41,7 +42,7 @@ export async function handoffToGroupBot(
+@@ -43,7 +44,7 @@ export async function handoffToGroupBot(
      files?: Array<Extract<MessageBlock, { kind: "image" | "file" }>>;
    },
  ) {

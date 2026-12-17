@@ -3,9 +3,10 @@
 
 Steps (spec 11.4):
   1. clone the tag the Sticks app pins (its version.json "upstream") into <workdir>/up;
-  2. apply patches/series in order;
-  3. copy overlay/ on top at the same relative paths. Refuse (exit 2) if any overlay file would
-     overwrite a file that already exists in upstream;
+  2. apply patches/series in order (refuse, exit 2, if a patch changes a NOT_BUILT app), then delete the
+     upstream apps our server never builds or runs (NOT_BUILT: upstream's web app; Sticks uses its Dart app);
+  3. copy overlay/ on top at the same relative paths. Refuse (exit 2) if an overlay file sits under a
+     NOT_BUILT app, or if any overlay file would overwrite a file that already exists in upstream;
   4. pnpm install --frozen-lockfile, put @rokct/hub-token (hub-token.pin) in node_modules, then upstream's typecheck (`pnpm run check`). pnpm comes from
      corepack, which reads the version upstream pins in its packageManager field;
   4b. `tsc --noEmit` on each overlay tsconfig.json under apps/ (task 5b): a type error fails the build;
@@ -45,6 +46,11 @@ TEST_GLOBS = ("*.test.ts", "*.test.tsx")
 
 EXIT_OK, EXIT_BROKEN, EXIT_REFUSED, EXIT_PATCH = 0, 1, 2, 3
 
+# Upstream apps our server never builds or runs. Sticks people use our Dart app, never upstream's web app
+# (Ray 2026-12-17), so the folder is removed from the checkout before install, and neither a patch nor the
+# overlay may put anything back under it.
+NOT_BUILT = ("apps/web",)
+
 
 # ---- pure helpers (tested in tests/test_build_engine.py) ------------------------------------
 
@@ -65,6 +71,30 @@ def overlay_files(overlay_root: Path) -> list[str]:
 def collisions(files: list[str], upstream_root: Path) -> list[str]:
     """Overlay files that would overwrite something already in the upstream checkout."""
     return [f for f in files if (upstream_root / f).exists()]
+
+
+def under_not_built(paths: list[str]) -> list[str]:
+    """The paths that sit inside an upstream app our server never builds (NOT_BUILT)."""
+    return [p for p in paths if any(p == d or p.startswith(d + "/") for d in NOT_BUILT)]
+
+
+def touched_files(patch_text: str) -> list[str]:
+    """Every path a patch touches (modified, created, deleted or renamed), from its `diff --git` lines."""
+    out = []
+    for m in re.finditer(r"^diff --git a/(\S+) b/(\S+)$", patch_text, re.M):
+        out += [m.group(1)] if m.group(1) == m.group(2) else [m.group(1), m.group(2)]
+    return out
+
+
+def remove_not_built(checkout: Path) -> list[str]:
+    """Delete every NOT_BUILT app from the checkout. Returns the folders removed."""
+    removed = []
+    for rel in NOT_BUILT:
+        target = checkout / rel
+        if target.exists():
+            shutil.rmtree(target)
+            removed.append(rel)
+    return removed
 
 
 def chosen_tag(pin_tag: str, override: str | None) -> str:
@@ -240,6 +270,12 @@ def main() -> int:
     series = up.parse_series((ROOT / "patches" / "series").read_text(encoding="utf-8"))
     # Patches copied from upstream PRs that this tag already holds (the sync passes them).
     series = [n for n in series if n not in set(args.skip_patch or [])]
+    into_web = [f"{n}: {f}" for n in series
+                for f in under_not_built(touched_files((ROOT / "patches" / n).read_text(encoding="utf-8")))]
+    if into_web:
+        print("REFUSED: patches change an upstream app our server never builds (NOT_BUILT):", file=sys.stderr)
+        print("\n".join(f"  {x}" for x in into_web), file=sys.stderr)
+        return EXIT_REFUSED
     applied, problems = up.apply_patches(checkout, ROOT / "patches", series)
     if problems:
         print("\n".join(problems), file=sys.stderr)
@@ -248,8 +284,16 @@ def main() -> int:
     stamped = stamp_modified(checkout, ROOT / "patches", applied)
     print(f"modification notices: {len(stamped)} files (STICKS-CHANGES.txt)")
 
+    step(f"remove upstream apps we never build: {', '.join(NOT_BUILT)}")
+    print(f"removed: {', '.join(remove_not_built(checkout)) or 'none (already absent)'}")
+
     overlay_list = overlay_files(OVERLAY) if OVERLAY.is_dir() else []
     step(f"copy overlay ({len(overlay_list)} files)")
+    into_web = under_not_built(overlay_list)
+    if into_web:
+        print("REFUSED: overlay files under an upstream app our server never builds (NOT_BUILT):", file=sys.stderr)
+        print("\n".join(f"  {c}" for c in into_web), file=sys.stderr)
+        return EXIT_REFUSED
     clash = collisions(overlay_list, checkout)
     if clash:
         print("REFUSED: overlay files would overwrite upstream files:", file=sys.stderr)

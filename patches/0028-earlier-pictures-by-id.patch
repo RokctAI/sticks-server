@@ -33,10 +33,10 @@ index 835b84033..360de6f3f 100644
  
  export function modelIdSupportsImages(
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-context.ts b/packages/adapters/src/runs/assembly/run-assembly-context.ts
-index d9fe144d6..5d5c05249 100644
+index f866ae746..e558242c9 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-context.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-context.ts
-@@ -31,7 +31,8 @@ import { buildApprovalContinuation } from "../lifecycle/run-effects.js";
+@@ -32,7 +32,8 @@ import { buildApprovalContinuation } from "../lifecycle/run-effects.js";
  import { createReplyState } from "../lifecycle/run-progress.js";
  import { approvalRuleCallArgs, SUGGEST_APPROVAL_RULE } from "../tools/run-tools-approval-rules.js";
  import { offlineUserComputerCalls } from "../tools/run-tools-user-computer.js";
@@ -46,7 +46,7 @@ index d9fe144d6..5d5c05249 100644
  import { missingTurnImagesInstruction } from "../turn/run-turn-images.prompt.js";
  import { checkpointAnswerHistory } from "./checkpoint-answer-history.js";
  import { formatCurrentTimeInstruction, unknownTimeZoneInstruction } from "./current-time.prompt.js";
-@@ -323,7 +324,7 @@ export async function buildTurnPrompt(
+@@ -329,7 +330,7 @@ export async function buildTurnPrompt(
      recalledMemories,
      turnBlocks,
    } = parts.turnContext;
@@ -55,7 +55,7 @@ index d9fe144d6..5d5c05249 100644
    const { attachedFilesPrompt, modelSeesImages } = parts.computer;
    const {
      callEndRun,
-@@ -534,22 +535,16 @@ export async function buildTurnPrompt(
+@@ -566,22 +567,16 @@ export async function buildTurnPrompt(
        )
      : undefined;
    const replayHistory = resumeHistory?.history ?? history;
@@ -82,10 +82,10 @@ index d9fe144d6..5d5c05249 100644
    const groupDirectory =
      conversationThread.groupId || ownerComputerRoutine
 diff --git a/packages/adapters/src/runs/tools/run-tools.ts b/packages/adapters/src/runs/tools/run-tools.ts
-index 9fc137b06..c9e91373a 100644
+index 060dda3db..13cbe8e2d 100644
 --- a/packages/adapters/src/runs/tools/run-tools.ts
 +++ b/packages/adapters/src/runs/tools/run-tools.ts
-@@ -73,6 +73,7 @@ import { cloudAgentTool, connectorTool, integrationTools } from "./run-tools-int
+@@ -76,6 +76,7 @@ import { cloudAgentTool, connectorTool, integrationTools } from "./run-tools-int
  import { memoryTools } from "./run-tools-memory.js";
  import { messagingTools } from "./run-tools-messaging.js";
  import { sticksTools } from "./run-tools-sticks.js";
@@ -93,7 +93,7 @@ index 9fc137b06..c9e91373a 100644
  import { pageTools } from "./run-tools-pages.js";
  import { phoneCallTools } from "./run-tools-phone-calls.js";
  import { preferenceTools } from "./run-tools-preferences.js";
-@@ -117,6 +118,8 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
+@@ -121,6 +122,8 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
    ...Object.entries(integrationTools),
    // Sticks (patch 0027)
    ...Object.entries(sticksTools),
@@ -301,7 +301,7 @@ index 000000000..1fa788004
 +  });
 +}
 diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
-index 1ddad2b79..93a7a4b40 100644
+index ad6ae078b..b8a8de24c 100644
 --- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
 @@ -192,6 +192,19 @@ export const conversationTools: ConnectorTool[] = [
@@ -325,10 +325,10 @@ index 1ddad2b79..93a7a4b40 100644
    {
      name: "react",
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index f115df81b..90cfda3d1 100644
+index c2ffd5822..7f524288b 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -45,6 +45,8 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -46,6 +46,8 @@ export const BUILTIN_TOOL_NAMES = [
    "lesson_script_so_far",
    // Sticks (patch 0021): a Stick reacts to the owner's message with one emoji.
    "react",
@@ -338,10 +338,10 @@ index f115df81b..90cfda3d1 100644
    "onboarding_state",
    "onboarding_save_answer",
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index 201a839db..ccb510c5a 100644
+index ef72cb46f..1c0ac0e7e 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -63,6 +63,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+@@ -65,6 +65,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",
@@ -350,7 +350,7 @@ index 201a839db..ccb510c5a 100644
    // Sticks (patch 0027): pure arithmetic.
    "calculate",
    "purchase_status",
-@@ -357,6 +359,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+@@ -366,6 +368,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "list_secrets",
    "message_user",
    "react",

@@ -16,10 +16,10 @@ Fixed by Claude Duet (Ray 2026-12-17).
  2 files changed, 11 insertions(+), 6 deletions(-)
 
 diff --git a/apps/api/src/routes/models.ts b/apps/api/src/routes/models.ts
-index 13e51fb..146206a 100644
+index 24b65c660..6979fee8a 100644
 --- a/apps/api/src/routes/models.ts
 +++ b/apps/api/src/routes/models.ts
-@@ -23,6 +23,7 @@ import {
+@@ -24,6 +24,7 @@ import {
    selectDefaultCredentialId,
    serializeModelSecret,
    setMediaModel,
@@ -27,7 +27,7 @@ index 13e51fb..146206a 100644
    storedOpenAiCompatibleProbeHeaders,
    storedOpenAiCompatibleProbeKey,
    subscriptionSignInChoice,
-@@ -645,10 +646,11 @@ export function modelsRoutes(ctx: RouterContext) {
+@@ -668,10 +669,11 @@ export function modelsRoutes(ctx: RouterContext) {
                    },
                    select: { organizationModelConnectionId: true, organizationModelProvider: true },
                  });
@@ -44,10 +44,10 @@ index 13e51fb..146206a 100644
                      message: `No model credential is connected for ${input.provider}.`,
                    });
 diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
-index f9df3ac..81da6cc 100644
+index 3a1943537..437bad4d3 100644
 --- a/packages/adapters/src/models/model-selection.ts
 +++ b/packages/adapters/src/models/model-selection.ts
-@@ -855,9 +855,11 @@ export async function validateBotModelChange(
+@@ -886,9 +886,11 @@ export async function validateBotModelChange(
      if (!modelProviderAllowed(modelProviderAllowlist(), provider)) {
        return { ok: false, error: MODEL_PROVIDER_NOT_ALLOWED_ERROR };
      }
@@ -60,7 +60,7 @@ index f9df3ac..81da6cc 100644
        (await hasHostedModelCredits(deps.prisma, scope, provider));
      const credential = hosted
        ? null
-@@ -871,7 +873,8 @@ export async function validateBotModelChange(
+@@ -902,7 +904,8 @@ export async function validateBotModelChange(
            ? approvedModelCreditOffering(provider, model)
            : isCatalogModelChoice(provider, model))
        ) {
@@ -70,6 +70,3 @@ index f9df3ac..81da6cc 100644
            return { ok: false, error: MODEL_UNPRICED_FOR_CREDITS_ERROR };
          const allowed = listPiCatalog().find(
            (entry) => entry.provider === provider && entry.id === model,
--- 
-2.43.0
-

@@ -7,7 +7,7 @@ Sticks: let the engine meter chat runs through Pulsar credits (overlay/apps/stic
 A refusal is terminal (no backup model) and its friendly text is the run's visible summary.
 ---
 diff --git a/packages/adapters/src/runs/turn/run-model.ts b/packages/adapters/src/runs/turn/run-model.ts
-index 4b3ca8096..3b7be8adf 100644
+index 78ec0be3a..ba298883c 100644
 --- a/packages/adapters/src/runs/turn/run-model.ts
 +++ b/packages/adapters/src/runs/turn/run-model.ts
 @@ -3,6 +3,7 @@ import type {
@@ -18,7 +18,7 @@ index 4b3ca8096..3b7be8adf 100644
    ModelCredentialFailedState,
    ModelCredentialRetireReason,
  } from "@rakazo/adapter-kit";
-@@ -91,6 +92,8 @@ export function isTerminalModelSetupError(error: unknown): boolean {
+@@ -92,6 +93,8 @@ export function isTerminalModelSetupError(error: unknown): boolean {
      error instanceof UnavailableModelForAuthError ||
      error instanceof ModelCreditConnectionUnavailableError ||
      error instanceof HostedModelCreditsRequiredError ||
@@ -27,7 +27,7 @@ index 4b3ca8096..3b7be8adf 100644
      isRetiredModelCredentialError(error) ||
      (error instanceof Error &&
        (error.message === CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE ||
-@@ -184,6 +187,12 @@ export async function modelCreditBillingEnabled(
+@@ -185,6 +188,12 @@ export async function modelCreditBillingEnabled(
    );
  }
  
@@ -40,7 +40,7 @@ index 4b3ca8096..3b7be8adf 100644
  export async function resolveModelKey(...args: Parameters<typeof resolveModelKeyMaterial>) {
    const [deps, userId, spaceId, , provider] = args;
    const selectedConnection = args[7]?.connectionId;
-@@ -247,9 +256,9 @@ export async function resolveModelKey(...args: Parameters<typeof resolveModelKey
+@@ -248,9 +257,9 @@ export async function resolveModelKey(...args: Parameters<typeof resolveModelKey
    const apiKey = material.apiKey ?? runtimeKey;
    if (apiKey) args[6]?.([apiKey]);
    const callObserver =
@@ -53,10 +53,10 @@ index 4b3ca8096..3b7be8adf 100644
      creditOfferingId ??
      (!operatorFunded && !credential
 diff --git a/packages/core/src/runs/run-error.ts b/packages/core/src/runs/run-error.ts
-index ac3e1e17b..cc3301dcd 100644
+index a346601ea..e58fba962 100644
 --- a/packages/core/src/runs/run-error.ts
 +++ b/packages/core/src/runs/run-error.ts
-@@ -150,6 +150,22 @@ const MODEL_CONNECTION_RUN_ERRORS = new Set([
+@@ -152,6 +152,22 @@ const MODEL_CONNECTION_RUN_ERRORS = new Set([
    MODEL_CREDITS_EXHAUSTED_ERROR,
    MODEL_UNPRICED_FOR_CREDITS_ERROR,
  ]);
@@ -79,7 +79,7 @@ index ac3e1e17b..cc3301dcd 100644
  const APP_RUN_ERRORS = new Set([
    ...MODEL_OUTPUT_RUN_ERRORS,
    ...MODEL_CONNECTION_RUN_ERRORS,
-@@ -410,6 +426,7 @@ export function normalizeRunError(
+@@ -413,6 +429,7 @@ export function normalizeRunError(
    }
    if (isComputerAllowanceUsed(trimmed)) return { summary: details, details, recovery: "plan" };
    // Preserve only known recovery advice: provider diagnostics can also be plain text.

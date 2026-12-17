@@ -11,7 +11,6 @@
 0008-stamp-turn-time-on-every-reply.patch
 0009-browse-freely-per-bot.patch
 0010-prompt-injection-guards.patch
-0012-reject-malformed-content-length-headers-in-bounded.patch
 0014-refuse-stick-adding-tool-servers.patch
 0015-ask-before-stick-installs.patch
 0016-sticks-platform-skill.patch
@@ -60,7 +59,6 @@
 0060-tender-ask-details.patch
 0061-tender-ask-kind.patch
 0062-list-files-makes-missing-folder.patch
-0063-provider-logins-skip-vault-previews.patch
 0064-say-what-is-missing.patch
 0065-correct-reply-after-person-points-it-out.patch
 0066-tender-finds-display-only.patch

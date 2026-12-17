@@ -6,10 +6,10 @@ Subject: [PATCH] Sticks: flag soft tool failures
 Sticks: a tool that returns { error } or isError without throwing is reported to the model as a failed call, not plain text (Ray, 2026-12-03: Sticks claimed work that failed).
 ---
 diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
-index 59a7ff21d..145e3f88d 100644
+index 506615fc2..8cfd5b2ef 100644
 --- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
 +++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
-@@ -744,9 +744,10 @@ function toAgentTool(
+@@ -616,9 +616,10 @@ function toAgentTool(
                  details: { error: "no executor" },
                };
              })();
@@ -22,7 +22,7 @@ index 59a7ff21d..145e3f88d 100644
              // Counted when the call finishes, so parallel siblings have taken their slots.
              const budgetWarning = host.steersBudgetWarning
                ? undefined
-@@ -1087,3 +1088,16 @@ export function createQueue(): EventQueue {
+@@ -945,3 +946,16 @@ export function createQueue(): EventQueue {
      },
    };
  }

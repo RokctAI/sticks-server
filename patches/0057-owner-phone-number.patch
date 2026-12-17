@@ -15,10 +15,10 @@ Subject: [PATCH] Sticks: owner phone number on the account
  create mode 100644 packages/db/prisma/migrations/20261231230000_user_phone/migration.sql
 
 diff --git a/apps/api/src/router.test.ts b/apps/api/src/router.test.ts
-index 51fcd8e7e..926c23109 100644
+index 9fdb0042e..03b97c3ee 100644
 --- a/apps/api/src/router.test.ts
 +++ b/apps/api/src/router.test.ts
-@@ -407,6 +407,16 @@ describe("account preferences", () => {
+@@ -408,6 +408,16 @@ describe("account preferences", () => {
      });
    });
  
@@ -36,11 +36,11 @@ index 51fcd8e7e..926c23109 100644
      const { deps, actor, update } = preferencesDeps("organic");
      const client = createRouterClient(createRouter(deps), { context: { actor } as never });
 diff --git a/apps/api/src/routes/account.ts b/apps/api/src/routes/account.ts
-index 952c40581..6cd28b553 100644
+index 170fb0c54..1ba980f0e 100644
 --- a/apps/api/src/routes/account.ts
 +++ b/apps/api/src/routes/account.ts
-@@ -293,6 +293,7 @@ export function accountRoutes(ctx: RouterContext) {
-         const updatingLabs = input.labToggle !== undefined;
+@@ -312,6 +312,7 @@ export function accountRoutes(ctx: RouterContext) {
+         const dismissChangelogIds = input.dismissChangelogIds;
          const baseData = {
            ...(input.locale === undefined ? {} : { locale: input.locale }),
 +          ...(input.phone === undefined ? {} : { phone: input.phone || null }),
@@ -48,10 +48,10 @@ index 952c40581..6cd28b553 100644
            ...input.chatPreferences,
          };
 diff --git a/apps/api/src/routes/shared.ts b/apps/api/src/routes/shared.ts
-index 5b081f90c..69d019dc0 100644
+index 98d8331e5..4c81c81bc 100644
 --- a/apps/api/src/routes/shared.ts
 +++ b/apps/api/src/routes/shared.ts
-@@ -44,6 +44,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
+@@ -46,6 +46,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
          email: true,
          name: true,
          timezone: true,
@@ -59,7 +59,7 @@ index 5b081f90c..69d019dc0 100644
          locale: true,
          botAvatarSet: true,
          ...chatPreferencesSelect,
-@@ -109,6 +110,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
+@@ -114,6 +115,7 @@ export async function meDto(deps: RouterDeps, actor: Actor): Promise<Me> {
      botAvatarSet: resolveBotAvatarSet(user.botAvatarSet),
      chatPreferences: AccountChatPreferencesSchema.parse(user),
      timezone: user.timezone ?? null,
@@ -68,10 +68,10 @@ index 5b081f90c..69d019dc0 100644
      billingEnabled: Boolean(deps.billing),
      // Only billing deployments ask; self-hosted installs never see the survey.
 diff --git a/packages/contracts/src/account/account-rpc.ts b/packages/contracts/src/account/account-rpc.ts
-index 443f2dcb8..3a0e3b02b 100644
+index 95faf01ca..3be9ecb03 100644
 --- a/packages/contracts/src/account/account-rpc.ts
 +++ b/packages/contracts/src/account/account-rpc.ts
-@@ -93,6 +93,8 @@ export const accountRpc = {
+@@ -110,6 +110,8 @@ export const accountRpc = {
              timezone: TimeZoneSchema.nullable().optional(),
              /** The language the app runs in, so emails can be written in it. */
              locale: AppLocaleSchema.optional(),
@@ -79,17 +79,17 @@ index 443f2dcb8..3a0e3b02b 100644
 +            phone: z.string().trim().max(32).regex(/^[+0-9 ()-]*$/, "Use digits, spaces and +").optional(),
              /** Toggles one Labs feature without disturbing other stored lab keys. */
              labToggle: z.object({ feature: LabFeatureSchema, enabled: z.boolean() }).optional(),
-           })
-@@ -103,6 +105,7 @@ export const accountRpc = {
+             /** Marks one or more product changelog entries dismissed for this account. */
+@@ -122,6 +124,7 @@ export const accountRpc = {
                input.chatPreferences !== undefined ||
                input.timezone !== undefined ||
                input.locale !== undefined ||
 +              input.phone !== undefined ||
-               input.labToggle !== undefined,
+               input.labToggle !== undefined ||
+               input.dismissChangelogIds !== undefined,
              { message: "Nothing to update" },
-           ),
 diff --git a/packages/contracts/src/account/me.ts b/packages/contracts/src/account/me.ts
-index 505611d91..3251e5446 100644
+index afaffa7df..ece0fbe15 100644
 --- a/packages/contracts/src/account/me.ts
 +++ b/packages/contracts/src/account/me.ts
 @@ -63,6 +63,8 @@ export const MeSchema = z.object({
@@ -110,10 +110,10 @@ index 000000000..aed14323b
 +-- The owner's phone number, typed on the profile page (unverified).
 +ALTER TABLE "user" ADD COLUMN "phone" TEXT;
 diff --git a/packages/db/prisma/schema.prisma b/packages/db/prisma/schema.prisma
-index 291de567e..04f53d138 100644
+index c4910dec9..c28c0f9f4 100644
 --- a/packages/db/prisma/schema.prisma
 +++ b/packages/db/prisma/schema.prisma
-@@ -76,6 +76,8 @@ model User {
+@@ -79,6 +79,8 @@ model User {
    notificationSounds           Boolean                       @default(false)
    /// IANA timezone such as "Pacific/Auckland". Null until set; bots then get UTC only.
    timezone                    String?

@@ -9,10 +9,10 @@ Subject: [PATCH] Sticks: models/setDefault accepts the member's team
  1 file changed, 19 insertions(+), 2 deletions(-)
 
 diff --git a/apps/api/src/routes/models.ts b/apps/api/src/routes/models.ts
-index 0740c95..13e51fb 100644
+index f2a36c738..24b65c660 100644
 --- a/apps/api/src/routes/models.ts
 +++ b/apps/api/src/routes/models.ts
-@@ -637,9 +637,26 @@ export function modelsRoutes(ctx: RouterContext) {
+@@ -660,9 +660,26 @@ export function modelsRoutes(ctx: RouterContext) {
              async (tx) => {
                const { preferences, candidates } = await loadModelState(tx);
                if (candidates.length === 0) {
@@ -41,6 +41,3 @@ index 0740c95..13e51fb 100644
                }
                if (thinking.secret) {
                  const current = await tx.secret.findFirst({
--- 
-2.43.0
-

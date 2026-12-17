@@ -7,10 +7,10 @@ A tender Accept/Decline card is posted by code (tender-asks.ts); its answer is t
 here so a Decline never starts a turn.
 ---
 diff --git a/packages/db/src/threads/thread-ask.ts b/packages/db/src/threads/thread-ask.ts
-index 2440175d6..1e03405ba 100644
+index 0f00e0591..ee5e7ebbf 100644
 --- a/packages/db/src/threads/thread-ask.ts
 +++ b/packages/db/src/threads/thread-ask.ts
-@@ -629,12 +629,19 @@ async function commitAnswerRunInput(
+@@ -634,12 +634,19 @@ async function commitAnswerRunInput(
    };
  }
  

@@ -7,7 +7,7 @@ Upstream tests use stand-in databases without that lookup; withStickAssignments 
 (actor is the owner, no assignments), which is what those tests assume. Test files only.
 ---
 diff --git a/apps/api/src/account/onboarding.test.ts b/apps/api/src/account/onboarding.test.ts
-index 6155edd78..6ddd385c3 100644
+index caa65f59a..c534f6f86 100644
 --- a/apps/api/src/account/onboarding.test.ts
 +++ b/apps/api/src/account/onboarding.test.ts
 @@ -2,6 +2,7 @@ import type * as db from "@rakazo/db";
@@ -27,18 +27,18 @@ index 6155edd78..6ddd385c3 100644
      userId: "user",
      spaceId: "space",
 diff --git a/apps/api/src/bots/bot-export.test.ts b/apps/api/src/bots/bot-export.test.ts
-index cbebf29f6..5e85f6374 100644
+index 19cf95dc4..334314694 100644
 --- a/apps/api/src/bots/bot-export.test.ts
 +++ b/apps/api/src/bots/bot-export.test.ts
-@@ -5,6 +5,7 @@ import { Hono } from "hono";
+@@ -9,6 +9,7 @@ import { Hono } from "hono";
  import { describe, expect, it, vi } from "vitest";
  import { handleHttpError } from "../rpc-errors.js";
- import { mountBotsExportRoute } from "./bot-export.js";
+ import { exportBotManifest, mountBotsExportRoute } from "./bot-export.js";
 +import { withStickAssignments } from "../../../../packages/db/src/bots/sticks-assigned-scope.test-support.js";
  
  const actor: Actor = {
    userId: "user-1",
-@@ -68,7 +69,7 @@ function exportApp(prisma: ReturnType<typeof botDb>, home = homeOf()) {
+@@ -77,7 +78,7 @@ function exportApp(prisma: ReturnType<typeof botDb>, home = homeOf()) {
    const grant = () =>
      issue(JSON.stringify({ userId: actor.userId, spaceId: actor.spaceId, botIds: [juniper.id] }));
    mountBotsExportRoute(app, {
@@ -88,10 +88,10 @@ index c0514a860..6aeaca022 100644
    await expect(skills.start(actor, "bot-1", "File expenses")).rejects.toThrow(IsolationError);
    expect(cancel).not.toHaveBeenCalled();
 diff --git a/apps/api/src/computers/computer-boot.test.ts b/apps/api/src/computers/computer-boot.test.ts
-index 86b750630..c071d49ee 100644
+index d57d3c3e5..a15cb92f7 100644
 --- a/apps/api/src/computers/computer-boot.test.ts
 +++ b/apps/api/src/computers/computer-boot.test.ts
-@@ -13,7 +13,13 @@ import type { PrismaClient } from "@rakazo/db";
+@@ -15,7 +15,13 @@ import type { PrismaClient } from "@rakazo/db";
  import { PRIVATE_CHAT_COMPUTER_OFF, Prisma } from "@rakazo/db";
  import { beforeEach, describe, expect, it, vi } from "vitest";
  import type { RouterDeps } from "../router.js";
@@ -104,8 +104,8 @@ index 86b750630..c071d49ee 100644
 +  return createUpstreamRouter(deps);
 +};
  import { handleRpcError } from "../rpc-errors.js";
+ import { recordUnavailableSandbox } from "./computer-control.js";
  
- const lifecycle = vi.hoisted(() => ({
 diff --git a/apps/api/src/computers/computer-stop.test.ts b/apps/api/src/computers/computer-stop.test.ts
 index b030e56fd..2ff0a56ce 100644
 --- a/apps/api/src/computers/computer-stop.test.ts
@@ -126,7 +126,7 @@ index b030e56fd..2ff0a56ce 100644
  // The plan's size is read from billing, which these Prisma doubles do not model.
  vi.mock("@rakazo/db", async (importOriginal) => ({
 diff --git a/apps/api/src/content/artifact-routes.test.ts b/apps/api/src/content/artifact-routes.test.ts
-index 1234537cb..6592c67fb 100644
+index 6b3f630be..0fa405452 100644
 --- a/apps/api/src/content/artifact-routes.test.ts
 +++ b/apps/api/src/content/artifact-routes.test.ts
 @@ -8,6 +8,7 @@ import type { PrismaClient } from "@rakazo/db";
@@ -137,7 +137,7 @@ index 1234537cb..6592c67fb 100644
  
  const ARTIFACT_HTTP_PATH = "/api/artifacts";
  
-@@ -108,7 +109,7 @@ function createHarness(maxUploadSizeBytes = 64) {
+@@ -118,7 +119,7 @@ function createHarness(maxUploadSizeBytes = 64) {
      const app = new Hono();
      mountArtifactHttpRoutes(
        app,
@@ -147,7 +147,7 @@ index 1234537cb..6592c67fb 100644
        { webOrigin: "https://app.example.test" } as never,
      );
 diff --git a/apps/api/src/integrations/mcp-approval.test.ts b/apps/api/src/integrations/mcp-approval.test.ts
-index dbffee6d8..3645c2378 100644
+index d8f32b27c..9e553fb83 100644
 --- a/apps/api/src/integrations/mcp-approval.test.ts
 +++ b/apps/api/src/integrations/mcp-approval.test.ts
 @@ -6,6 +6,7 @@ import {
@@ -158,7 +158,7 @@ index dbffee6d8..3645c2378 100644
  
  vi.mock("@rakazo/db", async (original) => ({
    ...(await original<typeof db>()),
-@@ -35,6 +36,7 @@ function fixture(blocks: unknown[]) {
+@@ -39,6 +40,7 @@ function fixture(blocks: unknown[]) {
      },
      events: { notify: vi.fn() },
    } as unknown as Parameters<typeof resolveMcpApprovalCards>[0];
@@ -167,7 +167,7 @@ index dbffee6d8..3645c2378 100644
      userId: "user",
      spaceId: "space",
 diff --git a/apps/api/src/router-test-support.ts b/apps/api/src/router-test-support.ts
-index 0b46dbf86..e64edd54f 100644
+index a825b9c30..2cb08f1e2 100644
 --- a/apps/api/src/router-test-support.ts
 +++ b/apps/api/src/router-test-support.ts
 @@ -3,6 +3,7 @@ import { onError } from "@orpc/server";
@@ -178,7 +178,7 @@ index 0b46dbf86..e64edd54f 100644
  import type { RouterDeps } from "./router.js";
  import {
    createRouter as createRouterWith,
-@@ -24,6 +25,7 @@ function withUnpausedSpaces(prisma: RouterDeps["prisma"]) {
+@@ -38,6 +39,7 @@ function withUnpausedSpaces(prisma: RouterDeps["prisma"]) {
  
  const withRoleDeps = (deps: RouterDeps) => {
    withModelRoles(deps.prisma);
@@ -206,7 +206,7 @@ index 95ac456cf..2111efe8c 100644
  function fixture() {
    const actor = {
 diff --git a/packages/db/src/bots/bot-repository.test.ts b/packages/db/src/bots/bot-repository.test.ts
-index ed830d9e0..ee021650f 100644
+index b0d863915..04c2aa772 100644
 --- a/packages/db/src/bots/bot-repository.test.ts
 +++ b/packages/db/src/bots/bot-repository.test.ts
 @@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
@@ -347,7 +347,7 @@ index ed830d9e0..ee021650f 100644
  
      await expect(repos.listSpaceBotsForSpaces(["ws-2"], "user-1")).resolves.toEqual([
        {
-@@ -579,7 +580,7 @@ describe("createRepos.reorderBots", () => {
+@@ -587,7 +588,7 @@ describe("createRepos.reorderBots", () => {
        spacePolicy: { findUnique: async () => null },
        $transaction: vi.fn((run: (client: typeof tx) => Promise<void>) => run(tx)),
      };
@@ -356,7 +356,7 @@ index ed830d9e0..ee021650f 100644
    }
  
    it("writes each owned bot's requested position", async () => {
-@@ -645,7 +646,7 @@ it("finds incoming calls independently of the sidebar message window", async ()
+@@ -653,7 +654,7 @@ it("finds incoming calls independently of the sidebar message window", async ()
      $queryRaw: vi.fn(async () => []),
    } as unknown as PrismaClient;
    const now = Date.now();
@@ -365,7 +365,7 @@ index ed830d9e0..ee021650f 100644
      phoneCallsEnabled: true,
      phoneCallRingSeconds: 90,
    }).listBots(actor);
-@@ -669,7 +670,7 @@ it("finds incoming calls independently of the sidebar message window", async ()
+@@ -677,7 +678,7 @@ it("finds incoming calls independently of the sidebar message window", async ()
    expect(messageQuery).toHaveBeenCalledOnce();
    expect(bots[1]?.incomingCall).toBeNull();
    messageQuery.mockClear();
@@ -374,7 +374,7 @@ index ed830d9e0..ee021650f 100644
    expect(messageQuery).not.toHaveBeenCalled();
  });
  
-@@ -719,7 +720,7 @@ describe("createRepos.createBot computer", () => {
+@@ -727,7 +728,7 @@ describe("createRepos.createBot computer", () => {
      vi.stubEnv("COMPUTER_DEFAULT_MODE", env);
      try {
        const { prisma, upserts } = createFakePrisma();

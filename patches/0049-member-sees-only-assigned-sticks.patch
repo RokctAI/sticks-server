@@ -5,44 +5,39 @@ Subject: [PATCH] Sticks: Limit a space member to the Sticks assigned to them
 
 Sticks (Ray 2026-12-06): staff sign in only to work with their assigned Stick.
 ---
- apps/api/src/bots/bot-thread.ts               |  4 +--
+ apps/api/src/bots/bot-thread.ts               |  4 ++-
  packages/db/src/bots/bot-repository.ts        |  5 +--
  .../db/src/bots/sticks-assigned-scope.test.ts | 25 +++++++++++++++
  packages/db/src/bots/sticks-assigned-scope.ts | 32 +++++++++++++++++++
  packages/db/src/index.ts                      |  1 +
- 5 files changed, 63 insertions(+), 4 deletions(-)
+ 5 files changed, 64 insertions(+), 3 deletions(-)
  create mode 100644 packages/db/src/bots/sticks-assigned-scope.test.ts
  create mode 100644 packages/db/src/bots/sticks-assigned-scope.ts
 
 diff --git a/apps/api/src/bots/bot-thread.ts b/apps/api/src/bots/bot-thread.ts
-index 68057079a..21ad40dfc 100644
+index 9f2135550..9aa519823 100644
 --- a/apps/api/src/bots/bot-thread.ts
 +++ b/apps/api/src/bots/bot-thread.ts
-@@ -1,6 +1,12 @@
- import type { Actor } from "@rakazo/contracts";
- import type { PrismaClient, ThreadEvents } from "@rakazo/db";
--import { ensureMemberThread, IsolationError, isPrivateBot } from "@rakazo/db";
-+import {
-+  ensureMemberThread,
-+  IsolationError,
-+  isPrivateBot,
+@@ -5,6 +5,8 @@ import {
+   IsolationError,
+   isPrivateBot,
+   safeIsSpaceOwner,
 +  sticksAllowedBotIds,
 +  sticksBotIdFilter,
-+} from "@rakazo/db";
+   visibleBotWhere,
+ } from "@rakazo/db";
  
- export type BotThreadDeps = {
-   prisma: PrismaClient;
-@@ -10,7 +16,7 @@ export type BotThreadDeps = {
- /** The person's chat with a bot: its shared chat, or their own while the bot is private. */
- export async function requireBotThread(deps: BotThreadDeps, actor: Actor, botId: string) {
+@@ -18,7 +20,7 @@ export async function requireBotThread(deps: BotThreadDeps, actor: Actor, botId:
+   const spaceOwner = await safeIsSpaceOwner(deps.prisma, actor);
    const bot = await deps.prisma.bot.findFirst({
--    where: { id: botId, spaceId: actor.spaceId },
-+    where: { id: sticksBotIdFilter(await sticksAllowedBotIds(deps.prisma, actor), botId), spaceId: actor.spaceId },
-     include: { thread: true },
-   });
-   if (!bot) throw new IsolationError();
+     where: {
+-      id: botId,
++      id: sticksBotIdFilter(await sticksAllowedBotIds(deps.prisma, actor), botId),
+       spaceId: actor.spaceId,
+       AND: [visibleBotWhere(actor.userId, spaceOwner)],
+     },
 diff --git a/packages/db/src/bots/bot-repository.ts b/packages/db/src/bots/bot-repository.ts
-index 16c6123e5..6a7b75a80 100644
+index 4bc6363b8..875f4d84b 100644
 --- a/packages/db/src/bots/bot-repository.ts
 +++ b/packages/db/src/bots/bot-repository.ts
 @@ -1,3 +1,4 @@
@@ -50,18 +45,18 @@ index 16c6123e5..6a7b75a80 100644
  import type {
    Actor,
    Bot,
-@@ -333,7 +334,7 @@ export function createRepos(
-     options: { archived?: boolean; botId?: string },
+@@ -371,7 +372,7 @@ export function createRepos(
+     options: { archived?: boolean; botId?: string; detail?: boolean },
    ): Promise<Bot[]> {
-     const where = {
+     const spaceBots = {
 -      id: options.botId,
-+          id: sticksBotIdFilter(await sticksAllowedBotIds(prisma, actor), options.botId),
++      id: sticksBotIdFilter(await sticksAllowedBotIds(prisma, actor), options.botId),
        spaceId: actor.spaceId,
        archivedAt: options.archived ? { not: null } : null,
      } satisfies Prisma.BotWhereInput;
-@@ -567,7 +568,7 @@ export function createRepos(
+@@ -630,7 +631,7 @@ export function createRepos(
      async getBot(actor: Actor, botId: string, options: { includeArchived?: boolean } = {}) {
-       const bot = await prisma.bot.findFirst({
+       const row = await prisma.bot.findFirst({
          where: {
 -          id: botId,
 +          id: sticksBotIdFilter(await sticksAllowedBotIds(prisma, actor), botId),
@@ -138,10 +133,10 @@ index 000000000..d9334ee64
 +  return allowed.includes(botId) ? botId : { in: [] };
 +}
 diff --git a/packages/db/src/index.ts b/packages/db/src/index.ts
-index ac922ac89..bbc5bc812 100644
+index 010f133ff..cfc2afea0 100644
 --- a/packages/db/src/index.ts
 +++ b/packages/db/src/index.ts
-@@ -115,3 +115,4 @@ export {
+@@ -122,3 +122,4 @@ export {
  export * from "./threads/thread-takeover.js";
  export * from "./threads/tool-questions.js";
  export * from "./threads/unread-inbox-chats.js";

@@ -9,10 +9,10 @@ Subject: [PATCH] Sticks: Hold routine wakeups while the engine drains for an upd
  1 file changed, 8 insertions(+)
 
 diff --git a/packages/adapters/src/runs/assembly/run-routines.ts b/packages/adapters/src/runs/assembly/run-routines.ts
-index 5414b15f4..54e2424b4 100644
+index d44818732..5e821746a 100644
 --- a/packages/adapters/src/runs/assembly/run-routines.ts
 +++ b/packages/adapters/src/runs/assembly/run-routines.ts
-@@ -164,7 +164,15 @@ async function gatesAllow(routine: { id: string; botId: string; spaceId: string
+@@ -169,7 +169,15 @@ async function gatesAllow(routine: { id: string; botId: string; spaceId: string
    return true;
  }
  
