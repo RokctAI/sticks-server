@@ -70,6 +70,8 @@ export type CreditsAnswer = {
   balance_micros?: number | undefined;
   low?: boolean | undefined;
   used_percent?: number | undefined;
+  /** The hub lets this tenant run on credit past its limit (credits-wrap-up.ts). */
+  run_on_credit?: boolean | undefined;
   renews_at?: string | undefined;
   added_micros?: number | undefined;
   packs?: Array<{ product_id: string; credits: number; web_price_zar?: string }> | undefined;

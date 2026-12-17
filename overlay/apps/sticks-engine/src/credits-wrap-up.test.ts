@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { sticksTurnSteer, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { creditsRunHook } from "./credits-run-hook.js";
-import { CreditSettingsError, saveRunOnCredit, WRAP_UP_NOTE, wrapUpDue, wrapUpPercent } from "./credits-wrap-up.js";
+import { hubAllowsCredit, WRAP_UP_NOTE, wrapUpDue, wrapUpPercent } from "./credits-wrap-up.js";
 import { keepGoingAfterRun, type KeepGoingDeps } from "./keep-going-wiring.js";
 import { CreditsRefused, creditsState, type CreditsAnswer, type CreditsTransport } from "./pulsar-credits.js";
 
@@ -9,7 +9,7 @@ const call = (runId: string, maxCostUsd = 0.01) => ({ runId, provider: "p", mode
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 /** A Pulsar with a balance; reserve and extend give 100 credits each time. */
-function pulsar(balance: { balance_micros?: number; used_percent?: number }) {
+function pulsar(balance: { balance_micros?: number; used_percent?: number; run_on_credit?: boolean }) {
   const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
   const t: CreditsTransport = {
     call: async (path, body): Promise<CreditsAnswer> => {
@@ -22,12 +22,11 @@ function pulsar(balance: { balance_micros?: number; used_percent?: number }) {
   return { t, calls };
 }
 
-/** SQL stand-in: the Stick's organization, the owner's setting, and every write kept. */
-function db(opts: { runOnCredit?: boolean } = {}) {
+/** SQL stand-in: the Stick's organization, and every write kept. */
+function db() {
   const writes: Array<{ sql: string; v: unknown[] }> = [];
   const query = async (sql: string, v: unknown[] = []) => {
     if (sql.includes(`AS org FROM bots`)) return [{ org: "org1" }];
-    if (sql.includes("SELECT run_on_credit")) return opts.runOnCredit ? [{ run_on_credit: true }] : [];
     writes.push({ sql, v });
     return [] as unknown[];
   };
@@ -79,13 +78,12 @@ describe("a run near the credit limit", () => {
     expect(hook.holding("r1")).toBe(false);
   });
 
-  it("is not asked to wrap up when the owner lets Sticks run on credit", async () => {
-    const { t, calls } = pulsar({ used_percent: 99, balance_micros: 0 });
-    const hook = creditsRunHook(t, db({ runOnCredit: true }).query, async () => "bot1");
+  it("is not asked to wrap up when the hub lets the tenant run on credit", async () => {
+    const { t } = pulsar({ used_percent: 99, balance_micros: 0, run_on_credit: true });
+    const hook = creditsRunHook(t, db().query, async () => "bot1");
     await hook.observer({ userId: "u1", spaceId: "s1" }).beforeCall(call("r1"));
     await settle();
     expect(hook.steer({ runId: "r1" })).toBeUndefined();
-    expect(calls.some((c) => c.path === "/credits/balance")).toBe(false);
   });
 
   it("keep-going does not push a Stick on after a run that wrapped up", async () => {
@@ -117,9 +115,9 @@ describe("a run at zero", () => {
     expect(added).toEqual([400_000]);
   });
 
-  it("asks for more as before when the owner lets Sticks run on credit", async () => {
-    const { t, calls } = pulsar({ used_percent: 100, balance_micros: 0 });
-    const hook = creditsRunHook(t, db({ runOnCredit: true }).query, async () => "bot1");
+  it("asks for more as before when the hub lets the tenant run on credit", async () => {
+    const { t, calls } = pulsar({ used_percent: 100, balance_micros: 0, run_on_credit: true });
+    const hook = creditsRunHook(t, db().query, async () => "bot1");
     const observer = hook.observer({ userId: "u1", spaceId: "s1" });
     for (let i = 0; i < 4; i++) await observer.beforeCall(call("r1", 0.3));
     expect(calls.some((c) => c.path === "/credits/extend")).toBe(true);
@@ -137,9 +135,19 @@ describe("the app's view while Sticks wrap up", () => {
   });
 });
 
-describe("the owner's run-on-credit setting", () => {
-  it("takes only true or false", async () => {
-    await expect(saveRunOnCredit(db().query, "org1", "yes", "u1")).rejects.toBeInstanceOf(CreditSettingsError);
-    expect(await saveRunOnCredit(db().query, "org1", true, "u1")).toBe(true);
+describe("who decides on running on credit", () => {
+  it("is the hub, and only an explicit true lets a tenant run on credit", () => {
+    expect(hubAllowsCredit({ run_on_credit: true })).toBe(true);
+    expect(hubAllowsCredit({ run_on_credit: "true" })).toBe(false);
+    expect(hubAllowsCredit({})).toBe(false);
+    expect(hubAllowsCredit(undefined)).toBe(false);
+  });
+
+  it("wraps up as usual when the hub says nothing about credit", async () => {
+    const { t } = pulsar({ used_percent: 95, balance_micros: 500_000 });
+    const hook = creditsRunHook(t, db().query, async () => "bot1");
+    await hook.observer({ userId: "u1", spaceId: "s1" }).beforeCall(call("r1"));
+    await settle();
+    expect(hook.steer({ runId: "r1" })).toBe(WRAP_UP_NOTE);
   });
 });

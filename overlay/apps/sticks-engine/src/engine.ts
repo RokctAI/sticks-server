@@ -60,7 +60,7 @@ import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
-import { CreditSettingsError, readRunOnCredit, saveRunOnCredit, WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
+import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
@@ -1421,25 +1421,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const org = await orgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json({ cleared: await acknowledgeCreditsBack(sql, org) });
-    });
-    // Run on credit (credits-wrap-up.ts, Ray 2026-12-17): GET /internal/credits/settings -> {owner, run_on_credit};
-    // POST {run_on_credit: true | false} sets it, owner only. Off: Sticks wrap up near the limit and stop at zero.
-    handles.app.get("/internal/credits/settings", async (c) => {
-      const { org, owner } = await ownerOrgOfSession(c);
-      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ owner, run_on_credit: await readRunOnCredit(sql, org) });
-    });
-    handles.app.post("/internal/credits/settings", async (c) => {
-      const { user, org, owner } = await ownerOrgOfSession(c);
-      if (org === undefined || user === undefined) return c.json({ error: "unauthorized" }, 401);
-      if (!owner) return c.json({ error: "owner_only" }, 403);
-      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-      try {
-        return c.json({ run_on_credit: await saveRunOnCredit(sql, org, body.run_on_credit, user) });
-      } catch (error) {
-        if (error instanceof CreditSettingsError) return c.json({ error: error.message }, 400);
-        throw error;
-      }
     });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
