@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import {
   ADVISORY_SEATS, BOARD_CALLS_PATH, CHIEF_PROXY_SEAT, DIRECTOR_SEATS,
-  MINUTES_PATH, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls, proxyCard, regularDue,
-  sittingPrompt, SITTING_MAX_MS, type BoardDeps,
+  FAILED_PAUSE_MS, MINUTES_PATH, NO_MINUTES, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls,
+  pausedUntil, proxyCard, regularDue, sittingFailed, sittingPrompt, SITTING_MAX_MS, type BoardDeps,
 } from "./boards.js";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH } from "./board-notes.js";
 import { briefPrompt } from "./lead-stick.js";
@@ -151,6 +151,49 @@ describe("two boards (Ray 2026-12-11)", () => {
     const all = [...SEATS.advisory, ...SEATS.directors].map((s) => s.card).join(" ") + proxyCard("market", "m", "") + MARKET_WATCH_INSTRUCTIONS +
       sittingPrompt({ board: "directors", reason: "r", agenda: "1. x", operator: true, members: [] });
     expect(all).not.toMatch(/ROKCT|Rakazo/);
+  });
+});
+
+describe("a board pauses after sittings that wrote no minutes (Ray 2026-12-18)", () => {
+  const day = 86_400_000;
+  const failed = (id: string, closed: string) => ({ id, space_id: "s1", board: "directors", reason: "r", regular: false, seats: {}, proxies: {}, phase: "sitting", opened_at: new Date(new Date(closed).getTime() - 3 * 3_600_000), closed_at: new Date(closed), minutes: `Board of directors sat for: r. ${NO_MINUTES}` });
+
+  it("knows a failed sitting from one with minutes or still sitting", () => {
+    expect(sittingFailed({ closed_at: new Date(), minutes: `Advisory board sat for: x. ${NO_MINUTES}` })).toBe(true);
+    expect(sittingFailed({ closed_at: new Date(), minutes: "1. Advice: chase lapsed customers." })).toBe(false);
+    expect(sittingFailed({ closed_at: null, minutes: null })).toBe(false);
+    expect(sittingFailed({ closed_at: new Date(), minutes: null })).toBe(false); // closed before the filler line existed
+  });
+
+  it("waits 7 days after one failure, 14 after two, 28 at most; a sitting with minutes ends the pause", () => {
+    const at = (d: string) => ({ closed_at: new Date(d), minutes: `x. ${NO_MINUTES}` });
+    expect(pausedUntil([])).toBeUndefined();
+    expect(pausedUntil([at("2026-12-10T00:00:00Z")])).toEqual(new Date("2026-12-17T00:00:00Z"));
+    expect(pausedUntil([at("2026-12-10T00:00:00Z"), at("2026-12-09T00:00:00Z")])).toEqual(new Date("2026-12-24T00:00:00Z"));
+    const many = Array.from({ length: 6 }, (_, i) => at(`2026-12-${String(10 - i).padStart(2, "0")}T00:00:00Z`));
+    expect(pausedUntil(many)).toEqual(new Date(new Date("2026-12-10T00:00:00Z").getTime() + 28 * day));
+    expect(pausedUntil([{ closed_at: new Date("2026-12-10T00:00:00Z"), minutes: "1. Approved." }, at("2026-12-09T00:00:00Z")])).toBeUndefined();
+    expect(pausedUntil([{ closed_at: null, minutes: null }, at("2026-12-10T00:00:00Z")])).toEqual(new Date("2026-12-17T00:00:00Z"));
+  });
+
+  it("a called directors' sitting does not open again the next day after one that wrote no minutes", async () => {
+    const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "directors: approve the new van" }, sittings: [failed("d1", "2026-12-15T09:00:00Z")] });
+    expect((await boardsPass(f.deps, WED)).opened).toBe(0);
+    expect(f.started).toEqual([]);
+  });
+
+  it("sits again once the pause is over", async () => {
+    const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "directors: approve the new van" }, sittings: [failed("d1", "2026-12-08T09:00:00Z")] });
+    expect((await boardsPass(f.deps, new Date(new Date("2026-12-08T09:00:00Z").getTime() + FAILED_PAUSE_MS + 60_000))).opened).toBe(1);
+  });
+
+  it("the failed sitting itself is recorded with the line the pause looks for", async () => {
+    const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+    await boardsPass(f.deps, WED);
+    await boardsPass(f.deps, later(3_700_000));
+    await boardsPass(f.deps, later(3_700_000 + SITTING_MAX_MS + 60_000));
+    const s = f.sittings[f.sittings.length - 1]!;
+    expect(sittingFailed(s as { closed_at: Date; minutes: string })).toBe(true);
   });
 });
 
