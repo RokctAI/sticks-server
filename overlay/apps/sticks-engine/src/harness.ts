@@ -10,6 +10,7 @@
 //     switch can be measured per role and retired role by role. Escalation on failure runs in shadow first: the
 //     event is written as would_escalate, and nothing switches model yet.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { STUCK_CARD_TELL } from "./stuck-cards.js";
 
 /** Fix-it tries on the small profile; model-profile.ts gives each model its own. */
 export const MAX_FIX_TRIES = 2;
@@ -129,15 +130,25 @@ export function validationIn(body: unknown): PulsarValidation | undefined {
 export const STUCK_TELL =
   "If this stops you, tell the person in plain words what you tried and what was refused, and what they can do. Never answer only that you could not read them or their business.";
 
+/** The order to stop: tell the person, or, once the engine posted the "I'm stuck" card (stuck-cards.ts), only end the turn. */
+function stopTell(cardUp: boolean): string {
+  return cardUp ? STUCK_CARD_TELL : "Stop trying. Tell the person you are stuck, what you tried, and what you need from them.";
+}
+
+/** Fix-it tries left after `tries` refused calls on a profile allowing `maxTries`. */
+export function triesLeft(tries: number, maxTries: number = MAX_FIX_TRIES): number {
+  return Math.max(0, maxTries + 1 - tries);
+}
+
 /** What the model sees after a refused call: Pulsar's fix plus the tries left, or the order to stop and ask.
- *  `maxTries` is the model profile's fix-it tries. */
-export function fixItReply(v: PulsarValidation, tries: number, maxTries: number = MAX_FIX_TRIES): { status: number; body: Record<string, unknown> } {
-  const left = Math.max(0, maxTries + 1 - tries);
+ *  `maxTries` is the model profile's fix-it tries; `cardUp` says the stuck card is already in the chat. */
+export function fixItReply(v: PulsarValidation, tries: number, maxTries: number = MAX_FIX_TRIES, cardUp = false): { status: number; body: Record<string, unknown> } {
+  const left = triesLeft(tries, maxTries);
   if (left === 0) {
     return {
       status: 422,
       body: {
-        error: `Pulsar refused this ${tries} times (${v.fix ?? v.message ?? "invalid input"}). Stop trying. Tell the person you are stuck, what you tried, and what you need from them.`,
+        error: `Pulsar refused this ${tries} times (${v.fix ?? v.message ?? "invalid input"}). ${stopTell(cardUp)}`,
         validation: v,
         tries_left: 0,
       },
@@ -156,13 +167,17 @@ export function verifiedIn(body: unknown): Verified | undefined {
   return v && typeof v === "object" && typeof (v as Verified).ok === "boolean" ? (v as Verified) : undefined;
 }
 
-/** A saved write Pulsar did not confirm: answered as not done, with what differs. */
-export function unverifiedReply(body: Record<string, unknown>, v: Verified): { status: number; body: Record<string, unknown> } {
+/** A saved write Pulsar did not confirm: answered as not done, with what differs. Past the profile's fix-it tries
+ *  (`stop`), the Stick is told to stop, as after a refused call. */
+export function unverifiedReply(body: Record<string, unknown>, v: Verified, stop?: { tries: number; cardUp: boolean }): { status: number; body: Record<string, unknown> } {
   const list = (v.mismatches ?? []).map((m) => `${m.field}: sent ${JSON.stringify(m.sent)}, saved ${JSON.stringify(m.saved)}`).join("; ");
+  const next = stop
+    ? `Pulsar saved this differently ${stop.tries} times. ${stopTell(stop.cardUp)}`
+    : "Check the record and fix it, or tell the person why it cannot be fixed.";
   return {
     status: 409,
     body: {
-      error: `Saved, but Pulsar holds different values (${list || "not confirmed"}). This is NOT done. Check the record and fix it, or tell the person why it cannot be fixed.`,
+      error: `Saved, but Pulsar holds different values (${list || "not confirmed"}). This is NOT done. ${next}`,
       data: body.data,
       verified: v,
     },

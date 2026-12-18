@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 18 Dec 2026 19:41:32 +0000
+Subject: [PATCH] Sticks: a card can say where a Stick got stuck
+
+Sticks: an ask card may carry `stuck` (what the Stick tried, where it stopped, what it needs, and up to
+three values to pick), so the engine can post an "I'm stuck" card when its harness gives up on a step
+(overlay/apps/sticks-engine/src/stuck-cards.ts, queue item 62).
+---
+ packages/contracts/src/threads/message-blocks.ts | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index 6561a3d..76eed2b 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -189,6 +189,16 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+         documents: z.array(z.object({ title: z.string().max(300), url: z.string().url().max(1000) })).max(8),
+       })
+       .optional(),
++    /** Sticks: the Stick gave up on a step after its fix-it tries (queue item 62): what it tried, where it stopped,
++        what it needs, and up to three values the person can pick in one tap. */
++    stuck: z
++      .object({
++        tried: z.string().max(400),
++        stopped: z.string().max(600),
++        needs: z.string().max(400),
++        options: z.array(z.string().max(80)).max(3),
++      })
++      .optional(),
+     instructionUpdate: z
+       .object({
+         botId: Id,
+-- 
+2.43.0
+
