@@ -4,8 +4,8 @@
 // - Decline: Pulsar records it (the match is never raised again) and the card closes. No turn, no credits.
 // - Accept: Pulsar records it and makes the project; only then is the Stick started, with the project brief.
 // The card's answer is taken by the ask-answer hook (patch 0052) before the run machinery sees it.
-// The card is posted as the Stick (its chat, name and avatar) and its finds count in its morning brief, so the owner
-// sees the Stick doing the work. Sources are never shown: the card names what it is, who issued it, the closing date and missing documents.
+// The card is posted as the Stick (its chat, name and avatar), so the owner sees the Stick doing the work. The
+// morning brief does not report the cards: the platform posts them itself. Sources are never shown: the card names what it is, who issued it, the closing date and missing documents.
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 export const TENDER_ASK_KINDS = ["tender", "grant"] as const;
