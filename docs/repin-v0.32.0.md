@@ -44,3 +44,7 @@ The v0.28.0 notes say upstream reduced API memory growth in long subscriptions a
 - Upstream's own suite (scripts/upstream_suite.py, both runs without apps/web): 0 regressions, 0 missing,
   0 stale. 27 tests change result on purpose; one new line for 0016 (upstream's new sandbox note is read only
   from the upstream product skill, which the Sticks skill replaces).
+
+## App features left out on purpose (Ray, 2026-12-17)
+
+Of the 19 app features upstream gained from v0.26.0 to v0.32.0, the Sticks app built swipe to reply, editing outgoing messages and posts, patch and diff files, Sent and Seen ticks, and recording an in-person meeting. The other 15 are left out on purpose, each with its reason, in RokctAI/agent `docs/sticks/left-out-on-purpose.md`. `scripts/upstream_app_changes.py` reads that list and now also matches upstream app file names (such as `point-ask/*`), so the next update check lists changes to those features as skipped, not as gaps.

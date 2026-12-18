@@ -94,5 +94,13 @@ def test_left_out_marks_listed_features_as_skipped():
     assert "Mac builds" not in text and "docs/sticks/left-out-on-purpose.md" in text
 
 
+def test_left_out_matches_app_file_names_with_dashes():
+    text = "| Point and Ask | `point-ask/*`, `productchangelogcard/*` | Never uses your computer. |\n"
+    changes = [("M", "apps/desktop/src/main/point-ask/point-trigger.ts"), ("M", "apps/web/src/components/account/ProductChangelogCard.tsx"),
+               ("M", "apps/desktop/src/main/point-helper.ts")]
+    out = "\n".join(m.left_out_section(changes, text))
+    assert "| Point and Ask | point-ask, productchangelogcard | 2 |" in out
+
+
 def test_left_out_unreadable_says_check_by_hand():
     assert "check it by hand" in "\n".join(m.left_out_section([("M", "apps/web/x.ts")], ""))

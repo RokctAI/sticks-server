@@ -130,7 +130,8 @@ def _key(action: str) -> str:
 
 
 def left_out_features(text: str) -> list[tuple[str, list[str]]]:
-    """Table rows of the list: (feature, keywords). Keywords are the first part of each `group/action` cell."""
+    """Table rows of the list: (feature, keywords). Keywords are the first part of each `group/action` cell;
+    a `name/*` cell names an upstream app file or folder (`point-ask/*`) when the feature has no server action."""
     rows = []
     for line in text.splitlines():
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -146,6 +147,12 @@ def _segments(path: str) -> set[str]:
     return {seg.lower() for seg in re.split(r"[/._-]", path) if seg}
 
 
+def _matches(path: str, keys: list[str]) -> bool:
+    """A plain keyword matches a whole part of the path; one with a dash (`live-voice`) matches that run of the path."""
+    low = path.lower()
+    return bool(_segments(path) & {k for k in keys if "-" not in k}) or any("-" in k and k in low for k in keys)
+
+
 def left_out_section(changes: list[tuple[str, str]], text: str) -> list[str]:
     """Changed files that belong to a feature the app leaves out on purpose: skipped, not a gap."""
     where = f"{LEFT_OUT_REPO} `{LEFT_OUT_PATH}`"
@@ -153,7 +160,7 @@ def left_out_section(changes: list[tuple[str, str]], text: str) -> list[str]:
         return ["## Left out on purpose", "", f"Could not read {where}; check it by hand before planning app work.", ""]
     hits = []
     for feature, keys in left_out_features(text):
-        files = [path for _, path in changes if _segments(path) & set(keys)]
+        files = [path for _, path in changes if _matches(path, keys)]
         if files:
             hits.append(f"| {feature.replace('|', '/')} | {', '.join(keys)} | {len(files)} |")
     lines = ["## Left out on purpose", "", f"Also check {where}: changes to these features are skipped on purpose, not gaps."]
