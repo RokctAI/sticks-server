@@ -1,0 +1,410 @@
+From 95cdaf09f3b5934d3c15c8fe7d10cfb21071c994 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 18 Dec 2026 18:38:13 +0000
+Subject: [PATCH] Sticks: web search tries again and says why the service is
+ down
+
+Ray 2026-12-15 (queue item 74): a Stick's web_search failed with "The web search service is
+unavailable. Try again later." and its own retry failed the same way. With no search key set, the
+engine searches DuckDuckGo's free HTML page, which answers a server it is limiting with HTTP 202 or a
+robot check. Nothing waited and tried again, and the error never said which of these happened.
+
+When DuckDuckGo is the only search service, a busy, rate-limited, slow or unreachable answer is now
+tried twice more (after about 1.5 and 4 seconds, or the wait the service asks for, up to 10
+seconds). The last error says why: "answered HTTP 202 with no results, which it does when it is
+limiting searches from this server", "showed a robot check", "HTTP 429/403/5xx", "did not answer in
+time" or "could not reach DuckDuckGo (ECONNREFUSED)", and how many tries were made. A refused
+address, an empty query or a cancelled turn still stops at once. With other providers configured,
+the existing fallback chain is unchanged.
+---
+ .../web/keyless-http/keyless-http-web.ts      |  13 +-
+ .../adapters/src/web/web-provider-factory.ts  |   5 +
+ .../adapters/src/web/web-search-retry.test.ts | 163 ++++++++++++++++++
+ packages/adapters/src/web/web-search-retry.ts | 144 ++++++++++++++++
+ 4 files changed, 322 insertions(+), 3 deletions(-)
+ create mode 100644 packages/adapters/src/web/web-search-retry.test.ts
+ create mode 100644 packages/adapters/src/web/web-search-retry.ts
+
+diff --git a/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts b/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
+index 0a06c3d..571093c 100644
+--- a/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
++++ b/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
+@@ -29,7 +29,13 @@ export {
+ } from "../../../web/web-limits.js";
+ 
+ const DEFAULT_SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/";
+-const SEARCH_UNAVAILABLE = "The web search service is unavailable. Try again later.";
++const SEARCH_UNAVAILABLE = "The web search service is unavailable";
++/** DuckDuckGo answers a server it is limiting with a non-200 page or a robot check, not an error. */
++const LIMITED = "which it does when it is limiting searches from this server.";
++
++function searchUnavailable(reason: string): WebProviderBusyError {
++  return new WebProviderBusyError(`${SEARCH_UNAVAILABLE}: ${reason} Try again later.`);
++}
+ 
+ export type KeylessHtmlSearchBackend = {
+   id: string;
+@@ -109,7 +115,8 @@ export class KeylessHttpWebProvider implements WebProvider {
+       userAgent: this.userAgent,
+       signal: request.signal ?? context.signal,
+     });
+-    if (status !== 200) throw new WebProviderBusyError(SEARCH_UNAVAILABLE);
++    if (status !== 200)
++      throw searchUnavailable(`DuckDuckGo answered HTTP ${status} with no results, ${LIMITED}`);
+     return this.searchBackend.parse(body, maxResults);
+   }
+ 
+@@ -179,7 +186,7 @@ export async function parseDuckDuckGoResults(
+     results.length === 0 &&
+     document.querySelector('form#challenge-form, form[action*="/anomaly.js"]')
+   ) {
+-    throw new WebProviderBusyError(SEARCH_UNAVAILABLE);
++    throw searchUnavailable(`DuckDuckGo showed a robot check instead of results, ${LIMITED}`);
+   }
+   return results;
+ }
+diff --git a/packages/adapters/src/web/web-provider-factory.ts b/packages/adapters/src/web/web-provider-factory.ts
+index 0f4170b..f2f6be2 100644
+--- a/packages/adapters/src/web/web-provider-factory.ts
++++ b/packages/adapters/src/web/web-provider-factory.ts
+@@ -6,6 +6,7 @@ import { ParallelWebProvider } from "../providers/web/parallel/parallel-web.js";
+ import type { JsonWebSearch } from "./json-web-search.js";
+ import { webWithJsonSearch } from "./json-web-search.js";
+ import { webWithFetchFallback, webWithProviderFallbacks } from "./web-fetch-fallback.js";
++import { webWithSearchRetry } from "./web-search-retry.js";
+ 
+ type WebProviderOptions = ConstructorParameters<typeof KeylessHttpWebProvider>[0];
+ 
+@@ -43,6 +44,10 @@ export function createWebProvider(
+   const direct = new KeylessHttpWebProvider(options);
+   const primary = singleWebProvider(primaryKind, direct, options);
+   if (!fallbackKinds.length) {
++    if (primaryKind === "keyless-http") {
++      // The free search service is the only one: a busy answer is tried again, and says why.
++      return webWithSearchRetry(primary.provider, { serviceName: "DuckDuckGo" });
++    }
+     return primary.directFallback
+       ? webWithFetchFallback(primary.provider, direct)
+       : primary.provider;
+diff --git a/packages/adapters/src/web/web-search-retry.test.ts b/packages/adapters/src/web/web-search-retry.test.ts
+new file mode 100644
+index 0000000..b740d4a
+--- /dev/null
++++ b/packages/adapters/src/web/web-search-retry.test.ts
+@@ -0,0 +1,163 @@
++import type { AdapterContext } from "@rakazo/adapter-kit";
++import { WebProviderBusyError } from "@rakazo/adapter-kit";
++import { describe, expect, it } from "vitest";
++import { KeylessHttpWebProvider } from "../providers/web/keyless-http/keyless-http-web.js";
++import { createWebProvider } from "./web-provider-factory.js";
++import { webWithSearchRetry } from "./web-search-retry.js";
++import { webSearchFromTool } from "./web-tools.js";
++
++const ctx: AdapterContext = {
++  operationId: "1",
++  traceId: "1",
++  spaceId: "w",
++  userId: "u",
++  signal: new AbortController().signal,
++};
++const publicResolver = async () => [{ address: "203.0.113.10", family: 4 as const }];
++const results =
++  '<div class="result"><a class="result__a" href="https://example.test/page">Found</a></div>';
++const robotCheck = '<form id="challenge-form" action="//duckduckgo.com/anomaly.js"></form>';
++
++function keyless(answers: Array<() => Response | Promise<Response>>) {
++  let calls = 0;
++  const provider = new KeylessHttpWebProvider({
++    fetch: async () => {
++      const answer = answers[Math.min(calls, answers.length - 1)] as () =>
++        | Response
++        | Promise<Response>;
++      calls++;
++      return answer();
++    },
++    resolveHostname: publicResolver,
++  });
++  return { provider, calls: () => calls };
++}
++
++const waits: number[] = [];
++const noWait = async (ms: number) => {
++  waits.push(ms);
++};
++
++describe("web search retry", () => {
++  it("returns results when a retry gets through after a busy answer", async () => {
++    const { provider, calls } = keyless([
++      () => new Response(null, { status: 202 }),
++      () => new Response(robotCheck),
++      () => new Response(results),
++    ]);
++    const web = webWithSearchRetry(provider, { serviceName: "DuckDuckGo", sleep: noWait });
++    await expect(web.search({ query: "q" }, ctx)).resolves.toEqual([
++      { url: "https://example.test/page", title: "Found", snippet: "" },
++    ]);
++    expect(calls()).toBe(3);
++  });
++
++  it("says why the service is down after the last try", async () => {
++    const { provider, calls } = keyless([() => new Response(null, { status: 202 })]);
++    const web = webWithSearchRetry(provider, { serviceName: "DuckDuckGo", sleep: noWait });
++    const error = await web.search({ query: "q" }, ctx).catch((caught: unknown) => caught);
++    expect(error).toBeInstanceOf(WebProviderBusyError);
++    expect((error as Error).message).toBe(
++      "The web search service is unavailable: DuckDuckGo answered HTTP 202 with no results, which it does when it is limiting searches from this server. Tried 3 times. Try again in a few minutes.",
++    );
++    expect(calls()).toBe(3);
++  });
++
++  it.each([
++    [429, "DuckDuckGo is limiting searches from this server (HTTP 429)."],
++    [403, "DuckDuckGo refused searches from this server (HTTP 403)."],
++    [503, "DuckDuckGo has a fault on its side (HTTP 503)."],
++  ])("names HTTP %i as the reason", async (status, reason) => {
++    const { provider } = keyless([() => new Response(null, { status })]);
++    const web = webWithSearchRetry(provider, {
++      serviceName: "DuckDuckGo",
++      delaysMs: [],
++      sleep: noWait,
++    });
++    await expect(web.search({ query: "q" }, ctx)).rejects.toThrow(
++      `The web search service is unavailable: ${reason} Tried 1 time.`,
++    );
++  });
++
++  it("names a robot check and an unreachable service", async () => {
++    const robot = keyless([() => new Response(robotCheck)]);
++    await expect(
++      webWithSearchRetry(robot.provider, { serviceName: "DuckDuckGo", delaysMs: [] }).search(
++        { query: "q" },
++        ctx,
++      ),
++    ).rejects.toThrow("DuckDuckGo showed a robot check instead of results");
++    const down = keyless([
++      () => {
++        throw new TypeError("fetch failed", {
++          cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }),
++        });
++      },
++    ]);
++    await expect(
++      webWithSearchRetry(down.provider, { serviceName: "DuckDuckGo", delaysMs: [] }).search(
++        { query: "q" },
++        ctx,
++      ),
++    ).rejects.toThrow("This server could not reach DuckDuckGo (ECONNREFUSED).");
++  });
++
++  it("stops at once on errors a retry cannot fix", async () => {
++    const refused = new KeylessHttpWebProvider({
++      fetch: async () => new Response(results),
++      resolveHostname: async () => [{ address: "10.0.0.1", family: 4 as const }],
++    });
++    let slept = 0;
++    const web = webWithSearchRetry(refused, {
++      serviceName: "DuckDuckGo",
++      sleep: async () => {
++        slept++;
++      },
++    });
++    await expect(web.search({ query: "q" }, ctx)).rejects.toThrow("private address");
++    await expect(web.search({ query: " " }, ctx)).rejects.toThrow("query is required");
++    expect(slept).toBe(0);
++  });
++
++  it("waits what the service asks, and stops when that is too long", async () => {
++    waits.length = 0;
++    const { provider, calls } = keyless([
++      () => new Response(null, { status: 429, headers: { "retry-after": "2" } }),
++      () => new Response(null, { status: 429, headers: { "retry-after": "60" } }),
++    ]);
++    const web = webWithSearchRetry(provider, { serviceName: "DuckDuckGo", sleep: noWait });
++    await expect(web.search({ query: "q" }, ctx)).rejects.toThrow(
++      "It asked to wait 60 seconds. Tried 2 times.",
++    );
++    expect(waits).toEqual([2_000]);
++    expect(calls()).toBe(2);
++  });
++
++  it("stops waiting when the turn is cancelled", async () => {
++    const controller = new AbortController();
++    const { provider, calls } = keyless([() => new Response(null, { status: 202 })]);
++    const web = webWithSearchRetry(provider, { serviceName: "DuckDuckGo", delaysMs: [60_000] });
++    const pending = web.search({ query: "q" }, { ...ctx, signal: controller.signal });
++    await new Promise((resolve) => setTimeout(resolve, 20));
++    controller.abort(new Error("cancelled"));
++    await expect(pending).rejects.toThrow("cancelled");
++    expect(calls()).toBe(1);
++  });
++
++  it("is on for the default keyless search, and the tool shows the reason", async () => {
++    const web = createWebProvider("keyless-http", {
++      fetch: async () => new Response(null, { status: 202 }),
++      resolveHostname: publicResolver,
++    });
++    expect(web.describe().id).toBe("keyless-http");
++    const noRetry = webWithSearchRetry(
++      new KeylessHttpWebProvider({
++        fetch: async () => new Response(null, { status: 202 }),
++        resolveHostname: publicResolver,
++      }),
++      { serviceName: "DuckDuckGo", delaysMs: [] },
++    );
++    const result = await webSearchFromTool(noRetry, ctx, { query: "q" });
++    expect(JSON.stringify(result)).toContain("DuckDuckGo answered HTTP 202 with no results");
++  });
++});
+diff --git a/packages/adapters/src/web/web-search-retry.ts b/packages/adapters/src/web/web-search-retry.ts
+new file mode 100644
+index 0000000..f5cca08
+--- /dev/null
++++ b/packages/adapters/src/web/web-search-retry.ts
+@@ -0,0 +1,144 @@
++import type {
++  AdapterContext,
++  WebProvider,
++  WebSearchHit,
++  WebSearchRequest,
++} from "@rakazo/adapter-kit";
++import { WebProviderBusyError } from "@rakazo/adapter-kit";
++import { isTimeoutError } from "@rakazo/core";
++import { getLogger } from "@rakazo/logging";
++import { isEgressRefused } from "../network/network-address.js";
++import { WebHttpError } from "./web-ssrf.js";
++
++/** Waits between search tries when the only search service answers "not now". */
++export const DEFAULT_SEARCH_RETRY_DELAYS_MS: readonly number[] = [1_500, 4_000];
++const UNAVAILABLE = "The web search service is unavailable";
++/** A wait the service asks for beyond this ends the tries, so a turn never sits idle for long. */
++const MAX_WAIT_MS = 10_000;
++
++export type SearchRetryOptions = {
++  /** Wait before each extra try; an empty list tries once. */
++  delaysMs?: readonly number[];
++  /** The service's name, as the error tells it. */
++  serviceName: string;
++  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
++};
++
++/**
++ * A busy, rate-limited, slow or unreachable search service is tried again after a short wait, and
++ * the last error says why the service is down. Errors that are not about the service (a refused
++ * address, an empty query, a cancelled turn) are thrown at once, as they were.
++ */
++export function webWithSearchRetry(
++  provider: WebProvider,
++  options: SearchRetryOptions,
++): WebProvider {
++  const delays = options.delaysMs ?? DEFAULT_SEARCH_RETRY_DELAYS_MS;
++  const sleep = options.sleep ?? abortableSleep;
++  return {
++    describe: () => provider.describe(),
++    fetch: provider.fetch.bind(provider),
++    async search(request: WebSearchRequest, context: AdapterContext): Promise<WebSearchHit[]> {
++      for (let attempt = 0; ; attempt++) {
++        try {
++          return await provider.search(request, context);
++        } catch (error) {
++          context.signal.throwIfAborted();
++          request.signal?.throwIfAborted();
++          const reason = searchFailureReason(error, options.serviceName);
++          if (reason === undefined) throw error;
++          const tries = attempt + 1;
++          getLogger().warn("web.search.retry", {
++            "web.provider": provider.describe().id,
++            "web.search.try": tries,
++            "web.search.reason": reason,
++          });
++          const askedMs = retryAfterMs(error) ?? 0;
++          if (attempt >= delays.length || askedMs > MAX_WAIT_MS) {
++            const asked =
++              askedMs > MAX_WAIT_MS
++                ? ` It asked to wait ${Math.ceil(askedMs / 1000)} seconds.`
++                : "";
++            throw new WebProviderBusyError(
++              `${UNAVAILABLE}: ${reason}${asked} Tried ${tries} ${tries === 1 ? "time" : "times"}. Try again in a few minutes.`,
++              { cause: error, retryAfterMs: retryAfterMs(error) },
++            );
++          }
++          const signal = request.signal
++            ? AbortSignal.any([context.signal, request.signal])
++            : context.signal;
++          await sleep(Math.max(delays[attempt] ?? 0, askedMs), signal);
++        }
++      }
++    },
++  };
++}
++
++/** Why the search service failed, in plain words, or undefined when trying again cannot help. */
++export function searchFailureReason(error: unknown, service: string): string | undefined {
++  if (isEgressRefused(error)) return undefined;
++  if (error instanceof WebProviderBusyError) {
++    const said = error.message.replace(
++      /^The web (search )?service is (unavailable|rate limited)[:.]?\s*/i,
++      "",
++    );
++    return (
++      said.replace(/\s*Try again later\.?$/i, "").trim() || `${service} said to try again later.`
++    );
++  }
++  if (error instanceof WebHttpError) return httpReason(error.status, service);
++  if (isTimeoutError(error)) return `${service} did not answer in time.`;
++  const code = networkCode(error);
++  if (code) return `This server could not reach ${service} (${code}).`;
++  return undefined;
++}
++
++function httpReason(status: number, service: string): string {
++  if (status === 429) return `${service} is limiting searches from this server (HTTP 429).`;
++  if (status === 403) return `${service} refused searches from this server (HTTP 403).`;
++  if (status >= 500) return `${service} has a fault on its side (HTTP ${status}).`;
++  return `${service} answered HTTP ${status} instead of results.`;
++}
++
++const NETWORK_CODES = new Set([
++  "ECONNRESET",
++  "ECONNREFUSED",
++  "ETIMEDOUT",
++  "ENOTFOUND",
++  "EAI_AGAIN",
++  "EHOSTUNREACH",
++  "ENETUNREACH",
++  "EPIPE",
++]);
++
++function networkCode(error: unknown): string | undefined {
++  for (let current = error, depth = 0; current && depth < 4; depth++) {
++    const code = (current as { code?: unknown }).code;
++    if (typeof code === "string" && (NETWORK_CODES.has(code) || code.startsWith("UND_ERR_")))
++      return code;
++    current = (current as { cause?: unknown }).cause;
++  }
++  if (error instanceof TypeError && error.message === "fetch failed") return "network error";
++  return undefined;
++}
++
++function retryAfterMs(error: unknown): number | undefined {
++  if (error instanceof WebProviderBusyError || error instanceof WebHttpError)
++    return error.retryAfterMs;
++  return undefined;
++}
++
++function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
++  return new Promise((resolve, reject) => {
++    if (signal.aborted) return reject(signal.reason);
++    const timer = setTimeout(() => {
++      signal.removeEventListener("abort", onAbort);
++      resolve();
++    }, ms);
++    const onAbort = () => {
++      clearTimeout(timer);
++      reject(signal.reason);
++    };
++    signal.addEventListener("abort", onAbort, { once: true });
++  });
++}
+-- 
+2.43.0
+
