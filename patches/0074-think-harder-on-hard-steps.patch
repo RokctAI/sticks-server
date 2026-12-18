@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 18 Dec 2026 18:52:03 +0000
+Subject: [PATCH] Sticks: a hard step gets more thinking on the next model call
+
+Sticks: lets the engine raise the thinking level of a run's next model call after a hard step
+(overlay/apps/sticks-engine/src/second-look.ts: a risky step the second look held, or a write Pulsar
+refused), instead of switching to a bigger model.
+---
+ .../adapters/src/runtime/pi/pi-runtime.ts     | 25 ++++++++++++++-----
+ .../src/runtime/pi/tools/turn-budget.ts       | 16 ++++++++++++
+ 2 files changed, 35 insertions(+), 6 deletions(-)
+
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime.ts b/packages/adapters/src/runtime/pi/pi-runtime.ts
+index 153b737..dbdd0f5 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime.ts
+@@ -1,5 +1,5 @@
+ import { Agent } from "@earendil-works/pi-agent-core";
+-import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
++import type { AssistantMessage, Context, ModelThinkingLevel } from "@earendil-works/pi-ai";
+ import type {
+   AdapterContext,
+   AgentRunRequest,
+@@ -64,7 +64,7 @@ import {
+   toAgentTools,
+   toolCallBudgetFor,
+ } from "./tools/pi-runtime-tools.js";
+-import { sticksTurnSteer, turnBudget } from "./tools/turn-budget.js";
++import { sticksThinkingBoost, sticksTurnSteer, turnBudget } from "./tools/turn-budget.js";
+ import { withPiTelemetry } from "./usage/pi-telemetry.js";
+ import { observedPiStream } from "./usage/pi-usage.js";
+ 
+@@ -545,15 +545,28 @@ export class PiAgentRuntime implements AgentRuntime {
+         agent = new Agent({
+           sessionId: conversationSessionId(request.threadId, request.botId),
+           steeringMode: "all",
+-          streamFn: (_m, ctx, options) =>
+-            uniqueToolCallIdStream(
++          streamFn: (_m, ctx, options) => {
++            // Sticks (patch 0074): after a hard step the engine asks for more thinking on this one call, not a
++            // bigger model. Only a model that already thinks is raised; the level is clamped to what it offers.
++            const boost = sticksThinkingBoost({
++              runId: request.runId,
++              threadId: request.threadId,
++              thinking: options?.reasoning ?? "off",
++            });
++            const raised =
++              boost && options?.reasoning
++                ? thinkingLevelFor(activeStreamTarget.model, boost as ModelThinkingLevel)
++                : "off";
++            const sticksOptions = raised !== "off" ? { ...options, reasoning: raised } : options;
++            return uniqueToolCallIdStream(
+               fallbackAwareModelStream(
+                 fallbackState,
+                 ctx,
+-                withAutomatedLabels({ ...options, fetch: this.modelFetch ?? options?.fetch }),
++                withAutomatedLabels({ ...sticksOptions, fetch: this.modelFetch ?? options?.fetch }),
+               ),
+               toolCallIds,
+-            ),
++            );
++          },
+           getApiKey:
+             hasBackups || computer
+               ? async () => activeStreamTarget.credentials?.accessToken ?? activeStreamTarget.apiKey
+diff --git a/packages/adapters/src/runtime/pi/tools/turn-budget.ts b/packages/adapters/src/runtime/pi/tools/turn-budget.ts
+index 5878506..c7d3ddb 100644
+--- a/packages/adapters/src/runtime/pi/tools/turn-budget.ts
++++ b/packages/adapters/src/runtime/pi/tools/turn-budget.ts
+@@ -18,6 +18,22 @@ export function sticksTurnSteer(runId: string): string | undefined {
+   return undefined;
+ }
+ 
++/**
++ * Sticks (patch 0074): a higher thinking level for a run's next model call after a hard step (the engine's harness:
++ * a risky step its second look held, or a write Pulsar refused). `thinking` is the level the call would use ("off"
++ * when the model does not think). Each hook answers a level or nothing; it decides itself whether a step gets it once.
++ */
++export const sticksThinkingBoosts: Array<(run: { runId: string; threadId: string; thinking: string }) => string | undefined> = [];
++
++/** The first Sticks thinking level for this model call, if any hook has one. */
++export function sticksThinkingBoost(run: { runId: string; threadId: string; thinking: string }): string | undefined {
++  for (const boost of sticksThinkingBoosts) {
++    const level = boost(run);
++    if (level) return level;
++  }
++  return undefined;
++}
++
+ /** Warn once, then give the model one chance to answer after the wrap-up request. */
+ export function turnBudget(budget: ToolCallBudget, wrapUpAfter: number | undefined) {
+   let phase: "open" | "warned" | "wrapping" | "ignored" = "open";
+-- 
+2.43.0
+

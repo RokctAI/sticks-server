@@ -60,13 +60,14 @@ import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
-import { sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
+import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
+import { SECOND_LOOK_TOKENS, secondLook, SecondLookHolds, ThinkHarder, thinkingBoost } from "./second-look.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
@@ -533,6 +534,42 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       );
     }
   }
+
+  // A second look before risky steps, and more thinking after hard ones (second-look.ts, queue item 60). The check
+  // uses the cheapest Auto model (the first of STICKS_AUTO_MODELS) through the gateway; STICKS_SECOND_LOOK=off
+  // switches the check off. The thinking boost needs no model of its own (patch 0074).
+  const hardSteps = new ThinkHarder();
+  const secondLookHolds = new SecondLookHolds();
+  const harnessEvent = safeRecorder(sql, (msg, f) => console.log(JSON.stringify({ msg, ...f })));
+  await sql(HARNESS_EVENTS_TABLE_SQL, []).catch((error) => console.log(JSON.stringify({ msg: "harness events table not made", error: String(error) })));
+  sticksThinkingBoosts.push(thinkingBoost(hardSteps, harnessEvent));
+  const secondLookAsk = (() => {
+    const gatewayUrl = env.STICKS_GATEWAY_URL?.trim();
+    const cheapest = (() => {
+      try {
+        return parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
+      } catch {
+        return undefined;
+      }
+    })();
+    if (env.STICKS_SECOND_LOOK?.trim().toLowerCase() === "off" || !gatewayUrl || !cheapest) return undefined;
+    const ask = gatewayAsk({ baseFor: (p) => gatewayUrlFor(gatewayUrl, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)), maxTokens: SECOND_LOOK_TOKENS });
+    return (prompt: string) => ask(cheapest, prompt);
+  })();
+  const secondLookDeps = {
+    ask: secondLookAsk,
+    asked: async (threadId: string) => {
+      const rows = await runAsSystem("second look: the person's newest messages", () =>
+        handles.prisma.message.findMany({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, take: 3, select: { blocks: true, seq: true, authorUserId: true } }),
+      );
+      // Only a message a person wrote releases a held step (an automated "continue" does not).
+      const byPerson = rows.filter((r) => r.authorUserId).map((r) => r.seq);
+      return { texts: rows.map((r) => blocksText(r.blocks)).filter(Boolean).reverse(), newest: byPerson.length ? Math.max(...byPerson) : -1 };
+    },
+    record: harnessEvent,
+    holds: secondLookHolds,
+    hard: hardSteps,
+  };
 
   if (runCredits) {
     sticksCallObservers.push(runCredits.observer);
@@ -2159,6 +2196,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const tries = fixTries.fail(tryKey);
             const reply = fixItReply(invalid, tries);
             void recordHarness({ kind: "tool_failure", stick, thread, tool, reason: `${invalid.kind ?? "validation"}: ${invalid.field ?? ""}`, detail: { tries } });
+            hardSteps.mark(thread, stick, `Pulsar refused ${tool}`);
             if (reply.body.tries_left === 0) {
               void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "retry cap on invalid input", shadow: true, detail: { tries } });
             }
@@ -2170,6 +2208,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             if (verified && !verified.ok) {
               void recordHarness({ kind: "unverified_write", stick, thread, tool, reason: (verified.mismatches ?? []).map((m) => m.field).join(",") || "not confirmed" });
               void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "failed read-back", shadow: true });
+              hardSteps.mark(thread, stick, `Pulsar saved ${tool} differently`);
               const reply = unverifiedReply(parsed as Record<string, unknown>, verified);
               return c.json(reply.body, reply.status as 409);
             }
@@ -2223,6 +2262,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       }
       const r = stickToolRequest(String(body.tool ?? ""), body.args, { stickId, threadId }, await approvedPlugins(sql));
+      // Second look (second-look.ts): a step that cannot be undone or moves money is checked against what the
+      // person asked before it runs; a held step is not run, and the run's next model call thinks harder.
+      {
+        const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
+        const look = await secondLook(secondLookDeps, { stick: stickId, thread: threadId, tool: String(body.tool ?? ""), args });
+        if (!look.ok) return c.json({ error: look.reply }, 409);
+      }
       const requestedBy = typeof body.requested_by === "string" ? body.requested_by.slice(0, 140) : "";
       const res = await handles.app.request(r.path, {
         method: r.method,
