@@ -45,6 +45,24 @@ Pulsar signs a short-lived token that says who the user is for this request. The
 
 Both are in the hub-token SDK (`@rokct/hub-token`, RokctAI/users `auth/hub-token/ts`, pinned in `hub-token.pin`), with tests.
 
+### One Pulsar site for every business (Ray 2026-12-18)
+
+The hub and every business run on ONE Pulsar site and one database (Ray 2026-12-18: "We already agree one site for
+all tenants"). Each business works at `<abbr>.usesticks.com`, with no custom domains. The engine needs no change for
+this: a business is a tenant keyed by its own address, exactly as before. What Pulsar (core) must do:
+
+- **Register each business** with `POST /internal/tenants` when it is made: `tenant` = the business's abbreviation,
+  `site` = `<abbr>.usesticks.com`, `company`, and the site's one public key. Many tenants may share the key; each still
+  gets its own organization and default space.
+- **Sign each token for the person's own business:** `sender.id` = that business's address and `tenant` = its
+  abbreviation, taken from the business the person belongs to, never from the request. A token whose `tenant` does
+  not match the address that signed it is refused (`wrong_tenant`), and an address with no business is refused.
+- **Answer engine calls by address:** the engine calls Pulsar with `Host: <abbr>.usesticks.com` (pulsar-site-fetch.ts),
+  so Pulsar must serve every business address as the one site and read the business from the host, filtering every
+  record by its owned-by field.
+
+Tested in `pulsar-front.test.ts` ("one Pulsar site for every business").
+
 ## 2. Roles (task 9)
 
 | Sticks role (Pulsar) | Upstream role | Status |
