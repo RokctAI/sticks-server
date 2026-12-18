@@ -6,12 +6,13 @@
 //     chat (onCreditsRefused), so the renewal wakes the Stick in the same chat.
 //   - Near the limit (credits-wrap-up.ts) the run is asked to wrap up once (`steer`, patch 0071), keep-going holds
 //     it (`holding`), and at its finish the Stick is recorded as paused so the renewal wakes it from its note.
-//   - At zero, unless the owner lets Sticks run on credit, the engine asks for no more and never adds more to the
+//   - The hub's own Sticks (Sticks Platforms) have no limit: none of the above, nor the assigned share, applies to them.
+//   - At zero, unless the hub lets the tenant run on credit, the engine asks for no more and never adds more to the
 //     block than is left, so the run stops before its next model call: between steps, never inside one.
 // Calls with no run id (not part of a chat run) pass through unmetered, as before.
 import type { ModelCallObserver } from "../../../packages/adapter-kit/src/index.ts";
 import { creditCapReached, recordRunBot } from "./assigned-credits.js";
-import { bigRunMicros, hubAllowsCredit, orgOfBot, WRAP_UP_NOTE, WRAP_UP_PERCENT_DEFAULT, wrapUpDue } from "./credits-wrap-up.js";
+import { bigRunMicros, hubAllowsCredit, isHubOrg, orgOfBot, WRAP_UP_NOTE, WRAP_UP_PERCENT_DEFAULT, wrapUpDue } from "./credits-wrap-up.js";
 import { CreditsRefused, onCreditsRefused, recordCreditPause, RunCredits, type CreditsTransport, type PausedRun } from "./pulsar-credits.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -25,11 +26,22 @@ const SIZE_TTL_MS = 10 * 60_000;
 /** Wrap-up marks are kept this long after a run starts, so keep-going (another finish hook) still sees them. */
 const MARK_TTL_MS = 6 * 60 * 60_000;
 
-export type WrapUpOptions = { percent?: number; now?: () => number };
+export type WrapUpOptions = { percent?: number; now?: () => number; isHub?: (org: string | undefined) => Promise<boolean> };
 
 export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (runId: string) => Promise<string | undefined>, opts: WrapUpOptions = {}) {
   const percent = opts.percent ?? WRAP_UP_PERCENT_DEFAULT;
   const now = opts.now ?? Date.now;
+  const hubOrg = opts.isHub ?? ((org: string | undefined) => isHubOrg(query, org));
+  /** Stick id -> whether it is the hub's; asked once per Stick. */
+  const hubStick = new Map<string, Promise<boolean>>();
+  const isHubStick = (stickId: string): Promise<boolean> => {
+    let hit = hubStick.get(stickId);
+    if (!hit) {
+      hit = orgOfBot(query, stickId).then(hubOrg, () => false).catch(() => false);
+      hubStick.set(stickId, hit);
+    }
+    return hit;
+  };
   const runs = new Map<string, Promise<RunCredits>>();
   const reservations = new Map<string, RunCredits>();
   const refused = new Map<string, { userId: string; error: CreditsRefused }>();
@@ -61,6 +73,8 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
    */
   const check = async (runId: string, stickId: string): Promise<{ balance?: number; onCredit: boolean }> => {
     checkedAt.set(runId, now());
+    // The hub has no limit: its Pulsar alone decides, as before the wrap-up.
+    if (await isHubStick(stickId)) return { onCredit: true };
     const r = await t.call("/credits/balance", { run: runId }).catch(() => undefined);
     if (!r?.ok) return { onCredit: false };
     const onCredit = hubAllowsCredit(r);
@@ -78,7 +92,7 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
       prune();
       started = botOfRun(runId).then(async (stickId) => {
         // An assigned Stick over its share of the plan's credits stops here (assigned-credits.ts).
-        if (await creditCapReached(query, t, stickId ?? "")) throw new CreditsRefused("stick_credit_cap");
+        if (!(await isHubStick(stickId ?? "")) && (await creditCapReached(query, t, stickId ?? ""))) throw new CreditsRefused("stick_credit_cap");
         const rc = await RunCredits.start(t, query, { runId, stickId: stickId ?? "", userId });
         await recordRunBot(query, runId, stickId ?? "");
         // No wait for Pulsar on the first call: the note comes after the run's tools, by when this has answered.

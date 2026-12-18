@@ -15,6 +15,7 @@
 // Why 90 and two big runs: the low warning already shows at 80% used (Ray 2026-12-01, "warning at 20% left"), plan
 // grants are not set yet, and the engine has no usage history to go on until it runs. So the percent is a setting
 // (STICKS_CREDITS_WRAP_UP_PERCENT) and the tenant's own run sizes move the point earlier when its runs are big.
+import { HUB_TENANT } from "./hub-lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 export const WRAP_UP_PERCENT_DEFAULT = 90;
@@ -56,6 +57,19 @@ export const WRAP_UP_RESUME = "Credits have renewed. Read the note you left when
  */
 export function hubAllowsCredit(answer: { run_on_credit?: unknown } | undefined): boolean {
   return answer?.run_on_credit === true;
+}
+
+/**
+ * Whether the organization is the hub's own (Sticks Platforms). The hub has no limit (Ray 2026-12-17: "But hub has no
+ * limit", "Especially the administrator we can't limit him"), so its Sticks never wrap up, never stop at zero and
+ * have no assigned share; its Pulsar still meters them. One-tenant engine: STICKS_TENANT is "hub". Shared engine: the
+ * organization registered as tenant "hub" in sticks_tenants.
+ */
+export async function isHubOrg(query: SqlQuery, org: string | undefined, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (env.STICKS_TENANT?.trim() === HUB_TENANT) return true;
+  if (!org) return false;
+  const rows = (await query(`SELECT 1 FROM sticks_tenants WHERE tenant = $1 AND org_id = $2`, [HUB_TENANT, org]).catch(() => [])) as unknown[];
+  return rows.length > 0;
 }
 
 /** The organization a Stick belongs to. */

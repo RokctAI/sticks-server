@@ -130,7 +130,9 @@ zero (the wallet's overdraft, queue item 49) is Sticks Platforms' decision per t
 should decide we giving credit or not"): `/credits/balance` answers `run_on_credit: true` for a tenant the hub lets
 run on credit. Anything else, a missing field included, is no. With it on, Sticks neither wrap up nor stop at zero,
 and the wallet's overdraft caps the run as before. The wallet should give a tenant no overdraft unless the hub has
-turned this on, so a run that could not read the balance cannot go over either.
+turned this on, so a run that could not read the balance cannot go over either. The hub's own Sticks (tenant `hub`, or every
+Stick on an engine whose `STICKS_TENANT` is `hub`) have no limit (Ray 2026-12-17: "But hub has no limit"): they never
+wrap up, never stop at zero and have no assigned share. The hub's Pulsar still meters them and alone decides.
 
 ## 5a. Storage quota (Ray, 2026-12-06; engine side built, Pulsar side RokctAI/core#1834)
 
