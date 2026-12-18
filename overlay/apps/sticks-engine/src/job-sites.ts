@@ -75,7 +75,7 @@ export function siteCovered(site: string, list: readonly string[]): boolean {
 /** The card's one line. The Stick posts it in its own chat, so it speaks as the Stick. */
 export function jobSiteAskText(site: string): { text: string; detail: string } {
   return {
-    text: `Can my computer jobs reach ${site}? It was blocked just now.`,
+    text: `Can my computer jobs reach ${site}?`,
     detail: `A job on my computer tried to reach ${site}, which is not on my allowed websites, so it was stopped. Allow adds it to the list; if you keep it blocked, I will not ask about it again.`,
   };
 }

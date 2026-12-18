@@ -127,7 +127,7 @@ describe("a refused site", () => {
     expect(await jobSitesRefused(f.deps, STICK.id, ["example.org"])).toEqual([]);
     expect(f.refusals).toMatchObject([{ site: "example.org", refused: 2, run_id: "run1", message_id: "msg1", answer: null }]);
     expect(f.posted).toHaveLength(1);
-    expect(f.posted[0]!.text).toBe("Can my computer jobs reach example.org? It was blocked just now.");
+    expect(f.posted[0]!.text).toBe("Can my computer jobs reach example.org?");
     expect(f.posted[0]!.actions).toEqual(jobSiteActions("example.org"));
     expect(f.posted[0]!.actions.map((a) => a.label)).toEqual(["Keep it blocked", "Allow example.org"]);
   });
