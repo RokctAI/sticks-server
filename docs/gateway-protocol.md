@@ -124,6 +124,14 @@ a second one. An answer clears the tries for that step and starts the Stick agai
 "Leave it" starts nothing. Cards are kept in `sticks_stuck_cards` (ids, tool, step words, field and the offered
 values only). The `would_escalate` event is still written as before.
 
+## Live steps in the chat (Ray 2026-12-18)
+
+A Stick can show the person the steps of the work under way with the built-in `show_steps` tool (patch 0077):
+the whole list each time, each step `todo`, `doing` (one at most) or `done`, up to 12 steps. The engine appends a
+`thread.meta` event `{ sticksSteps: [{ text, state }] }` with the run's id, and `threads/subscribe` sends it to the
+app. The app shows the newest list under the working line while the run works and drops it when the run ends.
+Nothing is saved for the model, and the call is never a step of the reply. See `docs/tasks/stick-steps.md`.
+
 ## Hub builder key (Ray 2026-12-06)
 
 Sticks that improve Sticks run on the hub, in a separate engine started with `STICKS_BUILDER=1`. That
