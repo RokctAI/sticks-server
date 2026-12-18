@@ -6,6 +6,7 @@
 // - ctx.pulsar.call(cmd, args): the Stick's own Pulsar account on the one gateway (Sage keeps its login in Pulsar).
 // Writes never get here unasked: patch 0040 puts every write tool in the owner's approval list.
 import { PLUGIN_TOOLS, type PluginTool } from "./plugin-tools.generated.js";
+import { connectedFrom } from "./connected-apps.js";
 
 export const PLUGIN_TOOL_INDEX: ReadonlyMap<string, { plugin: string; tool: PluginTool }> = new Map(
   Object.entries(PLUGIN_TOOLS).flatMap(([plugin, tools]) => tools.map((tool) => [tool.name, { plugin, tool }] as const)),
@@ -28,17 +29,38 @@ function failed(out: unknown): string | undefined {
   return undefined;
 }
 
+const LABELS: Readonly<Record<string, string>> = {
+  google_calendar: "Google Calendar",
+  google_drive: "Google Drive",
+  m365: "Microsoft 365",
+  quickbooks: "QuickBooks",
+  whatsapp: "WhatsApp",
+};
+
+/** The app's name as the person sees it on the Plugins screen. */
+export function pluginLabel(plugin: string): string {
+  return LABELS[plugin] ?? plugin.charAt(0).toUpperCase() + plugin.slice(1);
+}
+
+const notConnected = (what: string) => ({ connected: false, note: `${what}. Leave it out, or say so in one line.` });
+
 /** Runs one plugin tool. The connection is fetched only for plugins that keep one (not Sage, which uses ctx.pulsar). */
 export async function runPluginTool(name: string, input: unknown, call: GatewayCall): Promise<unknown> {
   const hit = PLUGIN_TOOL_INDEX.get(name);
   if (!hit) throw new PluginToolError(`unknown tool ${name}`, 404);
   const args = input && typeof input === "object" && !Array.isArray(input) ? { ...(input as Record<string, unknown>) } : {};
   for (const key of ["stick", "thread", "stick_id", "thread_id"]) delete args[key];
+  // A plugin that keeps its login in Pulsar (Sage) is refused by Pulsar (a 403) when nobody connected it. One status
+  // call tells: an app that is not connected is a one-line answer, never a failed tool (Ray 2026-12-15, Sage 403).
+  const offNow = async () => connectedFrom(await call(`api.connectors.${hit.plugin}.status`, {}).catch(() => undefined)) === false;
   let connection: Record<string, unknown> = {};
   const got = await call(`api.connectors.${hit.plugin}.connection`, {});
   const err = failed(got);
   if (!err) connection = ((got as { connection?: Record<string, unknown> })?.connection ?? {}) as Record<string, unknown>;
-  else if (!/no handler|not found|unknown|not allowed/i.test(err)) throw new PluginToolError(err, 400);
+  else if (!/no handler|not found|unknown|not allowed/i.test(err)) {
+    if (await offNow()) return notConnected(`${pluginLabel(hit.plugin)} is not connected`);
+    throw new PluginToolError(err, 400);
+  }
   const ctx = {
     connection,
     pulsar: {
@@ -55,7 +77,8 @@ export async function runPluginTool(name: string, input: unknown, call: GatewayC
     // An app the person never connected is an answer, not a failure (Ray, 2026-12-12: Mandy's brief showed Gmail and
     // M365 as failed tools). The Stick says so in one line and moves on.
     const message = error instanceof Error ? error.message : String(error);
-    if (/ is not connected$/.test(message)) return { connected: false, note: `${message}. Leave it out, or say so in one line.` };
-    throw new PluginToolError(error instanceof Error ? error.message : String(error), 502);
+    if (/ is not connected$/.test(message)) return notConnected(message);
+    if (await offNow()) return notConnected(`${pluginLabel(hit.plugin)} is not connected`);
+    throw new PluginToolError(message, 502);
   }
 }

@@ -67,3 +67,4 @@
 0069-correct-reply-no-runtime-create.patch
 0070-sticks-gateway-model-saves.patch
 0071-sticks-turn-steers.patch
+0072-calendar-tools-only-when-reachable.patch

@@ -9,6 +9,11 @@ import type { GatewayCall } from "./plugin-tools.js";
 const TTL_MS = 5 * 60_000;
 const cache = new Map<string, { hidden: string[]; at: number }>();
 
+/** Status words Pulsar uses for an app with no login. Sage answers { status: "not_connected" } (core
+ * connectors_sage.py), with no `connected` field, so it was never read as off and its tools stayed (Ray 2026-12-15,
+ * Stick self-test: Sage tools tried, Sage 403). */
+const NOT_CONNECTED = new Set(["not_connected", "disconnected"]);
+
 /** True only when Pulsar's status answer says the app is connected; undefined when it does not say. */
 export function connectedFrom(answer: unknown): boolean | undefined {
   const a = answer as { connected?: unknown; status?: unknown } | null;
@@ -16,6 +21,7 @@ export function connectedFrom(answer: unknown): boolean | undefined {
   if (a.status === "error") return undefined;
   if (typeof a.connected === "boolean") return a.connected;
   if (a.status === "connected") return true;
+  if (typeof a.status === "string" && NOT_CONNECTED.has(a.status)) return false;
   return undefined;
 }
 

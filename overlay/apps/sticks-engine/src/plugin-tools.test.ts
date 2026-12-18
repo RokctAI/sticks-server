@@ -46,6 +46,37 @@ describe("plugins repo tools", () => {
     expect(out.note).toContain("Slack is not connected");
   });
 
+  it("a Sage call Pulsar refuses because Sage is not connected is the one-line answer, not a failed tool", async () => {
+    const calls: string[] = [];
+    const out = (await runPluginTool("sage_list_invoices", {}, async (cmd) => {
+      calls.push(cmd);
+      if (cmd === "api.connectors.sage.status") return { status: "not_connected" };
+      if (cmd.endsWith(".connection")) return { status: "error", message: "no handler for api.connectors.sage.connection" };
+      return { status: "error", message: "HTTP 403" };
+    })) as { connected: boolean; note: string };
+    expect(out).toEqual({ connected: false, note: "Sage is not connected. Leave it out, or say so in one line." });
+    expect(calls).toEqual(["api.connectors.sage.connection", "api.connectors.sage.invoices", "api.connectors.sage.status"]);
+  });
+
+  it("Pulsar refusing the connection step for an app nobody connected stops before any app call", async () => {
+    const calls: string[] = [];
+    const out = (await runPluginTool("sage_list_customers", {}, async (cmd) => {
+      calls.push(cmd);
+      return cmd.endsWith(".status") ? { status: "not_connected" } : { status: "error", message: "HTTP 403" };
+    })) as { connected: boolean; note: string };
+    expect(out.connected).toBe(false);
+    expect(out.note).toContain("Sage is not connected");
+    expect(calls).toEqual(["api.connectors.sage.connection", "api.connectors.sage.status"]);
+  });
+
+  it("a Sage call that fails while Sage is connected is still a failed tool", async () => {
+    await expect(
+      runPluginTool("sage_list_customers", {}, async (cmd) =>
+        cmd === "api.connectors.sage.status" ? { status: "connected" } : cmd.endsWith(".connection") ? { status: "error", message: "no handler" } : { status: "error", message: "Sage is busy" },
+      ),
+    ).rejects.toMatchObject({ status: 502, message: "Sage is busy" });
+  });
+
   it("unknown tools are refused", async () => {
     await expect(runPluginTool("nope", {}, async () => ({}))).rejects.toBeInstanceOf(PluginToolError);
   });
