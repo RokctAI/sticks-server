@@ -80,6 +80,22 @@ Auto models it is off. After a hard step (a held step, a write Pulsar refused or
 model call thinks at "high" instead of moving to a bigger model (patch 0074). Both go to `sticks_harness_events`
 as `second_look` (detail.verdict) and `think_harder` (shadow when the model does not think or already thinks harder).
 
+## Learning from runs (queue item 58, 2026-12-18)
+
+When a person's run ends, the engine judges it (run-examples.ts). A run that finished, used tools, had no failed
+step, no number guard and no held second look, and answered, is kept as an example in `sticks_run_examples`; a run
+where Pulsar refused a write or saved it differently, or the Stick gave up (`tool_failure`, `unverified_write`,
+`would_escalate` in `sticks_harness_events`), is kept as an eval case in `sticks_eval_cases`. Both tables hold only
+ids, role names, tool names and the field names sent, never the words: the request and the answer are read from
+the messages when needed, so a deleted message takes its example with it. Before a model call, up to two examples
+of the same person in the same business, from the same Stick or a Stick with the same role, whose request shares
+words with the new one, go at the end of the run's instructions (patch 0075) with the steps that worked. A
+thumbs-down on the reply drops its example; a thumbs-up ranks it higher. A routine's run is never kept. Each person
+keeps their newest 200. `STICKS_RUN_EXAMPLES=off` stops the examples going into prompts (they are still kept).
+`GET /internal/harness/eval-cases?days=30&limit=200&role=` (engine secret only) gives the eval cases in the
+`roles/evals` shape; save it to a file on the server and set `ROLE_EVAL_LEARNED` to run them with the role evals.
+They hold real requests, so the file never goes into this repo.
+
 ## Hub builder key (Ray 2026-12-06)
 
 Sticks that improve Sticks run on the hub, in a separate engine started with `STICKS_BUILDER=1`. That

@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 18 Dec 2026 19:07:15 +0000
+Subject: [PATCH] Sticks: the engine can add a note to a run's instructions
+ before its turn
+
+Sticks: lets the engine put notes at the end of a run's instructions before the turn starts
+(overlay/apps/sticks-engine/src/run-examples.ts: a few of this person's earlier runs that went well, for
+the Stick's role and tools).
+---
+ .../adapters/src/runs/turn/run-model-turn.ts  | 39 +++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/packages/adapters/src/runs/turn/run-model-turn.ts b/packages/adapters/src/runs/turn/run-model-turn.ts
+index 72fdf7b..b976733 100644
+--- a/packages/adapters/src/runs/turn/run-model-turn.ts
++++ b/packages/adapters/src/runs/turn/run-model-turn.ts
+@@ -45,6 +45,42 @@ import { appendToolCompletionAudit, toolCompletionOutcome } from "./tool-complet
+ import { toolResultFingerprint } from "./tool-loop.js";
+ import { keepToolStepResult } from "./tool-step-calls.js";
+ 
++/**
++ * Sticks (patch 0075): notes the engine adds at the end of a run's instructions before its turn starts (examples
++ * of this person's earlier runs that went well, per role and tool). Each hook answers a note or nothing; a hook
++ * that fails leaves the run as it is. The end is the volatile part, so the cached prefix stays the same.
++ */
++export const sticksRunNotes: Array<
++  (run: {
++    runId: string;
++    botId: string;
++    threadId: string;
++    spaceId: string;
++    userId: string;
++    trigger: string;
++    prompt: string;
++    model: { provider: string; id: string };
++  }) => Promise<string | undefined>
++> = [];
++
++async function sticksRunNote(hold: RunHold, request: AgentRunRequest): Promise<string[]> {
++  const notes: string[] = [];
++  for (const note of sticksRunNotes) {
++    const text = await note({
++      runId: request.runId,
++      botId: request.botId,
++      threadId: request.threadId,
++      spaceId: hold.run.spaceId,
++      userId: hold.run.userId,
++      trigger: hold.run.trigger,
++      prompt: request.prompt,
++      model: { provider: request.model.provider, id: request.model.id },
++    }).catch(() => undefined);
++    if (text) notes.push(text);
++  }
++  return notes;
++}
++
+ export async function runModelTurn(
+   services: RunExecutorServices,
+   hold: RunHold,
+@@ -79,6 +115,9 @@ export async function runModelTurn(
+       )
+       .catch((error: unknown) => getLogger().warn("run.prompt_version_failed", { error }));
+     const request = modelTurnRequest(services, hold, turn);
++    // Sticks (patch 0075): the engine's notes for this run, at the end of its instructions.
++    const sticksNotes = await sticksRunNote(hold, request);
++    if (sticksNotes.length) request.instructions = [request.instructions, ...sticksNotes].join("\n\n");
+     request.routineScript = await prepareRoutineScript(ctx, request, turn.prompt.basePrompt);
+     const runtimeEvents = deps.runtime.run(request, {
+       ...context,
+-- 
+2.43.0
+
