@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { sticksTurnSteer, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { creditsRunHook } from "./credits-run-hook.js";
-import { hubAllowsCredit, WRAP_UP_NOTE, wrapUpDue, wrapUpPercent } from "./credits-wrap-up.js";
+import { hubAllowsCredit, isHubOrg, WRAP_UP_NOTE, wrapUpDue, wrapUpPercent } from "./credits-wrap-up.js";
 import { keepGoingAfterRun, type KeepGoingDeps } from "./keep-going-wiring.js";
 import { CreditsRefused, creditsState, type CreditsAnswer, type CreditsTransport } from "./pulsar-credits.js";
 
@@ -149,5 +149,43 @@ describe("who decides on running on credit", () => {
     await hook.observer({ userId: "u1", spaceId: "s1" }).beforeCall(call("r1"));
     await settle();
     expect(hook.steer({ runId: "r1" })).toBe(WRAP_UP_NOTE);
+  });
+});
+
+describe("the hub", () => {
+  const hubDb = () => {
+    const base = db();
+    const query = async (sql: string, v: unknown[] = []) => {
+      if (sql.includes("FROM sticks_tenants")) return v[1] === "org1" ? [{ "?column?": 1 }] : [];
+      return base.query(sql, v);
+    };
+    return { query, writes: base.writes };
+  };
+
+  it("is the organization registered as tenant hub, or every organization on the hub's own engine", async () => {
+    expect(await isHubOrg(hubDb().query, "org1", {})).toBe(true);
+    expect(await isHubOrg(hubDb().query, "org2", {})).toBe(false);
+    expect(await isHubOrg(db().query, "org2", { STICKS_TENANT: "hub" })).toBe(true);
+    expect(await isHubOrg(db().query, "org2", { STICKS_TENANT: "acme" })).toBe(false);
+  });
+
+  it("never wraps up and never stops at zero, whatever the balance says", async () => {
+    const { t, calls } = pulsar({ used_percent: 100, balance_micros: 0 });
+    const hook = creditsRunHook(t, hubDb().query, async () => "bot1");
+    const observer = hook.observer({ userId: "hub/Administrator", spaceId: "s1" });
+    for (let i = 0; i < 4; i++) await observer.beforeCall(call("r1", 0.3));
+    await settle();
+    expect(hook.steer({ runId: "r1" })).toBeUndefined();
+    expect(hook.holding("r1")).toBe(false);
+    expect(calls.some((c) => c.path === "/credits/balance")).toBe(false);
+    expect(calls.some((c) => c.path === "/credits/extend")).toBe(true);
+  });
+
+  it("has no assigned share for its Sticks", async () => {
+    const { t } = pulsar({ used_percent: 100, balance_micros: 0 });
+    const { query, writes } = hubDb();
+    const hook = creditsRunHook(t, query, async () => "bot1");
+    await hook.observer({ userId: "hub/Administrator", spaceId: "s1" }).beforeCall(call("r1"));
+    expect(writes.some((w) => w.sql.includes("FROM sticks_assignments"))).toBe(false);
   });
 });
