@@ -84,7 +84,7 @@ import { liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
-import { answerTenderAsk, raiseTenderAsks, TENDER_ASK_EVERY_MS, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, TENDER_ASK_EVERY_MS, type TenderAskDeps } from "./tender-asks.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { tenderAskStore } from "./tender-ask-store.js";
@@ -1921,7 +1921,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const look = () => {
           const local = new Date(Date.now() + offset * 60_000);
           return raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() })
-            .catch((error) => logger.error("tender finds failed", error));
+            .catch((error) => logger.error("tender finds failed", error))
+            .then(() => openEarlierProjects(tenderDeps))
+            .catch((error) => logger.error("opening earlier tender projects failed", error));
         };
         const lookOnce = once(look);
         setTimeout(() => void lookOnce(), 60_000).unref();
