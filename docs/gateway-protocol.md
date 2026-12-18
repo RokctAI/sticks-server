@@ -89,12 +89,27 @@ where Pulsar refused a write or saved it differently, or the Stick gave up (`too
 ids, role names, tool names and the field names sent, never the words: the request and the answer are read from
 the messages when needed, so a deleted message takes its example with it. Before a model call, up to two examples
 of the same person in the same business, from the same Stick or a Stick with the same role, whose request shares
-words with the new one, go at the end of the run's instructions (patch 0075) with the steps that worked. A
+words with the new one, go at the end of the run's instructions (patch 0075) with the steps that worked; only
+runs on the small model profile get them (see the per-model profile below). A
 thumbs-down on the reply drops its example; a thumbs-up ranks it higher. A routine's run is never kept. Each person
 keeps their newest 200. `STICKS_RUN_EXAMPLES=off` stops the examples going into prompts (they are still kept).
 `GET /internal/harness/eval-cases?days=30&limit=200&role=` (engine secret only) gives the eval cases in the
 `roles/evals` shape; save it to a file on the server and set `ROLE_EVAL_LEARNED` to run them with the role evals.
 They hold real requests, so the file never goes into this repo.
+
+## Per-model profile (queue item 61, 2026-12-18)
+
+The tools, Pulsar's validation and read-back, tool facts, the job OK and the confirm rules are the same for every
+model. The small-model compensations follow the model the chat's newest run is on (`model-profile.ts`):
+
+| Profile | Fix-it tries before "stop and ask" | Thinking after a hard step | Second look on |
+|---|---|---|---|
+| small (Haiku, mini, nano, flash, lite, and any unknown model) | 2 | high | money and irreversible steps |
+| large (Sonnet, Opus, GPT-5) | 3 | no change | money steps only |
+
+`STICKS_MODEL_PROFILES` changes the pick: comma-separated `part-of-model-id=small|large` (for example
+`sonnet=small` to keep Sonnet on tight rails). Its entries are checked before the built-in ones; a bad entry is
+skipped and logged. `tool_failure`, `would_escalate` and `second_look` events carry `detail.profile`.
 
 ## Hub builder key (Ray 2026-12-06)
 
