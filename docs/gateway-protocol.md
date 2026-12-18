@@ -80,6 +80,20 @@ Auto models it is off. After a hard step (a held step, a write Pulsar refused or
 model call thinks at "high" instead of moving to a bigger model (patch 0074). Both go to `sticks_harness_events`
 as `second_look` (detail.verdict) and `think_harder` (shadow when the model does not think or already thinks harder).
 
+## Per-model profile (queue item 61, 2026-12-18)
+
+The tools, Pulsar's validation and read-back, tool facts, the job OK and the confirm rules are the same for every
+model. The small-model compensations follow the model the chat's newest run is on (`model-profile.ts`):
+
+| Profile | Fix-it tries before "stop and ask" | Thinking after a hard step | Second look on |
+|---|---|---|---|
+| small (Haiku, mini, nano, flash, lite, and any unknown model) | 2 | high | money and irreversible steps |
+| large (Sonnet, Opus, GPT-5) | 3 | no change | money steps only |
+
+`STICKS_MODEL_PROFILES` changes the pick: comma-separated `part-of-model-id=small|large` (for example
+`sonnet=small` to keep Sonnet on tight rails). Its entries are checked before the built-in ones; a bad entry is
+skipped and logged. `tool_failure`, `would_escalate` and `second_look` events carry `detail.profile`.
+
 ## Hub builder key (Ray 2026-12-06)
 
 Sticks that improve Sticks run on the hub, in a separate engine started with `STICKS_BUILDER=1`. That

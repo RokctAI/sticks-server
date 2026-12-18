@@ -69,6 +69,7 @@ import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-gu
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
 import { SECOND_LOOK_TOKENS, secondLook, SecondLookHolds, ThinkHarder, thinkingBoost } from "./second-look.js";
+import { parseProfileRules, threadProfile } from "./model-profile.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
@@ -557,8 +558,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const ask = gatewayAsk({ baseFor: (p) => gatewayUrlFor(gatewayUrl, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)), maxTokens: SECOND_LOOK_TOKENS });
     return (prompt: string) => ask(cheapest, prompt);
   })();
+  // Per-model profile (model-profile.ts, queue item 61): fix-it tries, thinking after a hard step and which risky steps
+  // get the second look follow the model the chat's newest run is on. STICKS_MODEL_PROFILES changes the pick.
+  const profileRules = parseProfileRules(env.STICKS_MODEL_PROFILES);
+  if (profileRules.skipped.length) console.log(JSON.stringify({ msg: "STICKS_MODEL_PROFILES entries skipped", skipped: profileRules.skipped }));
+  const profileOfThread = threadProfile(async (threadId) => {
+    const run = await runAsSystem("model profile: the chat's newest run", () =>
+      handles.prisma.run.findFirst({ where: { threadId }, orderBy: { createdAt: "desc" }, select: { modelId: true } }),
+    );
+    return run?.modelId ?? undefined;
+  }, profileRules.rules);
   const secondLookDeps = {
     ask: secondLookAsk,
+    profile: profileOfThread,
     asked: async (threadId: string) => {
       const rows = await runAsSystem("second look: the person's newest messages", () =>
         handles.prisma.message.findMany({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, take: 3, select: { blocks: true, seq: true, authorUserId: true } }),
@@ -2200,11 +2212,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const invalid = res.status === 417 ? validationIn(parsed) : undefined;
           if (invalid) {
             const tries = fixTries.fail(tryKey);
-            const reply = fixItReply(invalid, tries);
-            void recordHarness({ kind: "tool_failure", stick, thread, tool, reason: `${invalid.kind ?? "validation"}: ${invalid.field ?? ""}`, detail: { tries } });
-            hardSteps.mark(thread, stick, `Pulsar refused ${tool}`);
+            const profile = await profileOfThread(thread);
+            const reply = fixItReply(invalid, tries, profile.fixTries);
+            void recordHarness({ kind: "tool_failure", stick, thread, tool, reason: `${invalid.kind ?? "validation"}: ${invalid.field ?? ""}`, detail: { tries, profile: profile.name } });
+            hardSteps.mark(thread, stick, `Pulsar refused ${tool}`, profile.hardStepThinking);
             if (reply.body.tries_left === 0) {
-              void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "retry cap on invalid input", shadow: true, detail: { tries } });
+              void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "retry cap on invalid input", shadow: true, detail: { tries, profile: profile.name } });
             }
             return c.json(reply.body, reply.status as 422);
           }
@@ -2214,7 +2227,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             if (verified && !verified.ok) {
               void recordHarness({ kind: "unverified_write", stick, thread, tool, reason: (verified.mismatches ?? []).map((m) => m.field).join(",") || "not confirmed" });
               void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "failed read-back", shadow: true });
-              hardSteps.mark(thread, stick, `Pulsar saved ${tool} differently`);
+              hardSteps.mark(thread, stick, `Pulsar saved ${tool} differently`, (await profileOfThread(thread)).hardStepThinking);
               const reply = unverifiedReply(parsed as Record<string, unknown>, verified);
               return c.json(reply.body, reply.status as 409);
             }

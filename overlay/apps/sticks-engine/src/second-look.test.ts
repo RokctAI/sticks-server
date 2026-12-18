@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HarnessEvent } from "./harness.js";
+import { PROFILES } from "./model-profile.js";
 import { sticksThinkingBoost, sticksThinkingBoosts } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import {
   HARD_STEP_THINKING,
@@ -31,6 +32,7 @@ function deps(over: Partial<Omit<SecondLookDeps, "asked">> & { answers?: string[
     record: (e) => events.push(e),
     holds: over.holds ?? new SecondLookHolds(),
     hard: over.hard ?? new ThinkHarder(),
+    ...(over.profile ? { profile: over.profile } : {}),
   };
   return { d, events, prompts, setAsked: (a: { texts: string[]; newest: number }) => (asked = a) };
 }
@@ -88,7 +90,7 @@ describe("second look before risky steps", () => {
     expect(first.ok === false && first.reply).toContain("It was not run");
     expect(first.ok === false && first.reply).toContain("quote, not an invoice");
     expect(events.at(-1)?.detail).toMatchObject({ verdict: "held" });
-    expect(hard.take("t1")).toEqual({ stick: "s1", reason: "second look held email_send" });
+    expect(hard.take("t1")).toEqual({ stick: "s1", reason: "second look held email_send", level: "high" });
 
     const again = await secondLook(d, send);
     expect(again.ok).toBe(false);
@@ -137,6 +139,30 @@ describe("second look before risky steps", () => {
     expect(prompts).toHaveLength(2);
   });
 
+  it("on a big model's profile only money steps are checked, and a hold adds no thinking", async () => {
+    const hard = new ThinkHarder();
+    const big = deps({ answers: ["NO, wrong amount"], hard, profile: async () => PROFILES.large });
+    expect(await secondLook(big.d, send)).toEqual({ ok: true });
+    expect(big.prompts).toHaveLength(0);
+    expect(big.events.at(-1)?.detail).toMatchObject({ verdict: "not checked", profile: "large", risk: "irreversible" });
+
+    const pay = { ...send, tool: "pulsar_create", args: { area: "accounts", doctype: "Payment Entry" } };
+    expect((await secondLook(big.d, pay)).ok).toBe(false);
+    expect(big.prompts).toHaveLength(1);
+    expect(hard.take("t1")).toEqual({ stick: "s1", reason: "second look held pulsar_create", level: "off" });
+  });
+
+  it("checks every risky step on the small profile, and when the profile lookup fails", async () => {
+    const small = deps({ profile: async () => PROFILES.small });
+    expect(await secondLook(small.d, send)).toEqual({ ok: true });
+    expect(small.prompts).toHaveLength(1);
+    expect(small.events.at(-1)?.detail).toMatchObject({ verdict: "fits", profile: "small" });
+
+    const broken = deps({ profile: async () => Promise.reject(new Error("db down")) });
+    expect(await secondLook(broken.d, send)).toEqual({ ok: true });
+    expect(broken.prompts).toHaveLength(1);
+  });
+
   it("the held reply says what to do", () => {
     expect(heldReply("money", "wrong amount")).toContain("moves money");
     expect(heldReply("money", "wrong amount")).toContain("ask them to confirm");
@@ -168,6 +194,20 @@ describe("more thinking after a hard step", () => {
     expect(events.map((e) => [e.shadow, e.detail?.why])).toEqual([
       [true, "model does not think"],
       [true, "already thinking at this level"],
+    ]);
+  });
+
+  it("uses the level the mark holds, and a profile with no extra thinking leaves the call as it is", () => {
+    const hard = new ThinkHarder();
+    const events: HarnessEvent[] = [];
+    const boost = thinkingBoost(hard, (e) => events.push(e));
+    hard.mark("t1", "s1", "x", "medium");
+    expect(boost({ runId: "r1", threadId: "t1", thinking: "low" })).toBe("medium");
+    hard.mark("t1", "s1", "x", "off");
+    expect(boost({ runId: "r1", threadId: "t1", thinking: "low" })).toBeUndefined();
+    expect(events.map((e) => [e.shadow, e.detail?.to, e.detail?.why])).toEqual([
+      [false, "medium", undefined],
+      [true, "low", "this model's profile adds no thinking"],
     ]);
   });
 

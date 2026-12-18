@@ -2,7 +2,8 @@
 // is bad at, so a bigger model is needed less and less. Three parts live here:
 //  1. Fix-it errors with a capped retry. Pulsar (core #1892) answers a bad record call with 417 and
 //     {error: {type: "validation", field, fix, allowed, closest}}. The proxy hands that to the model with how many
-//     tries are left; after MAX_FIX_TRIES on the same call the Stick is told to stop and ask a person.
+//     tries are left; after MAX_FIX_TRIES on the same call (more on a big model's profile, model-profile.ts) the
+//     Stick is told to stop and ask a person.
 //  2. "Done" means Pulsar confirmed it. Pulsar re-reads a saved record and answers verified {ok, mismatches}. A write
 //     whose saved values differ from what was sent is answered as not done (409), so the model cannot report it done.
 //  3. Every Auto model choice and every harness failure is written to sticks_harness_events with its reason, so the
@@ -10,6 +11,7 @@
 //     event is written as would_escalate, and nothing switches model yet.
 import type { SqlQuery } from "./plugin-draft-store.js";
 
+/** Fix-it tries on the small profile; model-profile.ts gives each model its own. */
 export const MAX_FIX_TRIES = 2;
 const TRY_WINDOW_MS = 30 * 60 * 1000;
 
@@ -127,9 +129,10 @@ export function validationIn(body: unknown): PulsarValidation | undefined {
 export const STUCK_TELL =
   "If this stops you, tell the person in plain words what you tried and what was refused, and what they can do. Never answer only that you could not read them or their business.";
 
-/** What the model sees after a refused call: Pulsar's fix plus the tries left, or the order to stop and ask. */
-export function fixItReply(v: PulsarValidation, tries: number): { status: number; body: Record<string, unknown> } {
-  const left = Math.max(0, MAX_FIX_TRIES + 1 - tries);
+/** What the model sees after a refused call: Pulsar's fix plus the tries left, or the order to stop and ask.
+ *  `maxTries` is the model profile's fix-it tries. */
+export function fixItReply(v: PulsarValidation, tries: number, maxTries: number = MAX_FIX_TRIES): { status: number; body: Record<string, unknown> } {
+  const left = Math.max(0, maxTries + 1 - tries);
   if (left === 0) {
     return {
       status: 422,

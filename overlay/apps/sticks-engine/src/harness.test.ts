@@ -18,6 +18,13 @@ describe("small-model harness", () => {
     expect(String(last.body.error)).toContain("Stop trying");
   });
 
+  it("a model profile with more fix-it tries stops later", () => {
+    const v = { type: "validation" as const, field: "customer", fix: "customer is required" };
+    expect(fixItReply(v, 1, 3).body.tries_left).toBe(3);
+    expect(fixItReply(v, MAX_FIX_TRIES + 1, 3).body.tries_left).toBe(1);
+    expect(fixItReply(v, 4, 3).body.tries_left).toBe(0);
+  });
+
   it("counts tries per call inside a window and forgets after a success or the window", () => {
     let now = 0;
     const t = new FixTries(() => now);

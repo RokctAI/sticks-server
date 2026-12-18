@@ -9,12 +9,14 @@
 //  2. Think harder. After a hard step (a held step, a write Pulsar refused, a write Pulsar saved differently) the
 //     run's next model call gets a higher thinking level (patch 0074), instead of a switch to a bigger model.
 // Both are written to sticks_harness_events (harness.ts): second_look with its verdict, think_harder with its reason.
-// The levels and which steps count live here, so a per-model profile (queue item 61) can set them per model.
+// Which risky steps are checked and how hard the next call thinks come from the model's profile (model-profile.ts,
+// queue item 61): a big model gets the second look only on money steps and no extra thinking.
 import type { HarnessEvent } from "./harness.js";
+import { type ModelProfile, PROFILES } from "./model-profile.js";
 import { factsFor } from "./tool-facts.js";
 
-/** The thinking level for the model call after a hard step. */
-export const HARD_STEP_THINKING = "high";
+/** The thinking level for the model call after a hard step, on the small profile. */
+export const HARD_STEP_THINKING = PROFILES.small.hardStepThinking;
 const LEVEL_ORDER = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const HOLD_WINDOW_MS = 30 * 60 * 1000;
 const HARD_WINDOW_MS = 10 * 60 * 1000;
@@ -87,17 +89,18 @@ class Recent<T> {
 
 /** Chats whose next model call should think harder, each once, for a short while after the hard step. */
 export class ThinkHarder {
-  private marks: Recent<{ stick: string; reason: string }>;
+  private marks: Recent<{ stick: string; reason: string; level: string }>;
   constructor(now: () => number = Date.now) {
     this.marks = new Recent(HARD_WINDOW_MS, now);
   }
 
-  mark(thread: string, stick: string, reason: string): void {
-    if (thread) this.marks.set(thread, { stick, reason });
+  /** `level` is the thinking the model's profile gives after a hard step ("off": none). */
+  mark(thread: string, stick: string, reason: string, level: string = HARD_STEP_THINKING): void {
+    if (thread) this.marks.set(thread, { stick, reason, level });
   }
 
   /** The hard step for this chat, if one is waiting; it is used up. */
-  take(thread: string): { stick: string; reason: string } | undefined {
+  take(thread: string): { stick: string; reason: string; level: string } | undefined {
     const m = this.marks.get(thread);
     if (m) this.marks.delete(thread);
     return m;
@@ -105,16 +108,18 @@ export class ThinkHarder {
 }
 
 /**
- * The hook patch 0074 calls before each model call: a waiting hard step raises the level to HARD_STEP_THINKING.
- * A model that does not think, or already thinks at that level or more, is left as it is; the event says so.
+ * The hook patch 0074 calls before each model call: a waiting hard step raises the level to the one its mark holds
+ * (the model's profile). A model that does not think, already thinks at that level or more, or whose profile adds no
+ * thinking, is left as it is; the event says so.
  */
 export function thinkingBoost(hard: ThinkHarder, record: (e: HarnessEvent) => void) {
   return (run: { runId: string; threadId: string; thinking: string }): string | undefined => {
     const h = hard.take(run.threadId);
     if (!h) return undefined;
     const from = LEVEL_ORDER.indexOf(run.thinking);
-    const to = LEVEL_ORDER.indexOf(HARD_STEP_THINKING);
-    const raise = from > 0 && from < to;
+    const to = LEVEL_ORDER.indexOf(h.level);
+    const raise = from > 0 && to > 0 && from < to;
+    const why = to <= 0 ? "this model's profile adds no thinking" : from <= 0 ? "model does not think" : "already thinking at this level";
     record({
       kind: "think_harder",
       stick: h.stick,
@@ -122,9 +127,9 @@ export function thinkingBoost(hard: ThinkHarder, record: (e: HarnessEvent) => vo
       run: run.runId,
       reason: h.reason,
       shadow: !raise,
-      detail: { from: run.thinking, to: raise ? HARD_STEP_THINKING : run.thinking, ...(raise ? {} : { why: from <= 0 ? "model does not think" : "already thinking at this level" }) },
+      detail: { from: run.thinking, to: raise ? h.level : run.thinking, ...(raise ? {} : { why }) },
     });
-    return raise ? HARD_STEP_THINKING : undefined;
+    return raise ? h.level : undefined;
   };
 }
 
@@ -136,6 +141,8 @@ export type SecondLookDeps = {
   record: (e: HarnessEvent) => void;
   holds: SecondLookHolds;
   hard: ThinkHarder;
+  /** The profile of the model the chat runs on (model-profile.ts); without it every chat gets the small profile. */
+  profile?: (thread: string) => Promise<ModelProfile>;
 };
 
 export type SecondLookCall = { stick: string; thread: string; tool: string; args: Record<string, unknown> };
@@ -165,8 +172,13 @@ export class SecondLookHolds {
 export async function secondLook(d: SecondLookDeps, c: SecondLookCall): Promise<SecondLookResult> {
   const risk = riskyStep(c.tool, c.args);
   if (!risk || !d.ask) return { ok: true };
+  const profile = d.profile ? await d.profile(c.thread).catch(() => PROFILES.small) : PROFILES.small;
   const event = (verdict: string, reason: string, extra: Record<string, unknown> = {}) =>
-    d.record({ kind: "second_look", stick: c.stick, thread: c.thread, tool: c.tool, reason, detail: { risk, verdict, ...extra } });
+    d.record({ kind: "second_look", stick: c.stick, thread: c.thread, tool: c.tool, reason, detail: { risk, verdict, profile: profile.name, ...extra } });
+  if (!profile.secondLook.includes(risk)) {
+    event("not checked", `the ${profile.name} model profile skips this kind of step`);
+    return { ok: true };
+  }
   const asked = await d.asked(c.thread).catch(() => ({ texts: [] as string[], newest: 0 }));
   const key = d.holds.key(c);
   const held = d.holds.get(key);
@@ -176,7 +188,7 @@ export async function secondLook(d: SecondLookDeps, c: SecondLookCall): Promise<
       event("person answered", "held before; the person has written since, so it runs");
       return { ok: true };
     }
-    d.hard.mark(c.thread, c.stick, `second look still holds ${c.tool}`);
+    d.hard.mark(c.thread, c.stick, `second look still holds ${c.tool}`, profile.hardStepThinking);
     event("still held", "tried again before the person answered");
     return { ok: false, reply: held.reply };
   }
@@ -198,7 +210,7 @@ export async function secondLook(d: SecondLookDeps, c: SecondLookCall): Promise<
   }
   const reply = heldReply(risk, v.reason);
   d.holds.hold(key, asked.newest, reply);
-  d.hard.mark(c.thread, c.stick, `second look held ${c.tool}`);
+  d.hard.mark(c.thread, c.stick, `second look held ${c.tool}`, profile.hardStepThinking);
   event("held", v.reason || "does not fit the request");
   return { ok: false, reply };
 }
