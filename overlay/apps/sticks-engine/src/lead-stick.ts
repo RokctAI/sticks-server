@@ -100,7 +100,8 @@ export async function ensureMorningBrief(
   for (const lead of await leadSticks(query)) {
     const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as Array<{ id: string }>;
     if (existing.length) {
-      // An owner brief made before tender finds were counted gets the new wording; one the owner edited is left alone.
+      // An unedited owner brief gets the current wording (the old one reported tender cards, which the platform posts
+      // itself now); one the owner edited is left alone.
       if (audience === "owner") {
         await query(
           `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%'
