@@ -219,7 +219,7 @@ export function examplesNote(picked: Candidate[]): string | undefined {
 /** What the example and eval-case code reads through upstream's Prisma client (which decrypts content). */
 export type ExampleReader = {
   run(runId: string): Promise<{ trigger: string; userId: string; spaceId: string; sourceMessageId: string | null; startedAt: Date | null; createdAt: Date } | null>;
-  /** The run's bot messages, oldest first, with their stored tool history. */
+  /** The Stick's replies in the run, oldest first, with their stored tool history. */
   replies(runId: string): Promise<Array<{ id: string; blocks: unknown; toolHistory: string | null }>>;
   /** Text of these messages by id (missing ones are left out). */
   texts(ids: string[]): Promise<Map<string, string>>;
