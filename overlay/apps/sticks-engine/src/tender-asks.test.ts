@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { acceptedPrompt, answerTenderAsk, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { acceptedPrompt, answerTenderAsk, openEarlierProjects, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner" };
 
-function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed = true) {
+function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed = true, projectName: string | null = null) {
   const asks: Array<{ bot_id: string; kind: string; slug: string; run_id: string; message_id: string; answer: string | null }> = [];
   const rounds = new Map<string, { round_day: string | null; urgent_day: string | null }>();
   const posted: string[] = [];
@@ -11,6 +11,8 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
   const closed: string[] = [];
   const started: string[] = [];
   const pulsarCalls: Array<[string, Record<string, unknown>]> = [];
+  const opened: string[][] = [];
+  const openAnswers: Record<string, unknown> = {};
   let n = 0;
   const query = async (text: string, v: unknown[] = []) => {
     if (text.startsWith("CREATE TABLE")) return [];
@@ -26,10 +28,19 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
       asks.push({ bot_id: v[0] as string, kind: v[1] as string, slug: v[2] as string, run_id: v[3] as string, message_id: v[4] as string, answer: null });
       return [];
     }
+    if (text.includes("LEFT JOIN sticks_tender_opened")) {
+      return asks
+        .filter((a) => a.answer === "accept" && !opened.some((o) => o[0] === a.bot_id && o[1] === a.kind && o[2] === a.slug))
+        .map((a) => ({ ...a, space_id: LEAD.spaceId, user_id: LEAD.userId }));
+    }
     if (text.includes("FROM sticks_tender_asks a JOIN bots")) {
       return asks
         .filter((a) => a.run_id === v[0] && a.message_id === v[1])
         .map((a) => ({ ...a, space_id: LEAD.spaceId, user_id: LEAD.userId }));
+    }
+    if (text.startsWith("INSERT INTO sticks_tender_opened")) {
+      if (!opened.some((o) => o.join() === [v[0], v[1], v[2]].join())) opened.push([v[0] as string, v[1] as string, v[2] as string, v[3] as string]);
+      return [];
     }
     if (text.startsWith("UPDATE sticks_tender_asks")) {
       const a = asks.find((x) => x.run_id === v[0] && x.message_id === v[1] && x.answer === null);
@@ -46,7 +57,12 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
     pulsar: async (_bot, cmd, payload) => {
       pulsarCalls.push([cmd, payload]);
       if (cmd === "api.sticks.tenders.matches") return { matches: matches[payload.kind as string] ?? [] };
-      return { status: "accepted", project: { title: "Build a hall" } };
+      if (cmd === "api.sticks.tenders.open_project") {
+        const a = openAnswers[payload.slug as string];
+        if (a instanceof Error) throw a;
+        return a;
+      }
+      return { status: "accepted", project: { title: "Build a hall", name: projectName } };
     },
     postAsk: async (_lead, text) => {
       posted.push(text);
@@ -63,7 +79,7 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
       started.push(prompt);
     },
   };
-  return { deps, posted, notes, closed, started, pulsarCalls, asks };
+  return { deps, posted, notes, closed, started, pulsarCalls, asks, opened, openAnswers };
 }
 
 const T = (slug: string, extra: Record<string, unknown> = {}) => ({ slug, title: `Tender Opportunity: ${slug}`, institution: "City", closing_date: "2026-12-30", ...extra });
@@ -153,6 +169,41 @@ describe("tender asks (no model until Accept)", () => {
     expect(none).toContain("could not open a project");
     expect(none).not.toContain("tenders_plan");
     expect(none).toContain("Seed fund");
+  });
+
+  it("opens the project of each earlier accept once, says so in the chat, and skips closed ones (Ray 2026-12-18)", async () => {
+    const f = fake({ tender: [T("a"), T("b"), T("c"), T("d")] });
+    await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+    await raiseTenderAsks(f.deps, { day: "2026-12-12", hour: 8 });
+    const answer = (n: number, a: string) =>
+      answerTenderAsk(f.deps, { spaceId: "sp1", runId: `run${n}`, messageId: `msg${n}`, answeredByUserId: "owner", answer: a });
+    await answer(1, "accept");
+    await answer(2, "accept");
+    await answer(3, "decline");
+    await answer(4, "accept");
+    Object.assign(f.openAnswers, {
+      a: { status: "opened", name: "PROJ-1", title: "Build a hall" },
+      b: { status: "gone", name: null },
+      d: new Error("Pulsar answered 500"),
+    });
+    expect(await openEarlierProjects(f.deps)).toBe(1);
+    expect(f.notes).toEqual(["I've opened the project for the tender you accepted earlier: Build a hall. It's in Projects, with the documents to get ready."]);
+    expect(f.pulsarCalls.filter(([c]) => c === "api.sticks.tenders.open_project").map(([, p]) => p.slug)).toEqual(["a", "b", "d"]);
+    f.openAnswers.d = { status: "already", name: "PROJ-4" };
+    expect(await openEarlierProjects(f.deps)).toBe(0);
+    expect(f.pulsarCalls.filter(([c]) => c === "api.sticks.tenders.open_project").map(([, p]) => p.slug)).toEqual(["a", "b", "d", "d"]);
+    expect(f.opened.map((o) => `${o[2]}:${o[3]}`)).toEqual(["a:opened", "b:gone", "d:already"]);
+    expect(await openEarlierProjects(f.deps)).toBe(0);
+    expect(f.notes).toHaveLength(1);
+  });
+
+  it("an accept that opens its project now is not sent again", async () => {
+    const f = fake({ tender: [T("a")] }, true, "PROJ-9");
+    await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+    await answerTenderAsk(f.deps, { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "owner", answer: "accept" });
+    expect(f.opened).toEqual([["bot1", "tender", "a", "opened"]]);
+    expect(await openEarlierProjects(f.deps)).toBe(0);
+    expect(f.pulsarCalls.some(([c]) => c === "api.sticks.tenders.open_project")).toBe(false);
   });
 
   it("leaves other cards alone and ignores anyone but the owner", async () => {

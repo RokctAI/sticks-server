@@ -31,6 +31,16 @@ export const TENDER_ASKS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender_a
   PRIMARY KEY (bot_id, kind, slug)
 )`;
 
+/** The accepts whose project was opened (or that can no longer get one), so each is sent to Pulsar's open_project once. */
+export const TENDER_OPENED_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender_opened (
+  bot_id text NOT NULL,
+  kind text NOT NULL,
+  slug text NOT NULL,
+  status text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (bot_id, kind, slug)
+)`;
+
 export const TENDER_ROUNDS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender_rounds (
   bot_id text PRIMARY KEY,
   round_day text,
@@ -297,6 +307,53 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
   if (!claimed.length) return true;
   const got = (await deps.pulsar(ask.bot_id, "api.sticks.tenders.answer", { kind: ask.kind, slug: ask.slug, answer })) as { project?: unknown } | undefined;
   await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer });
+  const opened = (got?.project as { name?: unknown } | undefined)?.name;
+  if (answer === "accept" && str(opened)) await markOpened(deps, ask.bot_id, ask.kind, ask.slug, "opened");
   if (answer === "accept") await deps.startStick({ id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id }, acceptedPrompt(ask.kind, got?.project ?? got));
   return true;
+}
+
+async function markOpened(deps: TenderAskDeps, botId: string, kind: string, slug: string, status: string): Promise<void> {
+  await deps.query(TENDER_OPENED_TABLE_SQL, []);
+  await deps.query(`INSERT INTO sticks_tender_opened (bot_id, kind, slug, status) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [botId, kind, slug, status]);
+}
+
+/** What Pulsar's open_project answers when it is done with an accept; anything else is tried again on the next look. */
+const OPEN_DONE = new Set(["opened", "already", "gone"]);
+
+/**
+ * Opens the project of every tender and grant the owner accepted that has none yet (Ray 2026-12-18: "all tenders
+ * and grants I accepted"). Accepts before 2026-12-18 failed in Pulsar and made no project; the engine kept each one
+ * in sticks_tender_asks, so it sends them to Pulsar's open_project, once each. One that left the feed (closed) is
+ * marked done with no project. When a project opens, the Stick says so in its chat as a plain line (no model turn,
+ * no credits). Returns how many projects opened.
+ */
+export async function openEarlierProjects(deps: TenderAskDeps): Promise<number> {
+  await deps.query(TENDER_ASKS_TABLE_SQL, []);
+  await deps.query(TENDER_OPENED_TABLE_SQL, []);
+  const rows = (await deps.query(
+    `SELECT a.bot_id, a.kind, a.slug, b."spaceId" AS space_id, b."userId" AS user_id
+       FROM sticks_tender_asks a JOIN bots b ON b.id = a.bot_id
+       LEFT JOIN sticks_tender_opened o ON o.bot_id = a.bot_id AND o.kind = a.kind AND o.slug = a.slug
+      WHERE a.answer = 'accept' AND o.slug IS NULL`,
+    [],
+  )) as Array<{ bot_id: string; kind: TenderAskKind; slug: string; space_id: string; user_id: string }>;
+  let opened = 0;
+  for (const r of rows) {
+    if (!(await deps.allowed(r.bot_id).catch(() => false))) continue;
+    const got = (await deps.pulsar(r.bot_id, "api.sticks.tenders.open_project", { kind: r.kind, slug: r.slug }).catch(() => undefined)) as
+      | { status?: unknown; title?: unknown }
+      | undefined;
+    const status = str(got?.status);
+    if (!OPEN_DONE.has(status)) continue; // Pulsar not updated yet, no Company yet, or an error: the next look tries again
+    await markOpened(deps, r.bot_id, r.kind, r.slug, status);
+    if (status !== "opened") continue;
+    opened++;
+    const title = str(got?.title);
+    await deps.postNote(
+      { id: r.bot_id, spaceId: r.space_id, userId: r.user_id },
+      `I've opened the project for the ${r.kind} you accepted earlier${title ? `: ${title}` : ""}. It's in Projects, with the documents to get ready.`,
+    );
+  }
+  return opened;
 }
