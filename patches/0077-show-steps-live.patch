@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 18 Dec 2026 20:20:00 +0000
+Subject: [PATCH] Sticks: show_steps, a Stick's live steps in the chat
+
+Sticks: a built-in show_steps tool, so a Stick can show the person the steps of the work under way
+(done, doing, to do) at the bottom of the chat while it works (Ray 2026-12-18). Sent as a thread.meta
+event { sticksSteps } with the run's id, which the Sticks app reads live; the list goes when the run ends.
+Always listed (small schema), free like message_user, and never a step of the reply or the live tool line.
+---
+ .../src/runs/tools/run-tools-messaging.ts     | 41 +++++++++++++
+ .../src/runs/tools/run-tools-steps.test.ts    | 61 +++++++++++++++++++
+ .../adapters/src/runs/turn/run-turn-tools.ts  |  2 +
+ .../builtin-conversation.tool-definition.ts   | 30 +++++++++
+ .../adapters/src/tools/builtin-tool-bridge.ts |  2 +
+ packages/contracts/src/bots/builtin-tools.ts  |  2 +
+ packages/core/src/runs/action-approval.ts     |  2 +
+ 7 files changed, 140 insertions(+)
+ create mode 100644 packages/adapters/src/runs/tools/run-tools-steps.test.ts
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index 006ebb8..bc909f8 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -415,6 +415,22 @@ export const messagingTools: ToolHandlers = {
+   async onboarding_finish(ctx, call) {
+     return onboardingCall(ctx.bot.id, "finish", call);
+   },
++  // Sticks (patch 0077): the steps of the work under way, shown live at the bottom of the person's chat
++  // (Ray 2026-12-18). Sent as a thread.meta event the Sticks app reads while the run works; nothing is
++  // saved for the model or the reply, and the list goes when the run ends.
++  async show_steps(ctx, call) {
++    const parsed = sticksSteps(call.args.steps);
++    if (typeof parsed === "string") return call.finish({ error: `${parsed} Nothing was shown.` });
++    await ctx.deps.events.append({
++      spaceId: ctx.run.spaceId,
++      threadId: ctx.thread.id,
++      botId: ctx.bot.id,
++      runId: ctx.runId,
++      type: "thread.meta",
++      payload: { sticksSteps: parsed },
++    });
++    return call.finish({ ok: true, shown: parsed.length });
++  },
+   async message_user(ctx, call) {
+     const { args } = call;
+     const { reply } = ctx.state;
+@@ -639,3 +655,28 @@ async function onboardingCall(
+     return call.finish({ error: "The hub could not be reached. Nothing was saved." });
+   }
+ }
++
++/** Sticks (patch 0077): the most steps one list shows, and the longest step's words. */
++export const STICKS_STEPS_MAX = 12;
++export const STICKS_STEP_TEXT_MAX = 120;
++export type SticksStep = { text: string; state: "todo" | "doing" | "done" };
++
++/** The steps show_steps was given, cleaned; a string says what was wrong. At most one step is doing. */
++export function sticksSteps(raw: unknown): SticksStep[] | string {
++  if (!Array.isArray(raw) || raw.length === 0) return "steps must be a list of one or more steps.";
++  if (raw.length > STICKS_STEPS_MAX) return `steps can hold at most ${STICKS_STEPS_MAX} steps; group the smaller ones.`;
++  const steps: SticksStep[] = [];
++  let doing = false;
++  for (const item of raw) {
++    const text = String((item as { text?: unknown } | null)?.text ?? "").replace(/\s+/g, " ").trim();
++    if (!text) return "every step needs text.";
++    const asked = String((item as { state?: unknown } | null)?.state ?? "todo");
++    let state: SticksStep["state"] = asked === "done" || asked === "doing" ? asked : "todo";
++    if (state === "doing") {
++      if (doing) state = "todo";
++      doing = true;
++    }
++    steps.push({ text: text.length > STICKS_STEP_TEXT_MAX ? `${text.slice(0, STICKS_STEP_TEXT_MAX - 1).trimEnd()}…` : text, state });
++  }
++  return steps;
++}
+diff --git a/packages/adapters/src/runs/tools/run-tools-steps.test.ts b/packages/adapters/src/runs/tools/run-tools-steps.test.ts
+new file mode 100644
+index 0000000..e1f2085
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/run-tools-steps.test.ts
+@@ -0,0 +1,61 @@
++// Sticks (patch 0077): the steps list a Stick shows live in the person's chat.
++import { BUILTIN_TOOL_NAMES } from "@rakazo/contracts";
++import { describe, expect, it } from "vitest";
++import { conversationTools } from "../../tools/builtin-conversation.tool-definition.js";
++import { CORE_BUILTIN_TOOL_NAMES } from "../../tools/builtin-tool-bridge.js";
++import { messagingTools, sticksSteps, STICKS_STEPS_MAX } from "./run-tools-messaging.js";
++
++describe("show_steps", () => {
++  it("keeps the steps, cleans their words and allows one doing step", () => {
++    expect(
++      sticksSteps([
++        { text: "  Find  the unpaid invoices ", state: "done" },
++        { text: "Draft the reminders", state: "doing" },
++        { text: "Send them", state: "doing" },
++        { text: "Tell you who paid", state: "later" },
++      ]),
++    ).toEqual([
++      { text: "Find the unpaid invoices", state: "done" },
++      { text: "Draft the reminders", state: "doing" },
++      { text: "Send them", state: "todo" },
++      { text: "Tell you who paid", state: "todo" },
++    ]);
++  });
++
++  it("says what is wrong with a list it cannot show", () => {
++    expect(sticksSteps([])).toMatch(/one or more/);
++    expect(sticksSteps("a, b")).toMatch(/one or more/);
++    expect(sticksSteps([{ text: " ", state: "todo" }])).toMatch(/needs text/);
++    expect(sticksSteps(Array.from({ length: STICKS_STEPS_MAX + 1 }, (_, i) => ({ text: `s${i}`, state: "todo" })))).toMatch(/at most/);
++  });
++
++  it("shortens a long step", () => {
++    const steps = sticksSteps([{ text: "x".repeat(300), state: "todo" }]) as { text: string }[];
++    expect(steps[0]?.text.length).toBe(120);
++    expect(steps[0]?.text.endsWith("…")).toBe(true);
++  });
++
++  it("sends the steps as a thread.meta event for the run, and nothing else", async () => {
++    const appended: unknown[] = [];
++    const ctx = {
++      deps: { events: { append: async (e: unknown) => void appended.push(e) } },
++      run: { spaceId: "s1" },
++      thread: { id: "t1" },
++      bot: { id: "b1" },
++      runId: "r1",
++    };
++    let finished: unknown;
++    const call = { args: { steps: [{ text: "Check the bank", state: "doing" }] }, finish: (r: unknown) => (finished = r) };
++    await (messagingTools.show_steps as (c: unknown, k: unknown) => Promise<unknown>)(ctx, call);
++    expect(appended).toEqual([
++      { spaceId: "s1", threadId: "t1", botId: "b1", runId: "r1", type: "thread.meta", payload: { sticksSteps: [{ text: "Check the bank", state: "doing" }] } },
++    ]);
++    expect(finished).toEqual({ ok: true, shown: 1 });
++  });
++
++  it("is a built-in the model always sees", () => {
++    expect(BUILTIN_TOOL_NAMES).toContain("show_steps");
++    expect(CORE_BUILTIN_TOOL_NAMES.has("show_steps")).toBe(true);
++    expect(conversationTools.some((t) => t.name === "show_steps")).toBe(true);
++  });
++});
+diff --git a/packages/adapters/src/runs/turn/run-turn-tools.ts b/packages/adapters/src/runs/turn/run-turn-tools.ts
+index 61ccebd..bd19f00 100644
+--- a/packages/adapters/src/runs/turn/run-turn-tools.ts
++++ b/packages/adapters/src/runs/turn/run-turn-tools.ts
+@@ -45,6 +45,8 @@ import {
+ } from "./tool-step-calls.js";
+ 
+ function showToolStep(ctx: RunContext, event: RuntimeEvent<"tool">) {
++  // Sticks (patch 0077): the steps list is shown by itself, never as a step of the reply.
++  if (event.name === "show_steps") return;
+   const { reply } = ctx.state;
+   // Queued first so the text written before this call becomes its note.
+   const stepNames = connectorStepNames(ctx.tools.connector.get(event.name), event.args);
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index 766fce2..06b69bc 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -205,6 +205,36 @@ export const conversationTools: ConnectorTool[] = [
+       required: ["image_id"],
+     },
+   },
++  // Sticks (patch 0077): the steps of the work under way, shown live in the person's chat.
++  {
++    name: "show_steps",
++    description: [
++      "Show the person your steps for the work you are doing now, live at the bottom of this chat while you work. Rules:",
++      "- Use it when the work takes three or more steps (a search, then a draft, then a send). Not for a quick answer or one tool call.",
++      "- Call it once you know the steps, before the first one, then again each time a step finishes or the plan changes. Send the whole list every time.",
++      "- Each step is one short line in plain words, in the person's language, saying what gets done (\"Find this month's unpaid invoices\"), never a tool name.",
++      "- state: done for finished steps, doing for the one you are on (only one), todo for the rest.",
++      "- The list goes away when your turn ends, so your reply still says what you did and found.",
++    ].join("\n"),
++    inputSchema: {
++      type: "object",
++      properties: {
++        steps: {
++          type: "array",
++          maxItems: 12,
++          items: {
++            type: "object",
++            properties: {
++              text: { type: "string", description: "The step in a few plain words." },
++              state: { type: "string", enum: ["todo", "doing", "done"] },
++            },
++            required: ["text", "state"],
++          },
++        },
++      },
++      required: ["steps"],
++    },
++  },
+   // Sticks (patch 0021): reactions, stored in the engine's sticks_reactions table and shown by the app.
+   {
+     name: "react",
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index f17d259..6828411 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -49,6 +49,8 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+   "browser_act",
+   "ask_user",
+   "message_user",
++  // Sticks (patch 0077): small, and a Stick needs it at the start of most work, so it is always listed.
++  "show_steps",
+   "request_takeover",
+   "connect_app",
+   "run_subagent",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 207ab07..c822934 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -50,6 +50,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "lesson_script_so_far",
+   // Sticks (patch 0021): a Stick reacts to the owner's message with one emoji.
+   "react",
++  // Sticks (patch 0077): a Stick shows the steps of the work under way in the person's chat.
++  "show_steps",
+   // Sticks (patch 0028): look again at a picture the person sent earlier, by its image id.
+   "view_image",
+   // Sticks (patch 0025): the onboarding Stick's three hub tools. Hidden from every other Stick.
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index cf7143b..8d17a19 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -66,6 +66,7 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+   "list_secrets",
+   "message_user",
+   "react",
++  "show_steps",
+   "correct_last_reply",
+   // Sticks (patch 0028): the person's own picture, already seen in this chat.
+   "view_image",
+@@ -378,6 +379,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "list_secrets",
+   "message_user",
+   "react",
++  "show_steps",
+   "correct_last_reply",
+   // Sticks (patch 0028): the person's own picture, already seen in this chat.
+   "view_image",
+-- 
+2.43.0
+
