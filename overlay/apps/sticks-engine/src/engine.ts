@@ -36,6 +36,7 @@ import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-sti
 import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
+import { secondTryAfterFailure } from "./routine-second-try.js";
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
@@ -107,7 +108,7 @@ import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
-import { routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
+import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { KeepGoingStore } from "./keep-going.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
@@ -1273,6 +1274,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         },
         e,
       ).then((outcome) => console.log(JSON.stringify({ msg: "keep-going", bot: e.botId, run: e.runId, outcome })));
+    });
+    // A failed Morning brief or Personalise me run gets one more try, 12 minutes later (routine-second-try.ts).
+    runFinishedHooks.push(async (e) => {
+      const queued = await secondTryAfterFailure(sql, (runId, at) => handles.jobs.enqueue(routineRetryJob(runId, at)), e);
+      if (queued) console.log(JSON.stringify({ msg: "routine second try", bot: e.botId, run: e.runId }));
     });
     // Number guard (number-guard.ts): a reply with figures nothing allowed gets one follow-up to redo them with the
     // calculator. Sources: the chat's recent messages (what the person wrote, tool calls and results) and the
