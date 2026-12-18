@@ -10,12 +10,15 @@
 //     priorities and blockers). Monday has the team meeting instead.
 // Times follow the chief of staff's working hours (duty.ts); without them, office hours are 08:00 to 17:00.
 // A meeting switched off by headcount comes back when headcount returns. One the owner paused stays paused.
+// The Monday meeting and the huddle also wait until the business has finished onboarding (onboarding-gate.ts), and
+// come back once it has; the Friday report does not wait.
 // This adds to the weekly review (Monday 07:00, weekly-review.ts) from the operating rhythm proposal; it does not repeat it.
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import type { Lead } from "./board-notes.js";
 import type { Hours } from "./duty.js";
+import { type OnboardingState, WAITS_FOR_ONBOARDING } from "./onboarding-gate.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 export type Meeting = { name: string; minPeople: number; cron: (h: OfficeHours) => string; prompt: string };
@@ -100,6 +103,8 @@ export async function syncRhythm(
   leads: Lead[],
   /** People at the company, from Pulsar; undefined when Pulsar cannot be asked (the space is left as it is). */
   people: (lead: Lead) => Promise<number | undefined>,
+  /** Whether the business finished onboarding (onboarding-gate.ts): until it is done, meetings that read the plan wait. */
+  onboarding: (lead: Lead) => Promise<OnboardingState>,
   timezone: string,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
@@ -109,7 +114,9 @@ export async function syncRhythm(
   for (const lead of leads) {
     const count = await people(lead).catch(() => undefined);
     if (count === undefined) continue;
-    const want = new Set(meetingsFor(Math.max(1, count)));
+    const ready = await onboarding(lead).catch((): OnboardingState => "unknown");
+    if (ready === "unknown") continue;
+    const want = new Set(meetingsFor(Math.max(1, count)).filter((name) => ready === "done" || !WAITS_FOR_ONBOARDING.has(name)));
     const duty = (await query(`SELECT hours FROM sticks_duty WHERE bot_id = $1`, [lead.id]).catch(() => [])) as Array<{ hours: Hours | null }>;
     const office = officeHours(duty[0]?.hours);
     for (const m of MEETINGS) {

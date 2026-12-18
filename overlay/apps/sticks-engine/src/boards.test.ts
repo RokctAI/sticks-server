@@ -8,12 +8,13 @@ import {
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH } from "./board-notes.js";
 import { briefPrompt } from "./lead-stick.js";
 import { MARKET_WATCH_INSTRUCTIONS, marketWatchSpawnKey } from "./market-watch.js";
+import { ONBOARDING_WAIT_NOTE, type OnboardingState } from "./onboarding-gate.js";
 
 const TZ = "Africa/Johannesburg";
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 type Row = Record<string, unknown>;
 
-function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {}) {
+function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState } = {}) {
   const notes: Record<string, { content: string; at: Date }> = {};
   const setNote = (k: string, content: string, at = new Date("2026-01-01T00:00:00Z")) => { notes[k] = { content, at }; };
   for (const [k, v] of Object.entries(opts.notes ?? {})) setNote(k, v);
@@ -25,7 +26,12 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
   const started: Array<{ id: string; prompt: string }> = [];
   const posted: string[] = [];
   const memberDeletes: string[] = [];
+  const waitNoted = new Set<string>();
+  let onboarding: OnboardingState = opts.onboarding ?? "done";
   const query = async (text: string, v: unknown[] = []) => {
+    if (text.startsWith("SELECT space_id FROM sticks_onboarding_wait")) return waitNoted.has(String(v[0])) ? [{ space_id: v[0] }] : [];
+    if (text.startsWith("INSERT INTO sticks_onboarding_wait")) { waitNoted.add(String(v[0])); return []; }
+    if (text.startsWith("DELETE FROM sticks_onboarding_wait")) { waitNoted.delete(String(v[0])); return []; }
     if (text.startsWith("SELECT content FROM memory_documents")) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ content: n.content }] : []; }
     if (text.startsWith(`SELECT "updatedAt" FROM memory_documents`)) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ updatedAt: n.at }] : []; }
     if (text.startsWith("UPDATE memory_documents SET content = ''")) { setNote(`${v[0]}:${v[2]}`, ""); return []; }
@@ -46,9 +52,10 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[] } = {
     query, leads: async () => [lead], isOperator: async () => true,
     startStick: async (s, prompt) => { started.push({ id: s.id, prompt }); },
     postNote: async (_s, text) => { posted.push(text); },
+    onboarding: async () => onboarding,
     timezone: TZ,
   };
-  return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes };
+  return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes, setOnboarding: (x: OnboardingState) => { onboarding = x; } };
 }
 
 const WED = new Date("2026-12-16T10:00:00Z");
@@ -151,6 +158,37 @@ describe("two boards (Ray 2026-12-11)", () => {
     const all = [...SEATS.advisory, ...SEATS.directors].map((s) => s.card).join(" ") + proxyCard("market", "m", "") + MARKET_WATCH_INSTRUCTIONS +
       sittingPrompt({ board: "directors", reason: "r", agenda: "1. x", operator: true, members: [] });
     expect(all).not.toMatch(/ROKCT|Rakazo/);
+  });
+});
+
+describe("boards sit only once the business finished onboarding (Ray 2026-12-18)", () => {
+  const MONDAY = new Date("2026-12-14T05:00:00Z"); // the advisory board's regular sitting is due
+
+  it("no sitting while onboarding waits, with one note; sits once it is done", async () => {
+    const f = fakeDeps({ onboarding: "waiting", notes: { [`cos:${BOARD_CALLS_PATH}`]: "directors: buy a second truck" } });
+    expect((await boardsPass(f.deps, MONDAY)).opened).toBe(0);
+    expect(f.started).toEqual([]);
+    expect(f.posted).toEqual([ONBOARDING_WAIT_NOTE]);
+    expect(f.notes[`cos:${BOARD_CALLS_PATH}`]!.content).toBe(""); // calls made before onboarding are not kept
+    await boardsPass(f.deps, new Date(MONDAY.getTime() + 900_000));
+    expect(f.posted).toHaveLength(1); // the note comes once
+    f.setOnboarding("done");
+    expect((await boardsPass(f.deps, new Date(MONDAY.getTime() + 1_800_000))).opened).toBe(1);
+    expect(f.posted).toHaveLength(1);
+  });
+
+  it("when Pulsar cannot say, no new sitting and no note; an open sitting still closes", async () => {
+    const f = fakeDeps({ onboarding: "unknown" });
+    expect((await boardsPass(f.deps, MONDAY)).opened).toBe(0);
+    expect(f.posted).toEqual([]);
+    const g = fakeDeps({ onboarding: "waiting", sittings: [{ id: "a1", space_id: "s1", board: "advisory", reason: "weekly", regular: true, seats: {}, proxies: {}, phase: "sitting", opened_at: new Date("2026-12-14T01:00:00Z"), seated_at: new Date("2026-12-14T01:00:00Z"), closed_at: null, minutes: null }] });
+    expect((await boardsPass(g.deps, MONDAY)).closed).toBe(1);
+  });
+
+  it("the note names what waits and what keeps running, with no engine name", () => {
+    expect(ONBOARDING_WAIT_NOTE).toContain("finished onboarding");
+    expect(ONBOARDING_WAIT_NOTE).toContain("Friday report keep coming");
+    expect(ONBOARDING_WAIT_NOTE).not.toMatch(/ROKCT|Rakazo|bot/i);
   });
 });
 

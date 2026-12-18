@@ -39,6 +39,7 @@ import { randomUUID } from "node:crypto";
 
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
 import { ensureMarketWatch, marketWatchId } from "./market-watch.js";
+import { noteOnboardingWait, type OnboardingState } from "./onboarding-gate.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { MICROS_PER_CREDIT } from "./pulsar-credits.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -290,6 +291,8 @@ export type BoardDeps = {
   startStick: (stick: Lead, prompt: string) => Promise<void>;
   /** Posts a line into a Stick's chat, as that Stick, with no model turn. */
   postNote: (stick: Lead, text: string) => Promise<void>;
+  /** Whether the business finished onboarding (onboarding-gate.ts); a board sits only when it is done. */
+  onboarding: (lead: Lead) => Promise<OnboardingState>;
   timezone: string;
 };
 
@@ -531,6 +534,11 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
     const note = await memoryNote(query, lead.id, BOARD_CALLS_PATH);
     const calls = parseCalls(note);
     if (note.trim()) await query(`UPDATE memory_documents SET content = '', "updatedAt" = $2 WHERE "botId" = $1 AND scope = 'bot' AND path = $3`, [lead.id, now, BOARD_CALLS_PATH]);
+    // A board sits only once the business has finished onboarding: its sittings work from the plan onboarding sets up.
+    // Calls made before then are dropped above, not kept for later.
+    const ready = await deps.onboarding(lead).catch((): OnboardingState => "unknown");
+    await noteOnboardingWait(query, lead, ready, deps.postNote).catch(() => false);
+    if (ready !== "done") continue;
     for (const board of ["advisory", "directors"] as BoardKind[]) {
       if (open.has(board)) continue;
       const mine = rows.filter((r) => r.board === board);

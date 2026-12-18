@@ -27,6 +27,7 @@ import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-o
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
+import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone, type HasGmail } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { companyName } from "./company-name.js";
@@ -2046,6 +2047,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       {
         const boardSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks boards", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        // Whether the business finished onboarding (onboarding-gate.ts), asked with the lead's account; meetings wait until it has.
+        const onboarding = async (lead: { id: string }): Promise<OnboardingState> => {
+          const token = (await stickToken(sql, lead.id, secret)) ?? readSecret(`pulsar_token_${lead.id}`, dir);
+          if (!token) return "unknown";
+          const res = await fetchForSite(await pulsarSiteForStick(sql, lead.id))(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ cmd: "api.sticks.onboarding_status", payload: {} }),
+          });
+          return onboardingStateFrom(res.ok, await res.json().catch(() => undefined));
+        };
         const sit = () =>
           boardsPass({
             query: sql,
@@ -2058,6 +2070,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             },
             startStick: (stick, prompt) => boardSys(() => store.startStick(stick, prompt)),
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
+            onboarding,
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
@@ -2084,7 +2097,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
         const rhythm = () =>
           leadSticks(sql)
-            .then((leads) => syncRhythm(sql, leads, people, tenantTimezone(env, offset), (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
+            .then((leads) => syncRhythm(sql, leads, people, onboarding, tenantTimezone(env, offset), (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
             .catch((error) => logger.error("meeting rhythm failed", error));
         const rhythmOnce = once(rhythm);
         setTimeout(() => void rhythmOnce(), 120_000).unref();
