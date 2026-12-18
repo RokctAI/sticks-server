@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { OnboardingState } from "./onboarding-gate.js";
 import { MEETINGS, meetingsFor, officeHours, syncRhythm } from "./rhythm.js";
 
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
@@ -21,6 +22,7 @@ function fakeDb(people: number) {
 }
 
 const wake = async () => 0;
+const done = async (): Promise<OnboardingState> => "done";
 const TZ = "Africa/Johannesburg";
 
 describe("meeting rhythm grows with headcount (Ray 2026-12-11)", () => {
@@ -41,20 +43,40 @@ describe("meeting rhythm grows with headcount (Ray 2026-12-11)", () => {
 
   it("switches meetings on and off as people join and leave, and leaves an owner's pause alone", async () => {
     const db = fakeDb(6);
-    expect((await syncRhythm(db.query, [lead], db.people, TZ, wake)).added).toBe(3);
+    expect((await syncRhythm(db.query, [lead], db.people, done, TZ, wake)).added).toBe(3);
     db.setPeople(2);
-    expect((await syncRhythm(db.query, [lead], db.people, TZ, wake)).paused).toBe(2);
+    expect((await syncRhythm(db.query, [lead], db.people, done, TZ, wake)).paused).toBe(2);
     expect(db.routines.filter((r) => r.active).map((r) => r.name)).toEqual(["Friday report"]);
     db.routines.find((r) => r.name === "Friday report")!.active = false; // the owner pauses it
     db.setPeople(6);
-    const back = await syncRhythm(db.query, [lead], db.people, TZ, wake);
+    const back = await syncRhythm(db.query, [lead], db.people, done, TZ, wake);
     expect(back.resumed).toBe(2);
     expect(db.routines.find((r) => r.name === "Friday report")!.active).toBe(false);
   });
 
   it("leaves a space alone when Pulsar cannot be asked", async () => {
     const db = fakeDb(6);
-    expect(await syncRhythm(db.query, [lead], async () => undefined, TZ, wake)).toEqual({ added: 0, paused: 0, resumed: 0 });
+    expect(await syncRhythm(db.query, [lead], async () => undefined, done, TZ, wake)).toEqual({ added: 0, paused: 0, resumed: 0 });
+  });
+
+  it("the Monday meeting and huddle wait for onboarding and come back once it is done; the Friday report runs", async () => {
+    const db = fakeDb(6);
+    let state: OnboardingState = "waiting";
+    const onboarding = async () => state;
+    expect((await syncRhythm(db.query, [lead], db.people, onboarding, TZ, wake)).added).toBe(1);
+    expect(db.routines.map((r) => r.name)).toEqual(["Friday report"]);
+    state = "done";
+    expect((await syncRhythm(db.query, [lead], db.people, onboarding, TZ, wake)).added).toBe(2);
+    state = "waiting";
+    expect((await syncRhythm(db.query, [lead], db.people, onboarding, TZ, wake)).paused).toBe(2);
+    expect(db.routines.filter((r) => r.active).map((r) => r.name)).toEqual(["Friday report"]);
+    state = "done";
+    expect((await syncRhythm(db.query, [lead], db.people, onboarding, TZ, wake)).resumed).toBe(2);
+  });
+
+  it("leaves a space alone when Pulsar cannot say whether onboarding is done", async () => {
+    const db = fakeDb(6);
+    expect(await syncRhythm(db.query, [lead], db.people, async () => "unknown" as const, TZ, wake)).toEqual({ added: 0, paused: 0, resumed: 0 });
   });
 
   it("people are not pulled into chat: assigned Sticks attend by proxy", () => {
