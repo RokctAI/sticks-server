@@ -80,6 +80,7 @@ import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js
 import { blocksText } from "./keep-going-wiring.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboardingSession, sweepFinishedSessions, type Summarise } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
@@ -413,6 +414,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   await ensureBrief();
   const briefTimer = setInterval(() => void ensureBrief(), 15 * 60_000);
   briefTimer.unref();
+
+  // A waiting run with nothing to answer (no open question, or one that shows nothing) gets no card in the app and
+  // would wait for good; every 15 minutes such waits end the way upstream ends a stale one (unanswerable-waits.ts,
+  // queue item 29).
+  const waitsCheck = () =>
+    endUnanswerableWaits({
+      prisma: handles.prisma,
+      realtime,
+      asSystem: (fn) => runAsSystem("sticks unanswerable waits", fn),
+      log: (line) => logger.warn(line),
+    }).catch((error) => logger.error("unanswerable waits check failed", error));
+  const waitsTimer = setInterval(() => void waitsCheck(), UNANSWERABLE_EVERY_MS);
+  waitsTimer.unref();
+  setTimeout(() => void waitsCheck(), 2 * 60_000).unref();
 
   // Settings from Pulsar (brief task 11): stored settings first, then a pull from STICKS_SETTINGS_URL when set.
   // A failed pull keeps the stored settings. Pulsar also pushes changes to POST /internal/settings.
@@ -2616,6 +2631,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       scheduler.stop();
       clearInterval(defaultsTimer);
       clearInterval(briefTimer);
+      clearInterval(waitsTimer);
       offStreams();
       offScripts();
       await stopUpstream();
