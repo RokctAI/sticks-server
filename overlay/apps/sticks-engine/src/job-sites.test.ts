@@ -129,7 +129,7 @@ describe("a refused site", () => {
     expect(f.posted).toHaveLength(1);
     expect(f.posted[0]!.text).toBe("Can my computer jobs reach example.org? It was blocked just now.");
     expect(f.posted[0]!.actions).toEqual(jobSiteActions("example.org"));
-    expect(f.posted[0]!.actions.map((a) => a.label)).toEqual(["Allow example.org", "Deny"]);
+    expect(f.posted[0]!.actions.map((a) => a.label)).toEqual(["Keep it blocked", "Allow example.org"]);
   });
 
   it("is never asked about past the open-card limit, but is still logged", async () => {

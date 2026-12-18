@@ -6,8 +6,10 @@
 //   The list is saved here in the engine for now (sticks_job_sites); the hub keeps it later and the engine will read it
 //   from there (queue item 66, hub part).
 // - Every site a job was refused is logged (sticks_job_site_refusals), with how often and when.
-// - A refused site becomes one ask card in the Stick's chat: "Allow <site>" or "Deny". Only the Stick's owner may
-//   answer. Allow adds the site to the list; Deny is remembered, so the owner is not asked about that site again.
+// - A refused site becomes one ask card in the Stick's chat: "Keep it blocked" or "Allow <site>". The app marks the
+//   first answer Recommended, so keeping it blocked comes first: an unknown site is not nudged open. Only the Stick's
+//   owner may answer. Allow adds the site to the list; keeping it blocked is remembered, so the owner is not asked
+//   about that site again.
 //   Plain code: no model turn, no credits.
 // STICKS_JOB_SITES=any turns the lists off again (every job reaches any public site, as before), without a release.
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -30,8 +32,8 @@ export const MAX_OPEN_SITE_ASKS = 3;
 /** The card's two buttons: allow names the site, so the owner sees what they allow. */
 export function jobSiteActions(site: string): ReadonlyArray<{ id: string; label: string }> {
   return [
+    { id: "deny", label: "Keep it blocked" },
     { id: "allow", label: `Allow ${site}` },
-    { id: "deny", label: "Deny" },
   ];
 }
 export const JOB_SITE_TASK = "Website ask for a computer job (posted without a model turn)";
@@ -74,7 +76,7 @@ export function siteCovered(site: string, list: readonly string[]): boolean {
 export function jobSiteAskText(site: string): { text: string; detail: string } {
   return {
     text: `Can my computer jobs reach ${site}? It was blocked just now.`,
-    detail: `A job on my computer tried to reach ${site}, which is not on my allowed websites, so it was stopped. Allow adds it to the list; Deny keeps it blocked and I will not ask about it again.`,
+    detail: `A job on my computer tried to reach ${site}, which is not on my allowed websites, so it was stopped. Allow adds it to the list; if you keep it blocked, I will not ask about it again.`,
   };
 }
 
