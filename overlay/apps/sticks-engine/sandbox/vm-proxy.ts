@@ -34,11 +34,17 @@ export function privateAddress(address: string): boolean {
   );
 }
 
-export type ProxyOptions = { listenHost: string; port: number; allow: readonly string[] };
+export type ProxyOptions = {
+  listenHost: string;
+  port: number;
+  allow: readonly string[];
+  /** Told each host the job asked for that is not on its list (queue item 66): logged, and asked about by the engine. */
+  onRefuse?: (host: string) => void;
+};
 
 /** Starts one proxy for one job. Closed by the caller when the VM ends. */
 export function startVmProxy(options: ProxyOptions): Promise<Server> {
-  const server = createServer((client) => handle(client, options.allow));
+  const server = createServer((client) => handle(client, options.allow, options.onRefuse));
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.port, options.listenHost, () => resolve(server));
@@ -49,7 +55,7 @@ function refuse(client: Socket, code = 403) {
   client.end(`HTTP/1.1 ${code} Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
 }
 
-function handle(client: Socket, allow: readonly string[]) {
+function handle(client: Socket, allow: readonly string[], onRefuse?: (host: string) => void) {
   client.setTimeout(60_000, () => client.destroy());
   client.once("data", async (first: Buffer) => {
     const head = first.toString("latin1");
@@ -71,7 +77,12 @@ function handle(client: Socket, allow: readonly string[]) {
         return refuse(client, 400);
       }
     }
-    if ((port !== 443 && port !== 80) || !hostAllowed(host, allow)) return refuse(client);
+    if (port !== 443 && port !== 80) return refuse(client);
+    if (!hostAllowed(host, allow)) {
+      // Only a name off the list is reported: a bad port, an IP or a private address is never something to allow.
+      if (host && !isIP(host)) onRefuse?.(host.toLowerCase().replace(/\.$/, ""));
+      return refuse(client);
+    }
     let address: string;
     try {
       ({ address } = await lookup(host));

@@ -91,7 +91,8 @@ import { liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
-import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, TENDER_ASK_EVERY_MS, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
+import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { tenderAskStore } from "./tender-ask-store.js";
@@ -234,12 +235,32 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // Stick job VMs (sandbox/microvm.ts): each job carries its tenant's site and plan tier, so the VM queue holds each
   // tenant to 2 jobs at once, or 10 on Team/Ultra (Ray 2026-12-07). Team/Ultra = the plan that turns on operator or
   // assigning Sticks to people (features.ts); no plan name reaches the engine.
+  // Each job also carries the websites its Stick may reach (job-sites.ts, queue item 66); a refused site is logged and
+  // becomes an Allow/Deny card in the Stick's chat. STICKS_JOB_SITES=any keeps the old reach (any public site).
   if (sandbox) {
+    const anySite = (env.STICKS_JOB_SITES ?? "").trim().toLowerCase() === "any";
+    const siteSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks job sites", fn);
+    const siteStore = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+    const siteDeps: JobSiteDeps = {
+      query: sql,
+      stick: async (botId) =>
+        ((await sql(`SELECT id, "spaceId", "userId" FROM bots WHERE id = $1 AND "archivedAt" IS NULL`, [botId])) as Lead[])[0],
+      postAsk: (lead, text, detail, actions) => siteSys(() => siteStore.postAsk(lead, text, detail, undefined, { actions, task: JOB_SITE_TASK })),
+      postNote: (lead, text) => siteSys(() => siteStore.postNote(lead, text)),
+      closeAsk: (a) => siteSys(() => siteStore.closeAsk(a)),
+    };
     sandbox.jobInfo = async (stickId) => {
       const site = await pulsarSiteForStick(sql, stickId);
       const { features } = await readSitePlan(sql, site ?? "");
-      return { tenant: site ?? `stick:${stickId}`, plan: features.operator || features.assign_people ? "team" : "standard" };
+      return {
+        tenant: site ?? `stick:${stickId}`,
+        plan: features.operator || features.assign_people ? "team" : "standard",
+        ...(anySite ? {} : { allowSites: await jobSitesFor(siteDeps, stickId) }),
+      };
     };
+    sandbox.onRefusedSites = (stickId, sites) =>
+      jobSitesRefused(siteDeps, stickId, sites).catch((error) => logger.error("job site asks failed", error));
+    askAnswerHooks.push((input) => answerJobSiteAsk(siteDeps, input));
   }
   // The Stick and organization behind a Stick id or a thread id (stick-access.ts).
   const botOf = (stick: unknown, thread: unknown) => stickRef(sql, stick, thread);

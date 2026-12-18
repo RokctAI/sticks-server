@@ -60,6 +60,8 @@ export type CommandResult = {
   truncated: boolean;
   /** True when the time limit ended the command. Its output is what was read by then. */
   timedOut: boolean;
+  /** Sites the job asked for that are not on its list, so the proxy refused them (VM jobs only). */
+  refusedSites?: string[];
 };
 
 /** Who a Stick runs as. Undefined when the helper is not root: everything runs as the helper's own user. */
@@ -69,8 +71,8 @@ const MAX_COMMAND_CHARS = 10_000;
 
 /** A job's allowed sites: plain host names only, at most 50. Anything else is dropped. */
 function sitesFrom(value: unknown): string[] {
-  // No list sent (the engine does not send per-Stick lists yet): any public site, the same reach Stick commands had
-  // in the per-uid sandbox. Private networks stay blocked by the proxy. An empty list sent on purpose = no network.
+  // No list sent (STICKS_JOB_SITES=any on the engine, or an older engine): any public site, the same reach Stick
+  // commands had in the per-uid sandbox. Private networks stay blocked by the proxy. An empty list = no network.
   if (value === undefined) return ["*"];
   if (!Array.isArray(value)) return [];
   return value.filter((s): s is string => typeof s === "string" && (s === "*" || /^(\*\.)?[a-z0-9.-]{1,253}$/i.test(s))).slice(0, 50);
@@ -340,6 +342,9 @@ export async function handleRequest(
                 })
             : runCommand(home, request.command, timeoutMs, uid),
         );
+        if ((result as CommandResult).refusedSites?.length) {
+          console.log(JSON.stringify({ msg: "job sites refused", stick: request.stickId, sites: (result as CommandResult).refusedSites }));
+        }
         return { id: request.id, ok: true, result };
       }
       case "read": {
