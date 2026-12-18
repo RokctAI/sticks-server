@@ -192,6 +192,34 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
     const slash = await f.fetch(post(SIGN_IN_PATH, { authorization: tokenFor("acme", "acme.shared", privateRaw, "m4", "beta/Administrator") }), env);
     expect(slash.status).toBe(401);
   });
+
+  it("one Pulsar site for every business: one key, each business's own address is its own tenant (Ray 2026-12-18)", async () => {
+    // One site for the hub and every business (Ray 2026-12-18: "one site for all tenants"); each business works at
+    // <abbr>.usesticks.com. Every business is registered with the site's one key under its own address, so each still
+    // gets its own organization and space, and the token's tenant must match the address that signed it.
+    const reg = async () => [] as unknown[];
+    const a = await registerTenant(reg, { tenant: "acme", site: "acme.usesticks.com", company: "Acme", publicKey: publicRaw });
+    const b = await registerTenant(reg, { tenant: "beta", site: "beta.usesticks.com", company: "Beta", publicKey: publicRaw });
+    expect(a.orgId).not.toBe(b.orgId);
+    expect(a.spaceId).not.toBe(b.spaceId);
+    const tokenFor = (tenant: string, site: string, nonce: string) => {
+      const envelope = signEnvelope({ tenant, user: "Administrator", role: "Sticks Owner", exp: NOW.getTime() / 1000 + 300 }, {
+        privateKey: privateKeyFromRawBase64(privateRaw), sender: { kind: "site", id: site }, nowSeconds: NOW.getTime() / 1000, nonce,
+      });
+      return `Bearer ${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
+    };
+    const db = fakeDb();
+    const f = front(db, "");
+    expect((await f.fetch(post(SIGN_IN_PATH, { authorization: tokenFor("acme", "acme.usesticks.com", "s1") }), env)).status).toBe(200);
+    expect((await f.fetch(post(SIGN_IN_PATH, { authorization: tokenFor("beta", "beta.usesticks.com", "s2") }), env)).status).toBe(200);
+    const members = db.calls.filter((c) => c.sql.startsWith("INSERT INTO member"));
+    expect(members.map((c) => [c.values[1], c.values[2]])).toEqual([[a.orgId, "acme/Administrator"], [b.orgId, "beta/Administrator"]]);
+    // The key is shared, so the address decides the business: a token sent from beta's address that claims acme is
+    // refused, and so is one from an address no business is registered under.
+    expect((await f.fetch(post(SIGN_IN_PATH, { authorization: tokenFor("acme", "beta.usesticks.com", "s3") }), env)).status).toBe(401);
+    expect((await f.fetch(post(SIGN_IN_PATH, { authorization: tokenFor("acme", "nobody.usesticks.com", "s4") }), env)).status).toBe(401);
+    expect(db.calls.filter((c) => c.sql.startsWith("INSERT INTO member"))).toHaveLength(2);
+  });
 });
 
 describe("drain one tenant (drain {site}; many tenants)", () => {
