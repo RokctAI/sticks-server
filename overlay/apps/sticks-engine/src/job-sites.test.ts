@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { connect, type AddressInfo, type Server } from "node:net";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startVmProxy } from "../sandbox/vm-proxy.js";
 import {
   answerJobSiteAsk,
   cleanSite,
@@ -212,5 +214,64 @@ describe("the job's own output", () => {
       "Blocked: example.org is not on this Stick's allowed websites, so the job could not reach it. Only your owner can allow a website (a card in your chat asks them); do not try another way around it.\n",
     );
     expect(refusedSitesNote(["a.example", "b.example"])).toContain("a.example, b.example are not");
+  });
+});
+
+/** Sends one request line to a live job proxy and returns its first reply line. */
+function proxyReply(port: number, line: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, "127.0.0.1", () => socket.write(`${line}\r\n\r\n`));
+    let data = "";
+    socket.setEncoding("latin1");
+    socket.on("data", (chunk: string) => {
+      data += chunk;
+    });
+    socket.on("end", () => resolve(data.split("\r\n")[0] ?? ""));
+    socket.on("error", reject);
+  });
+}
+
+describe("no answer is never an allow (Ray, 2026-12-18)", () => {
+  let server: Server | undefined;
+  afterEach(() => {
+    server?.close();
+    server = undefined;
+  });
+
+  /** The proxy one job gets: the Stick's list as the engine sends it on that job. */
+  async function jobProxy(f: ReturnType<typeof fake>) {
+    server?.close();
+    server = await startVmProxy({ listenHost: "127.0.0.1", port: 0, allow: await jobSitesFor(f.deps, STICK.id) });
+    return (server.address() as AddressInfo).port;
+  }
+
+  it("keeps the site blocked on every job while the card waits, and only Allow opens it", async () => {
+    const f = fake();
+    const site = "nowhere.invalid";
+    // The first job is refused and the owner is asked.
+    expect(await proxyReply(await jobProxy(f), `CONNECT ${site}:443 HTTP/1.1`)).toBe("HTTP/1.1 403 Forbidden");
+    await jobSitesRefused(f.deps, STICK.id, [site]);
+    expect(f.posted).toHaveLength(1);
+    // Nobody answers. Later jobs are still refused, and no second card is posted.
+    for (let i = 0; i < 3; i++) {
+      expect(await proxyReply(await jobProxy(f), `CONNECT ${site}:443 HTTP/1.1`)).toBe("HTTP/1.1 403 Forbidden");
+      await jobSitesRefused(f.deps, STICK.id, [site]);
+    }
+    expect(f.posted).toHaveLength(1);
+    expect(f.allowed).toEqual([]);
+    // Someone other than the owner taps Allow: still blocked.
+    await answerJobSiteAsk(f.deps, answer("allow", "someone-else"));
+    expect(await proxyReply(await jobProxy(f), `CONNECT ${site}:443 HTTP/1.1`)).toBe("HTTP/1.1 403 Forbidden");
+    // The owner taps Allow: the next job's proxy lets it through (502 here only because the name does not resolve).
+    await answerJobSiteAsk(f.deps, answer("allow"));
+    expect(await proxyReply(await jobProxy(f), `CONNECT ${site}:443 HTTP/1.1`)).toBe("HTTP/1.1 502 Forbidden");
+  });
+
+  it("keeps it blocked for good when the owner keeps it blocked", async () => {
+    const f = fake();
+    const site = "nowhere.invalid";
+    await jobSitesRefused(f.deps, STICK.id, [site]);
+    await answerJobSiteAsk(f.deps, answer("deny"));
+    expect(await proxyReply(await jobProxy(f), `CONNECT ${site}:443 HTTP/1.1`)).toBe("HTTP/1.1 403 Forbidden");
   });
 });
