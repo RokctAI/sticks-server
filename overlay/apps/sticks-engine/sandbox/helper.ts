@@ -31,6 +31,7 @@ import {
 } from "./policy.js";
 import { registryFor, type StickUids } from "./uids.js";
 import { VmNetworkError, VmQueue, jobsAtOnceForPlan, runInMicroVm, vmSettingsFromEnv, vmWorks } from "./microvm.js";
+import { wallFor, type WallRun } from "./job-wall.js";
 
 /** Set once VM networking fails on this host: from then on, jobs that need the network use the per-uid sandbox. */
 let vmNetworkBroken = false;
@@ -60,7 +61,7 @@ export type CommandResult = {
   truncated: boolean;
   /** True when the time limit ended the command. Its output is what was read by then. */
   timedOut: boolean;
-  /** Sites the job asked for that are not on its list, so the proxy refused them (VM jobs only). */
+  /** Sites the job asked for that are not on its list, so the proxy refused them (VM jobs and walled fallback jobs). */
   refusedSites?: string[];
 };
 
@@ -132,17 +133,22 @@ export function killProcessesOwnedBy(uid: number): number {
   return killed;
 }
 
+/** What a fallback job's network wall adds to its command (job-wall.ts): proxy settings, or a no-network prefix. */
+type CommandWall = { env?: Record<string, string>; prefix?: string[] };
+
 /** Runs one shell command in the Stick's folder with the minimal environment, under a wall-clock limit. */
-function runCommand(home: string, command: string, timeoutMs: number, uid: number | undefined) {
+function runCommand(home: string, command: string, timeoutMs: number, uid: number | undefined, wall: CommandWall = {}) {
   return new Promise<CommandResult>((resolve, reject) => {
-    const argv =
-      uid === undefined
+    const argv = [
+      ...(wall.prefix ?? []),
+      ...(uid === undefined
         ? ["/bin/sh", "-c", command]
-        : ["/usr/bin/prlimit", ...stickLimitArgs(), "--", "/bin/sh", "-c", command];
+        : ["/usr/bin/prlimit", ...stickLimitArgs(), "--", "/bin/sh", "-c", command]),
+    ];
     // detached: the shell leads its own process group, so the group can be killed as a whole.
     const child = spawn(argv[0]!, argv.slice(1), {
       cwd: home,
-      env: minimalEnv(home),
+      env: { ...minimalEnv(home), ...(wall.env ?? {}) },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
       ...(uid === undefined ? {} : { uid, gid: uid }),
@@ -212,6 +218,34 @@ function runCommand(home: string, command: string, timeoutMs: number, uid: numbe
       finish();
     });
   });
+}
+
+/** For tests: the firewall and probe commands the fallback wall runs. Undefined = the real ones. */
+let wallRun: WallRun | undefined;
+export function setWallRunForTests(run: WallRun | undefined): void {
+  wallRun = run;
+}
+
+/**
+ * Runs a job in the per-uid sandbox, held to its sites (queue item 84, job-wall.ts). Every fallback path goes through
+ * here: no VM on this server, VM networking broken, or a VM that could not set up its network.
+ */
+async function runFallback(home: string, command: string, timeoutMs: number, uid: number | undefined, sites: readonly string[]) {
+  const wall = await wallFor({ uid, sites, run: wallRun });
+  if (wall.kind === "open") return runCommand(home, command, timeoutMs, uid);
+  if (wall.kind === "refused") {
+    return { code: 1, stdout: "", stderr: wall.note, truncated: false, timedOut: false } satisfies CommandResult;
+  }
+  try {
+    if (wall.kind === "offline") {
+      const result = await runCommand(home, command, timeoutMs, uid, { prefix: wall.prefix });
+      return { ...result, stderr: `${result.stderr}${wall.note}` };
+    }
+    const result = await runCommand(home, command, timeoutMs, uid, { env: wall.env });
+    return wall.refused.size ? { ...result, refusedSites: [...wall.refused] } : result;
+  } finally {
+    await wall.close();
+  }
 }
 
 /** Runs a file operation in a child process: as the Stick's uid when isolated, otherwise as the helper's user. */
@@ -310,7 +344,8 @@ async function writeInside(home: string, uid: number | undefined, requested: str
 export async function handleRequest(
   root: string,
   request: SandboxRequest,
-  isolation: Isolation = defaultIsolation(root),
+  /** null: no per-Stick uids, as when the helper is not root (tests pass it to try that path as root). */
+  isolation: Isolation | null = defaultIsolation(root),
 ): Promise<SandboxReply> {
   try {
     const home = stickHome(root, request.stickId);
@@ -327,20 +362,22 @@ export async function handleRequest(
         const key = `${root}\0${request.stickId}`;
         const vm = vmSettings;
         const queue = vmQueue;
+        const sites = sitesFrom(request.allowSites);
         const result = await oneAtATime(key, () =>
-          vm && queue && !(vmNetworkBroken && sitesFrom(request.allowSites).length > 0)
+          vm && queue && !(vmNetworkBroken && sites.length > 0)
             ? queue
                 .run(request.tenant ?? request.stickId, jobsAtOnceForPlan(request.plan), () =>
-                  runInMicroVm(vm, home, request.command, timeoutMs, uid, undefined, sitesFrom(request.allowSites)),
+                  runInMicroVm(vm, home, request.command, timeoutMs, uid, undefined, sites),
                 )
                 .catch((error: unknown) => {
-                  // A job must never fail because VM networking is broken: run it in the per-uid sandbox instead.
+                  // A job must never fail because VM networking is broken: run it in the per-uid sandbox instead,
+                  // held to the same sites (queue item 84).
                   if (!(error instanceof VmNetworkError)) throw error;
                   vmNetworkBroken = true;
                   console.error(JSON.stringify({ msg: "VM network setup failed; network jobs use the per-uid sandbox", error: error.message }));
-                  return runCommand(home, request.command, timeoutMs, uid);
+                  return runFallback(home, request.command, timeoutMs, uid, sites);
                 })
-            : runCommand(home, request.command, timeoutMs, uid),
+            : runFallback(home, request.command, timeoutMs, uid, sites),
         );
         if ((result as CommandResult).refusedSites?.length) {
           console.log(JSON.stringify({ msg: "job sites refused", stick: request.stickId, sites: (result as CommandResult).refusedSites }));

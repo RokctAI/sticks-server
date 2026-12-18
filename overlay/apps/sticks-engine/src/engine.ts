@@ -15,6 +15,7 @@ import { startBootScheduler } from "./boot-pass.js";
 import { SkillCurator } from "./skill-curator.js";
 import { skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
+import { limitToolServers } from "./tool-server-limits.js";
 import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
 import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
 import { activeChatsWhere } from "./end-of-day-adapters.js";
@@ -201,6 +202,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // Set once Pulsar is linked (the plugin tools block below); the hidden-tools route uses it.
   let appGateway: ((stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>) | undefined;
   const sandbox = helperSandboxFromEnv(env);
+  // Local tool servers would run outside every Stick's allowed websites: kept off while the lists are on (queue item 84).
+  limitToolServers(env);
   const tenderLock = new TenderSubmitLock();
   const realtime = new InMemoryRealtimeFanout();
   const handles = await createApp({
