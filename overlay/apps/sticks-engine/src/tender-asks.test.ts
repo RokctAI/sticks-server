@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerTenderAsk, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { acceptedPrompt, answerTenderAsk, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner" };
 
@@ -142,6 +142,17 @@ describe("tender asks (no model until Accept)", () => {
     expect(await answerTenderAsk(f.deps, input)).toBe(true);
     expect(f.started).toHaveLength(1);
     expect(f.started[0]).toContain("Build a hall");
+  });
+
+  it("the accept prompt names the project and asks for one plan, or says no project opened", () => {
+    const opened = acceptedPrompt("tender", { name: "PROJ-0001", title: "Build a hall" });
+    expect(opened).toContain("Pulsar opened project PROJ-0001");
+    expect(opened).toContain("call tenders_plan once");
+    expect(opened).toContain("don't add those again");
+    const none = acceptedPrompt("grant", { title: "Seed fund", name: null });
+    expect(none).toContain("could not open a project");
+    expect(none).not.toContain("tenders_plan");
+    expect(none).toContain("Seed fund");
   });
 
   it("leaves other cards alone and ignores anyone but the owner", async () => {

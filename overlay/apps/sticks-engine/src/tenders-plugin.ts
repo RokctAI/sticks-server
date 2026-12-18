@@ -9,9 +9,11 @@ import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
-export const TENDERS_OPS = ["prefs", "submit", "submitted"] as const;
+export const TENDERS_OPS = ["prefs", "submit", "submitted", "plan"] as const;
 
 const KINDS = ["tender", "grant"] as const;
+/** The most tasks one plan call may add (Pulsar's api.sticks.tenders.plan keeps the same cap). */
+export const MAX_PLAN_TASKS = 30;
 
 export function tendersPluginDocument(engineUrl: string): unknown {
   const kind = { name: "kind", in: "query", required: false, schema: { type: "string", enum: [...KINDS] }, description: "tender (default) or grant" };
@@ -55,6 +57,45 @@ export function tendersPluginDocument(engineUrl: string): unknown {
           responses: { "200": { description: "The owner approved; Submit is open for 15 minutes" } },
         },
       },
+      "/internal/tenders/plan": {
+        post: {
+          operationId: "tenders_plan",
+          summary:
+            "Add your plan of tasks to an accepted tender's or grant's project, right after accept. The project already has the briefing and a task for each document to get ready: don't add those again. Give each task a due date counting back from the closing date, and the ids of the tasks it waits for. Planning again only adds tasks the project does not have yet.",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["slug", "tasks"],
+                  properties: {
+                    slug: { type: "string", description: "The source in the accepted brief" },
+                    kind: { type: "string", enum: [...KINDS], description: "tender (default) or grant" },
+                    tasks: {
+                      type: "array",
+                      maxItems: MAX_PLAN_TASKS,
+                      items: {
+                        type: "object",
+                        required: ["id", "subject"],
+                        properties: {
+                          id: { type: "string", description: "Your own short id for this task, for depends_on" },
+                          subject: { type: "string", description: "What to do, in a few words" },
+                          due: { type: "string", description: "YYYY-MM-DD, before the closing date" },
+                          note: { type: "string", description: "What the task needs, from the documents" },
+                          weight: { type: "integer", enum: [1, 2, 3, 5, 8], description: "Effort, small 1 to large 8" },
+                          depends_on: { type: "array", items: { type: "string" }, description: "ids of tasks this one waits for" },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "The tasks added and the ones the project already had" } },
+        },
+      },
       "/internal/tenders/submitted": {
         get: {
           operationId: "tenders_submitted",
@@ -83,9 +124,9 @@ export class TendersProxyError extends Error {
   }
 }
 
-const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit">, "GET" | "POST"> = { prefs: "GET", submitted: "GET" };
+const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit">, "GET" | "POST"> = { prefs: "GET", submitted: "GET", plan: "POST" };
 
-/** Maps one plugin call to the single Pulsar gateway call. Only kind, slug and reference pass. */
+/** Maps one plugin call to the single Pulsar gateway call. Only kind, slug, reference and a plan's tasks pass. */
 export function tendersGatewayRequest(op: string, method: string, q: URLSearchParams, body: Record<string, unknown>): { cmd: string; payload: Record<string, unknown> } {
   const want = (METHOD as Record<string, "GET" | "POST">)[op];
   if (!want) throw new TendersProxyError("unknown operation", 404);
@@ -103,6 +144,12 @@ export function tendersGatewayRequest(op: string, method: string, q: URLSearchPa
   if (op === "prefs") return { cmd: "api.sticks.tenders.prefs_get", payload };
   const slug = get("slug");
   if (!slug) throw new TendersProxyError("slug is required", 400);
+  if (op === "plan") {
+    const tasks = body.tasks;
+    if (!Array.isArray(tasks) || tasks.length === 0) throw new TendersProxyError("tasks is a list of tasks", 400);
+    if (tasks.length > MAX_PLAN_TASKS) throw new TendersProxyError(`at most ${MAX_PLAN_TASKS} tasks a call`, 400);
+    return { cmd: "api.sticks.tenders.plan", payload: { ...payload, slug, tasks } };
+  }
   if (op === "submitted") {
     const reference = get("reference");
     if (!reference) throw new TendersProxyError("reference is required", 400);
