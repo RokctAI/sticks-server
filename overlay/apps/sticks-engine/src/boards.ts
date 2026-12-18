@@ -152,6 +152,32 @@ export const EXTRA_GAP_MS: Record<BoardKind, number> = { advisory: 3 * 86_400_00
 export const BRIEFING_MAX_MS = 3_600_000;
 /** A sitting closes once its chair has written minutes, or after this long whatever happened. */
 export const SITTING_MAX_MS = 3 * 3_600_000;
+/**
+ * A sitting that closes with no minutes did not happen: its members spent credits and nothing came of it. Without a
+ * pause the same reason calls the board again (a special directors' sitting every day), so each failure in a row
+ * makes the board wait longer before it sits again: 7 days, then 14, then 28 at most (Ray 2026-12-18: the hub's
+ * meetings could not start and kept using tokens). The pause ends after one sitting that writes minutes.
+ */
+export const NO_MINUTES = "No minutes were written.";
+export const FAILED_PAUSE_MS = 7 * 86_400_000;
+export const FAILED_PAUSE_MAX_MS = 28 * 86_400_000;
+
+/** Whether a closed sitting wrote no minutes. Pure; tested. */
+export const sittingFailed = (r: { closed_at: Date | string | null; minutes: string | null }) => r.closed_at != null && (r.minutes ?? "").trim().endsWith(NO_MINUTES);
+
+/**
+ * When the board may sit again after failed sittings, or undefined when it is not paused. `mine` is this board's
+ * sittings in the space, newest first. Pure; tested.
+ */
+export function pausedUntil(mine: Array<{ closed_at: Date | string | null; minutes: string | null }>): Date | undefined {
+  const closed = mine.filter((r) => r.closed_at != null);
+  let streak = 0;
+  while (streak < closed.length && sittingFailed(closed[streak]!)) streak++;
+  if (!streak) return undefined;
+  const pause = Math.min(FAILED_PAUSE_MS * 2 ** (streak - 1), FAILED_PAUSE_MAX_MS);
+  return new Date(new Date(closed[0]!.closed_at!).getTime() + pause);
+}
+
 /** The thresholds the chief of staff uses to call the advisory board. */
 export const REVENUE_SHIFT_PERCENT = 15;
 
@@ -421,7 +447,7 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
   }
   const waiting = !minutes || reports.some((r) => !r.text);
   if (waiting && now.getTime() - new Date(s.seated_at ?? s.opened_at).getTime() < SITTING_MAX_MS) return false;
-  const kept = minutes || `${BOARD_TITLE[s.board]} sat for: ${s.reason}. No minutes were written.`;
+  const kept = minutes || `${BOARD_TITLE[s.board]} sat for: ${s.reason}. ${NO_MINUTES}`;
   await query(`UPDATE sticks_board_sittings SET closed_at = $2, minutes = $3 WHERE id = $1`, [s.id, now, kept]);
   // A sitting that wrote no minutes posts nothing: an empty "minutes" note only cluttered the lead's page (Ray, 2026-12-12).
   if (minutes) await deps.postNote(lead, `${BOARD_TITLE[s.board]} minutes\n${minutes}`);
@@ -508,6 +534,9 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
     for (const board of ["advisory", "directors"] as BoardKind[]) {
       if (open.has(board)) continue;
       const mine = rows.filter((r) => r.board === board);
+      // After sittings that wrote no minutes, the board waits (pausedUntil) instead of sitting again at once.
+      const until = pausedUntil(mine);
+      if (until && now.getTime() < until.getTime()) continue;
       const lastRegular = mine.find((r) => r.regular)?.opened_at;
       const lastExtra = mine.find((r) => !r.regular)?.opened_at;
       const call = calls.filter((c) => c.board === board);
