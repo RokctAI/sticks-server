@@ -69,7 +69,9 @@ import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-gu
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
 import { SECOND_LOOK_TOKENS, secondLook, SecondLookHolds, ThinkHarder, thinkingBoost } from "./second-look.js";
-import { parseProfileRules, threadProfile } from "./model-profile.js";
+import { dropExample, ensureExampleTables, examplesForRun, learnedEvalSets, learnFromRun, voteOnExample, type ExampleDeps } from "./run-examples.js";
+import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
+import { parseProfileRules, profileFor, threadProfile } from "./model-profile.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
@@ -545,6 +547,41 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   const harnessEvent = safeRecorder(sql, (msg, f) => console.log(JSON.stringify({ msg, ...f })));
   await sql(HARNESS_EVENTS_TABLE_SQL, []).catch((error) => console.log(JSON.stringify({ msg: "harness events table not made", error: String(error) })));
   sticksThinkingBoosts.push(thinkingBoost(hardSteps, harnessEvent));
+  // Learn from runs (run-examples.ts, queue item 58): a good chat run is kept as an example for the Stick's role and
+  // tools, and the closest ones go at the end of the same person's later runs (patch 0075); a failed one becomes a
+  // role eval case. STICKS_RUN_EXAMPLES=off stops showing examples (they are still kept).
+  const asSystem = <T>(fn: () => Promise<T>) => runAsSystem("sticks run examples", fn);
+  const examples: ExampleDeps = {
+    sql,
+    blocksText,
+    read: {
+      run: (id) =>
+        asSystem(() =>
+          handles.prisma.run.findUnique({ where: { id }, select: { trigger: true, userId: true, spaceId: true, sourceMessageId: true, startedAt: true, createdAt: true } }),
+        ),
+      replies: (runId) =>
+        asSystem(() =>
+          handles.prisma.message.findMany({ where: { runId, role: "bot" }, orderBy: { seq: "asc" }, take: 20, select: { id: true, blocks: true, toolHistory: true } }),
+        ),
+      texts: async (ids) => {
+        const unique = [...new Set(ids.filter(Boolean))];
+        if (!unique.length) return new Map();
+        const rows = await asSystem(() => handles.prisma.message.findMany({ where: { id: { in: unique } }, select: { id: true, blocks: true } }));
+        return new Map(rows.map((m) => [m.id, blocksText(m.blocks)] as [string, string]).filter(([, t]) => t.trim()));
+      },
+      lastAsk: async (threadId, before) => {
+        const m = await asSystem(() =>
+          handles.prisma.message.findFirst({ where: { threadId, role: "user", createdAt: { lte: before } }, orderBy: { seq: "desc" }, select: { id: true, blocks: true } }),
+        );
+        return m ? { id: m.id, text: blocksText(m.blocks) } : null;
+      },
+    },
+  };
+  await ensureExampleTables(sql).catch((error) => console.log(JSON.stringify({ msg: "run example tables not made", error: String(error) })));
+  runFinishedHooks.push(async (e) => {
+    const judged = await learnFromRun(examples, e);
+    if (judged.kind !== "skip") console.log(JSON.stringify({ msg: "learned from run", bot: e.botId, run: e.runId, kind: judged.kind }));
+  });
   const secondLookAsk = (() => {
     const gatewayUrl = env.STICKS_GATEWAY_URL?.trim();
     const cheapest = (() => {
@@ -568,6 +605,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     );
     return run?.modelId ?? undefined;
   }, profileRules.rules);
+  // Earlier requests that went well (run-examples.ts, queue item 58) are a small-model help, like the rails above: a
+  // large model gets none, which also saves its tokens.
+  if (env.STICKS_RUN_EXAMPLES?.trim().toLowerCase() !== "off") {
+    sticksRunNotes.push(async (r) => (profileFor(r.model.id, profileRules.rules).name === "small" ? examplesForRun(examples, r) : undefined));
+  }
   const secondLookDeps = {
     ask: secondLookAsk,
     profile: profileOfThread,
@@ -1315,7 +1357,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const bad = uncalculatedNumbers(reply, sources);
       if (!bad.length) return;
       await queueFollowUp(e, run.userId, numberGuardPrompt(bad), 0);
-      void safeRecorder(sql)({ kind: "number_guard", stick: e.botId, thread: e.threadId, run: e.runId, reason: bad.slice(0, 10).join(",") });
+      await safeRecorder(sql)({ kind: "number_guard", stick: e.botId, thread: e.threadId, run: e.runId, reason: bad.slice(0, 10).join(",") });
+      // A reply sent back to redo its figures is no example to learn from (run-examples.ts).
+      await dropExample(sql, e.runId).catch(() => {});
     });
     // Calculator (Ray 2026-12-04: a Stick never does maths in its head; calculator.ts). Stateless and exact; the
     // caller must still belong to the Stick's organization, like the duty plugin.
@@ -1417,7 +1461,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
       if (!(await messageAllowed(c, body.message_id))) return c.json({ error: "unauthorized" }, 401);
       try {
-        return c.json({ feedback: await rateReply(sql, body) });
+        const feedback = await rateReply(sql, body);
+        // A thumbs-down drops the run's example, a thumbs-up ranks it higher (run-examples.ts).
+        await voteOnExample(sql, feedback.messageId, feedback.vote).catch(() => {});
+        return c.json({ feedback });
       } catch (error) {
         if (error instanceof ReplyFeedbackError) return c.json({ error: error.message }, error.status);
         throw error;
@@ -1430,6 +1477,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const person = raw ? await signedPersonOf(sql, raw) : undefined;
       if (!person) return c.json({ error: "unauthorized" }, 401);
       return c.json({ feedback: await feedbackSummary(sql, person.org) });
+    });
+    // Failed runs as role eval sets (run-examples.ts), for the live role evals on the server only: they hold the
+    // person's request, so only the engine secret reads them. ?days=30&limit=200&role=Accounts%20User
+    handles.app.get("/internal/harness/eval-cases", async (c) => {
+      if (!secretCaller(c)) return c.json({ error: "unauthorized" }, 401);
+      const days = Number(c.req.query("days") ?? 30);
+      const limit = Number(c.req.query("limit") ?? 200);
+      const role = c.req.query("role") || undefined;
+      return c.json({ sets: await learnedEvalSets(examples, { days: Number.isFinite(days) ? days : 30, limit: Number.isFinite(limit) ? limit : 200, role }) });
     });
     handles.app.get("/internal/handoff", async (c) => {
       const thread = c.req.query("thread");

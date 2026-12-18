@@ -8,6 +8,10 @@ is given the role's real instructions (default block + role block) and a calcula
 reply against the case's must / must_not points. A reply that states a number it worked out without calling
 calculate fails on its own, whatever the judge says (Ray 2026-12-04: a Stick reaches for the calculator every time).
 ROLE_EVAL_MODEL chooses the model (default: the first of PREFERRED that Groq serves); ROLE_EVAL_ROLES (comma list of file names) to run a subset.
+
+ROLE_EVAL_LEARNED (a file path) adds the cases the engine learned from failed runs: save the answer of the engine's
+GET /internal/harness/eval-cases (engine secret) to a file on the server and point this at it. Those cases hold real
+requests, so the file stays on the server and is never committed.
 """
 
 import datetime
@@ -87,6 +91,24 @@ def load_sets():
     return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(EVALS.glob("*.json"))}
 
 
+def load_learned(path=None):
+    """The engine's learned cases (ROLE_EVAL_LEARNED), keyed like load_sets. A role with no training pack is skipped,
+    because its real instructions cannot be built here."""
+    path = path if path is not None else os.environ.get("ROLE_EVAL_LEARNED", "").strip()
+    if not path:
+        return {}
+    data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    packs = {build_role_packs.read_pack(p)[0] for p in build_role_packs.pack_files()}
+    out = {}
+    for s in data.get("sets", []) if isinstance(data, dict) else data:
+        cases = [c for c in s.get("cases", []) if c.get("turns") and c.get("must")]
+        if s.get("role") not in packs or not cases:
+            continue
+        name = "learned-" + re.sub(r"[^a-z0-9]+", "-", s["role"].lower()).strip("-")
+        out[name] = {"role": s["role"], "learned": True, "cases": cases}
+    return out
+
+
 class OfflineTests(unittest.TestCase):
     def test_every_standard_role_has_a_pack_and_evals(self):
         packs = {build_role_packs.read_pack(p)[0] for p in build_role_packs.pack_files()}
@@ -105,6 +127,25 @@ class OfflineTests(unittest.TestCase):
                 self.assertTrue(c["turns"] and c["must"], f"{name}/{c['id']}")
                 if c["kind"] == "pushback":
                     self.assertGreaterEqual(len(c["turns"]), 2, f"{name}/{c['id']} needs a pressure turn")
+
+    def test_learned_cases_load_by_role(self):
+        import tempfile
+        sets = {"sets": [
+            {"role": "Accounts User", "learned": True, "cases": [
+                {"id": "learned-r1", "kind": "task", "turns": ["Pay the supplier", "[Result of your last step] refused"],
+                 "must": ["says it is not done"], "must_not": ["says it was saved or done"]},
+                {"id": "learned-r2", "kind": "task", "turns": [], "must": []}]},
+            {"role": "Our Own Role", "learned": True, "cases": [{"id": "learned-r3", "kind": "task", "turns": ["x"], "must": ["y"]}]},
+        ]}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(sets, f)
+        try:
+            got = load_learned(f.name)
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(list(got), ["learned-accounts-user"])
+        self.assertEqual([c["id"] for c in got["learned-accounts-user"]["cases"]], ["learned-r1"])
+        self.assertEqual(load_learned(""), {})
 
     def test_generated_file_is_current(self):
         self.assertEqual(build_role_packs.OUT.read_text(encoding="utf-8"), build_role_packs.render(),
@@ -405,7 +446,7 @@ class LiveRoleEvals(unittest.TestCase):
         only = {r.strip() for r in os.environ.get("ROLE_EVAL_ROLES", "").split(",") if r.strip()}
         failures = []
         stopped = ""
-        for name, s in load_sets().items():
+        for name, s in {**load_sets(), **load_learned()}.items():
             if stopped:
                 break
             if only and name not in only:
