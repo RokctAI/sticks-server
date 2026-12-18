@@ -68,6 +68,18 @@ picked by hand, that model gets the user's latest task and answers with one fami
 maps the family to the full id and runs the turn on it, once per task. Off unless two or more models are listed and
 `STICKS_GATEWAY_URL` is set. Any failure stays on the cheapest model. The app keeps showing "Auto".
 
+## Second look before risky steps (queue item 60, 2026-12-18)
+
+Before a Stick runs a step that cannot be undone (`irreversible` in tool-facts.ts: send an email, unsubscribe,
+submit a tender or a Pulsar document) or that moves money (a create, update or submit in Pulsar's Accounts area),
+the first model in `STICKS_AUTO_MODELS` is asked one short question through the gateway (40 tokens back): does
+this step do what the person asked? A "no" holds the step and tells the Stick to ask the person; the same step is
+held again with no model call until the person writes. A failed or unclear check lets the step run, so the confirm
+rules are the only gate when the gateway is down. `STICKS_SECOND_LOOK=off` switches it off; with no gateway or no
+Auto models it is off. After a hard step (a held step, a write Pulsar refused or saved differently) the run's next
+model call thinks at "high" instead of moving to a bigger model (patch 0074). Both go to `sticks_harness_events`
+as `second_look` (detail.verdict) and `think_harder` (shadow when the model does not think or already thinks harder).
+
 ## Hub builder key (Ray 2026-12-06)
 
 Sticks that improve Sticks run on the hub, in a separate engine started with `STICKS_BUILDER=1`. That

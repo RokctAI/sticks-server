@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import type { HarnessEvent } from "./harness.js";
+import { sticksThinkingBoost, sticksThinkingBoosts } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
+import {
+  HARD_STEP_THINKING,
+  heldReply,
+  riskyStep,
+  secondLook,
+  SecondLookHolds,
+  secondLookPrompt,
+  ThinkHarder,
+  thinkingBoost,
+  verdictIn,
+  type SecondLookDeps,
+} from "./second-look.js";
+
+function deps(over: Partial<Omit<SecondLookDeps, "asked">> & { answers?: string[]; history?: { texts: string[]; newest: number } } = {}) {
+  const events: HarnessEvent[] = [];
+  const prompts: string[] = [];
+  const answers = over.answers ?? ["YES, it sends the quote Thandi asked for."];
+  let asked = over.history ?? { texts: ["Send Thandi the quote for 20 crates"], newest: 4 };
+  const d: SecondLookDeps = {
+    ask:
+      "ask" in over
+        ? over.ask
+        : async (p) => {
+            prompts.push(p);
+            return answers.shift() ?? "YES";
+          },
+    asked: async () => asked,
+    record: (e) => events.push(e),
+    holds: over.holds ?? new SecondLookHolds(),
+    hard: over.hard ?? new ThinkHarder(),
+  };
+  return { d, events, prompts, setAsked: (a: { texts: string[]; newest: number }) => (asked = a) };
+}
+
+const send = { stick: "s1", thread: "t1", tool: "email_send", args: { to: "thandi@example.com", subject: "Quote" } };
+
+describe("second look before risky steps", () => {
+  it("looks only at steps that cannot be undone or move money", () => {
+    expect(riskyStep("email_send")).toBe("irreversible");
+    expect(riskyStep("tenders_submit")).toBe("irreversible");
+    expect(riskyStep("pulsar_submit", { area: "selling" })).toBe("irreversible");
+    expect(riskyStep("pulsar_create", { area: "accounts" })).toBe("money");
+    expect(riskyStep("pulsar_submit", { area: "accounts" })).toBe("money");
+    expect(riskyStep("pulsar_create", { area: "crm" })).toBeUndefined();
+    expect(riskyStep("pulsar_find", { area: "accounts" })).toBeUndefined();
+    expect(riskyStep("email_search")).toBeUndefined();
+    expect(riskyStep("calculate")).toBeUndefined();
+  });
+
+  it("asks one short question with the request and the step", () => {
+    const p = secondLookPrompt(["Pay Sipho R500"], "pulsar_create", { area: "accounts", doctype: "Payment Entry" }, "money");
+    expect(p).toContain("Pay Sipho R500");
+    expect(p).toContain("pulsar_create");
+    expect(p).toContain("moves money");
+    expect(p).toContain("Answer YES or NO first");
+    expect(secondLookPrompt(["x".repeat(5000)], "email_send", { body: "y".repeat(5000) }, "irreversible").length).toBeLessThan(2400);
+  });
+
+  it("reads YES, NO and anything else", () => {
+    expect(verdictIn("YES. Matches the ask.")).toEqual({ verdict: "yes", reason: "Matches the ask." });
+    expect(verdictIn("no - wrong customer")).toEqual({ verdict: "no", reason: "wrong customer" });
+    expect(verdictIn("Maybe").verdict).toBe("unclear");
+    expect(verdictIn("Nothing here").verdict).toBe("unclear");
+  });
+
+  it("runs a step that fits and logs it", async () => {
+    const { d, events, prompts } = deps();
+    expect(await secondLook(d, send)).toEqual({ ok: true });
+    expect(prompts).toHaveLength(1);
+    expect(events).toEqual([expect.objectContaining({ kind: "second_look", tool: "email_send", detail: expect.objectContaining({ verdict: "fits", risk: "irreversible" }) })]);
+  });
+
+  it("never asks the model for a step that is not risky", async () => {
+    const { d, events, prompts } = deps();
+    expect(await secondLook(d, { ...send, tool: "email_search", args: {} })).toEqual({ ok: true });
+    expect(prompts).toHaveLength(0);
+    expect(events).toHaveLength(0);
+  });
+
+  it("holds a step that does not fit, marks the chat to think harder, and does not ask again until the person writes", async () => {
+    const hard = new ThinkHarder();
+    const { d, events, prompts, setAsked } = deps({ answers: ["NO, the person asked for a quote, not an invoice."], hard });
+    const first = await secondLook(d, send);
+    expect(first.ok).toBe(false);
+    expect(first.ok === false && first.reply).toContain("It was not run");
+    expect(first.ok === false && first.reply).toContain("quote, not an invoice");
+    expect(events.at(-1)?.detail).toMatchObject({ verdict: "held" });
+    expect(hard.take("t1")).toEqual({ stick: "s1", reason: "second look held email_send" });
+
+    const again = await secondLook(d, send);
+    expect(again.ok).toBe(false);
+    expect(prompts).toHaveLength(1);
+    expect(events.at(-1)?.detail).toMatchObject({ verdict: "still held" });
+
+    setAsked({ texts: ["Send Thandi the quote for 20 crates", "Yes, send it as it is"], newest: 6 });
+    expect(await secondLook(d, send)).toEqual({ ok: true });
+    expect(prompts).toHaveLength(1);
+    expect(events.at(-1)?.detail).toMatchObject({ verdict: "person answered" });
+  });
+
+  it("a different call is checked on its own", async () => {
+    const { d, prompts } = deps({ answers: ["NO wrong person", "YES"] });
+    expect((await secondLook(d, send)).ok).toBe(false);
+    expect((await secondLook(d, { ...send, args: { to: "sipho@example.com" } })).ok).toBe(true);
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("lets the step run when the check fails, is off, or has no request to check", async () => {
+    const failing = deps({ ask: async () => Promise.reject(new Error("gateway 503")) });
+    expect(await secondLook(failing.d, send)).toEqual({ ok: true });
+    expect(failing.events.at(-1)?.detail).toMatchObject({ verdict: "check failed" });
+
+    const off = deps({ ask: undefined });
+    expect(await secondLook(off.d, send)).toEqual({ ok: true });
+    expect(off.events).toHaveLength(0);
+
+    const none = deps({ history: { texts: [], newest: -1 } });
+    expect(await secondLook(none.d, send)).toEqual({ ok: true });
+    expect(none.prompts).toHaveLength(0);
+    expect(none.events.at(-1)?.detail).toMatchObject({ verdict: "not checked" });
+
+    const unclear = deps({ answers: ["I am not sure"] });
+    expect(await secondLook(unclear.d, send)).toEqual({ ok: true });
+    expect(unclear.events.at(-1)?.detail).toMatchObject({ verdict: "unclear" });
+  });
+
+  it("a hold lasts 30 minutes", async () => {
+    let now = 0;
+    const holds = new SecondLookHolds(() => now);
+    const { d, prompts } = deps({ answers: ["NO", "YES"], holds });
+    expect((await secondLook(d, send)).ok).toBe(false);
+    now += 31 * 60 * 1000;
+    expect((await secondLook(d, send)).ok).toBe(true);
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("the held reply says what to do", () => {
+    expect(heldReply("money", "wrong amount")).toContain("moves money");
+    expect(heldReply("money", "wrong amount")).toContain("ask them to confirm");
+  });
+});
+
+describe("more thinking after a hard step", () => {
+  it("raises the next model call once, and logs it", () => {
+    const hard = new ThinkHarder();
+    const events: HarnessEvent[] = [];
+    const boost = thinkingBoost(hard, (e) => events.push(e));
+    expect(boost({ runId: "r1", threadId: "t1", thinking: "medium" })).toBeUndefined();
+    hard.mark("t1", "s1", "Pulsar refused accounts/create");
+    expect(boost({ runId: "r1", threadId: "t1", thinking: "medium" })).toBe(HARD_STEP_THINKING);
+    expect(boost({ runId: "r1", threadId: "t1", thinking: "medium" })).toBeUndefined();
+    expect(events).toEqual([
+      expect.objectContaining({ kind: "think_harder", stick: "s1", run: "r1", reason: "Pulsar refused accounts/create", shadow: false, detail: { from: "medium", to: "high" } }),
+    ]);
+  });
+
+  it("leaves a model that does not think, or already thinks hard, as it is", () => {
+    const hard = new ThinkHarder();
+    const events: HarnessEvent[] = [];
+    const boost = thinkingBoost(hard, (e) => events.push(e));
+    hard.mark("t1", "s1", "x");
+    expect(boost({ runId: "r1", threadId: "t1", thinking: "off" })).toBeUndefined();
+    hard.mark("t1", "s1", "x");
+    expect(boost({ runId: "r1", threadId: "t1", thinking: "xhigh" })).toBeUndefined();
+    expect(events.map((e) => [e.shadow, e.detail?.why])).toEqual([
+      [true, "model does not think"],
+      [true, "already thinking at this level"],
+    ]);
+  });
+
+  it("a mark fades after ten minutes and is per chat", () => {
+    let now = 0;
+    const hard = new ThinkHarder(() => now);
+    hard.mark("t1", "s1", "x");
+    expect(hard.take("t2")).toBeUndefined();
+    now += 11 * 60 * 1000;
+    expect(hard.take("t1")).toBeUndefined();
+    hard.mark("", "s1", "no chat");
+    expect(hard.take("")).toBeUndefined();
+  });
+
+  it("reaches the runtime through patch 0074's hook list", () => {
+    const hard = new ThinkHarder();
+    const hook = thinkingBoost(hard, () => {});
+    sticksThinkingBoosts.push(hook);
+    try {
+      hard.mark("t9", "s1", "x");
+      expect(sticksThinkingBoost({ runId: "r", threadId: "t9", thinking: "low" })).toBe("high");
+      expect(sticksThinkingBoost({ runId: "r", threadId: "t9", thinking: "low" })).toBeUndefined();
+    } finally {
+      sticksThinkingBoosts.splice(sticksThinkingBoosts.indexOf(hook), 1);
+    }
+  });
+});
