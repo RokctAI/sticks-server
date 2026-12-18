@@ -111,6 +111,19 @@ model. The small-model compensations follow the model the chat's newest run is o
 `sonnet=small` to keep Sonnet on tight rails). Its entries are checked before the built-in ones; a bad entry is
 skipped and logged. `tool_failure`, `would_escalate` and `second_look` events carry `detail.profile`.
 
+## "I'm stuck" card (queue item 62, 2026-12-18)
+
+When a Stick runs out of fix-it tries on one step (Pulsar refused the write each time, or saved it differently
+each time on read-back), the engine posts a card in that chat for the person whose run got stuck
+(`stuck-cards.ts`, store in `stuck-card-store.ts`). The card is an ask block with a `stuck` part (patch 0076):
+what the Stick tried, where it stopped (Pulsar's own reason), and what it needs. Where Pulsar named the values it
+would take, up to three of them are buttons ("Use X"), closest match first; the person can also type an answer
+or press "Leave it". The card is posted with no model turn, like the tender asks, and the Stick is told the card
+is up and to stop and wait. One card per Stick, chat and tool stays open for 30 minutes, so a repeat does not post
+a second one. An answer clears the tries for that step and starts the Stick again with the answer in its prompt;
+"Leave it" starts nothing. Cards are kept in `sticks_stuck_cards` (ids, tool, step words, field and the offered
+values only). The `would_escalate` event is still written as before.
+
 ## Hub builder key (Ray 2026-12-06)
 
 Sticks that improve Sticks run on the hub, in a separate engine started with `STICKS_BUILDER=1`. That

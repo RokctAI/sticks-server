@@ -67,7 +67,9 @@ import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembl
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
-import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
+import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, triesLeft, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
+import { answerStuckCard, raiseStuckCard, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
+import { stuckCardStore } from "./stuck-card-store.js";
 import { SECOND_LOOK_TOKENS, secondLook, SecondLookHolds, ThinkHarder, thinkingBoost } from "./second-look.js";
 import { dropExample, ensureExampleTables, examplesForRun, learnedEvalSets, learnFromRun, voteOnExample, type ExampleDeps } from "./run-examples.js";
 import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
@@ -1881,6 +1883,30 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       await sql(HARNESS_EVENTS_TABLE_SQL, []);
       const fixTries = new FixTries();
       const recordHarness = safeRecorder(sql, (msg, f) => console.log(JSON.stringify({ msg, ...f })));
+      // "I'm stuck" card (stuck-cards.ts, queue item 62): when the harness gives up on a step, the engine posts what the
+      // Stick tried, where it stopped and what it needs in that chat, with no model turn; the answer starts it again.
+      const savedKey = (stick: string, thread: string, tool: string) => fixTries.key(stick, thread, `${tool}#saved`);
+      const stuckSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks stuck cards", fn);
+      const stuckStore = stuckCardStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+      const stuckCloser = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+      const stuckDeps: StuckCardDeps = {
+        query: sql,
+        chat: (stick, threadId) => stuckSys(() => stuckStore.chat(stick, threadId)),
+        postAsk: (chat, block) => stuckSys(() => stuckStore.postAsk(chat, block)),
+        closeAsk: (a) => stuckSys(() => stuckCloser.closeAsk(a)),
+        startStick: (chat, prompt) => stuckSys(() => stuckStore.startStick(chat, prompt)),
+        clearTries: (stick, thread, tool) => {
+          fixTries.clear(fixTries.key(stick, thread, tool));
+          fixTries.clear(savedKey(stick, thread, tool));
+        },
+      };
+      askAnswerHooks.push((input) => answerStuckCard(stuckDeps, input));
+      /** Posts the card; true when one is in the chat. A failure is logged and the Stick is told to say it itself. */
+      const raiseStuck = (stick: string, thread: string, tool: string, step: StuckStep) =>
+        raiseStuckCard(stuckDeps, stick, thread, tool, step).catch((error) => {
+          console.log(JSON.stringify({ msg: "stuck card not posted", tool, error: String(error) }));
+          return false;
+        });
       // Stick account setup (core#1627): a signed-in tenant admin sends their own Pulsar token once in
       // X-Pulsar-Token; Pulsar refuses anyone without System Manager. Body {displayName, role, directors?}.
       // Hand-off from Pulsar's first start (Ray 11-22 "Agreed"): Pulsar creates the Stick's account itself and posts
@@ -2266,14 +2292,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const thread = (c.req.header("x-sticks-thread") ?? "").slice(0, 64);
           const tryKey = fixTries.key(stick, thread, tool);
           const invalid = res.status === 417 ? validationIn(parsed) : undefined;
+          // The step in the card's words: what it did to which record (the same fields pulsarRequest read).
+          const op = c.req.param("op");
+          const readOp = op === "find" || op === "get";
+          const q = new URL(c.req.url).searchParams;
+          const stepOf = (tries: number): Omit<StuckStep, "why"> => ({
+            op,
+            doctype: String((readOp ? q.get("doctype") : body.doctype) ?? ""),
+            name: String((op === "get" ? q.get("name") : body.name) ?? ""),
+            tries,
+          });
           if (invalid) {
             const tries = fixTries.fail(tryKey);
             const profile = await profileOfThread(thread);
-            const reply = fixItReply(invalid, tries, profile.fixTries);
+            let reply = fixItReply(invalid, tries, profile.fixTries);
             void recordHarness({ kind: "tool_failure", stick, thread, tool, reason: `${invalid.kind ?? "validation"}: ${invalid.field ?? ""}`, detail: { tries, profile: profile.name } });
             hardSteps.mark(thread, stick, `Pulsar refused ${tool}`, profile.hardStepThinking);
             if (reply.body.tries_left === 0) {
               void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "retry cap on invalid input", shadow: true, detail: { tries, profile: profile.name } });
+              if (await raiseStuck(stick, thread, tool, { ...stepOf(tries), why: "refused", validation: invalid })) reply = fixItReply(invalid, tries, profile.fixTries, true);
             }
             return c.json(reply.body, reply.status as 422);
           }
@@ -2283,10 +2320,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             if (verified && !verified.ok) {
               void recordHarness({ kind: "unverified_write", stick, thread, tool, reason: (verified.mismatches ?? []).map((m) => m.field).join(",") || "not confirmed" });
               void recordHarness({ kind: "would_escalate", stick, thread, tool, reason: "failed read-back", shadow: true });
-              hardSteps.mark(thread, stick, `Pulsar saved ${tool} differently`, (await profileOfThread(thread)).hardStepThinking);
-              const reply = unverifiedReply(parsed as Record<string, unknown>, verified);
+              const profile = await profileOfThread(thread);
+              hardSteps.mark(thread, stick, `Pulsar saved ${tool} differently`, profile.hardStepThinking);
+              // A write saved differently past the profile's fix-it tries is a give-up too: stop, and post the card.
+              const saved = fixTries.fail(savedKey(stick, thread, tool));
+              const gaveUp = triesLeft(saved, profile.fixTries) === 0;
+              const cardUp = gaveUp && (await raiseStuck(stick, thread, tool, { ...stepOf(saved), why: "saved_differently", mismatches: verified.mismatches }));
+              const reply = unverifiedReply(parsed as Record<string, unknown>, verified, gaveUp ? { tries: saved, cardUp } : undefined);
               return c.json(reply.body, reply.status as 409);
             }
+            if (verified) fixTries.clear(savedKey(stick, thread, tool));
           }
           if (!res.ok && res.status !== 404) {
             const said = (parsed as { error?: unknown; message?: unknown } | undefined) ?? {};
