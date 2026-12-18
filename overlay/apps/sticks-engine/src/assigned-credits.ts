@@ -7,6 +7,7 @@
 import type { CreditsTransport } from "./pulsar-credits.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ASSIGNMENTS_TABLE_SQL } from "./assigned-people.js";
+import { startOfMonthUtc } from "./cycle-usage.js";
 
 export const CREDIT_RUN_BOTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_run_bots (
   run_id text PRIMARY KEY,
@@ -31,8 +32,6 @@ export function overCap(cap: number, usedByStick: number, usedByAll: number, bal
   return pool > 0 && usedByStick >= cap * pool;
 }
 
-const startOfMonth = (now: Date) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-
 /** The last cycle renewal (the tenant's own row or the bundled engine's), else the start of the month. */
 export async function cycleStart(query: SqlQuery, spaceId: string, now: Date = new Date()): Promise<Date> {
   const rows = (await query(
@@ -42,7 +41,7 @@ export async function cycleStart(query: SqlQuery, spaceId: string, now: Date = n
      ) AS at`,
     [spaceId],
   ).catch(() => [])) as Array<{ at: Date | string | null }>;
-  return rows[0]?.at ? new Date(rows[0].at) : startOfMonth(now);
+  return rows[0]?.at ? new Date(rows[0].at) : startOfMonthUtc(now);
 }
 
 /** True when this assigned Stick may not start another run. Pulsar being unreachable never blocks a run here. */

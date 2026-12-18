@@ -1,6 +1,7 @@
 // The composition root: upstream's API and worker in one Node process (spec 4.2, 11.1).
 // Upstream's createApp is used as is; the overrides below are the Sticks wiring.
 import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
+import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
 import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { requesterHeaders } from "./pulsar-signing.js";
@@ -1499,6 +1500,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       } catch (error) {
         return c.json({ error: (error as Error).message }, 400);
       }
+    });
+    // GET /internal/usage/cycle: what the signed-in person used since this credit cycle began (cycle-usage.ts), for
+    // the profile card under their name. Any signed-in member, owner or not, like usage/summary.
+    handles.app.get("/internal/usage/cycle", async (c) => {
+      const { user, org } = await ownerOrgOfSession(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json(await cycleUsage(sql, user, org));
     });
     handles.app.get("/internal/usage/kinds", async (c) => {
       const { org } = await ownerOrgOfSession(c);
