@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { draftFromOpenApi } from "./plugin-builder.js";
-import { seedTendersPlugin, tendersGatewayRequest, tendersPluginDocument, TendersProxyError } from "./tenders-plugin.js";
+import { MAX_PLAN_TASKS, seedTendersPlugin, tendersGatewayRequest, tendersPluginDocument, TendersProxyError } from "./tenders-plugin.js";
 
 const repoOver = (store: Map<string, any>) => ({ get: async (n: string) => store.get(n), put: async (p: { name: string }) => void store.set(p.name, p) }) as never;
 
@@ -11,11 +11,23 @@ describe("tenders plugin", () => {
     expect(d.info.description).toContain("Tenders and grants in the profile");
     expect(d.info.description).toContain("you already find opportunities for them and show them from time to time when available");
   });
-  it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit and submitted; submit asks the owner", () => {
+  it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit, submitted and plan", () => {
     const d = draftFromOpenApi("tenders", tendersPluginDocument("https://e.example"));
     expect(d.status).toBe("draft");
-    expect(d.operations.map((o) => o.operationId).sort()).toEqual(["tenders_prefs", "tenders_submit", "tenders_submitted"]);
-    expect(d.operations.filter((o) => o.method === "POST").map((o) => o.operationId)).toEqual(["tenders_submit"]);
+    expect(d.operations.map((o) => o.operationId).sort()).toEqual(["tenders_plan", "tenders_prefs", "tenders_submit", "tenders_submitted"]);
+    expect(d.operations.filter((o) => o.method === "POST").map((o) => o.operationId).sort()).toEqual(["tenders_plan", "tenders_submit"]);
+  });
+
+  it("plan passes the Stick's tasks to Pulsar, capped (Ray 2026-12-18)", () => {
+    const tasks = [{ id: "f", subject: "Fill SBD forms", due: "2027-01-20" }];
+    expect(tendersGatewayRequest("plan", "POST", new URLSearchParams(), { slug: "t1", kind: "grant", tasks })).toEqual({
+      cmd: "api.sticks.tenders.plan",
+      payload: { kind: "grant", slug: "t1", tasks },
+    });
+    expect(() => tendersGatewayRequest("plan", "POST", new URLSearchParams(), { slug: "t1", tasks: [] })).toThrow(TendersProxyError);
+    const many = Array.from({ length: MAX_PLAN_TASKS + 1 }, (_, i) => ({ id: String(i), subject: "x" }));
+    expect(() => tendersGatewayRequest("plan", "POST", new URLSearchParams(), { slug: "t1", tasks: many })).toThrow(TendersProxyError);
+    expect(() => tendersGatewayRequest("plan", "GET", new URLSearchParams({ slug: "t1" }), {})).toThrow(TendersProxyError);
   });
 
   it("seeds once and keeps an approved copy approved", async () => {
