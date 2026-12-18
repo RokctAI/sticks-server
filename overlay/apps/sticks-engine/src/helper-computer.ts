@@ -83,12 +83,23 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Who a job belongs to, for the VM queue: the tenant's site and whether its plan is Team/Ultra (10 jobs at once). */
-export type JobInfo = { tenant?: string; plan?: string };
+/**
+ * Who a job belongs to, for the VM queue: the tenant's site and whether its plan is Team/Ultra (10 jobs at once), and
+ * the websites the Stick's jobs may reach (job-sites.ts). No allowSites = any public site, as before.
+ */
+export type JobInfo = { tenant?: string; plan?: string; allowSites?: string[] };
+
+/** The line a refused job's output ends with, so the Stick can tell its owner what happened (queue item 66). */
+export function refusedSitesNote(sites: readonly string[]): string {
+  const these = sites.length === 1 ? "it" : "them";
+  return `Blocked: ${sites.join(", ")} ${sites.length === 1 ? "is" : "are"} not on this Stick's allowed websites, so the job could not reach ${these}. Only your owner can allow a website (a card in your chat asks them); do not try another way around it.\n`;
+}
 
 export class HelperComputerProvider extends DesktopSandboxProvider {
   /** Set by the engine once its database is up; without it jobs queue per Stick with the lower-plan limit. */
   jobInfo?: (stickId: string) => Promise<JobInfo>;
+  /** Set by the engine: told the sites a job was refused, to log them and ask the owner (job-sites.ts). */
+  onRefusedSites?: (stickId: string, sites: string[]) => Promise<unknown>;
 
   constructor(
     private readonly socketPath: string,
@@ -137,6 +148,11 @@ export class HelperComputerProvider extends DesktopSandboxProvider {
     if (result.stdout) yield { type: "stdout", data: result.stdout };
     if (result.stderr) yield { type: "stderr", data: result.stderr };
     if (result.timedOut) yield { type: "stderr", data: "command timed out\n" };
+    const refused = Array.isArray(result.refusedSites) ? result.refusedSites.filter((s) => typeof s === "string") : [];
+    if (refused.length) {
+      await this.onRefusedSites?.(computer.botId, refused).catch(() => undefined);
+      yield { type: "stderr", data: refusedSitesNote(refused) };
+    }
     yield { type: "exit", code: result.code ?? 1 };
   }
 

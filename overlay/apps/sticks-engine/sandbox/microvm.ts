@@ -211,6 +211,8 @@ export async function runInMicroVm(
   const slot = allowSites.length > 0 ? takeSlot() : undefined;
   const tap = slot === undefined ? undefined : tapAddresses(slot);
   let proxy: Awaited<ReturnType<typeof startVmProxy>> | undefined;
+  /** Hosts the proxy refused because they are not on the job's list (queue item 66). */
+  const refused = new Set<string>();
   try {
     if (tap) {
       const owner = settings.vmUid === undefined ? [] : ["user", String(settings.vmUid)];
@@ -226,7 +228,7 @@ export async function runInMicroVm(
       for (const step of steps) {
         if ((await runner(step)).code !== 0) throw new VmNetworkError(step.slice(0, 3).join(" "));
       }
-      proxy = await startVmProxy({ listenHost: tap.host, port: VM_PROXY_PORT, allow: allowSites });
+      proxy = await startVmProxy({ listenHost: tap.host, port: VM_PROXY_PORT, allow: allowSites, onRefuse: (host) => refused.add(host) });
     }
     const stage = join(dir, "stage");
     await mkdir(join(stage, "job"), { recursive: true });
@@ -275,6 +277,7 @@ export async function runInMicroVm(
       stderr: stderr.text,
       truncated: stdout.truncated || stderr.truncated,
       timedOut,
+      ...(refused.size ? { refusedSites: [...refused].slice(0, 20) } : {}),
     };
   } finally {
     proxy?.close();
