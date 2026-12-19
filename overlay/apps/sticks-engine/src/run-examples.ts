@@ -14,6 +14,7 @@
 // message content), so a deleted message or chat takes its example with it. Examples are shown only to the same
 // person in the same space, so one person's requests never reach another person's chat. A thumbs-down on the reply
 // drops the example; a thumbs-up ranks it higher.
+import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ROLE_END, ROLE_START, parseRoles } from "./role-training.js";
 
@@ -228,6 +229,39 @@ export type ExampleReader = {
 };
 
 export type ExampleDeps = { sql: SqlQuery; read: ExampleReader; blocksText: (blocks: unknown) => string };
+
+/**
+ * The reader the engine uses: upstream's Prisma client (content decrypted), each read run as the system, since a
+ * finished run's hook and a run's notes have no signed-in person around them.
+ */
+export function prismaExampleReader(
+  prisma: PrismaClient,
+  blocksText: (blocks: unknown) => string,
+  asSystem: <T>(fn: () => Promise<T>) => Promise<T>,
+): ExampleReader {
+  return {
+    run: (id) =>
+      asSystem(() =>
+        prisma.run.findUnique({ where: { id }, select: { trigger: true, userId: true, spaceId: true, sourceMessageId: true, startedAt: true, createdAt: true } }),
+      ),
+    replies: (runId) =>
+      asSystem(() =>
+        prisma.message.findMany({ where: { runId, role: "bot" }, orderBy: { seq: "asc" }, take: 20, select: { id: true, blocks: true, toolHistory: true } }),
+      ),
+    texts: async (ids) => {
+      const unique = [...new Set(ids.filter(Boolean))];
+      if (!unique.length) return new Map();
+      const rows = await asSystem(() => prisma.message.findMany({ where: { id: { in: unique } }, select: { id: true, blocks: true } }));
+      return new Map(rows.map((m) => [m.id, blocksText(m.blocks)] as [string, string]).filter(([, t]) => t.trim()));
+    },
+    lastAsk: async (threadId, before) => {
+      const m = await asSystem(() =>
+        prisma.message.findFirst({ where: { threadId, role: "user", createdAt: { lte: before } }, orderBy: { seq: "desc" }, select: { id: true, blocks: true } }),
+      );
+      return m ? { id: m.id, text: blocksText(m.blocks) } : null;
+    },
+  };
+}
 
 export async function ensureExampleTables(sql: SqlQuery): Promise<void> {
   await sql(RUN_EXAMPLES_TABLE_SQL, []);
