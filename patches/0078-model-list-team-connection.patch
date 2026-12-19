@@ -1,0 +1,205 @@
+From bdcdfc8c343590300b6142f679a2397b4541c5c0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 19 Dec 2026 00:23:49 +0000
+Subject: [PATCH] Sticks: model lists show the team connection that runs the
+ main model
+
+A member who runs their main model on their organization's team connection
+has no key row of their own, so models/credentials listed nothing for it and
+the Sticks app's Models screen and pickers left it out. The team connection
+is now listed as its own entry (id organization:<id>), marked as running the
+main model, and offering only the one model it runs. Fixed by Claude Duet
+(queue, was sticks-server #340).
+---
+ .../src/models/model-credential-list.test.ts  | 68 +++++++++++++++++++
+ .../src/models/model-credential-list.ts       | 60 +++++++++++++++-
+ packages/adapters/src/models/model-roles.ts   |  2 +-
+ 3 files changed, 127 insertions(+), 3 deletions(-)
+ create mode 100644 packages/adapters/src/models/model-credential-list.test.ts
+
+diff --git a/packages/adapters/src/models/model-credential-list.test.ts b/packages/adapters/src/models/model-credential-list.test.ts
+new file mode 100644
+index 0000000..586d3c5
+--- /dev/null
++++ b/packages/adapters/src/models/model-credential-list.test.ts
+@@ -0,0 +1,68 @@
++import { describe, expect, it } from "vitest";
++import { listModelCredentials } from "./model-credential-list.js";
++
++const actor = { userId: "user_1", spaceId: "space_1" };
++const secretStore = {
++  load: async () => JSON.stringify({ kind: "api_key", key: "sk-test" }),
++};
++
++// The member runs their main model on their organization's team connection: no key row of their own.
++function prismaWithTeamConnection(connection: object | null = { label: "Team Anthropic" }) {
++  return {
++    userModelCredential: { findMany: async () => [] },
++    secret: { findMany: async () => [] },
++    spaceMember: {
++      findUnique: async () => ({
++        organizationModelConnectionId: "conn_1",
++        organizationModelProvider: "anthropic",
++        organizationModelId: "claude-sonnet-5-5",
++      }),
++    },
++    organizationModelConnection: {
++      findFirst: async () =>
++        connection && {
++          ciphertext: "cipher",
++          secretId: "secret_org_1",
++          supportsImages: true,
++          ...connection,
++        },
++    },
++  };
++}
++
++describe("listModelCredentials and the team connection", () => {
++  it("lists the team connection that runs the main model, offering only its model", async () => {
++    const listed = await listModelCredentials(
++      { prisma: prismaWithTeamConnection() as never, secretStore },
++      actor,
++      { showMainModel: true },
++    );
++    expect(listed).toHaveLength(1);
++    expect(listed[0]).toMatchObject({
++      id: "organization:conn_1",
++      provider: "anthropic",
++      label: "Team Anthropic",
++      isDefault: true,
++      modelId: "claude-sonnet-5-5",
++      enabledModelIds: ["claude-sonnet-5-5"],
++      hasKey: true,
++    });
++  });
++
++  it("does not list it when the main model is not asked for", async () => {
++    const listed = await listModelCredentials(
++      { prisma: prismaWithTeamConnection() as never, secretStore },
++      actor,
++    );
++    expect(listed).toEqual([]);
++  });
++
++  it("does not list a team connection the member can no longer use", async () => {
++    const listed = await listModelCredentials(
++      { prisma: prismaWithTeamConnection(null) as never, secretStore },
++      actor,
++      { showMainModel: true },
++    );
++    expect(listed).toEqual([]);
++  });
++});
+diff --git a/packages/adapters/src/models/model-credential-list.ts b/packages/adapters/src/models/model-credential-list.ts
+index e7d5af8..e3127b1 100644
+--- a/packages/adapters/src/models/model-credential-list.ts
++++ b/packages/adapters/src/models/model-credential-list.ts
+@@ -1,11 +1,19 @@
+ import type { SecretStore } from "@rakazo/adapter-kit";
++import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
+ import type { Actor, ModelCredential } from "@rakazo/contracts";
+ import type { PrismaClient } from "@rakazo/db";
+ import { comparePreferenceOrder, newestModelCredentialOrder, personalModelIn } from "@rakazo/db";
+ import { modelCredentialDto } from "./model-connect.js";
++import { readModelCredential } from "./model-credential-read.js";
+ import { loadModelDetails } from "./model-display.js";
+ import { modelProviderAllowed, modelProviderAllowlist } from "./model-provider-allowlist.js";
+-import { resolveMemberMainModel } from "./model-roles.js";
++import type { MemberMainModel } from "./model-roles.js";
++import {
++  ORGANIZATION_MODEL_CONNECTION_PREFIX,
++  resolveMemberMainModel,
++  selectedOrganizationModelConnection,
++} from "./model-roles.js";
++import { parseModelSecret } from "./model-secret.js";
+ 
+ type ListDeps = { prisma: PrismaClient; secretStore: Pick<SecretStore, "load"> };
+ 
+@@ -54,6 +62,53 @@ async function loadConnections(
+   return { rows, details };
+ }
+ 
++/**
++ * Sticks: the team connection (the member's organization's) runs the main model without a key row
++ * of the member's own, so it is listed as its own entry that offers only its one model. Without it
++ * the Sticks app's model lists and pickers showed nothing for that connection.
++ */
++async function teamConnection(
++  deps: ListDeps,
++  actor: Pick<Actor, "userId" | "spaceId">,
++  main: MemberMainModel | null,
++): Promise<ModelCredential | null> {
++  if (!main?.organizationConnectionId || main.credential) return null;
++  if (!modelProviderAllowed(modelProviderAllowlist(), main.provider)) return null;
++  const id = `${ORGANIZATION_MODEL_CONNECTION_PREFIX}${main.organizationConnectionId}`;
++  const row = await selectedOrganizationModelConnection(
++    deps.prisma,
++    actor,
++    id,
++    main.provider,
++    main.modelId,
++  );
++  if (!row) return null;
++  let source: ReturnType<typeof parseModelSecret> | undefined;
++  try {
++    source = parseModelSecret(
++      await readModelCredential(deps.secretStore, row.ciphertext, row.secretId, "settings"),
++    );
++  } catch (error) {
++    if (error instanceof SecretStoreUnavailableError) throw error;
++    source = undefined;
++  }
++  return {
++    ...modelCredentialDto(
++      {
++        id,
++        provider: main.provider,
++        label: row.label,
++        isDefault: true,
++        defaultModel: main.modelId,
++        thinkingLevel: main.thinkingLevel ?? null,
++        supportsImages: row.supportsImages,
++      },
++      source,
++    ),
++    enabledModelIds: [main.modelId],
++  };
++}
++
+ /**
+  * The member's model connections, newest first, as every model picker reads them. With
+  * `showMainModel`, the connection running the member's main model shows that model, as apps
+@@ -81,6 +136,7 @@ export async function listModelCredentials(
+       .sort(comparePreferenceOrder)
+       .map((preference, index) => [preference.credentialId, index]),
+   );
++  const team = await teamConnection(deps, actor, main);
+   const listed = rows.map(({ userPreferences, ...row }) => {
+     const preference = userPreferences[0];
+     const own = {
+@@ -118,7 +174,7 @@ export async function listModelCredentials(
+     };
+   });
+   // A connection waiting to be signed in again cannot run anything until it is.
+-  return listed.filter(
++  return [...listed, team].filter(
+     (credential): credential is NonNullable<typeof credential> =>
+       credential !== null && !(runnable && credential.reconnectRequired),
+   );
+diff --git a/packages/adapters/src/models/model-roles.ts b/packages/adapters/src/models/model-roles.ts
+index e7edfda..89b2091 100644
+--- a/packages/adapters/src/models/model-roles.ts
++++ b/packages/adapters/src/models/model-roles.ts
+@@ -222,7 +222,7 @@ export async function selectedOrganizationModelConnection(
+   return runAsSystem("authorize the selected organization model", () =>
+     prisma.organizationModelConnection.findFirst({
+       where: { id, provider, modelId, ...organizationModelConnectionIn(scope, id) },
+-      select: { ciphertext: true, secretId: true, supportsImages: true },
++      select: { ciphertext: true, secretId: true, supportsImages: true, label: true },
+     }),
+   );
+ }
+-- 
+2.43.0
+
