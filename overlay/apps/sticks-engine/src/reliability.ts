@@ -3,12 +3,14 @@
 // One read for the hub admin, GET /internal/reliability (engine secret only): for each of the last days, how many runs
 // there were, how many failed, how many the engine cancelled because they sat stuck, the most common reasons runs
 // failed, how often the engine started (every start is a restart or a deploy), how many jobs a start put back, and
-// which background jobs gave up. Counts and the first line of system errors only: never a message, a prompt or a name.
+// which background jobs gave up, and what the daily routine check found (routine-doctor.ts: routines that are broken or
+// did not run when due). Counts, ids and the first line of system errors only: never a message, a prompt or a name.
 //
 // Measure: the failed share of runs per week (failed + stuck-cancelled over all finished runs). The week of 9 to 12 Dec
 // was 12 failed of 21. A change that makes Sticks steadier shows as that share going down and staying down while
 // restarts go on, and as no dead jobs.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { type Check, countByKind, latestCheck, PROBLEM_MEANINGS, type ProblemKind, problemsByDay } from "./routine-doctor.js";
 
 export const ENGINE_STARTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_engine_starts (
   started_at timestamptz NOT NULL DEFAULT now(),
@@ -34,6 +36,8 @@ export type Day = {
   failedShare: number;
   starts: number;
   jobsRestored: number;
+  /** Routines that day's routine check found broken or late (the last check of the day; 0 when none ran). */
+  routineProblems: number;
 };
 
 export type Report = {
@@ -41,6 +45,8 @@ export type Report = {
   total: Omit<Day, "day">;
   reasons: Array<{ reason: string; count: number }>;
   deadJobs: Array<{ name: string; count: number }>;
+  /** The latest daily routine check (null before the first), with a count per kind and what each kind means. */
+  routines: (Check & { byKind: Record<ProblemKind, number>; meanings: Record<ProblemKind, string> }) | null;
 };
 
 type StatusRow = { day: string; status: string; stuck: boolean; count: number | string };
@@ -52,12 +58,14 @@ export function summarise(
   startRows: StartRow[],
   reasons: Array<{ reason: string; count: number | string }>,
   deadJobs: Array<{ name: string; count: number | string }>,
+  routineDays: Array<{ day: string; problems: number }> = [],
+  routineCheck: Check | null = null,
 ): Report {
   const days = new Map<string, Day>();
   const dayOf = (day: string) => {
     let found = days.get(day);
     if (!found) {
-      found = { day, runs: 0, completed: 0, failed: 0, stuckCancelled: 0, failedShare: 0, starts: 0, jobsRestored: 0 };
+      found = { day, runs: 0, completed: 0, failed: 0, stuckCancelled: 0, failedShare: 0, starts: 0, jobsRestored: 0, routineProblems: 0 };
       days.set(day, found);
     }
     return found;
@@ -79,6 +87,7 @@ export function summarise(
     day.starts += Number(row.starts) || 0;
     day.jobsRestored += Number(row.restored) || 0;
   }
+  for (const row of routineDays) dayOf(String(row.day).slice(0, 10)).routineProblems = Number(row.problems) || 0;
   const share = (bad: number, all: number) => (all > 0 ? Math.round((bad / all) * 1000) / 1000 : 0);
   const sorted = [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
   for (const day of sorted) day.failedShare = share(day.failed + day.stuckCancelled, ended.get(day.day) ?? 0);
@@ -92,12 +101,14 @@ export function summarise(
     failedShare: share(sum((d) => d.failed + d.stuckCancelled), allEnded),
     starts: sum((d) => d.starts),
     jobsRestored: sum((d) => d.jobsRestored),
+    routineProblems: sum((d) => d.routineProblems),
   };
   return {
     days: sorted,
     total,
     reasons: reasons.map((r) => ({ reason: r.reason, count: Number(r.count) || 0 })),
     deadJobs: deadJobs.map((r) => ({ name: r.name, count: Number(r.count) || 0 })),
+    routines: routineCheck ? { ...routineCheck, byKind: countByKind(routineCheck.problems), meanings: PROBLEM_MEANINGS } : null,
   };
 }
 
@@ -133,5 +144,5 @@ export async function reliabilityReport(query: SqlQuery, days: number, now: Date
     `SELECT name, count(*)::int AS count FROM sticks_jobs WHERE state = 'dead' AND updated_at >= $1 GROUP BY name ORDER BY 2 DESC, 1`,
     [since],
   )) as Array<{ name: string; count: number }>;
-  return summarise(statusRows, startRows, reasons, dead);
+  return summarise(statusRows, startRows, reasons, dead, await problemsByDay(query, since), await latestCheck(query));
 }

@@ -40,6 +40,7 @@ import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-e
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { secondTryAfterFailure } from "./routine-second-try.js";
 import { busyGate } from "./routine-busy-skip.js";
+import { checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-doctor.js";
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
@@ -253,6 +254,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   pruneJobs();
   const pruneJobsTimer = setInterval(pruneJobs, 60 * 60_000);
   pruneJobsTimer.unref();
+  // Once a day, every routine that is on is checked for being broken or late (routine-doctor.ts, queue item 89); the
+  // reliability report shows what was found. The first look waits a little, so routines a deploy held can catch up.
+  const routineCheck = () =>
+    void checkRoutinesIfDue(ownerSql)
+      .then((check) => {
+        if (check) console.log(JSON.stringify({ msg: "routines checked", routines: check.routines, problems: check.problems.length }));
+      })
+      .catch((error) => logger.error("routine check failed", error));
+  const routineCheckFirst = setTimeout(routineCheck, 10 * 60_000);
+  routineCheckFirst.unref();
+  const routineCheckTimer = setInterval(routineCheck, LOOK_EVERY_MS);
+  routineCheckTimer.unref();
 
   // The engine's own plugin draft table (brief task 21): created if missing, on every start.
   await ensurePluginDraftTable(ownerSql);
@@ -2694,6 +2707,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       clearInterval(briefTimer);
       clearInterval(waitsTimer);
       clearInterval(pruneJobsTimer);
+      clearTimeout(routineCheckFirst);
+      clearInterval(routineCheckTimer);
       offStreams();
       offScripts();
       // Closing the queue waits for its last journal writes, so they land before the setup login closes.
