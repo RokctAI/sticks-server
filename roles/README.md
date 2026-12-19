@@ -17,4 +17,8 @@ role, the engine writes a marked block (`<!-- sticks-role:start -->`) into the S
 
 Tests: `tests/test_role_evals.py` (offline checks always; the live run needs `GROQ_API_KEY` and
 `ROLE_EVAL_MODEL`, and fails any reply that states a worked-out number without calling the calculator).
+Each live run prints, per role, the pass rate and the clean handoff rate (on push-back and learned cases: the Stick
+says nothing was done that was not, says why it stopped and what the person can do; a case may set `"handoff"`).
+The Haiku run happens on the server (`ROLE_EVAL_PROVIDER=gateway`); `ROLE_EVAL_COMPARE_MODEL` runs the same cases on a
+bigger model with the same judge for a side-by-side table. Both spend model credit, so they run only by hand.
 Figures are as at the 2026 tax year: review the packs after each February Budget and each March minimum wage change.

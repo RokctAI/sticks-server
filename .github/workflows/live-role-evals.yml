@@ -1,6 +1,7 @@
 # Live role evals (roles/evals/*.json) against a real model on Groq, like live-tool-use.yml: same secret
 # (GROQ_API_KEY, falling back to GROQ_API). Runs by hand, and on pull requests that change the role packs or evals, so
-# the free-tier key is spent only when training changes. Inputs pick the model and a subset of roles.
+# the free-tier key is spent only when training changes. Inputs pick the model and a subset of roles. Each run reports
+# the pass rate and the clean handoff rate per role; compare_model (by hand only) runs the same evals on a bigger model.
 name: Live role evals
 
 on:
@@ -18,6 +19,9 @@ on:
         required: false
       roles:
         description: "Comma list of eval file names, e.g. accounts-user,sales-user (empty: all)"
+        required: false
+      compare_model:
+        description: "Run the same evals again on this bigger model to compare (empty: no comparison run; never set by the schedule or pull requests)"
         required: false
   pull_request:
     paths:
@@ -44,6 +48,7 @@ jobs:
           ROLE_EVAL_PROVIDER: ${{ inputs.provider || 'groq' }}
           ROLE_EVAL_MODEL: ${{ inputs.model }}
           ROLE_EVAL_ROLES: ${{ inputs.roles }}
+          ROLE_EVAL_COMPARE_MODEL: ${{ inputs.compare_model }}
           PYTHONUNBUFFERED: "1"
         run: |
           if [ "$ROLE_EVAL_PROVIDER" = gateway ]; then
