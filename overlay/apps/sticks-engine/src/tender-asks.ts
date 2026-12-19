@@ -247,38 +247,55 @@ async function markRound(deps: TenderAskDeps, botId: string, day: string, column
   );
 }
 
-/** What the Stick is told when the owner accepts: the brief from Pulsar, and to start the bid. */
 /**
  * What the Stick is told after the owner accepts. It says a project exists only when Pulsar's answer names one
  * (2026-12-18: the Stick was told "Pulsar made the project" even when none was made). With a project, the Stick
- * plans the tasks first (Ray 2026-12-18): the platform has already added the briefing and the documents to get ready.
+ * plans the tasks first (Ray 2026-12-18). For a tender the platform has already added the briefing and the documents
+ * to get ready. A grant gets no tender papers (Ray 2026-12-19: a grant's project showed "what is needed for
+ * tenders"): its listing names no requirements, so the Stick reads the grant's own page and plans from that.
  */
 export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
   const name = typeof brief === "object" && brief !== null ? (brief as { name?: unknown }).name : undefined;
+  const grant = kind === "grant";
+  const plan = grant
+    ? [
+        `First open the grant's own page (its link in the brief) and read who may apply, what the application asks`,
+        `for and the closing date. Then call tenders_plan once with the tasks that application needs: the eligibility`,
+        `check, the documents and forms the funder asks for, the budget, the proposal or application text and the final`,
+        `submission. Each gets a due date counting back from the closing date and the tasks it waits for. Add no tender`,
+        `papers (tax clearance, CSD, B-BBEE, CIDB) unless the grant's own page asks for them. Then`,
+      ]
+    : [
+        `First read the ${kind} and its documents, then call tenders_plan once with the rest of the tasks: forms,`,
+        `pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
+        `counting back from the closing date and the tasks it waits for. The project already has the briefing and a`,
+        `"Get ... ready" task for each document still missing, so don't add those again. Then`,
+      ];
   const project =
     typeof name === "string" && name
-      ? [
-          `The owner accepted this ${kind}. Pulsar opened project ${name} for it; here is its brief as JSON:`,
-          JSON.stringify(brief),
-          `First read the ${kind} and its documents, then call tenders_plan once with the rest of the tasks: forms,`,
-          `pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
-          `counting back from the closing date and the tasks it waits for. The project already has the briefing and a`,
-          `"Get ... ready" task for each document still missing, so don't add those again. Then`,
-        ]
+      ? [`The owner accepted this ${kind}. Pulsar opened project ${name} for it; here is its brief as JSON:`, JSON.stringify(brief), ...plan]
       : [
           `The owner accepted this ${kind}, but Pulsar could not open a project for it, so there is no project or task`,
           `list. Tell the owner that in one line. Here is the ${kind} as JSON:`,
           JSON.stringify(brief ?? {}),
           `Then`,
         ];
-  return [
-    ...project,
-    `work the bid in this order: 1) bid or no-bid, with your reason; 2) a compliance checklist from the brief`,
-    `(tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
-    `must still get; 3) the returnable forms (SBD/MBD) filled from what you know; 4) the pricing schedule; 5) the`,
-    `final pack, ready to send. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
-    `owner approves the Submit card. Never from your own address or any platform email.`,
-  ].join(" ");
+  const work = grant
+    ? [
+        `work the application in this order: 1) apply or not, with your reason, and say plainly if the business may not`,
+        `apply (for example the grant is for another country or another kind of applicant); 2) what the funder asks for,`,
+        `from the grant's own page, naming each document the owner must still get; 3) the application text and budget;`,
+        `4) the final application, ready to send. Submit only by email from the owner's own connected mailbox, or on the`,
+        `funder's portal after the owner approves the Submit card. Never from your own address or any platform email.`,
+      ]
+    : [
+        `work the bid in this order: 1) bid or no-bid, with your reason; 2) a compliance checklist from the brief`,
+        `(tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
+        `must still get; 3) the returnable forms (SBD/MBD) filled from what you know; 4) the pricing schedule; 5) the`,
+        `final pack, ready to send. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
+        `owner approves the Submit card. Never from your own address or any platform email.`,
+      ];
+  return [...project, ...work].join(" ");
 }
 
 export type AnswerInput = { spaceId: string; runId: string; messageId: string; answeredByUserId: string; answer: string };
@@ -360,7 +377,9 @@ export async function openEarlierProjects(deps: TenderAskDeps): Promise<number> 
     const title = str(got?.title);
     await deps.postNote(
       { id: r.bot_id, spaceId: r.space_id, userId: r.user_id },
-      `I've opened the project for the ${r.kind} you accepted earlier${title ? `: ${title}` : ""}. It's in Projects, with the documents to get ready.`,
+      `I've opened the project for the ${r.kind} you accepted earlier${title ? `: ${title}` : ""}. It's in Projects${
+        r.kind === "tender" ? ", with the documents to get ready" : ""
+      }.`,
     );
   }
   return opened;
