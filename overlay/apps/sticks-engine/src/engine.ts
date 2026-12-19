@@ -108,6 +108,7 @@ import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, TENDER_ASK_EVERY
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
+import { hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
@@ -992,6 +993,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!signals.length) return c.json({ error: "no signals" }, 400);
     const run = await wakeReliabilityEngineer(sql, signals, briefZone, wakeRoutine);
     return c.json({ woken: run !== undefined, run: run ?? null });
+  });
+  // The hub team's own space (hub-team.ts), for the person in it: the app lists its Sticks above every business's
+  // space. Everyone else gets null.
+  handles.app.get("/internal/hub-space", async (c) => {
+    const raw = sessionTokenFrom(c.req.raw.headers);
+    if (!raw || !((await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[]).length) {
+      return c.json({ error: "unauthorized" }, 401);
+    }
+    return c.json({ space: (await hubTeamSpaceFor(sql, raw)) ?? null });
   });
   handles.app.get("/internal/features", async (c) => {
     const secret = engineSecretFrom(dir);

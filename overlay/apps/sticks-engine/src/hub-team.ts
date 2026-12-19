@@ -94,3 +94,17 @@ export async function ensureSeniorChiefOfStaff(query: SqlQuery, spaceId: string,
   await ensureStickSetup(query, stick, now);
   return stick;
 }
+
+/** The hub team's space for a signed-in person, only when they are in it (the platform owner); undefined otherwise.
+ * The app puts that space's Sticks on top of the team list, above the businesses' spaces (Ray 2026-12-19: "Let hub
+ * level sticks be on top outside spaces"). */
+export async function hubTeamSpaceFor(query: SqlQuery, rawSessionToken: string, now: Date = new Date()): Promise<string | undefined> {
+  const space = await hubTeamSpace(query);
+  if (!space) return undefined;
+  const rows = (await query(
+    `SELECT 1 FROM session s JOIN space_members m ON m."userId" = s."userId" AND m."spaceId" = $2
+     WHERE s.token = $1 AND s."expiresAt" > $3 LIMIT 1`,
+    [rawSessionToken, space, now],
+  )) as unknown[];
+  return rows.length ? space : undefined;
+}

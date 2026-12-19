@@ -7,6 +7,7 @@ import {
   ensureHubTeamSpace,
   ensureSeniorChiefOfStaff,
   hubTeamSpace,
+  hubTeamSpaceFor,
   hubTeamSpaceOn,
 } from "./hub-team.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
@@ -24,6 +25,10 @@ function fakeDb() {
   const query = async (text: string, p: unknown[] = []) => {
     const sql = text.replace(/\s+/g, " ").trim();
     if (sql.startsWith("CREATE TABLE")) return [];
+    if (sql.startsWith("SELECT 1 FROM session s JOIN space_members")) {
+      const user = p[0] === "tok-owner" ? "hub/Administrator" : p[0] === "tok-biz" ? "acme/Administrator" : undefined;
+      return members.some((m) => m.userId === user && m.spaceId === p[1]) ? [{}] : [];
+    }
     if (sql.startsWith("SELECT space_id FROM sticks_hub_team_space WHERE")) return hubRows.filter((r) => r.org_id === p[0]);
     if (sql.startsWith("SELECT space_id FROM sticks_hub_team_space")) return hubRows.slice(0, 1);
     if (sql.startsWith("INSERT INTO sticks_hub_team_space")) hubRows.push({ org_id: p[0] as string, space_id: p[1] as string });
@@ -99,5 +104,14 @@ describe("hub team space and senior chief of staff (agent #1413)", () => {
     const db = fakeDb();
     const re = await ensureReliabilityEngineer(db.query as never);
     expect(re?.spaceId).toBe("biz-space");
+  });
+
+  it("tells only the person in the hub's space which space it is", async () => {
+    const db = fakeDb();
+    expect(await hubTeamSpaceFor(db.query as never, "tok-owner")).toBeUndefined();
+    const space = await ensureHubTeamSpace(db.query as never, "hub-org", "hub/Administrator");
+    expect(await hubTeamSpaceFor(db.query as never, "tok-owner")).toBe(space);
+    expect(await hubTeamSpaceFor(db.query as never, "tok-biz")).toBeUndefined();
+    expect(await hubTeamSpaceFor(db.query as never, "tok-none")).toBeUndefined();
   });
 });
