@@ -111,6 +111,15 @@ model. The small-model compensations follow the model the chat's newest run is o
 `sonnet=small` to keep Sonnet on tight rails). Its entries are checked before the built-in ones; a bad entry is
 skipped and logged. `tool_failure`, `would_escalate` and `second_look` events carry `detail.profile`.
 
+Step size and prompt length are part of the profile too (patch 0079, 2026-12-19). Both are unset in both profiles,
+so every run keeps today's limits: no wrap-up point of its own (only the server-wide `MAX_TOOL_CALLS_PER_TURN` fuse)
+and the model's whole window. `STICKS_MODEL_PROFILE_LIMITS` sets them per profile: comma-separated
+`small|large.steps=N` (tool calls in one turn before the Stick is told to finish with what it has, at least 5) and
+`small|large.prompt=N` (input tokens each model call stays under, at least 16000), for example
+`small.steps=40,small.prompt=64000`. A limit only tightens a run: a helper run keeps its own when that is lower, and
+no steps value lets a run past `MAX_TOOL_CALLS_PER_TURN`, so a large profile gets more steps only if that fuse is
+raised too. A bad entry is skipped and logged.
+
 ## "I'm stuck" card (queue item 62, 2026-12-18)
 
 When a Stick runs out of fix-it tries on one step (Pulsar refused the write each time, or saved it differently
