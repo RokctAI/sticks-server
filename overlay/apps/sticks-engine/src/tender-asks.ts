@@ -309,7 +309,15 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
   await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer });
   const opened = (got?.project as { name?: unknown } | undefined)?.name;
   if (answer === "accept" && str(opened)) await markOpened(deps, ask.bot_id, ask.kind, ask.slug, "opened");
-  if (answer === "accept") await deps.startStick({ id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id }, acceptedPrompt(ask.kind, got?.project ?? got));
+  // The ask is answered and claimed above. Starting the Stick's work afterwards must not turn that into a failed answer,
+  // or the app drops the "You accepted this opportunity" card and the owner cannot tell which offer the Stick is answering.
+  if (answer === "accept") {
+    try {
+      await deps.startStick({ id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id }, acceptedPrompt(ask.kind, got?.project ?? got));
+    } catch (error) {
+      console.error("tender accept: the Stick did not start after the answer was saved", { bot: ask.bot_id, kind: ask.kind, error: String(error) });
+    }
+  }
   return true;
 }
 
