@@ -1,0 +1,345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 19 Dec 2026 10:39:24 +0000
+Subject: [PATCH] Sticks: in-memory job queue retries a failed job like
+ Graphile
+
+Upstream's in-memory job driver ran every job once: a job that threw was
+counted and dropped, and every handler was told it was on its last try.
+Graphile, the default driver, tries a failed job again after e^attempts
+seconds until the job's maxAttempts (25 by default). The in-memory queue
+now does the same, passes the real try number, and does not retry a job
+that was cancelled or replaced while it ran.
+---
+ .../wakeups/in-memory-job-queue-retry.test.ts | 121 ++++++++++++++++++
+ .../src/runs/wakeups/in-memory-job-queue.ts   |  44 ++++++-
+ .../adapters/src/runs/wakeups/wakeup.test.ts  |  34 ++---
+ 3 files changed, 173 insertions(+), 26 deletions(-)
+ create mode 100644 packages/adapters/src/runs/wakeups/in-memory-job-queue-retry.test.ts
+
+diff --git a/packages/adapters/src/runs/wakeups/in-memory-job-queue-retry.test.ts b/packages/adapters/src/runs/wakeups/in-memory-job-queue-retry.test.ts
+new file mode 100644
+index 0000000..82decaa
+--- /dev/null
++++ b/packages/adapters/src/runs/wakeups/in-memory-job-queue-retry.test.ts
+@@ -0,0 +1,121 @@
++import type { BackgroundJobAttempt, BackgroundJobHandlers } from "@rakazo/adapter-kit";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { InMemoryJobQueue, jobRetryDelayMs } from "./in-memory-job-queue.js";
++
++// A failed job is tried again, as Graphile does, instead of being dropped after its first try.
++function failingTimes(times: number, seen: BackgroundJobAttempt[] = []) {
++  let calls = 0;
++  const handler = vi.fn(
++    async (_payload: unknown, _execution: unknown, attempt?: BackgroundJobAttempt) => {
++      if (attempt) seen.push(attempt);
++      calls += 1;
++      if (calls <= times) throw new Error("fixture failure");
++    },
++  );
++  return handler;
++}
++
++describe("InMemoryJobQueue retries", () => {
++  afterEach(() => vi.useRealTimers());
++
++  it("waits like Graphile between tries", () => {
++    expect(jobRetryDelayMs(1)).toBe(2718);
++    expect(jobRetryDelayMs(2)).toBe(7389);
++    expect(jobRetryDelayMs(10)).toBe(jobRetryDelayMs(25));
++    expect(jobRetryDelayMs(0)).toBe(jobRetryDelayMs(1));
++  });
++
++  it("tries a failed job again until it succeeds, telling the handler which try it is", async () => {
++    vi.useFakeTimers();
++    const queue = new InMemoryJobQueue();
++    const seen: BackgroundJobAttempt[] = [];
++    const handler = failingTimes(2, seen);
++    await queue.start({ "history.compact": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({ name: "history.compact", payload: { threadId: "t1" }, maxAttempts: 5 });
++    await vi.advanceTimersByTimeAsync(0);
++    expect(handler).toHaveBeenCalledTimes(1);
++    await vi.advanceTimersByTimeAsync(jobRetryDelayMs(1));
++    expect(handler).toHaveBeenCalledTimes(2);
++    await vi.advanceTimersByTimeAsync(jobRetryDelayMs(2));
++    expect(handler).toHaveBeenCalledTimes(3);
++    await vi.advanceTimersByTimeAsync(60 * 60_000);
++    expect(handler).toHaveBeenCalledTimes(3);
++    expect(seen).toEqual([
++      { number: 1, max: 5 },
++      { number: 2, max: 5 },
++      { number: 3, max: 5 },
++    ]);
++    expect(queue.failureCounts()).toEqual([{ name: "history.compact", count: 2 }]);
++    await queue.close();
++  });
++
++  it("stops after the job's last attempt", async () => {
++    vi.useFakeTimers();
++    const queue = new InMemoryJobQueue();
++    const handler = failingTimes(99);
++    await queue.start({ "history.compact": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({ name: "history.compact", payload: { threadId: "t" }, maxAttempts: 3 });
++    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
++    expect(handler).toHaveBeenCalledTimes(3);
++    await queue.close();
++  });
++
++  it("leaves a retry to the newer job that replaced it under the same key", async () => {
++    vi.useFakeTimers();
++    const queue = new InMemoryJobQueue();
++    let first = true;
++    const runs: string[] = [];
++    const handler = vi.fn(async (payload: { threadId: string }) => {
++      runs.push(payload.threadId);
++      if (first) {
++        first = false;
++        await queue.enqueue({
++          name: "history.compact",
++          payload: { threadId: "newer" },
++          replaceKey: "k",
++          availableAt: new Date(Date.now() + 60_000),
++        });
++        throw new Error("fixture failure");
++      }
++    });
++    await queue.start({ "history.compact": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({
++      name: "history.compact",
++      payload: { threadId: "older" },
++      replaceKey: "k",
++    });
++    await vi.advanceTimersByTimeAsync(2 * 60_000);
++    expect(runs).toEqual(["older", "newer"]);
++    await queue.close();
++  });
++
++  it("does not retry a job cancelled while it ran", async () => {
++    vi.useFakeTimers();
++    const queue = new InMemoryJobQueue();
++    const handler = vi.fn(async () => {
++      await queue.cancelIn({} as never, "k");
++      throw new Error("fixture failure");
++    });
++    await queue.start({ "history.compact": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({
++      name: "history.compact",
++      payload: { threadId: "t" },
++      replaceKey: "k",
++      availableAt: new Date(Date.now() + 10),
++    });
++    await vi.advanceTimersByTimeAsync(60 * 60_000);
++    expect(handler).toHaveBeenCalledTimes(1);
++    await queue.close();
++  });
++
++  it("drops a pending retry when the queue closes, never running it early", async () => {
++    vi.useFakeTimers();
++    const queue = new InMemoryJobQueue();
++    const handler = failingTimes(99);
++    await queue.start({ "history.compact": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({ name: "history.compact", payload: { threadId: "t" } });
++    await vi.advanceTimersByTimeAsync(0);
++    await queue.close();
++    expect(handler).toHaveBeenCalledTimes(1);
++  });
++});
+diff --git a/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts b/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
+index 3bdb4d9..0051d92 100644
+--- a/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
++++ b/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
+@@ -33,11 +33,17 @@ export function dispatchJob(
+   );
+ }
+ 
+-const LAST_ATTEMPT = { number: 1, max: 1 } as const;
+-
+ /** Graphile's default when a job sets no cap. */
+ const DEFAULT_JOB_MAX_ATTEMPTS = 25;
+ 
++/**
++ * Graphile's wait before the next try of a failed job: e^min(attempts, 10) seconds, so about 3 s,
++ * 7 s, 20 s, ... up to about 6 hours. `attempts` counts the tries that already failed.
++ */
++export function jobRetryDelayMs(attempts: number): number {
++  return Math.round(Math.exp(Math.min(Math.max(attempts, 1), 10)) * 1000);
++}
++
+ interface QueuedJob {
+   name: BackgroundJob["name"];
+   payload: unknown;
+@@ -158,9 +164,16 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+   async cancelIn(_tx: JobTransaction, replaceKey: string): Promise<void> {
+     const job = this.existingJob(replaceKey);
+     if (job) job.ended = true;
++    this.endRunning(replaceKey);
++  }
++
++  /** As Graphile does for a locked job it is asked to remove: the try runs on but is not retried. */
++  private endRunning(replaceKey: string): void {
++    for (const job of this.running.keys()) if (job.replaceKey === replaceKey) job.ended = true;
+   }
+ 
+   async cancel(replaceKey: string): Promise<void> {
++    this.endRunning(replaceKey);
+     const closing = this.closingJobs.findIndex((job) => job.replaceKey === replaceKey);
+     if (closing >= 0) this.closingJobs.splice(closing, 1);
+     const timer = this.keyed.get(replaceKey);
+@@ -272,14 +285,16 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+   private dispatch(handlers: BackgroundJobHandlers, job: QueuedJob): Promise<void> {
+     this.running.set(job, Date.now());
+     const unpacked = unwrapJobPayload(job.payload);
++    // Handlers see the try they are on, as under Graphile, so a give-up step runs only on the last one.
++    const attempt = { number: job.attempts + 1, max: job.maxAttempts };
+     const active = runCorrelatedJob({
+       name: job.name,
+       payload: unpacked.payload,
+       correlation: unpacked.correlation,
+-      // Nothing here retries a failed job, so every try is the last one.
+-      run: () => dispatchJob(handlers, job.name, unpacked.payload, undefined, LAST_ATTEMPT),
++      run: () => dispatchJob(handlers, job.name, unpacked.payload, undefined, attempt),
+     }).catch(() => {
+       this.failures.set(job.name, (this.failures.get(job.name) ?? 0) + 1);
++      this.retryLater(job);
+     });
+     this.active.add(active);
+     void active.finally(() => {
+@@ -289,6 +304,27 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+     return active;
+   }
+ 
++  /**
++   * Like Graphile: a failed job is tried again after a growing wait until it has used its attempts.
++   * Not when it was cancelled meanwhile, or a newer job under its key replaced it while it ran.
++   * While the queue closes, a retry is a delayed job, so it is discarded like any other.
++   */
++  private retryLater(job: QueuedJob): void {
++    job.attempts += 1;
++    if (job.ended || job.attempts >= job.maxAttempts) return;
++    if (job.replaceKey && this.existingJob(job.replaceKey)) return;
++    if (this.closed || this.stopped) return;
++    const retry: QueuedJob = {
++      ...job,
++      availableAt: new Date(Date.now() + jobRetryDelayMs(job.attempts)),
++    };
++    if (this.closing) {
++      this.enqueueWhileClosing(retry);
++      return;
++    }
++    this.schedule(retry);
++  }
++
+   async close(): Promise<void> {
+     if (this.closed) return;
+     this.closeRequested = true;
+diff --git a/packages/adapters/src/runs/wakeups/wakeup.test.ts b/packages/adapters/src/runs/wakeups/wakeup.test.ts
+index ae10df7..86742c7 100644
+--- a/packages/adapters/src/runs/wakeups/wakeup.test.ts
++++ b/packages/adapters/src/runs/wakeups/wakeup.test.ts
+@@ -68,7 +68,8 @@ function handlers(): BackgroundJobHandlers {
+   };
+ }
+ 
+-const LAST_ATTEMPT = { number: 1, max: 1 };
++// The first try of a job; the queue now retries, so it is the last only when the job allows one try.
++const FIRST_TRY = { number: 1, max: expect.any(Number) };
+ const WHERE = { spaceId: "space-1", botId: "bot-1", receivedAt: 0 };
+ 
+ describe("InMemoryJobQueue", () => {
+@@ -296,11 +297,7 @@ describe("InMemoryJobQueue", () => {
+     await vi.advanceTimersByTimeAsync(999);
+     expect(target["run.continue"]).not.toHaveBeenCalled();
+     await vi.advanceTimersByTimeAsync(1);
+-    expect(target["run.continue"]).toHaveBeenCalledWith(
+-      { runId: "run-1" },
+-      undefined,
+-      LAST_ATTEMPT,
+-    );
++    expect(target["run.continue"]).toHaveBeenCalledWith({ runId: "run-1" }, undefined, FIRST_TRY);
+     await queue.close();
+   });
+ 
+@@ -326,7 +323,7 @@ describe("InMemoryJobQueue", () => {
+     expect(target["computer.sleep"]).toHaveBeenCalledWith(
+       { computerId: "new" },
+       undefined,
+-      LAST_ATTEMPT,
++      FIRST_TRY,
+     );
+ 
+     await queue.enqueue({
+@@ -358,7 +355,7 @@ describe("InMemoryJobQueue", () => {
+     expect(target["messaging.send"]).toHaveBeenCalledExactlyOnceWith(
+       { outboundId: "kept" },
+       undefined,
+-      LAST_ATTEMPT,
++      FIRST_TRY,
+     );
+     await queue.close();
+   });
+@@ -387,7 +384,7 @@ describe("InMemoryJobQueue", () => {
+     expect(target["run.continue"]).toHaveBeenCalledWith(
+       { runId: "backed-off" },
+       undefined,
+-      LAST_ATTEMPT,
++      FIRST_TRY,
+     );
+     await queue.close();
+   });
+@@ -434,7 +431,7 @@ describe("InMemoryJobQueue", () => {
+     expect(target["routine.wakeup"]).toHaveBeenCalledWith(
+       { routineId: "edited", scheduledFor: due.toISOString() },
+       undefined,
+-      LAST_ATTEMPT,
++      FIRST_TRY,
+     );
+     await vi.advanceTimersByTimeAsync(4000);
+     expect(target["routine.wakeup"]).toHaveBeenCalledTimes(1);
+@@ -474,7 +471,8 @@ describe("InMemoryJobQueue", () => {
+     expect(target["run.continue"]).toHaveBeenCalledWith(
+       { runId: "backed-off" },
+       undefined,
+-      LAST_ATTEMPT,
++      // One try already failed, so this is the second of three.
++      { number: 2, max: 3 },
+     );
+     await queue.close();
+   });
+@@ -507,11 +505,7 @@ describe("InMemoryJobQueue", () => {
+     });
+     await vi.advanceTimersByTimeAsync(1_000);
+     expect(target["run.continue"]).toHaveBeenCalledTimes(1);
+-    expect(target["run.continue"]).toHaveBeenCalledWith(
+-      { runId: "revived" },
+-      undefined,
+-      LAST_ATTEMPT,
+-    );
++    expect(target["run.continue"]).toHaveBeenCalledWith({ runId: "revived" }, undefined, FIRST_TRY);
+     await queue.close();
+   });
+ 
+@@ -535,11 +529,7 @@ describe("InMemoryJobQueue", () => {
+     });
+     await vi.advanceTimersByTimeAsync(1_000);
+     expect(target["run.continue"]).toHaveBeenCalledTimes(1);
+-    expect(target["run.continue"]).toHaveBeenCalledWith(
+-      { runId: "fresh" },
+-      undefined,
+-      LAST_ATTEMPT,
+-    );
++    expect(target["run.continue"]).toHaveBeenCalledWith({ runId: "fresh" }, undefined, FIRST_TRY);
+     await queue.close();
+   });
+ 
+@@ -704,7 +694,7 @@ describe("InMemoryJobQueue", () => {
+     expect(target["run.continue"]).toHaveBeenCalledWith(
+       { runId: "run-traced" },
+       undefined,
+-      LAST_ATTEMPT,
++      FIRST_TRY,
+     );
+     expect(sink.events.some((event) => event.message === "job.completed")).toBe(true);
+     expect(
+-- 
+2.43.0
+

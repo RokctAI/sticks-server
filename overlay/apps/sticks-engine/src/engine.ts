@@ -89,6 +89,9 @@ import { parseProfileLimits, parseProfileRules, profileFor, runLimitsFor, thread
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
+import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/runs/wakeups/in-memory-job-queue.ts";
+import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
+import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
@@ -217,6 +220,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   limitToolServers(env);
   const tenderLock = new TenderSubmitLock();
   const realtime = new InMemoryRealtimeFanout();
+  // Jobs survive a restart (durable-jobs.ts, patch 0081): the in-memory queue keeps a copy of each in sticks_jobs.
+  await ensureDurableJobsTable(ownerSql);
+  const journal = sqlJobJournal((text, values) => ownerSql<unknown[]>(text, values));
+  if (!jobJournals.includes(journal)) jobJournals.push(journal);
   const handles = await createApp({
     databaseUrl: runtimeUrl,
     encryptionKey: contentKey,
@@ -233,6 +240,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     browser: lockTenderSubmit(createBrowserProvider(undefined, { sandbox }), tenderLock),
     ...options.overrides,
   });
+
+  // What the last process left queued goes back on the queue, as it was (durable-jobs.ts); each start is counted
+  // for the reliability report (reliability.ts).
+  const queue = handles.jobs instanceof InMemoryJobQueue ? handles.jobs : undefined;
+  const restoredJobs = queue ? await restoreJobs(ownerSql, queue) : 0;
+  console.log(JSON.stringify({ msg: "jobs restored", count: restoredJobs }));
+  await recordEngineStart(ownerSql, restoredJobs);
+  const pruneJobs = () => void pruneDeadJobs(ownerSql).catch((error) => logger.error("dead job prune failed", error));
+  pruneJobs();
+  const pruneJobsTimer = setInterval(pruneJobs, 60 * 60_000);
+  pruneJobsTimer.unref();
 
   // The engine's own plugin draft table (brief task 21): created if missing, on every start.
   await ensurePluginDraftTable(ownerSql);
@@ -993,6 +1011,30 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!signals.length) return c.json({ error: "no signals" }, 400);
     const run = await wakeReliabilityEngineer(sql, signals, briefZone, wakeRoutine);
     return c.json({ woken: run !== undefined, run: run ?? null });
+  });
+  // How often Sticks fail, per day (reliability.ts), and the background jobs that gave up (durable-jobs.ts), for the
+  // hub admin. Engine secret only. Replay sends jobs that gave up once more: one by id, a kind by name, or all.
+  const engineSecretOk = (header: string | undefined) => {
+    const secret = engineSecretFrom(dir);
+    return secret !== undefined && bearerMatches(header, secret);
+  };
+  handles.app.get("/internal/reliability", async (c) => {
+    if (!engineSecretOk(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+    return c.json(await reliabilityReport(sql, daysFrom(c.req.query("days"))));
+  });
+  handles.app.get("/internal/jobs/dead", async (c) => {
+    if (!engineSecretOk(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+    return c.json(await deadJobs(sql));
+  });
+  handles.app.post("/internal/jobs/replay", async (c) => {
+    if (!engineSecretOk(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+    if (!queue) return c.json({ error: "no job queue to replay into" }, 409);
+    const body = (await c.req.json().catch(() => ({}))) as { id?: unknown; name?: unknown };
+    const filter = {
+      ...(typeof body.id === "string" && body.id ? { id: body.id } : {}),
+      ...(typeof body.name === "string" && body.name ? { name: body.name } : {}),
+    };
+    return c.json({ replayed: await replayDeadJobs(sql, queue, filter) });
   });
   // The hub team's own space (hub-team.ts), for the person in it: the app lists its Sticks above every business's
   // space. Everyone else gets null.
@@ -2638,9 +2680,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       clearInterval(defaultsTimer);
       clearInterval(briefTimer);
       clearInterval(waitsTimer);
+      clearInterval(pruneJobsTimer);
       offStreams();
       offScripts();
+      // Closing the queue waits for its last journal writes, so they land before the setup login closes.
       await stopUpstream();
+      const journalAt = jobJournals.indexOf(journal);
+      if (journalAt >= 0) jobJournals.splice(journalAt, 1);
       await owner.prisma.$disconnect().catch(() => undefined);
       await owner.pool.end().catch(() => undefined);
     },

@@ -1,0 +1,448 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 19 Dec 2026 10:41:16 +0000
+Subject: [PATCH] Sticks: in-memory job queue reports its jobs to a journal
+
+Sticks: a journal registered in jobJournals is told of each job as it is
+queued, when it ends and when it gives up, and restore() puts back what a
+journal kept from before a restart. The Sticks engine keeps the journal
+in its own database table (overlay durable-jobs.ts), so a restart or a
+deploy no longer drops queued and delayed jobs, and a job that gave up is
+kept for a replay. With no journal registered nothing changes.
+---
+ .../in-memory-job-queue-journal.test.ts       | 162 ++++++++++++++++++
+ .../src/runs/wakeups/in-memory-job-queue.ts   | 159 +++++++++++++++--
+ 2 files changed, 311 insertions(+), 10 deletions(-)
+ create mode 100644 packages/adapters/src/runs/wakeups/in-memory-job-queue-journal.test.ts
+
+diff --git a/packages/adapters/src/runs/wakeups/in-memory-job-queue-journal.test.ts b/packages/adapters/src/runs/wakeups/in-memory-job-queue-journal.test.ts
+new file mode 100644
+index 0000000..2ff651f
+--- /dev/null
++++ b/packages/adapters/src/runs/wakeups/in-memory-job-queue-journal.test.ts
+@@ -0,0 +1,162 @@
++import type { BackgroundJobHandlers } from "@rakazo/adapter-kit";
++import { unwrapJobPayload } from "@rakazo/logging";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import type { JobJournal, JournaledJob } from "./in-memory-job-queue.js";
++import { InMemoryJobQueue, jobJournals, jobRetryDelayMs } from "./in-memory-job-queue.js";
++
++// Sticks (patch 0081): the queue tells a journal about its jobs, so a restart can put them back.
++function memoryJournal() {
++  const rows = new Map<string, JournaledJob>();
++  const dead: JournaledJob[] = [];
++  const journal: JobJournal = {
++    async saved(job) {
++      rows.set(job.id, job);
++    },
++    async ended(id, version) {
++      if (rows.get(id)?.version === version) rows.delete(id);
++    },
++    async gaveUp(job) {
++      if (rows.get(job.id)?.version === job.version) rows.delete(job.id);
++      dead.push(job);
++    },
++  };
++  return { rows, dead, journal };
++}
++
++describe("InMemoryJobQueue journal", () => {
++  afterEach(() => {
++    vi.useRealTimers();
++    jobJournals.length = 0;
++  });
++
++  it("forgets a job once it has run", async () => {
++    const { rows, journal } = memoryJournal();
++    jobJournals.push(journal);
++    const queue = new InMemoryJobQueue();
++    const handler = vi.fn(async () => undefined);
++    await queue.start({ "history.compact": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({ name: "history.compact", payload: { threadId: "t" } });
++    await queue.awaitIdle();
++    await queue.journalFlushed();
++    expect(handler).toHaveBeenCalledTimes(1);
++    expect(rows.size).toBe(0);
++    await queue.close();
++  });
++
++  it("keeps a delayed job through a restart and runs it on time in the next process", async () => {
++    vi.useFakeTimers();
++    const { rows, journal } = memoryJournal();
++    jobJournals.push(journal);
++    const first = new InMemoryJobQueue();
++    const before = vi.fn(async () => undefined);
++    await first.start({ "routine.retry": before } as unknown as BackgroundJobHandlers);
++    const due = new Date(Date.now() + 12 * 60_000);
++    await first.enqueue({
++      name: "routine.retry",
++      payload: { runId: "r1" },
++      availableAt: due,
++      replaceKey: "routine.retry:r1",
++    });
++    await first.close();
++    expect(before).not.toHaveBeenCalled();
++    expect([...rows.values()].map((row) => row.id)).toEqual(["key:routine.retry:r1"]);
++
++    const second = new InMemoryJobQueue();
++    const after = vi.fn(async () => undefined);
++    await second.start({ "routine.retry": after } as unknown as BackgroundJobHandlers);
++    expect(second.restore([...rows.values()])).toBe(1);
++    await vi.advanceTimersByTimeAsync(12 * 60_000 - 1_000);
++    expect(after).not.toHaveBeenCalled();
++    await vi.advanceTimersByTimeAsync(1_000);
++    expect(after).toHaveBeenCalledWith({ runId: "r1" }, undefined, { number: 1, max: 25 });
++    await second.journalFlushed();
++    expect(rows.size).toBe(0);
++    await second.close();
++  });
++
++  it("keeps a waiting retry with the tries it has used, and gives up at the last", async () => {
++    vi.useFakeTimers();
++    const { rows, dead, journal } = memoryJournal();
++    jobJournals.push(journal);
++    const queue = new InMemoryJobQueue();
++    const handler = vi.fn(async () => {
++      throw new Error("fixture failure");
++    });
++    await queue.start({ "history.compact": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({ name: "history.compact", payload: { threadId: "t" }, maxAttempts: 2 });
++    await vi.advanceTimersByTimeAsync(0);
++    await queue.journalFlushed();
++    expect([...rows.values()].map((row) => row.attempts)).toEqual([1]);
++    await vi.advanceTimersByTimeAsync(jobRetryDelayMs(1));
++    await queue.journalFlushed();
++    expect(handler).toHaveBeenCalledTimes(2);
++    expect(rows.size).toBe(0);
++    expect(dead.map((job) => [job.name, job.attempts])).toEqual([["history.compact", 2]]);
++    expect(unwrapJobPayload(dead[0]!.payload).payload).toEqual({ threadId: "t" });
++    await queue.close();
++  });
++
++  it("forgets the old copy of a replaced or cancelled job, never the newer one", async () => {
++    vi.useFakeTimers();
++    const { rows, journal } = memoryJournal();
++    jobJournals.push(journal);
++    const queue = new InMemoryJobQueue();
++    await queue.start({
++      "computer.sleep": vi.fn(async () => undefined),
++    } as unknown as BackgroundJobHandlers);
++    const later = (minutes: number) => new Date(Date.now() + minutes * 60_000);
++    await queue.enqueue({
++      name: "computer.sleep",
++      payload: { computerId: "old" },
++      availableAt: later(5),
++      replaceKey: "k",
++    });
++    await queue.enqueue({
++      name: "computer.sleep",
++      payload: { computerId: "new" },
++      availableAt: later(10),
++      replaceKey: "k",
++    });
++    await queue.journalFlushed();
++    expect(rows.size).toBe(1);
++    expect(unwrapJobPayload(rows.get("key:k")!.payload).payload).toEqual({ computerId: "new" });
++    await queue.cancel("k");
++    await queue.journalFlushed();
++    expect(rows.size).toBe(0);
++    await queue.close();
++  });
++
++  it("does not restore over a job already queued under the same key", async () => {
++    const queue = new InMemoryJobQueue();
++    const handler = vi.fn(async () => undefined);
++    await queue.start({ "computer.sleep": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({
++      name: "computer.sleep",
++      payload: { computerId: "current" },
++      availableAt: new Date(Date.now() + 60_000),
++      replaceKey: "k",
++    });
++    const stale: JournaledJob = {
++      id: "key:k",
++      version: "old",
++      name: "computer.sleep",
++      payload: { computerId: "stale" },
++      replaceKey: "k",
++      attempts: 0,
++      maxAttempts: 25,
++    };
++    expect(queue.restore([stale])).toBe(0);
++    await queue.close();
++  });
++
++  it("works with no journal at all", async () => {
++    const queue = new InMemoryJobQueue();
++    const handler = vi.fn(async () => undefined);
++    await queue.start({ "history.compact": handler } as unknown as BackgroundJobHandlers);
++    await queue.enqueue({ name: "history.compact", payload: { threadId: "t" } });
++    await queue.awaitIdle();
++    await queue.journalFlushed();
++    expect(handler).toHaveBeenCalledTimes(1);
++    await queue.close();
++  });
++});
+diff --git a/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts b/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
+index 0051d92..114dbfc 100644
+--- a/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
++++ b/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
+@@ -1,3 +1,4 @@
++import { randomUUID } from "node:crypto";
+ import type {
+   BackgroundJob,
+   BackgroundJobAttempt,
+@@ -11,7 +12,7 @@ import type {
+ } from "@rakazo/adapter-kit";
+ import { dispatchBackgroundJob } from "@rakazo/adapter-kit";
+ import { runAsSystem } from "@rakazo/db";
+-import { runCorrelatedJob, unwrapJobPayload, wrapJobPayload } from "@rakazo/logging";
++import { getLogger, runCorrelatedJob, unwrapJobPayload, wrapJobPayload } from "@rakazo/logging";
+ import type { OrderedJob } from "./named-queue-order.js";
+ import { headFollowers, isFollowerPayload, queuedAhead } from "./named-queue-order.js";
+ 
+@@ -44,6 +45,38 @@ export function jobRetryDelayMs(attempts: number): number {
+   return Math.round(Math.exp(Math.min(Math.max(attempts, 1), 10)) * 1000);
+ }
+ 
++/**
++ * Sticks (patch 0081): a copy of the queue kept outside the process, so jobs survive a restart.
++ * In memory a restart drops every job not yet run, delayed ones included; a journal registered in
++ * `jobJournals` is told of each job as it is queued, when it ends, and when it gives up, and the
++ * engine puts what was left back with `restore` on its next start. Calls are made in order and
++ * never hold up the queue; a journal that fails only logs.
++ */
++export interface JournaledJob {
++  /** `key:<replaceKey>` for a keyed job, otherwise a random id. */
++  id: string;
++  /** Changes on every save, so ending an old copy never removes a newer one under the same id. */
++  version: string;
++  name: BackgroundJob["name"];
++  /** As queued: the job's payload in its correlation envelope. */
++  payload: unknown;
++  availableAt?: Date;
++  replaceKey?: string;
++  queueName?: string;
++  attempts: number;
++  maxAttempts: number;
++}
++
++export interface JobJournal {
++  saved(job: JournaledJob): Promise<void>;
++  /** The job ran, or was cancelled or replaced: forget this copy of it. */
++  ended(id: string, version: string): Promise<void>;
++  /** The job failed its last attempt. */
++  gaveUp(job: JournaledJob, error: unknown): Promise<void>;
++}
++
++export const jobJournals: JobJournal[] = [];
++
+ interface QueuedJob {
+   name: BackgroundJob["name"];
+   payload: unknown;
+@@ -55,10 +88,19 @@ interface QueuedJob {
+   ended?: boolean;
+   attempts: number;
+   maxAttempts: number;
++  /** Journal id and version (patch 0081). */
++  journalId: string;
++  journalVersion: string;
++}
++
++function journalIdFor(replaceKey: string | undefined): string {
++  return replaceKey ? `key:${replaceKey}` : `job:${randomUUID()}`;
+ }
+ 
+ function toQueuedJob(job: BackgroundJob): QueuedJob {
+   return {
++    journalId: journalIdFor(job.replaceKey),
++    journalVersion: randomUUID(),
+     name: job.name,
+     payload: wrapJobPayload(job.payload),
+     availableAt: job.availableAt,
+@@ -86,6 +128,78 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+   private closing = false;
+   private acceptingClosingJobs = false;
+   private closeRequested = false;
++  private journalTail: Promise<void> = Promise.resolve();
++
++  /** Tells every registered journal (patch 0081), in order, without holding up the queue. */
++  private journal(op: (journal: JobJournal) => Promise<void>): void {
++    if (jobJournals.length === 0) return;
++    const journals = [...jobJournals];
++    this.journalTail = this.journalTail.then(async () => {
++      for (const journal of journals) {
++        try {
++          await op(journal);
++        } catch (error) {
++          getLogger().error("job journal", error);
++        }
++      }
++    });
++  }
++
++  private journaled(job: QueuedJob): JournaledJob {
++    return {
++      id: job.journalId,
++      version: job.journalVersion,
++      name: job.name,
++      payload: job.payload,
++      availableAt: job.availableAt,
++      replaceKey: job.replaceKey,
++      queueName: job.queueName,
++      attempts: job.attempts,
++      maxAttempts: job.maxAttempts,
++    };
++  }
++
++  private save(job: QueuedJob): void {
++    const copy = this.journaled(job);
++    this.journal((journal) => journal.saved(copy));
++  }
++
++  private forget(job: QueuedJob): void {
++    const { journalId, journalVersion } = job;
++    this.journal((journal) => journal.ended(journalId, journalVersion));
++  }
++
++  /**
++   * Puts back jobs a journal kept from before a restart, as they were (tries already used, due
++   * time), without saving them again. A key already queued in this process wins over its old copy.
++   */
++  restore(jobs: readonly JournaledJob[]): number {
++    if (this.closed || this.stopped || this.closing) return 0;
++    let restored = 0;
++    for (const job of jobs) {
++      if (job.replaceKey && this.existingJob(job.replaceKey)) continue;
++      this.places += 1;
++      this.schedule({
++        name: job.name,
++        payload: job.payload,
++        availableAt: job.availableAt,
++        replaceKey: job.replaceKey,
++        queueName: job.queueName,
++        place: this.places,
++        attempts: job.attempts,
++        maxAttempts: job.maxAttempts,
++        journalId: job.id,
++        journalVersion: job.version,
++      });
++      restored += 1;
++    }
++    return restored;
++  }
++
++  /** Waits until every journal call made so far has finished. */
++  async journalFlushed(): Promise<void> {
++    await this.journalTail;
++  }
+ 
+   async enqueue(job: BackgroundJob): Promise<void> {
+     const stored = toQueuedJob(job);
+@@ -116,6 +230,7 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+     if (!existing) this.places += 1;
+     stored.place = existing?.place ?? this.places;
+     if (this.closing) {
++      this.save(stored);
+       this.enqueueWhileClosing(stored);
+       return;
+     }
+@@ -124,10 +239,12 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+       if (this.closed) throw new Error("Background job publisher is closed");
+       if (this.stopped) throw new Error("Background job publisher is stopped");
+       if (this.closing) {
++        this.save(stored);
+         this.enqueueWhileClosing(stored);
+         return;
+       }
+     }
++    this.save(stored);
+     this.schedule(stored);
+   }
+ 
+@@ -175,9 +292,14 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+   async cancel(replaceKey: string): Promise<void> {
+     this.endRunning(replaceKey);
+     const closing = this.closingJobs.findIndex((job) => job.replaceKey === replaceKey);
+-    if (closing >= 0) this.closingJobs.splice(closing, 1);
++    if (closing >= 0) {
++      const [removed] = this.closingJobs.splice(closing, 1);
++      if (removed) this.forget(removed);
++    }
+     const timer = this.keyed.get(replaceKey);
+     if (!timer) return;
++    const removed = this.scheduled.get(timer);
++    if (removed) this.forget(removed);
+     clearTimeout(timer);
+     this.keyed.delete(replaceKey);
+     this.timers.delete(timer);
+@@ -201,7 +323,9 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+       this.timers.delete(timer);
+       this.scheduled.delete(timer);
+       if (job.replaceKey) this.keyed.delete(job.replaceKey);
+-      this.schedule({ ...job, availableAt: new Date(Math.min(dueAt, Date.now() + place)) });
++      const moved = { ...job, availableAt: new Date(Math.min(dueAt, Date.now() + place)) };
++      this.save(moved);
++      this.schedule(moved);
+     }
+   }
+ 
+@@ -292,10 +416,13 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+       payload: unpacked.payload,
+       correlation: unpacked.correlation,
+       run: () => dispatchJob(handlers, job.name, unpacked.payload, undefined, attempt),
+-    }).catch(() => {
+-      this.failures.set(job.name, (this.failures.get(job.name) ?? 0) + 1);
+-      this.retryLater(job);
+-    });
++    }).then(
++      () => this.forget(job),
++      (error: unknown) => {
++        this.failures.set(job.name, (this.failures.get(job.name) ?? 0) + 1);
++        this.retryLater(job, error);
++      },
++    );
+     this.active.add(active);
+     void active.finally(() => {
+       this.active.delete(active);
+@@ -309,15 +436,26 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+    * Not when it was cancelled meanwhile, or a newer job under its key replaced it while it ran.
+    * While the queue closes, a retry is a delayed job, so it is discarded like any other.
+    */
+-  private retryLater(job: QueuedJob): void {
++  private retryLater(job: QueuedJob, error: unknown): void {
+     job.attempts += 1;
+-    if (job.ended || job.attempts >= job.maxAttempts) return;
++    if (job.ended) {
++      this.forget(job);
++      return;
++    }
++    if (job.attempts >= job.maxAttempts) {
++      const copy = this.journaled(job);
++      this.journal((journal) => journal.gaveUp(copy, error));
++      return;
++    }
+     if (job.replaceKey && this.existingJob(job.replaceKey)) return;
+-    if (this.closed || this.stopped) return;
+     const retry: QueuedJob = {
+       ...job,
+       availableAt: new Date(Date.now() + jobRetryDelayMs(job.attempts)),
++      journalVersion: randomUUID(),
+     };
++    // The journal keeps the retry even when this process will not run it, so the next start does.
++    this.save(retry);
++    if (this.closed || this.stopped) return;
+     if (this.closing) {
+       this.enqueueWhileClosing(retry);
+       return;
+@@ -378,6 +516,7 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+       for (const job of closingJobs) void this.dispatch(handlers, job);
+     }
+     await Promise.all(this.active);
++    await this.journalTail;
+     this.handlers = undefined;
+     this.closed = this.closeRequested;
+     this.stopped = !this.closeRequested;
+-- 
+2.43.0
+

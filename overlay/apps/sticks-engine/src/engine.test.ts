@@ -16,6 +16,7 @@ describe("sticks engine root (one process, shared Postgres, scripted model)", ()
   let secrets: string;
   let dataDir: string;
   let handles: AppHandles;
+  let baseUrl: string;
 
   beforeAll(async () => {
     pg = await startPostgres();
@@ -23,6 +24,7 @@ describe("sticks engine root (one process, shared Postgres, scripted model)", ()
     const uri = new URL(pg.getConnectionUri());
     const password = uri.password;
     uri.password = "";
+    baseUrl = uri.toString();
     secrets = await mkdtemp(join(tmpdir(), "sticks-engine-secrets-"));
     await writeFile(join(secrets, "db_password"), decodeURIComponent(password));
     await writeFile(join(secrets, "content_key"), randomBytes(32).toString("base64"));
@@ -157,4 +159,31 @@ describe("sticks engine root (one process, shared Postgres, scripted model)", ()
       expect(body.json?.message, procedure).toContain("is not available");
     }
   }, 120_000);
+
+  // Ray 2026-12-19 ("make sticks stable than" upstream): a restart is a deploy. A job queued for later must still run on
+  // the next engine (durable-jobs.ts, patches 0080 and 0081), and the start is counted for the reliability report.
+  it("keeps a job queued for later through a restart of the engine", async () => {
+    const later = new Date(Date.now() + 60 * 60_000);
+    await handles.jobs.enqueue({ name: "computer.sleep", payload: { computerId: "restart-check" }, availableAt: later, replaceKey: "computer.sleep:restart-check" });
+    await handles.stop();
+    handles = await startEngine({
+      env: { STICKS_DATABASE_URL: baseUrl },
+      secretsDir: secrets,
+      overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN },
+    });
+    const sql = (handles as AppHandles & { sql: (text: string, values?: unknown[]) => Promise<unknown[]> }).sql;
+    const rows = (await sql("SELECT name, state, available_at FROM sticks_jobs WHERE id = $1", ["key:computer.sleep:restart-check"])) as Array<{
+      name: string;
+      state: string;
+      available_at: Date;
+    }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: "computer.sleep", state: "queued" });
+    expect(new Date(rows[0]!.available_at).getTime()).toBe(later.getTime());
+    const starts = (await sql("SELECT count(*)::int AS n, max(jobs_restored)::int AS restored FROM sticks_engine_starts")) as Array<{ n: number; restored: number }>;
+    expect(starts[0]!.n).toBeGreaterThanOrEqual(2);
+    expect(starts[0]!.restored).toBeGreaterThanOrEqual(1);
+    const report = await handles.app.request("/internal/reliability");
+    expect(report.status).toBe(401);
+  }, 600_000);
 });
