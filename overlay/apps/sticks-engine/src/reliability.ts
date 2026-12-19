@@ -1,0 +1,137 @@
+// How often Sticks fail, day by day (Ray 2026-12-19: "make sticks stable than" upstream; the proof he asked for).
+//
+// One read for the hub admin, GET /internal/reliability (engine secret only): for each of the last days, how many runs
+// there were, how many failed, how many the engine cancelled because they sat stuck, the most common reasons runs
+// failed, how often the engine started (every start is a restart or a deploy), how many jobs a start put back, and
+// which background jobs gave up. Counts and the first line of system errors only: never a message, a prompt or a name.
+//
+// Measure: the failed share of runs per week (failed + stuck-cancelled over all finished runs). The week of 9 to 12 Dec
+// was 12 failed of 21. A change that makes Sticks steadier shows as that share going down and staying down while
+// restarts go on, and as no dead jobs.
+import type { SqlQuery } from "./plugin-draft-store.js";
+
+export const ENGINE_STARTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_engine_starts (
+  started_at timestamptz NOT NULL DEFAULT now(),
+  jobs_restored integer NOT NULL DEFAULT 0
+)`;
+export const MAX_DAYS = 90;
+export const REASON_CHARS = 120;
+
+export async function recordEngineStart(query: SqlQuery, jobsRestored: number, at: Date = new Date()): Promise<void> {
+  await query(ENGINE_STARTS_TABLE_SQL);
+  await query(`INSERT INTO sticks_engine_starts (started_at, jobs_restored) VALUES ($1, $2)`, [at, jobsRestored]);
+  // Kept as long as the longest report.
+  await query(`DELETE FROM sticks_engine_starts WHERE started_at < $1`, [new Date(at.getTime() - MAX_DAYS * 86_400_000)]);
+}
+
+export type Day = {
+  day: string;
+  runs: number;
+  completed: number;
+  failed: number;
+  stuckCancelled: number;
+  /** failed + stuckCancelled over every run that ended (completed, failed or cancelled), 0 to 1. */
+  failedShare: number;
+  starts: number;
+  jobsRestored: number;
+};
+
+export type Report = {
+  days: Day[];
+  total: Omit<Day, "day">;
+  reasons: Array<{ reason: string; count: number }>;
+  deadJobs: Array<{ name: string; count: number }>;
+};
+
+type StatusRow = { day: string; status: string; stuck: boolean; count: number | string };
+type StartRow = { day: string; starts: number | string; restored: number | string };
+
+/** The report from the grouped rows. Pure; tested. */
+export function summarise(
+  statusRows: StatusRow[],
+  startRows: StartRow[],
+  reasons: Array<{ reason: string; count: number | string }>,
+  deadJobs: Array<{ name: string; count: number | string }>,
+): Report {
+  const days = new Map<string, Day>();
+  const dayOf = (day: string) => {
+    let found = days.get(day);
+    if (!found) {
+      found = { day, runs: 0, completed: 0, failed: 0, stuckCancelled: 0, failedShare: 0, starts: 0, jobsRestored: 0 };
+      days.set(day, found);
+    }
+    return found;
+  };
+  const ended = new Map<string, number>();
+  for (const row of statusRows) {
+    const day = dayOf(String(row.day).slice(0, 10));
+    const count = Number(row.count) || 0;
+    day.runs += count;
+    if (row.status === "completed") day.completed += count;
+    if (row.status === "failed") day.failed += count;
+    if (row.status === "cancelled" && row.stuck) day.stuckCancelled += count;
+    if (row.status === "completed" || row.status === "failed" || row.status === "cancelled") {
+      ended.set(day.day, (ended.get(day.day) ?? 0) + count);
+    }
+  }
+  for (const row of startRows) {
+    const day = dayOf(String(row.day).slice(0, 10));
+    day.starts += Number(row.starts) || 0;
+    day.jobsRestored += Number(row.restored) || 0;
+  }
+  const share = (bad: number, all: number) => (all > 0 ? Math.round((bad / all) * 1000) / 1000 : 0);
+  const sorted = [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
+  for (const day of sorted) day.failedShare = share(day.failed + day.stuckCancelled, ended.get(day.day) ?? 0);
+  const sum = (pick: (d: Day) => number) => sorted.reduce((total, d) => total + pick(d), 0);
+  const allEnded = [...ended.values()].reduce((a, b) => a + b, 0);
+  const total = {
+    runs: sum((d) => d.runs),
+    completed: sum((d) => d.completed),
+    failed: sum((d) => d.failed),
+    stuckCancelled: sum((d) => d.stuckCancelled),
+    failedShare: share(sum((d) => d.failed + d.stuckCancelled), allEnded),
+    starts: sum((d) => d.starts),
+    jobsRestored: sum((d) => d.jobsRestored),
+  };
+  return {
+    days: sorted,
+    total,
+    reasons: reasons.map((r) => ({ reason: r.reason, count: Number(r.count) || 0 })),
+    deadJobs: deadJobs.map((r) => ({ name: r.name, count: Number(r.count) || 0 })),
+  };
+}
+
+/** Days asked for, between 1 and MAX_DAYS (7 when unset or not a number). Pure; tested. */
+export function daysFrom(value: string | undefined): number {
+  const days = Number(value);
+  if (!Number.isFinite(days) || days < 1) return 7;
+  return Math.min(MAX_DAYS, Math.floor(days));
+}
+
+export async function reliabilityReport(query: SqlQuery, days: number, now: Date = new Date()): Promise<Report> {
+  const since = new Date(now.getTime() - days * 86_400_000);
+  await query(ENGINE_STARTS_TABLE_SQL);
+  // A stuck cancel carries its status line in `error` (upstream expireStuckRun); a person's stop leaves it empty.
+  const statusRows = (await query(
+    `SELECT to_char(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS day, status,
+            (status = 'cancelled' AND coalesce(error, '') <> '') AS stuck, count(*)::int AS count
+       FROM runs WHERE "createdAt" >= $1 GROUP BY 1, 2, 3`,
+    [since],
+  )) as StatusRow[];
+  const startRows = (await query(
+    `SELECT to_char(date_trunc('day', started_at), 'YYYY-MM-DD') AS day, count(*)::int AS starts,
+            coalesce(sum(jobs_restored), 0)::int AS restored
+       FROM sticks_engine_starts WHERE started_at >= $1 GROUP BY 1`,
+    [since],
+  )) as StartRow[];
+  const reasons = (await query(
+    `SELECT left(split_part(coalesce(error, ''), E'\\n', 1), ${REASON_CHARS}) AS reason, count(*)::int AS count
+       FROM runs WHERE status = 'failed' AND "createdAt" >= $1 GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10`,
+    [since],
+  )) as Array<{ reason: string; count: number }>;
+  const dead = (await query(
+    `SELECT name, count(*)::int AS count FROM sticks_jobs WHERE state = 'dead' AND updated_at >= $1 GROUP BY name ORDER BY 2 DESC, 1`,
+    [since],
+  )) as Array<{ name: string; count: number }>;
+  return summarise(statusRows, startRows, reasons, dead);
+}

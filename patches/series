@@ -75,3 +75,5 @@
 0077-show-steps-live.patch
 0078-model-list-team-connection.patch
 0079-step-size-and-prompt-length-per-run.patch
+0080-job-queue-retries-failed-jobs.patch
+0081-job-queue-journal.patch
