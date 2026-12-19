@@ -54,20 +54,11 @@ pin file when the result is `10`). Tests: `python -m unittest discover -s tests 
 **When you patch:** if you add or change a test that uses a stand-in for a real service, make it also run against the real one (an env switch like `STICKS_E2E_PULSAR_SOCKET`; skip a step only where CI can't reach the service, such as Google Play), and update PlatformStack's platform test to run it (`--only <file>` in `run_platform_test.sh`, and its pinned `STICKS_E2E_REF`). Say in the PR which platform test covers it.
 
 ## Status
-Seeded 2026-11-09 on upstream `v0.8.0`. Pin moved to `v0.11.0` (commit `ef5c3dd9`, image index digests
-from `docker buildx imagetools inspect`) on 2026-11-15. On that pin, `scripts/sync_upstream.py` reported
-all 131 procedures in `contracts/used-procedures.txt` present in upstream's `rpc.ts`, and no patches
-(stock upstream). The scheduled workflow is NOT yet run on GitHub. Nothing is deployed from here yet.
-
-Pin moved to `v0.16.0` (commit `6e24f7e6`) on 2026-11-28 (fixes issue #98). Upstream moved most files into
-subfolders after v0.11.0 (for example `packages/adapters/src/runs/...`, `packages/db/src/threads/...`) and
-split `packages/contracts/src/rpc.ts` into per-area `*-rpc.ts` files, so all ten patches were re-fitted and the
-overlay's deep imports updated. All 131 procedures the app calls still exist. Details: docs/repin-v0.16.0.md.
-
-The pin is now `v0.32.0` (moved from `v0.26.0` on 2026-12-17, Ray's ask). All patches were re-fitted;
-two upstream PR copies were dropped because upstream merged them. Between pin moves, security fixes from
-later upstream versions are brought over as patches (with an `Upstream:` line, see `patches/README.md`).
-The patch set and what each patch does: `patches/CHANGES.md`.
+The engine runs on the upstream release the Sticks app pins; this repo never names that release (Ray 2026-12-19:
+it is not printed where it isn't needed). Each pin move re-fits every patch and checks that every procedure the
+app calls (`contracts/used-procedures.txt`) still exists. Between pin moves, security fixes from later upstream
+versions are brought over as patches (with an `Upstream:` line, see `patches/README.md`). The patch set and what
+each patch does: `patches/CHANGES.md`. Notes from past pin moves are kept privately, not in this repo.
 
 Upstream's web app (`apps/web`) is never built or run (Ray, 2026-12-17: Sticks uses its own Dart app).
 `scripts/build_engine.py` deletes it from the checkout after patching, and refuses any patch or overlay

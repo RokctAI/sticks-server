@@ -249,7 +249,7 @@ def main() -> int:
         return 2
     tag = chosen_tag(pin["TAG"], args.tag)
     if not up.tag_key(tag):
-        print(f"no valid release tag (got {tag!r}; the app's pin or --tag)", file=sys.stderr)
+        print("no valid release tag in the app's pin or --tag", file=sys.stderr)
         return EXIT_REFUSED
 
     work = Path(args.workdir).resolve()
@@ -259,7 +259,7 @@ def main() -> int:
     work.mkdir(parents=True, exist_ok=True)
 
     checkout = work / "up"
-    step(f"clone upstream {tag}")
+    step("clone upstream at the pinned release")
     try:
         up.clone_tag(pin, tag, checkout)
     except RuntimeError as exc:

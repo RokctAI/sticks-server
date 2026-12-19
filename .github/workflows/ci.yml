@@ -71,7 +71,9 @@ jobs:
           # Only STICKS_APP_REPO is read from that file. Its value names the app repo whose version.json pins upstream.
           name=$(gh api "repos/${GITHUB_REPOSITORY%%/*}/Occultation/contents/.env/production.env" -H "Accept: application/vnd.github.raw" | sed -n 's/\r$//; s/^STICKS_APP_REPO=//p' | head -1)
           test -n "$name" || { echo "::error::STICKS_APP_REPO is not set in Occultation production.env"; exit 1; }
-          echo "STICKS_APP_REPO=$name" >> "$GITHUB_ENV"
+          # Kept in a file, not the job environment, so no log shows the name.
+          printf '%s' "$name" >"$RUNNER_TEMP/sticks-app-repo"
+          echo "STICKS_APP_REPO_FILE=$RUNNER_TEMP/sticks-app-repo" >> "$GITHUB_ENV"
       - id: has
         run: |
           if [ -f scripts/build_engine.py ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
@@ -114,7 +116,9 @@ jobs:
           # Only STICKS_APP_REPO is read from that file. Its value names the app repo whose version.json pins upstream.
           name=$(gh api "repos/${GITHUB_REPOSITORY%%/*}/Occultation/contents/.env/production.env" -H "Accept: application/vnd.github.raw" | sed -n 's/\r$//; s/^STICKS_APP_REPO=//p' | head -1)
           test -n "$name" || { echo "::error::STICKS_APP_REPO is not set in Occultation production.env"; exit 1; }
-          echo "STICKS_APP_REPO=$name" >> "$GITHUB_ENV"
+          # Kept in a file, not the job environment, so no log shows the name.
+          printf '%s' "$name" >"$RUNNER_TEMP/sticks-app-repo"
+          echo "STICKS_APP_REPO_FILE=$RUNNER_TEMP/sticks-app-repo" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -151,7 +155,9 @@ jobs:
           # Only STICKS_APP_REPO is read from that file. Its value names the app repo whose version.json pins upstream.
           name=$(gh api "repos/${GITHUB_REPOSITORY%%/*}/Occultation/contents/.env/production.env" -H "Accept: application/vnd.github.raw" | sed -n 's/\r$//; s/^STICKS_APP_REPO=//p' | head -1)
           test -n "$name" || { echo "::error::STICKS_APP_REPO is not set in Occultation production.env"; exit 1; }
-          echo "STICKS_APP_REPO=$name" >> "$GITHUB_ENV"
+          # Kept in a file, not the job environment, so no log shows the name.
+          printf '%s' "$name" >"$RUNNER_TEMP/sticks-app-repo"
+          echo "STICKS_APP_REPO_FILE=$RUNNER_TEMP/sticks-app-repo" >> "$GITHUB_ENV"
       - id: has
         run: |
           if [ -f scripts/measure_engine.py ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
@@ -187,7 +193,9 @@ jobs:
           # Only STICKS_APP_REPO is read from that file. Its value names the app repo whose version.json pins upstream.
           name=$(gh api "repos/${GITHUB_REPOSITORY%%/*}/Occultation/contents/.env/production.env" -H "Accept: application/vnd.github.raw" | sed -n 's/\r$//; s/^STICKS_APP_REPO=//p' | head -1)
           test -n "$name" || { echo "::error::STICKS_APP_REPO is not set in Occultation production.env"; exit 1; }
-          echo "STICKS_APP_REPO=$name" >> "$GITHUB_ENV"
+          # Kept in a file, not the job environment, so no log shows the name.
+          printf '%s' "$name" >"$RUNNER_TEMP/sticks-app-repo"
+          echo "STICKS_APP_REPO_FILE=$RUNNER_TEMP/sticks-app-repo" >> "$GITHUB_ENV"
       - id: has
         run: |
           if [ -f docker/Dockerfile ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
@@ -205,7 +213,7 @@ jobs:
             echo "|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           for target in $(grep -iE '^FROM .* AS ' docker/Dockerfile | awk '{print $NF}'); do
-            docker buildx build --load --secret id=gh_token,env=MONOREPO_PAT --build-arg GITHUB_REPOSITORY --build-arg STICKS_APP_REPO --target "$target" -t "sticks-ci:$target" -f docker/Dockerfile .
+            STICKS_APP_REPO="$(cat "$STICKS_APP_REPO_FILE")" docker buildx build --load --secret id=gh_token,env=MONOREPO_PAT --build-arg GITHUB_REPOSITORY --build-arg STICKS_APP_REPO --target "$target" -t "sticks-ci:$target" -f docker/Dockerfile .
             size=$(docker image inspect "sticks-ci:$target" --format '{{.Size}}')
             echo "| $target | $((size / 1048576)) MB |" >> "$GITHUB_STEP_SUMMARY"
           done

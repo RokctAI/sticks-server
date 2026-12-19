@@ -108,6 +108,16 @@ class SyncTests(unittest.TestCase):
         with self.assertRaises(s.PinError):
             s.app_repo({"GITHUB_REPOSITORY": "acme/server"})
 
+    def test_app_repo_name_can_come_from_a_file(self):
+        # CI keeps the name in a file so no log shows it (Ray 2026-12-19).
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "app-repo")
+            f.write_text("app\n")
+            self.assertEqual(s.app_repo({"GITHUB_REPOSITORY": "acme/server", "STICKS_APP_REPO_FILE": str(f)}), "acme/app")
+            with self.assertRaises(s.PinError):
+                s.app_repo({"GITHUB_REPOSITORY": "acme/server", "STICKS_APP_REPO_FILE": str(Path(d, "missing"))})
+
     def test_app_pin_has_no_fallback(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
