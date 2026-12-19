@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 19 Dec 2026 00:59:47 +0000
+Subject: [PATCH] Sticks: the engine can set step size and prompt length per
+ run
+
+Sticks: lets the engine put a tool-call wrap-up point (step size) and an input token budget (prompt length) on a
+run before its turn, from the model the run is on (overlay/apps/sticks-engine/src/model-profile.ts). A limit only
+tightens what the run already has; with no limit set the run is as before.
+---
+ .../adapters/src/runs/turn/run-model-turn.ts  |  3 ++
+ .../src/runs/turn/sticks-run-limits.ts        | 44 +++++++++++++++++++
+ 2 files changed, 47 insertions(+)
+ create mode 100644 packages/adapters/src/runs/turn/sticks-run-limits.ts
+
+diff --git a/packages/adapters/src/runs/turn/run-model-turn.ts b/packages/adapters/src/runs/turn/run-model-turn.ts
+index b976733..377b0bd 100644
+--- a/packages/adapters/src/runs/turn/run-model-turn.ts
++++ b/packages/adapters/src/runs/turn/run-model-turn.ts
+@@ -41,6 +41,7 @@ import {
+ import { applyTool } from "../tools/run-tools.js";
+ import { consumeRunEvents } from "./run-turn.js";
+ import { claimRunSteering } from "./run-turn-images.js";
++import { applySticksRunLimits } from "./sticks-run-limits.js";
+ import { appendToolCompletionAudit, toolCompletionOutcome } from "./tool-completion-audit.js";
+ import { toolResultFingerprint } from "./tool-loop.js";
+ import { keepToolStepResult } from "./tool-step-calls.js";
+@@ -118,6 +119,8 @@ export async function runModelTurn(
+     // Sticks (patch 0075): the engine's notes for this run, at the end of its instructions.
+     const sticksNotes = await sticksRunNote(hold, request);
+     if (sticksNotes.length) request.instructions = [request.instructions, ...sticksNotes].join("\n\n");
++    // Sticks (patch 0079): step size and prompt length from the engine's per-model profile.
++    applySticksRunLimits(request);
+     request.routineScript = await prepareRoutineScript(ctx, request, turn.prompt.basePrompt);
+     const runtimeEvents = deps.runtime.run(request, {
+       ...context,
+diff --git a/packages/adapters/src/runs/turn/sticks-run-limits.ts b/packages/adapters/src/runs/turn/sticks-run-limits.ts
+new file mode 100644
+index 0000000..a5f7900
+--- /dev/null
++++ b/packages/adapters/src/runs/turn/sticks-run-limits.ts
+@@ -0,0 +1,44 @@
++import type { AgentRunRequest } from "@rakazo/adapter-kit";
++
++/** The two limits the engine may set per run: tool calls before the run must finish (step size), and input
++ * tokens each model call stays under (prompt length). */
++export type SticksRunLimits = { wrapUpAfterToolCalls?: number; contextBudgetTokens?: number };
++
++/**
++ * Sticks (patch 0079): limits the engine sets on a run before its turn, from the model the run is on (the
++ * engine's per-model profile). Each hook answers limits or nothing. A limit only ever tightens what the run
++ * already has (a helper run keeps its own when that is lower), and a hook that fails leaves the run as it is.
++ */
++export const sticksRunLimits: Array<
++  (run: {
++    runId: string;
++    botId: string;
++    model: { provider: string; id: string };
++  }) => SticksRunLimits | undefined
++> = [];
++
++function usable(value: unknown): value is number {
++  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
++}
++
++/** Puts the hooks' limits on the request, keeping the lower of the request's own and each hook's. */
++export function applySticksRunLimits(request: AgentRunRequest): void {
++  for (const hook of sticksRunLimits) {
++    let limits: SticksRunLimits | undefined;
++    try {
++      limits = hook({
++        runId: request.runId,
++        botId: request.botId,
++        model: { provider: request.model.provider, id: request.model.id },
++      });
++    } catch {
++      continue;
++    }
++    for (const key of ["wrapUpAfterToolCalls", "contextBudgetTokens"] as const) {
++      const value = limits?.[key];
++      if (!usable(value)) continue;
++      const current = request[key];
++      request[key] = usable(current) ? Math.min(current, value) : value;
++    }
++  }
++}
+-- 
+2.43.0
+

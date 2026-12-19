@@ -75,7 +75,8 @@ import { stuckCardStore } from "./stuck-card-store.js";
 import { SECOND_LOOK_TOKENS, secondLook, SecondLookHolds, ThinkHarder, thinkingBoost } from "./second-look.js";
 import { dropExample, ensureExampleTables, examplesForRun, learnedEvalSets, learnFromRun, voteOnExample, type ExampleDeps } from "./run-examples.js";
 import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
-import { parseProfileRules, profileFor, threadProfile } from "./model-profile.js";
+import { sticksRunLimits } from "../../../packages/adapters/src/runs/turn/sticks-run-limits.ts";
+import { parseProfileLimits, parseProfileRules, profileFor, runLimitsFor, threadProfile } from "./model-profile.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
 import { blocksText } from "./keep-going-wiring.js";
@@ -641,16 +642,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // get the second look follow the model the chat's newest run is on. STICKS_MODEL_PROFILES changes the pick.
   const profileRules = parseProfileRules(env.STICKS_MODEL_PROFILES);
   if (profileRules.skipped.length) console.log(JSON.stringify({ msg: "STICKS_MODEL_PROFILES entries skipped", skipped: profileRules.skipped }));
+  // Step size and prompt length per profile (patch 0079); unset by default, so runs keep today's limits.
+  const profileLimits = parseProfileLimits(env.STICKS_MODEL_PROFILE_LIMITS);
+  if (profileLimits.skipped.length) console.log(JSON.stringify({ msg: "STICKS_MODEL_PROFILE_LIMITS entries skipped", skipped: profileLimits.skipped }));
+  const profiles = profileLimits.profiles;
+  sticksRunLimits.push((r) => runLimitsFor(profileFor(r.model.id, profileRules.rules, profiles)));
   const profileOfThread = threadProfile(async (threadId) => {
     const run = await runAsSystem("model profile: the chat's newest run", () =>
       handles.prisma.run.findFirst({ where: { threadId }, orderBy: { createdAt: "desc" }, select: { modelId: true } }),
     );
     return run?.modelId ?? undefined;
-  }, profileRules.rules);
+  }, profileRules.rules, profiles);
   // Earlier requests that went well (run-examples.ts, queue item 58) are a small-model help, like the rails above: a
   // large model gets none, which also saves its tokens.
   if (env.STICKS_RUN_EXAMPLES?.trim().toLowerCase() !== "off") {
-    sticksRunNotes.push(async (r) => (profileFor(r.model.id, profileRules.rules).name === "small" ? examplesForRun(examples, r) : undefined));
+    sticksRunNotes.push(async (r) => (profileFor(r.model.id, profileRules.rules, profiles).name === "small" ? examplesForRun(examples, r) : undefined));
   }
   const secondLookDeps = {
     ask: secondLookAsk,
