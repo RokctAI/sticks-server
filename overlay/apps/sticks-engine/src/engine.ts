@@ -39,6 +39,7 @@ import { ensureHiringRule } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { secondTryAfterFailure } from "./routine-second-try.js";
+import { busyGate } from "./routine-busy-skip.js";
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
@@ -1186,6 +1187,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const duty = new DutyStore(sql);
     await duty.ensure();
     routineGates.push(async (routine, at) => dutyState(await duty.get(routine.botId), at).on_duty);
+    // A routine that comes round often skips its tick while the Stick is still busy, so ticks don't pile up behind a
+    // long run or after an outage (queue item 87, routine-busy-skip.ts). Pushed last: asked only when the other gates allow.
+    routineGates.push(busyGate(sql, (skip) => console.log(JSON.stringify({ msg: "routine skipped: stick busy", ...skip }))));
     // A Stick's routes: the engine secret, or a signed-in person who may act for this Stick (owner, admin, or the
     // person it is assigned to; stick-access.ts). Membership of the organization alone is not enough.
     const mayAct = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }, stick: StickRef) => {
