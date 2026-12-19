@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import { type BugSignal, bugsToFile } from "./builder-bugs.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
+import { hubTeamSpace } from "./hub-team.js";
 import { ONCE_CRON } from "./personalize.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -26,16 +27,24 @@ export const RELIABILITY_ENGINEER_INSTRUCTIONS =
 
 type Stick = { id: string; spaceId: string; userId: string };
 
-/** The reliability engineer, made once beside the hub's lead Stick (same space and owner). Undefined until the lead exists. */
+/** The reliability engineer. Once the hub team has its own space (hub-team.ts), it lives there, owned by the hub's
+ * owner, and one left beside the lead from before is archived (archived, not deleted: it can be brought back).
+ * Before that, it is made once beside the hub's lead Stick (same space and owner). Undefined until the lead exists. */
 export async function ensureReliabilityEngineer(query: SqlQuery, now: Date = new Date()): Promise<Stick | undefined> {
-  const found = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [RELIABILITY_ENGINEER_SPAWN_KEY])) as Stick[];
+  const hub = await hubTeamSpace(query);
+  const found = (await query(
+    hub
+      ? `SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 AND "spaceId" = $2 LIMIT 1`
+      : `SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`,
+    hub ? [RELIABILITY_ENGINEER_SPAWN_KEY, hub] : [RELIABILITY_ENGINEER_SPAWN_KEY],
+  )) as Stick[];
   if (found[0]) {
     await renameRoleNamedStick(query, found[0].id, RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_PURPOSE, now);
     return found[0];
   }
   const lead = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [LEAD_SPAWN_KEY])) as Stick[];
   if (!lead[0]) return undefined;
-  const stick = { id: randomUUID(), spaceId: lead[0].spaceId, userId: lead[0].userId };
+  const stick = { id: randomUUID(), spaceId: hub ?? lead[0].spaceId, userId: lead[0].userId };
   const named = namedStick(RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_PURPOSE, RELIABILITY_ENGINEER_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
@@ -43,6 +52,12 @@ export async function ensureReliabilityEngineer(query: SqlQuery, now: Date = new
     [stick.id, stick.spaceId, stick.userId, named.name, named.description, named.instructions, "#E5484D", RELIABILITY_ENGINEER_SPAWN_KEY, now],
   );
   await ensureStickSetup(query, stick, now);
+  if (hub) {
+    await query(
+      `UPDATE bots SET "archivedAt" = $3, "updatedAt" = $3 WHERE "spawnKey" = $1 AND "spaceId" <> $2 AND "archivedAt" IS NULL`,
+      [RELIABILITY_ENGINEER_SPAWN_KEY, hub, now],
+    );
+  }
   return stick;
 }
 

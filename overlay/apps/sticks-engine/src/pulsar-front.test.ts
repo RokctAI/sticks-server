@@ -222,6 +222,34 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
   });
 });
 
+describe("hub owner's sign-in and the hub team space (hub-team.ts)", () => {
+  const hubToken = (site: string, nonce: string) => {
+    const envelope = signEnvelope({ tenant: "hub", user: "Administrator", role: "Sticks Owner", exp: NOW.getTime() / 1000 + 300 }, {
+      privateKey: privateKeyFromRawBase64(privateRaw), sender: { kind: "site", id: site }, nowSeconds: NOW.getTime() / 1000, nonce,
+    });
+    return `Bearer ${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
+  };
+  const signIn = async (on: boolean, site: string, nonce: string) => {
+    await registerTenant(async () => [] as unknown[], { tenant: "hub", site, company: "Hub", publicKey: publicRaw });
+    const db = fakeDb();
+    const f = pulsarFront(inner, {
+      query: db.query, authSecret: SECRET, publicKey: () => undefined, sender: SENDER, tenant: TENANT, now: () => NOW,
+      env: on ? { STICKS_HUB_TEAM_SPACE: "1" } : {},
+    });
+    expect((await f.fetch(post(SIGN_IN_PATH, { authorization: hubToken(site, nonce) }), env)).status).toBe(200);
+    return db.calls;
+  };
+
+  it("makes the hub's own space and its senior chief of staff only once switched on", async () => {
+    const off = await signIn(false, "hub-off.usesticks.com", "h1");
+    expect(off.some((c) => c.sql.includes("INSERT INTO spaces"))).toBe(false);
+    expect(off.some((c) => c.values.includes("sticks-hub-senior-chief-of-staff"))).toBe(false);
+    const on = await signIn(true, "hub-on.usesticks.com", "h2");
+    expect(on.find((c) => c.sql.includes("INSERT INTO spaces"))?.values).toContain("Sticks hub");
+    expect(on.some((c) => c.sql.includes("INSERT INTO bots") && c.values.includes("sticks-hub-senior-chief-of-staff"))).toBe(true);
+  });
+});
+
 describe("drain one tenant (drain {site}; many tenants)", () => {
   it("refuses writes of the draining tenant's sessions only; reads and other tenants go through", async () => {
     const sessions: Record<string, string> = { tokA: "org-A", tokB: "org-B" };

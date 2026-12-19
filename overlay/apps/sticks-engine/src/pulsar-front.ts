@@ -15,6 +15,7 @@ import { sessionIdentity } from "./drain.js";
 import { engineUserId, knownTenant } from "./tenants.js";
 import { ensureLeadStick, HUB_TENANT } from "./hub-lead-stick.js";
 import { ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
+import { ensureHubTeamSpace, ensureSeniorChiefOfStaff, hubTeamSpaceOn } from "./hub-team.js";
 
 import { drainFlag, drainingOrgs, refusedWhileDraining, sessionOrg } from "./drain.js";
 
@@ -32,6 +33,8 @@ export type FrontDeps = {
   now?: () => Date;
   /** The engine secret, read per request; only it may revoke sessions (session-revoke.ts). */
   engineSecret?: () => string | undefined;
+  /** Read for switches such as STICKS_HUB_TEAM_SPACE; process.env when not given. */
+  env?: NodeJS.ProcessEnv;
 };
 
 const json = (status: number, body: unknown) =>
@@ -83,7 +86,14 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         );
         // The hub never signs up, so it gets no onboarding Stick: its first owner sign-in makes its lead Stick.
         if (registered?.tenant === HUB_TENANT && verified.role === "owner") {
-          await ensureLeadStick(deps.query, registered.spaceId, engineUserId(registered, verified.user), at);
+          const owner = engineUserId(registered, verified.user);
+          await ensureLeadStick(deps.query, registered.spaceId, owner, at);
+          // The hub team's own space and its senior chief of staff (hub-team.ts), once switched on; the reliability
+          // engineer below then lives there too (Ray 2026-12-18).
+          if (hubTeamSpaceOn(deps.env)) {
+            const hubSpace = await ensureHubTeamSpace(deps.query, registered.orgId, owner, at);
+            await ensureSeniorChiefOfStaff(deps.query, hubSpace, owner, at);
+          }
           // Also gives a reliability engineer still named after its role a person's name (Ray 2026-12-13), not only when errors wake it.
           await ensureReliabilityEngineer(deps.query, at);
         }
