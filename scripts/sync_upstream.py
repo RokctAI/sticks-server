@@ -97,6 +97,10 @@ def app_repo(environ: dict[str, str] | None = None) -> str:
     """owner/name of the app repo that holds the pin."""
     env = os.environ if environ is None else environ
     name = env.get("STICKS_APP_REPO", "").strip()
+    # CI keeps the name in a file (STICKS_APP_REPO_FILE), never in the job environment, so the logs never show it.
+    if not name and env.get("STICKS_APP_REPO_FILE"):
+        path = Path(env["STICKS_APP_REPO_FILE"])
+        name = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
     if not re.fullmatch(r"[\w.-]+", name):
         raise PinError("STICKS_APP_REPO is not set to a repo name")
     return f"{own_owner(env)}/{name}"
@@ -439,7 +443,7 @@ def clone_tag(pin: dict[str, str], tag: str, dest: Path) -> str:
         if r.returncode == 0:
             return url
         shutil.rmtree(dest, ignore_errors=True)
-    raise RuntimeError(f"could not clone tag {tag} from upstream")
+    raise RuntimeError("could not clone the pinned release from upstream")
 
 
 def apply_patches(checkout: Path, patches_dir: Path, series: list[str]) -> tuple[list[str], list[str]]:
@@ -546,7 +550,7 @@ def added_migrations(checkout: Path, old_tag: str, new_tag: str) -> dict[str, st
     f = run(["git", "fetch", "--depth=1", "origin", f"refs/tags/{old_tag}:refs/tags/{old_tag}"],
             cwd=checkout, check=False)
     if f.returncode != 0:
-        raise RuntimeError(f"could not fetch the pinned tag {old_tag}")
+        raise RuntimeError("could not fetch the pinned release")
     names = run(["git", "diff", "--name-only", "--diff-filter=A", old_tag, new_tag, "--", MIGRATIONS_DIR],
                 cwd=checkout).stdout.splitlines()
     return {n: run(["git", "show", f"{new_tag}:{n}"], cwd=checkout).stdout for n in names if n.endswith(".sql")}

@@ -24,7 +24,9 @@ jobs:
           # Only STICKS_APP_REPO is read from that file. Its value names the app repo whose version.json pins upstream.
           name=$(gh api "repos/${GITHUB_REPOSITORY%%/*}/Occultation/contents/.env/production.env" -H "Accept: application/vnd.github.raw" | sed -n 's/\r$//; s/^STICKS_APP_REPO=//p' | head -1)
           test -n "$name" || { echo "::error::STICKS_APP_REPO is not set in Occultation production.env"; exit 1; }
-          echo "STICKS_APP_REPO=$name" >> "$GITHUB_ENV"
+          # Kept in a file, not the job environment, so no log shows the name.
+          printf '%s' "$name" >"$RUNNER_TEMP/sticks-app-repo"
+          echo "STICKS_APP_REPO_FILE=$RUNNER_TEMP/sticks-app-repo" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

@@ -88,7 +88,7 @@ def main() -> int:
         copied, merged = copied_pr_lines(rows, checkout, tags)
     has_security = any(line.startswith("- ") for line in security.splitlines())
     text = "\n".join([
-        f"# Upstream watch: we stay on `{pin['TAG']}`",
+        "# Upstream watch: we stay on the pinned release",
         "",
         f"Newer releases: {', '.join(tags) or 'none'}. The pin does not move (Ray 2026-12-12); port only what is worth it, as our own patch.",
         "",
