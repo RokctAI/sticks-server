@@ -138,6 +138,7 @@ import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoing
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
 import { CATALOG_TABLE_SQL, readCatalog, saveCatalog } from "./app-catalog.js";
+import { CheckedBeforeDone, checkBeforeDoneOn } from "./checked-before-done.js";
 import { answerRecordRequest, createRecordRequest, getRecordRequest, listRecordRequests, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
 
 const DB_PACKAGE_DIR = fileURLToPath(new URL("../../../packages/db", import.meta.url));
@@ -697,6 +698,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         ),
       );
     });
+  }
+  // "Done" only when a check ran (checked-before-done.ts, queue item 88): a run that made or changed something and has
+  // not looked at it since is told once, after its tools, to check the result before it says done (patch 0082). A run
+  // that ends with a change unchecked is written as unchecked_end. STICKS_CHECK_BEFORE_DONE=off switches it off.
+  if (checkBeforeDoneOn(env)) {
+    const checked = new CheckedBeforeDone(harnessEvent);
+    sticksTurnSteers.push(checked.steer);
+    runFinishedHooks.push(checked.finished);
   }
   // Set once the follow-up deps exist (below): continues a paused Stick in the chat where it stopped.
   let wakePaused: ((botId: string, where: PausedRun, reason?: string) => Promise<void>) | undefined;

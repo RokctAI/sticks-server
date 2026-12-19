@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 19 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: the turn steers see each batch of tool calls
+
+Sticks: the engine's notes after a batch of tool calls (patch 0071) are told which tools ran and which failed, every hook sees every batch, and two notes go together (overlay/apps/sticks-engine/src/checked-before-done.ts: a Stick checks its result before it says a job is done; queue item 88).
+---
+ .../adapters/src/runtime/pi/pi-runtime.ts     | 11 +++++++++-
+ .../src/runtime/pi/tools/turn-budget.ts       | 22 ++++++++++++++-----
+ 2 files changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime.ts b/packages/adapters/src/runtime/pi/pi-runtime.ts
+index dbdd0f5..96c1d9f 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime.ts
+@@ -624,7 +624,16 @@ export class PiAgentRuntime implements AgentRuntime {
+               if (next?.action === "end") return next;
+               if (next) agent.steer({ role: "user", content: next.content, timestamp: Date.now() });
+               // Sticks (patch 0071): the engine's note for this run (credits wrap-up), after the tools.
+-              const sticksNote = sticksTurnSteer(request.runId);
++              // Sticks (patch 0082): the steers see the batch (a Stick checks its result before it says done).
++              const failedIds = new Set(turn.toolResults.filter((r) => r.isError).map((r) => r.toolCallId));
++              const sticksNote = sticksTurnSteer(
++                request.runId,
++                turn.message.content.flatMap((c) =>
++                  c.type === "toolCall"
++                    ? [{ name: c.name, args: (c.arguments ?? {}) as Record<string, unknown>, failed: failedIds.has(c.id) }]
++                    : [],
++                ),
++              );
+               if (sticksNote) agent.steer({ role: "user", content: sticksNote, timestamp: Date.now() });
+             }
+             // Steered, so the output reaches the next model request like a tool result. A
+diff --git a/packages/adapters/src/runtime/pi/tools/turn-budget.ts b/packages/adapters/src/runtime/pi/tools/turn-budget.ts
+index c7d3ddb..7075046 100644
+--- a/packages/adapters/src/runtime/pi/tools/turn-budget.ts
++++ b/packages/adapters/src/runtime/pi/tools/turn-budget.ts
+@@ -7,15 +7,25 @@ import { toolCallBudgetWarningFor } from "./pi-runtime-tools.js";
+  * Sticks (patch 0071): notes the engine asks to put in front of a run's next model call, after a batch of tool
+  * calls (the credits wrap-up). Each hook answers a note or nothing; it decides itself whether a run gets it once.
+  */
+-export const sticksTurnSteers: Array<(run: { runId: string }) => string | undefined> = [];
++export const sticksTurnSteers: Array<(run: { runId: string; calls: SticksSteerCall[] }) => string | undefined> = [];
+ 
+-/** The first Sticks note for this run, if any hook has one. */
+-export function sticksTurnSteer(runId: string): string | undefined {
++/**
++ * Sticks (patch 0082): one tool call of the batch that just ran, as the steers see it: its name and arguments as the
++ * model sent them (use_tool still wrapped) and whether its result was an error.
++ */
++export type SticksSteerCall = { name: string; args: Record<string, unknown>; failed: boolean };
++
++/**
++ * The Sticks notes for this run, if any hook has one. Every hook sees every batch (patch 0082), so a hook that counts
++ * calls misses none; when two have a note they go together, so a hook that gives its note once never loses it.
++ */
++export function sticksTurnSteer(runId: string, calls: SticksSteerCall[] = []): string | undefined {
++  const notes: string[] = [];
+   for (const steer of sticksTurnSteers) {
+-    const note = steer({ runId });
+-    if (note) return note;
++    const note = steer({ runId, calls });
++    if (note) notes.push(note);
+   }
+-  return undefined;
++  return notes.length ? notes.join("\n\n") : undefined;
+ }
+ 
+ /**
+-- 
+2.43.0
+
