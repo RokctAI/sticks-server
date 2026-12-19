@@ -8,6 +8,7 @@
 // made by anyone but the chief of staff, gets no hiring power: it is treated as an ordinary Stick. Sticks the
 // owner makes (no parent) keep the power their role gives.
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
+import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -61,11 +62,12 @@ type Row = {
 
 export type HiringKind = "chief" | "hr" | "other";
 
-/** The chief of staff: tenant's onboarding Stick, the hub's Lead, or a Stick hired in the app as Chief of Staff. */
+/** The chief of staff: tenant's onboarding Stick, the hub's Lead, the hub's senior chief of staff (it makes extra
+ * developers while work queues, agent #1413), or a Stick hired in the app as Chief of Staff. */
 export function hiringKind(row: Pick<Row, "spawnKey" | "description">): HiringKind {
   const key = row.spawnKey ?? "";
   const role = (row.description ?? "").trim();
-  if (key.startsWith("chief-of-staff:") || key === LEAD_SPAWN_KEY || /^chief of staff\b/i.test(role)) return "chief";
+  if (key.startsWith("chief-of-staff:") || key === LEAD_SPAWN_KEY || key === SENIOR_CHIEF_SPAWN_KEY || /^chief of staff\b/i.test(role)) return "chief";
   if (/^(hr\b|human resources\b)/i.test(role)) return "hr";
   return "other";
 }
