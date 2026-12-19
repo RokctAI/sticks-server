@@ -185,6 +185,18 @@ describe("tender asks (no model until Accept)", () => {
     expect(none).toContain("Seed fund");
   });
 
+  it("a grant's accept prompt reads the grant's own page and adds no tender papers (Ray 2026-12-19)", () => {
+    const grant = acceptedPrompt("grant", { name: "PROJ-0002", title: "Research partnership" });
+    expect(grant).toContain("Pulsar opened project PROJ-0002");
+    expect(grant).toContain("open the grant's own page");
+    expect(grant).toContain("call tenders_plan once");
+    expect(grant).toContain("Add no tender papers");
+    expect(grant).toContain("work the application");
+    expect(grant).not.toContain("SBD/MBD");
+    expect(grant).not.toContain("don't add those again");
+    expect(acceptedPrompt("tender", { name: "PROJ-0001" })).toContain("SBD/MBD");
+  });
+
   it("opens the project of each earlier accept once, says so in the chat, and skips closed ones (Ray 2026-12-18)", async () => {
     const f = fake({ tender: [T("a"), T("b"), T("c"), T("d")] });
     await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
