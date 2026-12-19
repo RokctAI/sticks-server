@@ -73,7 +73,16 @@ import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TEL
 import { answerStuckCard, raiseStuckCard, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
 import { stuckCardStore } from "./stuck-card-store.js";
 import { SECOND_LOOK_TOKENS, secondLook, SecondLookHolds, ThinkHarder, thinkingBoost } from "./second-look.js";
-import { dropExample, ensureExampleTables, examplesForRun, learnedEvalSets, learnFromRun, voteOnExample, type ExampleDeps } from "./run-examples.js";
+import {
+  dropExample,
+  ensureExampleTables,
+  examplesForRun,
+  learnedEvalSets,
+  learnFromRun,
+  prismaExampleReader,
+  voteOnExample,
+  type ExampleDeps,
+} from "./run-examples.js";
 import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
 import { sticksRunLimits } from "../../../packages/adapters/src/runs/turn/sticks-run-limits.ts";
 import { parseProfileLimits, parseProfileRules, profileFor, runLimitsFor, threadProfile } from "./model-profile.js";
@@ -593,32 +602,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // Learn from runs (run-examples.ts, queue item 58): a good chat run is kept as an example for the Stick's role and
   // tools, and the closest ones go at the end of the same person's later runs (patch 0075); a failed one becomes a
   // role eval case. STICKS_RUN_EXAMPLES=off stops showing examples (they are still kept).
-  const asSystem = <T>(fn: () => Promise<T>) => runAsSystem("sticks run examples", fn);
   const examples: ExampleDeps = {
     sql,
     blocksText,
-    read: {
-      run: (id) =>
-        asSystem(() =>
-          handles.prisma.run.findUnique({ where: { id }, select: { trigger: true, userId: true, spaceId: true, sourceMessageId: true, startedAt: true, createdAt: true } }),
-        ),
-      replies: (runId) =>
-        asSystem(() =>
-          handles.prisma.message.findMany({ where: { runId, role: "bot" }, orderBy: { seq: "asc" }, take: 20, select: { id: true, blocks: true, toolHistory: true } }),
-        ),
-      texts: async (ids) => {
-        const unique = [...new Set(ids.filter(Boolean))];
-        if (!unique.length) return new Map();
-        const rows = await asSystem(() => handles.prisma.message.findMany({ where: { id: { in: unique } }, select: { id: true, blocks: true } }));
-        return new Map(rows.map((m) => [m.id, blocksText(m.blocks)] as [string, string]).filter(([, t]) => t.trim()));
-      },
-      lastAsk: async (threadId, before) => {
-        const m = await asSystem(() =>
-          handles.prisma.message.findFirst({ where: { threadId, role: "user", createdAt: { lte: before } }, orderBy: { seq: "desc" }, select: { id: true, blocks: true } }),
-        );
-        return m ? { id: m.id, text: blocksText(m.blocks) } : null;
-      },
-    },
+    read: prismaExampleReader(handles.prisma, blocksText, (fn) => runAsSystem("sticks run examples", fn)),
   };
   await ensureExampleTables(sql).catch((error) => console.log(JSON.stringify({ msg: "run example tables not made", error: String(error) })));
   runFinishedHooks.push(async (e) => {
