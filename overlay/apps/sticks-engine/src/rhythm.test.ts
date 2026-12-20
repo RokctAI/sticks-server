@@ -9,7 +9,7 @@ function fakeDb(people: number) {
   const paused = new Set<string>();
   let n = people;
   const query = async (text: string, v: unknown[] = []) => {
-    if (text.startsWith("SELECT hours FROM sticks_duty")) return [];
+    if (text.startsWith("SELECT COALESCE(d.hours, c.hours)")) return [];
     if (text.startsWith("SELECT id, active FROM routines")) return routines.filter((r) => r.name === v[1]);
     if (text.startsWith("INSERT INTO routines")) { routines.push({ id: String(v[0]), name: String(v[4]), active: true, crons: v[6] as string[] }); return []; }
     if (text.startsWith("UPDATE routines SET active = false")) { routines.find((r) => r.id === v[0])!.active = false; return []; }
