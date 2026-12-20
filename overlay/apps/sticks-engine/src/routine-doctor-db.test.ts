@@ -9,7 +9,8 @@ import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import type { Report } from "./reliability.js";
-import { checkRoutines, checkRoutinesIfDue, latestCheck } from "./routine-doctor.js";
+import { recordSkip } from "./routine-busy-skip.js";
+import { BUSY_DAYS, checkRoutines, checkRoutinesIfDue, latestCheck } from "./routine-doctor.js";
 
 // Queue item 89, the part routine-doctor.test.ts could not check: on a real Postgres, with the engine's own tables,
 // the daily check reads every routine, finds the broken and late ones, leaves out a healthy routine and the routines of
@@ -141,5 +142,42 @@ describe("daily routine check on a real database (queue item 89)", () => {
 
     const refused = await handles.app.request("/internal/reliability");
     expect(refused.status).toBe(401);
+  }, 120_000);
+
+  it("names a routine whose Stick is busy at every tick, and the report counts it (queue item 122)", async () => {
+    const now = new Date();
+    const at = (hoursAgo: number) => new Date(now.getTime() - hoursAgo * HOUR);
+    const skip = (id: string, hoursAgo: number) =>
+      recordSkip(handles.sql, { routine: id, stick: botId, due: at(hoursAgo).toISOString(), busy_run: "run", busy_trigger: "chat" });
+    const next = new Date(now.getTime() + HOUR);
+    // Skipped twice, last ran before the first skip: it never gets through.
+    const starved = await routine("Starved watch", { nextRunAt: next, lastRunAt: at(5) });
+    await skip(starved.id, 3);
+    await skip(starved.id, 2);
+    // Skipped twice but ran in between: the skip did its job.
+    const recovered = await routine("Recovered watch", { nextRunAt: next, lastRunAt: at(1) });
+    await skip(recovered.id, 3);
+    await skip(recovered.id, 2);
+    // Skipped once only.
+    const once = await routine("Skipped once", { nextRunAt: next, lastRunAt: at(5) });
+    await skip(once.id, 2);
+    // Skipped twice, but before the days the check looks at.
+    const old = await routine("Skipped long ago", { nextRunAt: next, lastRunAt: at(24 * (BUSY_DAYS + 3)) });
+    await skip(old.id, 24 * (BUSY_DAYS + 2));
+    await skip(old.id, 24 * (BUSY_DAYS + 2) - 1);
+
+    const check = await checkRoutines(handles.sql, now);
+    const problem = (id: string) => check.problems.find((p) => p.routine === id);
+    expect(problem(starved.id)).toMatchObject({ kind: "always_busy", stick: botId, since: at(3).toISOString() });
+    expect(problem(recovered.id)).toBeUndefined();
+    expect(problem(once.id)).toBeUndefined();
+    expect(problem(old.id)).toBeUndefined();
+
+    const res = await handles.app.request("/internal/reliability?days=2", { headers: { authorization: `Bearer ${ENGINE_SECRET}` } });
+    const report = (await res.json()) as Report;
+    expect(report.routines?.byKind.always_busy).toBe(1);
+    expect(report.routines?.meanings.always_busy).toContain("busy at every tick");
+    // The check and the report's skips agree on which routine never runs.
+    expect(report.skips.find((s) => s.stick === botId)?.notRun).toEqual([starved.id]);
   }, 120_000);
 });

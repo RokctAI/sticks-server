@@ -1,16 +1,20 @@
 // A daily check of every Stick's routines (queue item 89, Mercury's "doctor" idea, cosmicstack-labs/mercury-agent, MIT,
 // set aside by Ray 2026-12-17). A routine can stop working without a word: nothing can start it any more, the MCP
 // server its change watch listens to was removed, its owner's account was switched off (every tick is then skipped),
-// it is set to run in a member's private chat on a Stick that is shared (it runs nowhere), or it is simply late.
+// it is set to run in a member's private chat on a Stick that is shared (it runs nowhere), it is simply late, or its
+// Stick is busy at every tick, so each tick is skipped and the routine never runs (queue item 122).
 // Once a day the engine looks at every routine that is on, writes what it found, and the reliability report
 // (GET /internal/reliability, reliability.ts) shows the latest list and how many problems each day's check found.
 //
-// Skips on purpose are not problems: a tick skipped because the Stick was busy (routine-busy-skip.ts) or off duty
-// moves the next run on, so the routine is never late for it. Routines of an archived Stick, or in a space that is
+// One skip on purpose is not a problem: a tick skipped because the Stick was busy (routine-busy-skip.ts) or off duty
+// moves the next run on, so the routine is never late for it. But a routine skipped again and again with no run in
+// between is: it is "always_busy", by the same rule as the reliability report's skips[].notRun (NOT_RUN_MIN_SKIPS
+// skips in the last BUSY_DAYS, read from sticks_routine_skips, and no run since the first of them). Routines of an archived Stick, or in a space that is
 // paused or being deleted, are left out, because they wait on purpose.
 //
 // Ids, kinds and times only, like the rest of the report: never a routine's name, prompt or a person's name.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { NOT_RUN_MIN_SKIPS, ROUTINE_SKIPS_TABLE_SQL } from "./routine-busy-skip.js";
 
 export const ROUTINE_CHECKS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_routine_checks (
   checked_at timestamptz NOT NULL DEFAULT now(),
@@ -25,6 +29,8 @@ export const LOOK_EVERY_MS = 60 * 60_000;
 export const LATE_MS = 60 * 60_000;
 /** This many ended runs in a row, all failed, make a routine "failing". */
 export const FAILING_RUNS = 3;
+/** Skipped ticks are counted over this many days, counted as the reliability report counts its default 7 (reliability.ts). */
+export const BUSY_DAYS = 7;
 /** Checks are kept as long as the longest report (reliability.ts MAX_DAYS). */
 export const KEEP_DAYS = 90;
 /** The most problems one check keeps, so one broken space cannot grow the table without limit. */
@@ -37,6 +43,7 @@ export const PROBLEM_KINDS = [
   "no_trigger",
   "no_next_run",
   "late",
+  "always_busy",
   "failing",
   "paused_by_failures",
 ] as const;
@@ -50,6 +57,7 @@ export const PROBLEM_MEANINGS: Record<ProblemKind, string> = {
   no_trigger: "It is on but has no schedule, watch or event, so nothing can start it.",
   no_next_run: "It has a schedule or watch but no next run, so it never wakes.",
   late: "It did not run when it was due.",
+  always_busy: "Its Stick is busy at every tick, so each tick is skipped and it has not run since.",
   failing: `Its last ${FAILING_RUNS} runs all failed.`,
   paused_by_failures: "Failing runs paused it; its owner has to turn it on again.",
 };
@@ -77,6 +85,12 @@ export type RoutineRow = {
   /** Statuses of the routine's last ended runs, newest first. */
   lastEnds: string[] | null;
   lastEndAt: Date | string | null;
+  /** Ticks skipped in the last BUSY_DAYS because the Stick was busy (0 or null when none). */
+  busySkips: number | string | null;
+  /** The first of those skipped ticks. */
+  busyFirstDue: Date | string | null;
+  /** True when the routine has not run since that first skipped tick. */
+  busyNotRun: boolean | null;
 };
 
 const iso = (value: Date | string | null | undefined): string | null => {
@@ -96,6 +110,7 @@ export function diagnose(row: RoutineRow, now: Date): { kind: ProblemKind; since
   if (scheduled && row.nextRunAt == null && !row.hasEvents) return { kind: "no_next_run", since: iso(row.updatedAt) };
   const next = row.nextRunAt == null ? NaN : new Date(row.nextRunAt).getTime();
   if (scheduled && Number.isFinite(next) && now.getTime() - next > LATE_MS) return { kind: "late", since: iso(row.nextRunAt) };
+  if (row.busyNotRun && (Number(row.busySkips) || 0) >= NOT_RUN_MIN_SKIPS) return { kind: "always_busy", since: iso(row.busyFirstDue) };
   const ends = row.lastEnds ?? [];
   if (ends.length >= FAILING_RUNS && ends.slice(0, FAILING_RUNS).every((status) => status === "failed")) {
     return { kind: "failing", since: iso(row.lastEndAt) };
@@ -115,7 +130,10 @@ export function problemsOf(rows: RoutineRow[], now: Date): Problem[] {
   return found.slice(0, MAX_PROBLEMS);
 }
 
-/** Routines that are on, or that failing runs paused, outside archived Sticks and paused or closing spaces. */
+/**
+ * Routines that are on, or that failing runs paused, outside archived Sticks and paused or closing spaces. $1 is the first
+ * UTC day (YYYY-MM-DD) whose skipped ticks count.
+ */
 export const ROUTINES_SQL = `
 SELECT r.id, r."botId", r."spaceId", r.active, r.crons, r."nextRunAt", r."updatedAt", r."failurePaused",
        r."memberUserId",
@@ -126,7 +144,9 @@ SELECT r.id, r."botId", r."spaceId", r.active, r.crons, r."nextRunAt", r."update
        u."deactivatedAt" AS "ownerOff",
        (r.watch::jsonb -> 'mcpEvent' ->> 'serverId' IS NULL
          OR EXISTS (SELECT 1 FROM mcp_servers m WHERE m.id = r.watch::jsonb -> 'mcpEvent' ->> 'serverId')) AS "toolThere",
-       ends.statuses AS "lastEnds", ends.last_at AS "lastEndAt"
+       ends.statuses AS "lastEnds", ends.last_at AS "lastEndAt",
+       busy.skips AS "busySkips", busy.first_due AS "busyFirstDue",
+       (busy.first_due IS NOT NULL AND (r."lastRunAt" IS NULL OR r."lastRunAt" < busy.first_due)) AS "busyNotRun"
   FROM routines r
   JOIN bots b ON b.id = r."botId"
   JOIN spaces s ON s.id = r."spaceId"
@@ -139,13 +159,19 @@ SELECT r.id, r."botId", r."spaceId", r.active, r.crons, r."nextRunAt", r."update
                AND (status IN ('completed', 'failed') OR (status = 'cancelled' AND coalesce(error, '') <> ''))
              ORDER BY "createdAt" DESC LIMIT ${FAILING_RUNS}) e
   ) ends ON true
+  LEFT JOIN LATERAL (
+    SELECT sum(k.skips)::int AS skips, min(k.first_due) AS first_due
+      FROM sticks_routine_skips k WHERE k.routine = r.id AND k.day >= $1::date
+  ) busy ON true
  WHERE (r.active OR r."failurePaused")
    AND b."archivedAt" IS NULL AND s."pausedAt" IS NULL AND s."deletingAt" IS NULL`;
 
 /** Look at every routine now and write what was found. */
 export async function checkRoutines(query: SqlQuery, now: Date = new Date()): Promise<Check> {
   await query(ROUTINE_CHECKS_TABLE_SQL);
-  const rows = (await query(ROUTINES_SQL)) as RoutineRow[];
+  await query(ROUTINE_SKIPS_TABLE_SQL);
+  const firstDay = new Date(now.getTime() - BUSY_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const rows = (await query(ROUTINES_SQL, [firstDay])) as RoutineRow[];
   const problems = problemsOf(rows, now);
   await query(`INSERT INTO sticks_routine_checks (checked_at, routines, problems) VALUES ($1, $2, $3::jsonb)`, [
     now,

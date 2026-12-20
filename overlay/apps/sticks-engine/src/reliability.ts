@@ -26,7 +26,7 @@ import {
 } from "../../../packages/core/src/runs/run-error.ts";
 import { HARNESS_EVENTS_TABLE_SQL } from "./harness.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { ROUTINE_SKIPS_TABLE_SQL } from "./routine-busy-skip.js";
+import { NOT_RUN_MIN_SKIPS, ROUTINE_SKIPS_TABLE_SQL } from "./routine-busy-skip.js";
 import { type Check, countByKind, latestCheck, PROBLEM_MEANINGS, type ProblemKind, problemsByDay } from "./routine-doctor.js";
 
 export const ENGINE_STARTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_engine_starts (
@@ -141,9 +141,6 @@ export type Report = {
   /** The tools that made the changes left unchecked, most first: a read counted as a change shows up here. */
   uncheckedTools: Array<{ tool: string; count: number }>;
 };
-
-/** A routine needs this many skipped ticks, and no run since the first, before it counts as never running. */
-export const NOT_RUN_MIN_SKIPS = 2;
 
 type SkipRow = { day: string; stick: string; routine: string; skips: number | string; notRun: boolean };
 /** Ended runs and those of them with an unchecked_end, per day (the run's) and Stick. */
