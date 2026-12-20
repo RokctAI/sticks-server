@@ -4,12 +4,15 @@
 // there were, how many failed, how many the engine cancelled because they sat stuck, the most common reasons runs
 // failed, how often the engine started (every start is a restart or a deploy), how many jobs a start put back, and
 // which background jobs gave up, and what the daily routine check found (routine-doctor.ts: routines that are broken or
-// did not run when due). Counts, ids and the first line of system errors only: never a message, a prompt or a name.
+// did not run when due), and how many routine ticks were skipped because the Stick was still busy (routine-busy-skip.ts,
+// queue item 101), per day and per Stick, with the routines that have not run since their skips began. Counts, ids
+// and the first line of system errors only: never a message, a prompt or a name.
 //
 // Measure: the failed share of runs per week (failed + stuck-cancelled over all finished runs). The week of 9 to 12 Dec
 // was 12 failed of 21. A change that makes Sticks steadier shows as that share going down and staying down while
 // restarts go on, and as no dead jobs.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ROUTINE_SKIPS_TABLE_SQL } from "./routine-busy-skip.js";
 import { type Check, countByKind, latestCheck, PROBLEM_MEANINGS, type ProblemKind, problemsByDay } from "./routine-doctor.js";
 
 export const ENGINE_STARTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_engine_starts (
@@ -38,6 +41,20 @@ export type Day = {
   jobsRestored: number;
   /** Routines that day's routine check found broken or late (the last check of the day; 0 when none ran). */
   routineProblems: number;
+  /** Routine ticks skipped because the Stick was still busy (routine-busy-skip.ts). */
+  routineSkips: number;
+};
+
+/** One Stick's skipped routine ticks over the report's days, most first. */
+export type StickSkips = {
+  stick: string;
+  skips: number;
+  /** How many of its routines had a tick skipped. */
+  routines: number;
+  /** Routines skipped at least NOT_RUN_MIN_SKIPS times that have not run since their first skip in these days: the Stick is
+   * busy at every tick, so the routine never runs. */
+  notRun: string[];
+  days: Array<{ day: string; skips: number }>;
 };
 
 export type Report = {
@@ -47,7 +64,14 @@ export type Report = {
   deadJobs: Array<{ name: string; count: number }>;
   /** The latest daily routine check (null before the first), with a count per kind and what each kind means. */
   routines: (Check & { byKind: Record<ProblemKind, number>; meanings: Record<ProblemKind, string> }) | null;
+  /** Skipped routine ticks per Stick (queue item 101); Sticks with none are left out. */
+  skips: StickSkips[];
 };
+
+/** A routine needs this many skipped ticks, and no run since the first, before it counts as never running. */
+export const NOT_RUN_MIN_SKIPS = 2;
+
+type SkipRow = { day: string; stick: string; routine: string; skips: number | string; notRun: boolean };
 
 type StatusRow = { day: string; status: string; stuck: boolean; count: number | string };
 type StartRow = { day: string; starts: number | string; restored: number | string };
@@ -60,12 +84,13 @@ export function summarise(
   deadJobs: Array<{ name: string; count: number | string }>,
   routineDays: Array<{ day: string; problems: number }> = [],
   routineCheck: Check | null = null,
+  skipRows: SkipRow[] = [],
 ): Report {
   const days = new Map<string, Day>();
   const dayOf = (day: string) => {
     let found = days.get(day);
     if (!found) {
-      found = { day, runs: 0, completed: 0, failed: 0, stuckCancelled: 0, failedShare: 0, starts: 0, jobsRestored: 0, routineProblems: 0 };
+      found = { day, runs: 0, completed: 0, failed: 0, stuckCancelled: 0, failedShare: 0, starts: 0, jobsRestored: 0, routineProblems: 0, routineSkips: 0 };
       days.set(day, found);
     }
     return found;
@@ -88,6 +113,22 @@ export function summarise(
     day.jobsRestored += Number(row.restored) || 0;
   }
   for (const row of routineDays) dayOf(String(row.day).slice(0, 10)).routineProblems = Number(row.problems) || 0;
+  const sticks = new Map<string, { skips: number; routines: Map<string, { skips: number; notRun: boolean }>; days: Map<string, number> }>();
+  for (const row of skipRows) {
+    const skips = Number(row.skips) || 0;
+    const day = String(row.day).slice(0, 10);
+    dayOf(day).routineSkips += skips;
+    let stick = sticks.get(row.stick);
+    if (!stick) {
+      stick = { skips: 0, routines: new Map(), days: new Map() };
+      sticks.set(row.stick, stick);
+    }
+    stick.skips += skips;
+    stick.days.set(day, (stick.days.get(day) ?? 0) + skips);
+    const routine = stick.routines.get(row.routine) ?? { skips: 0, notRun: Boolean(row.notRun) };
+    routine.skips += skips;
+    stick.routines.set(row.routine, routine);
+  }
   const share = (bad: number, all: number) => (all > 0 ? Math.round((bad / all) * 1000) / 1000 : 0);
   const sorted = [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
   for (const day of sorted) day.failedShare = share(day.failed + day.stuckCancelled, ended.get(day.day) ?? 0);
@@ -102,13 +143,27 @@ export function summarise(
     starts: sum((d) => d.starts),
     jobsRestored: sum((d) => d.jobsRestored),
     routineProblems: sum((d) => d.routineProblems),
+    routineSkips: sum((d) => d.routineSkips),
   };
+  const skips: StickSkips[] = [...sticks.entries()]
+    .map(([stick, found]) => ({
+      stick,
+      skips: found.skips,
+      routines: found.routines.size,
+      notRun: [...found.routines.entries()]
+        .filter(([, r]) => r.notRun && r.skips >= NOT_RUN_MIN_SKIPS)
+        .map(([id]) => id)
+        .sort(),
+      days: [...found.days.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([day, count]) => ({ day, skips: count })),
+    }))
+    .sort((a, b) => b.skips - a.skips || a.stick.localeCompare(b.stick));
   return {
     days: sorted,
     total,
     reasons: reasons.map((r) => ({ reason: r.reason, count: Number(r.count) || 0 })),
     deadJobs: deadJobs.map((r) => ({ name: r.name, count: Number(r.count) || 0 })),
     routines: routineCheck ? { ...routineCheck, byKind: countByKind(routineCheck.problems), meanings: PROBLEM_MEANINGS } : null,
+    skips,
   };
 }
 
@@ -144,5 +199,25 @@ export async function reliabilityReport(query: SqlQuery, days: number, now: Date
     `SELECT name, count(*)::int AS count FROM sticks_jobs WHERE state = 'dead' AND updated_at >= $1 GROUP BY name ORDER BY 2 DESC, 1`,
     [since],
   )) as Array<{ name: string; count: number }>;
-  return summarise(statusRows, startRows, reasons, dead, await problemsByDay(query, since), await latestCheck(query));
+  return summarise(statusRows, startRows, reasons, dead, await problemsByDay(query, since), await latestCheck(query), await skipsSince(query, since));
+}
+
+/**
+ * Skipped routine ticks per day, Stick and routine since `since` (queue item 101). notRun: the routine still exists
+ * and has not run since its first skipped tick in these days (a routine skipped once and run since is fine).
+ */
+export async function skipsSince(query: SqlQuery, since: Date): Promise<SkipRow[]> {
+  await query(ROUTINE_SKIPS_TABLE_SQL);
+  const rows = (await query(
+    `WITH s AS (
+       SELECT day, stick, routine, skips, min(first_due) OVER (PARTITION BY routine) AS first_due
+         FROM sticks_routine_skips WHERE day >= $1::date
+     )
+     SELECT to_char(s.day, 'YYYY-MM-DD') AS day, s.stick, s.routine, s.skips,
+            (r.id IS NOT NULL AND (r."lastRunAt" IS NULL OR r."lastRunAt" < s.first_due)) AS "notRun"
+       FROM s LEFT JOIN routines r ON r.id = s.routine
+      ORDER BY 1, 2, 3`,
+    [since.toISOString().slice(0, 10)],
+  )) as SkipRow[];
+  return rows.map((row) => ({ ...row, day: String(row.day).slice(0, 10), skips: Number(row.skips) || 0, notRun: Boolean(row.notRun) }));
 }
