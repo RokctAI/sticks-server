@@ -1,0 +1,364 @@
+From 7f38b56156389918a755ba8e4565d0868df39eef Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 08:05:31 +0000
+Subject: [PATCH] Sticks: backup models behind the gateway start, and skip a
+ same-account out-of-credit backup
+
+Every backup model (STICKS_BACKUP_MODELS, patch 0046) was skipped with "The backup
+connection or request could not be prepared." The backup's key is looked up through the
+member's own connections, and with the engine's billing off (the hub's Pulsar wallet
+pays) that lookup refused it ("Connect that model provider first"). A model the gateway
+runs with no connection of the member's own now runs on the gateway key, as the main
+model does, for Groq too. When the main model failed because its account is out of
+credit, a backup on that same account (same provider, connection and key) is skipped as
+"Same account as the main model, which is out of credit." The fixed refusals that quote
+no key are named instead of the general reason. Fixed by Claude Duet (queue item 94).
+---
+ packages/adapter-kit/src/model-errors.ts      | 10 ++
+ .../adapters/src/models/model-selection.ts    |  9 ++
+ .../turn/run-model-gateway-backups.test.ts    | 92 +++++++++++++++++++
+ packages/adapters/src/runs/turn/run-model.ts  | 30 +++++-
+ .../src/runtime/pi/pi-runtime-backups.ts      | 40 +++++++-
+ .../runtime/pi/pi-runtime-fallback.test.ts    | 52 +++++++++++
+ 6 files changed, 231 insertions(+), 2 deletions(-)
+ create mode 100644 packages/adapters/src/runs/turn/run-model-gateway-backups.test.ts
+
+diff --git a/packages/adapter-kit/src/model-errors.ts b/packages/adapter-kit/src/model-errors.ts
+index ca10d64..a658240 100644
+--- a/packages/adapter-kit/src/model-errors.ts
++++ b/packages/adapter-kit/src/model-errors.ts
+@@ -90,6 +90,16 @@ function isAccountExhaustion(text: string, statuses: ReadonlySet<number>): boole
+   return EXHAUSTION_SIGNAL.test(text) && !NOT_EXHAUSTION.test(text);
+ }
+ 
++/**
++ * Sticks: the provider says the account itself is out of credit, balance or quota (not a short rate window).
++ * A backup model on the same account will get the same answer, so the backup chooser skips it.
++ */
++export function isModelAccountExhausted(error: unknown): boolean {
++  const { text, statuses } = errorFacts(error);
++  if (isAccountExhaustion(text, statuses)) return true;
++  return statuses.size === 0 && OPENAI_CREDITS_EXHAUSTED.test(text) && !NOT_EXHAUSTION.test(text);
++}
++
+ /**
+  * The provider refused the connection's own credential: a bad key, or a sign-in that was
+  * revoked or expired. Retrying that connection cannot help; another connection can.
+diff --git a/packages/adapters/src/models/model-selection.ts b/packages/adapters/src/models/model-selection.ts
+index 437bad4..b93a5d9 100644
+--- a/packages/adapters/src/models/model-selection.ts
++++ b/packages/adapters/src/models/model-selection.ts
+@@ -1402,3 +1402,12 @@ export function sticksBackupProviders(): string[] {
+   const raw = process.env.STICKS_BACKUP_MODELS ?? "";
+   return [...new Set(raw.split(",").map((part) => part.trim().split("/")[0]?.trim() ?? "").filter(Boolean))];
+ }
++
++/**
++ * Sticks (patch 0084): the gateway runs this provider and the hub pays for it: the deployment's own provider, or
++ * one named in STICKS_BACKUP_MODELS. Such a model needs no connection of the member's own.
++ */
++export function sticksGatewayRunsProvider(provider: string): boolean {
++  if (!process.env.STICKS_GATEWAY_URL) return false;
++  return provider === sticksHostedProvider() || sticksBackupProviders().includes(provider);
++}
+diff --git a/packages/adapters/src/runs/turn/run-model-gateway-backups.test.ts b/packages/adapters/src/runs/turn/run-model-gateway-backups.test.ts
+new file mode 100644
+index 0000000..a8124bd
+--- /dev/null
++++ b/packages/adapters/src/runs/turn/run-model-gateway-backups.test.ts
+@@ -0,0 +1,92 @@
++import { mkdtempSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { PINNED_PROVIDER_NOT_CONNECTED } from "../../models/model-selection.js";
++import type { ExecutorDeps } from "../executor/executor-deps.js";
++import { resolveConnectedModelKey } from "./run-model.js";
++
++// Sticks (patch 0084): backup models behind the model gateway run on the gateway key, like the main model.
++const scope = { userId: "member-example", spaceId: "space-example" };
++
++function setup() {
++  const deps = {
++    billingEnabled: false,
++    deploymentModelKey: "fake-gateway-key",
++    deploymentModelConfigured: true,
++    prisma: {
++      deploymentSettings: { findUnique: vi.fn(async () => null) },
++      space: { findFirst: vi.fn(async () => null) },
++      userModelPreference: { findFirst: vi.fn(async () => null) },
++      userModelCredential: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
++      organizationMember: { findFirst: vi.fn(async () => null) },
++    },
++    secretStore: { load: vi.fn(async () => null) },
++  } as unknown as ExecutorDeps;
++  return deps;
++}
++
++beforeEach(() => {
++  const secrets = mkdtempSync(join(tmpdir(), "sticks-secrets-"));
++  writeFileSync(join(secrets, "gateway_key"), "fake-gateway-key\n");
++  vi.stubEnv("STICKS_SECRETS_DIR", secrets);
++  vi.stubEnv("STICKS_GATEWAY_URL", "http://model-gateway.example:8080");
++  vi.stubEnv("PI_DEFAULT_PROVIDER", "anthropic");
++  vi.stubEnv("PI_DEFAULT_MODEL", "claude-sonnet-5-5");
++  vi.stubEnv(
++    "STICKS_BACKUP_MODELS",
++    "anthropic/claude-opus-5-5,anthropic/claude-haiku-5-5,groq/openai/gpt-oss-120b",
++  );
++});
++
++afterEach(() => vi.unstubAllEnvs());
++
++describe("backup models behind the model gateway", () => {
++  it.each([
++    ["anthropic", "claude-opus-5-5"],
++    ["anthropic", "claude-haiku-5-5"],
++  ])(
++    "runs %s/%s on the gateway key with no connection of the member's own",
++    async (provider, modelId) => {
++      const deps = setup();
++      const result = await resolveConnectedModelKey(
++        deps,
++        scope,
++        provider,
++        modelId,
++        undefined,
++        true,
++      );
++      expect(result.credential).toBeNull();
++      expect(result.resolved.apiKey).toBe("fake-gateway-key");
++    },
++  );
++
++  it("runs a backup on another provider the gateway holds a key for", async () => {
++    const deps = setup();
++    const result = await resolveConnectedModelKey(
++      deps,
++      scope,
++      "groq",
++      "openai/gpt-oss-120b",
++      undefined,
++      true,
++    );
++    expect(result.resolved.apiKey).toBe("fake-gateway-key");
++  });
++
++  it("still asks for a connection when no gateway runs the engine", async () => {
++    vi.stubEnv("STICKS_GATEWAY_URL", "");
++    const deps = setup();
++    await expect(
++      resolveConnectedModelKey(deps, scope, "anthropic", "claude-opus-5-5", undefined, true),
++    ).rejects.toThrow(PINNED_PROVIDER_NOT_CONNECTED);
++  });
++
++  it("still asks for a connection for a provider the gateway does not run", async () => {
++    const deps = setup();
++    await expect(
++      resolveConnectedModelKey(deps, scope, "openai", "gpt-5.5", undefined, true),
++    ).rejects.toThrow(PINNED_PROVIDER_NOT_CONNECTED);
++  });
++});
+diff --git a/packages/adapters/src/runs/turn/run-model.ts b/packages/adapters/src/runs/turn/run-model.ts
+index ba29888..707507a 100644
+--- a/packages/adapters/src/runs/turn/run-model.ts
++++ b/packages/adapters/src/runs/turn/run-model.ts
+@@ -66,8 +66,10 @@ import {
+   enabledOpenAiCompatibleModelIds,
+   findConnectedModelCredential,
+   hasHostedModelCredits,
++  isCatalogModelChoice,
+   ModelConnectionGoneError,
+   PINNED_PROVIDER_NOT_CONNECTED,
++  sticksGatewayRunsProvider,
+   UNKNOWN_PROVIDER_MODEL,
+   UnavailableModelForAuthError,
+   validateConnectedModelChoice,
+@@ -148,7 +150,11 @@ export async function fleetPrepareDeps(
+ }
+ 
+ function operatorModelKey(deps: ExecutorDeps, provider: string) {
+-  return provider === resolveDeploymentModel().provider ? deps.deploymentModelKey : undefined;
++  // Sticks (patch 0084): behind the model gateway the deployment key is the gateway key, which every provider the
++  // gateway runs takes (it swaps in that provider's own key), so a backup on another provider can start too.
++  return provider === resolveDeploymentModel().provider || sticksGatewayRunsProvider(provider)
++    ? deps.deploymentModelKey
++    : undefined;
+ }
+ 
+ /**
+@@ -666,6 +672,28 @@ export async function resolveConnectedModelKey(
+     return { credential: null, resolved };
+   }
+   const billingEnabled = await modelCreditBillingEnabled(deps);
++  // Sticks (patch 0084): a model the gateway runs (the hub pays, the engine's own billing is off) with no
++  // connection of the member's own runs on the gateway key, as the main model does. Before, each backup model
++  // (STICKS_BACKUP_MODELS) was refused here ("Connect that model provider first") and skipped as "could not
++  // be prepared" in every failed run.
++  if (
++    !billingEnabled &&
++    !credentialId &&
++    sticksGatewayRunsProvider(provider) &&
++    isCatalogModelChoice(provider, modelId) &&
++    !(await findConnectedModelCredential(deps.prisma, deps.secretStore, scope, provider, modelId))
++  ) {
++    const resolved = await resolveModelKey(
++      deps,
++      scope.userId,
++      scope.spaceId,
++      null,
++      provider,
++      modelId,
++      registerSecrets,
++    );
++    return { credential: null, resolved };
++  }
+   const hostedProvider = billingEnabled ? resolveDeploymentModel().provider : undefined;
+   const validationError = await validateConnectedModelChoice(
+     deps.prisma,
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime-backups.ts b/packages/adapters/src/runtime/pi/pi-runtime-backups.ts
+index a4467e2..c200ce7 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime-backups.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime-backups.ts
+@@ -1,7 +1,13 @@
+ import type { ModelsSimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
+ import type { AgentRunRequest } from "@rakazo/adapter-kit";
++import { isModelAccountExhausted } from "@rakazo/adapter-kit";
+ import { getLogger } from "@rakazo/logging";
+ import { estimateModelContextTokens } from "../../models/model-context.js";
++import { MODEL_PROVIDER_NOT_ALLOWED_ERROR } from "../../models/model-provider-allowlist.js";
++import {
++  PINNED_PROVIDER_NOT_CONNECTED,
++  UNKNOWN_PROVIDER_MODEL,
++} from "../../models/model-selection.js";
+ import { IMAGE_RETURNING_COMPUTER_TOOLS } from "../../models/model-vision.js";
+ import {
+   imagePartCount,
+@@ -41,6 +47,33 @@ function fallbackSeesImages(candidate: RuntimeModelTarget): boolean {
+   );
+ }
+ 
++/**
++ * Sticks (patch 0084): why a backup could not be prepared, for the refusals whose wording is fixed and quotes no
++ * credential (any other error keeps the general reason, so a key is never shown).
++ */
++const SAFE_PREPARE_REASONS = new Map<string, string>([
++  [PINNED_PROVIDER_NOT_CONNECTED, "No connection is set up for the backup model's provider."],
++  [MODEL_PROVIDER_NOT_ALLOWED_ERROR, "The backup model's provider is not allowed here."],
++  [UNKNOWN_PROVIDER_MODEL, "The backup model is not offered by its provider."],
++]);
++
++/**
++ * Sticks (patch 0084): the main model failed because its account is out of credit, and this backup would be
++ * billed to that same account (same provider, connection and key), so it would fail the same way.
++ */
++function sameAccountOutOfCredit(state: FallbackStreamState, config: AgentRunRequest["model"]) {
++  const main = state.request.model;
++  return (
++    state.primaryFailure !== undefined &&
++    isModelAccountExhausted(state.primaryFailure) &&
++    config.provider === main.provider &&
++    (config.connectionId ?? null) === (main.connectionId ?? null) &&
++    (config.baseUrl ?? null) === (main.baseUrl ?? null) &&
++    Boolean(config.apiKey) &&
++    config.apiKey === main.apiKey
++  );
++}
++
+ function unreadText(messages: TranscriptContext["messages"]) {
+   return unreadToolResults(messages).map((message) => ({
+     id: message.toolCallId,
+@@ -159,6 +192,10 @@ export function createBackupSelector(
+           skip("No credential is available for the backup model.");
+           continue;
+         }
++        if (sameAccountOutOfCredit(state, config)) {
++          skip("Same account as the main model, which is out of credit.");
++          continue;
++        }
+         const resolved = resolveRuntimeModel(config);
+         if (
+           !resolved.model ||
+@@ -203,7 +240,8 @@ export function createBackupSelector(
+           ...(typeof failure.code === "string" ? { "error.code": failure.code } : {}),
+           ...(typeof failure.status === "number" ? { "error.status": failure.status } : {}),
+         });
+-        skip("The backup connection or request could not be prepared.");
++        const known = error instanceof Error ? SAFE_PREPARE_REASONS.get(error.message) : undefined;
++        skip(known ?? "The backup connection or request could not be prepared.");
+       }
+     }
+     const first = deferred.entries().next().value;
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime-fallback.test.ts b/packages/adapters/src/runtime/pi/pi-runtime-fallback.test.ts
+index 0510f75..764c401 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime-fallback.test.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime-fallback.test.ts
+@@ -23,6 +23,7 @@ import type { Deferred } from "@rakazo/core/test-async";
+ import { deferred, flush } from "@rakazo/core/test-async";
+ import { getLogger } from "@rakazo/logging";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { PINNED_PROVIDER_NOT_CONNECTED } from "../../models/model-selection.js";
+ 
+ const providerState = vi.hoisted(() => ({
+   models: new Map<string, Record<string, unknown>>(),
+@@ -2192,6 +2193,57 @@ describe("Pi runtime ordered model fallback", () => {
+     expect(providerState.stream).toHaveBeenCalledTimes(1);
+   });
+ 
++  it("skips a backup on the main model's account when that account is out of credit", async () => {
++    // Sticks (patch 0084): the same key on the same provider is billed to the same account.
++    const sameAccount = { ...backupA, provider: primary.provider, id: "same-account" };
++    providerState.models.set(`${sameAccount.provider}/${sameAccount.id}`, sameAccount);
++    const input = request([
++      { provider: sameAccount.provider, id: sameAccount.id },
++      { provider: backupB.provider, id: backupB.id },
++    ]);
++    input.resolveFallbackModel = async (provider, id) => ({
++      provider,
++      id,
++      apiKey: provider === primary.provider ? "fake-primary-key" : "fake-backup-key",
++    });
++    const outOfCredit =
++      '400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the API."}}';
++    providerState.stream.mockImplementation((target: Model<"openai-completions">) =>
++      stream(target, message(target, [], "error", outOfCredit)),
++    );
++    const error = await run(input).catch((error: Error) => error);
++    expect(JSON.parse((error as Error).message).backups).toEqual([
++      {
++        provider: sameAccount.provider,
++        modelId: sameAccount.id,
++        status: "skipped",
++        reason: "Same account as the main model, which is out of credit.",
++      },
++      expect.objectContaining({ provider: backupB.provider, status: "failed" }),
++    ]);
++    expect(providerState.stream).toHaveBeenCalledTimes(2);
++  });
++
++  it("names a backup's fixed refusal instead of the general reason", async () => {
++    // Sticks (patch 0084): "Connect that model provider first" quotes no credential, so it is named.
++    const input = request([{ provider: backupA.provider, id: backupA.id }]);
++    input.resolveFallbackModel = async () => {
++      throw new Error(PINNED_PROVIDER_NOT_CONNECTED);
++    };
++    providerState.stream.mockImplementation((target: Model<"openai-completions">) =>
++      stream(target, message(target, [], "error", "429 quota exhausted")),
++    );
++    const error = await run(input).catch((error: Error) => error);
++    expect(JSON.parse((error as Error).message).backups).toEqual([
++      {
++        provider: backupA.provider,
++        modelId: backupA.id,
++        status: "skipped",
++        reason: "No connection is set up for the backup model's provider.",
++      },
++    ]);
++  });
++
+   it.each(["primary", "backup"] as const)(
+     "does not reuse a recovered %s call's error on a later failed call",
+     async (recovered) => {
+-- 
+2.43.0
+
