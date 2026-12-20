@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 20 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: set_duty takes company hours and always on
+
+The duty tool's definition gets two fields the Sticks engine now answers:
+company_hours (the chief of staff sets the business's working hours, which
+every Stick without hours of its own follows) and always_on (a Stick stays
+on duty around the clock whatever the company's hours). hours:null now
+means follow the company's hours. It also tells the Stick that work a
+person gives it after hours is approved overtime, and to finish work still
+under way when the day ends. Built by Claude Duet.
+---
+ .../tools/builtin-sticks.tool-definition.ts   | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index b28121b..7ca2ef7 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -11,6 +11,19 @@ const folder = str("Folder, default INBOX");
+ export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects", "manufacturing", "maintenance", "quality", "plan"];
+ const area = { type: "string", enum: STICKS_PULSAR_AREAS, description: "The Pulsar area" };
+ 
++/** Weekly hours for set_duty: a time zone and, per day mon to sun, a list of ["HH:MM","HH:MM"]. */
++const weeklyHours = (description: string) => ({
++  ...obj({
++    tz: str("Time zone, such as Africa/Johannesburg"),
++    days: {
++      type: "object",
++      description: 'mon to sun, each a list of ["HH:MM","HH:MM"]; a day left out is a rest day',
++      additionalProperties: { type: "array", items: { type: "array", items: str() } },
++    },
++  }),
++  description,
++});
++
+ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "calculate",
+@@ -28,11 +41,13 @@ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "set_duty",
+     description:
+-      "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people.",
++      "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on.",
+     inputSchema: obj({
+       off: obj({ until: { type: "string", format: "date-time" }, reason: str() }),
+       on: { type: "boolean" },
+-      hours: obj({ tz: str(), days: { type: "object", additionalProperties: { type: "array", items: { type: "array", items: str() } } } }),
++      always_on: { type: "boolean", description: "On duty around the clock, whatever the company's hours" },
++      hours: weeklyHours("This Stick's own weekly hours; null to follow the company's hours"),
++      company_hours: weeklyHours("Chief of staff only: the business's working hours for every Stick that has none of its own"),
+     }),
+   },
+   {
+-- 
+2.43.0
+

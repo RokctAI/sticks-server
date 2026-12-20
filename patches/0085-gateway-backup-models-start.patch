@@ -54,7 +54,7 @@ index 437bad4..b93a5d9 100644
  }
 +
 +/**
-+ * Sticks (patch 0084): the gateway runs this provider and the hub pays for it: the deployment's own provider, or
++ * Sticks (patch 0085): the gateway runs this provider and the hub pays for it: the deployment's own provider, or
 + * one named in STICKS_BACKUP_MODELS. Such a model needs no connection of the member's own.
 + */
 +export function sticksGatewayRunsProvider(provider: string): boolean {
@@ -75,7 +75,7 @@ index 0000000..a8124bd
 +import type { ExecutorDeps } from "../executor/executor-deps.js";
 +import { resolveConnectedModelKey } from "./run-model.js";
 +
-+// Sticks (patch 0084): backup models behind the model gateway run on the gateway key, like the main model.
++// Sticks (patch 0085): backup models behind the model gateway run on the gateway key, like the main model.
 +const scope = { userId: "member-example", spaceId: "space-example" };
 +
 +function setup() {
@@ -179,7 +179,7 @@ index ba29888..707507a 100644
  
  function operatorModelKey(deps: ExecutorDeps, provider: string) {
 -  return provider === resolveDeploymentModel().provider ? deps.deploymentModelKey : undefined;
-+  // Sticks (patch 0084): behind the model gateway the deployment key is the gateway key, which every provider the
++  // Sticks (patch 0085): behind the model gateway the deployment key is the gateway key, which every provider the
 +  // gateway runs takes (it swaps in that provider's own key), so a backup on another provider can start too.
 +  return provider === resolveDeploymentModel().provider || sticksGatewayRunsProvider(provider)
 +    ? deps.deploymentModelKey
@@ -191,7 +191,7 @@ index ba29888..707507a 100644
      return { credential: null, resolved };
    }
    const billingEnabled = await modelCreditBillingEnabled(deps);
-+  // Sticks (patch 0084): a model the gateway runs (the hub pays, the engine's own billing is off) with no
++  // Sticks (patch 0085): a model the gateway runs (the hub pays, the engine's own billing is off) with no
 +  // connection of the member's own runs on the gateway key, as the main model does. Before, each backup model
 +  // (STICKS_BACKUP_MODELS) was refused here ("Connect that model provider first") and skipped as "could not
 +  // be prepared" in every failed run.
@@ -239,7 +239,7 @@ index a4467e2..c200ce7 100644
  }
  
 +/**
-+ * Sticks (patch 0084): why a backup could not be prepared, for the refusals whose wording is fixed and quotes no
++ * Sticks (patch 0085): why a backup could not be prepared, for the refusals whose wording is fixed and quotes no
 + * credential (any other error keeps the general reason, so a key is never shown).
 + */
 +const SAFE_PREPARE_REASONS = new Map<string, string>([
@@ -249,7 +249,7 @@ index a4467e2..c200ce7 100644
 +]);
 +
 +/**
-+ * Sticks (patch 0084): the main model failed because its account is out of credit, and this backup would be
++ * Sticks (patch 0085): the main model failed because its account is out of credit, and this backup would be
 + * billed to that same account (same provider, connection and key), so it would fail the same way.
 + */
 +function sameAccountOutOfCredit(state: FallbackStreamState, config: AgentRunRequest["model"]) {
@@ -306,7 +306,7 @@ index 0510f75..764c401 100644
    });
  
 +  it("skips a backup on the main model's account when that account is out of credit", async () => {
-+    // Sticks (patch 0084): the same key on the same provider is billed to the same account.
++    // Sticks (patch 0085): the same key on the same provider is billed to the same account.
 +    const sameAccount = { ...backupA, provider: primary.provider, id: "same-account" };
 +    providerState.models.set(`${sameAccount.provider}/${sameAccount.id}`, sameAccount);
 +    const input = request([
@@ -337,7 +337,7 @@ index 0510f75..764c401 100644
 +  });
 +
 +  it("names a backup's fixed refusal instead of the general reason", async () => {
-+    // Sticks (patch 0084): "Connect that model provider first" quotes no credential, so it is named.
++    // Sticks (patch 0085): "Connect that model provider first" quotes no credential, so it is named.
 +    const input = request([{ provider: backupA.provider, id: backupA.id }]);
 +    input.resolveFallbackModel = async () => {
 +      throw new Error(PINNED_PROVIDER_NOT_CONNECTED);

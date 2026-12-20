@@ -64,6 +64,20 @@ describe("keep-going after a run (wired through the run-finished hook)", () => {
     expect(await keepGoingAfterRun(d, E)).toBe("resting");
     expect(queued).toHaveLength(0);
   });
+  it("outside hours with overtime: work goes on, or the Stick is told once to ask whether to keep going", async () => {
+    const working = deps(db({ goal: "x", done: false }), reader(), false);
+    working.d.overtime = async () => ({ choice: "work", limit: 120 });
+    expect(await keepGoingAfterRun(working.d, E)).toBe("overtime: continue");
+    expect(working.queued).toHaveLength(1);
+    const asking = deps(db({ goal: "x", done: false }), reader(), false);
+    asking.d.overtime = async () => ({ choice: "ask", limit: 120 });
+    expect(await keepGoingAfterRun(asking.d, E)).toBe("overtime ask");
+    expect(asking.queued[0]!.prompt).toContain("overtime limit (2 hours");
+    const resting = deps(db({ goal: "x", done: false }), reader(), false);
+    resting.d.overtime = async () => ({ choice: "rest", limit: 120 });
+    expect(await keepGoingAfterRun(resting.d, E)).toBe("resting");
+    expect(resting.queued).toHaveLength(0);
+  });
   it("only completed runs count", async () => {
     expect(await keepGoingAfterRun(deps(db({ goal: "x", done: false }), reader()).d, { ...E, outcome: "failed" })).toBe("not completed");
   });

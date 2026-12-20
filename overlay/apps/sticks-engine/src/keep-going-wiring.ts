@@ -3,11 +3,13 @@
 // (patch 0006, runFinishedHooks); this reads what the Stick still has open (its tickets, its scratchpad, and the
 // chat's goal if one is set), asks keep-going.ts, and when the answer is "continue" queues one follow-up run with
 // the continue text, the same way upstream queues a group handoff (a task and a queued run, then run.continue).
-// It respects working hours and off duty (duty.ts): a resting Stick is not pushed on.
+// It respects working hours and off duty (duty.ts): a resting Stick is not pushed on, except for overtime
+// (overtime.ts): work a person gave after hours, or work still running when the day ended, up to the limit.
 // The goal: a person (or the Stick) sets a goal on a chat through the built-in "goal" plugin. Until the Stick
 // marks it done, the goal counts as open work, so the Stick keeps going toward it within keep-going's caps.
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { onRunFinished, type KeepGoingStore, type Item, type Snapshot } from "./keep-going.js";
+import { ASK_FOR_OVERTIME } from "./overtime.js";
 
 export const GOALS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_goals (
   thread_id text PRIMARY KEY,
@@ -95,6 +97,8 @@ export type KeepGoingDeps = {
   read: SnapshotReader;
   settings: () => { enabled: boolean; maxNoProgress: number; maxPerDay: number; gapSeconds: number };
   onDuty: (botId: string, at: Date) => Promise<boolean>;
+  /** Outside working hours: whether the Stick works overtime, asks to go on, or rests (overtime.ts). */
+  overtime?: (e: RunFinished, at: Date) => Promise<{ choice: "work" | "ask" | "rest"; limit: number }>;
   /** True while the docker (or this tenant) is being moved: nothing new is started. */
   draining?: (e: RunFinished) => boolean;
   /** True when the run ended near the credit limit: the Stick wrapped up and waits for the renewal. */
@@ -110,7 +114,18 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
   if (e.outcome !== "completed") return "not completed";
   if (deps.draining?.(e)) return "moving";
   if (deps.creditsHold?.(e)) return "credits wrap-up";
-  if (!(await deps.onDuty(e.botId, now))) return "resting";
+  let overtime = false;
+  if (!(await deps.onDuty(e.botId, now))) {
+    const ot = await deps.overtime?.(e, now);
+    if (!ot || ot.choice === "rest") return "resting";
+    if (ot.choice === "ask") {
+      const run = await deps.read.run(e.runId);
+      if (!run) return "no run";
+      await deps.queueFollowUp(e, run.userId, ASK_FOR_OVERTIME(ot.limit), deps.settings().gapSeconds);
+      return "overtime ask";
+    }
+    overtime = true;
+  }
   const got = await snapshotFor(deps.read, deps.query, e);
   if (!got) return "no run";
   const decision = await onRunFinished(
@@ -121,7 +136,7 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
     (_bot, text, delay) => deps.queueFollowUp(e, got.userId, text, delay),
     now,
   );
-  return decision.outcome;
+  return overtime ? `overtime: ${decision.outcome}` : decision.outcome;
 }
 
 export function goalPluginDocument(engineUrl: string): unknown {
