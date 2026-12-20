@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMPANY_TEMPLATES_PATH } from "./company-templates.js";
-import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_INSTRUCTIONS, WORKING_HOURS_ASK, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH, ONBOARDING_HEALTH_CHECK } from "./onboarding-sessions.js";
+import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_INSTRUCTIONS, WORKING_HOURS_ASK, VAT_REGISTRATION_ASK, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH, ONBOARDING_HEALTH_CHECK } from "./onboarding-sessions.js";
 
 function fakeDb() {
   const rows = new Map<string, { token: string; stick_id: string | null }>();
@@ -134,6 +134,12 @@ describe("keepAsChiefOfStaff", () => {
     expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain(WORKING_HOURS_ASK);
     expect(WORKING_HOURS_ASK).toContain("company_hours");
     expect(WORKING_HOURS_ASK).toContain("ask once");
+  });
+  it("tells the chief of staff that VAT applies only to a business registered for VAT (Ray 2026-12-20)", () => {
+    expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain(VAT_REGISTRATION_ASK);
+    expect(VAT_REGISTRATION_ASK).toContain("only when it is registered for VAT");
+    expect(VAT_REGISTRATION_ASK).toContain("no input VAT claimed");
+    expect(VAT_REGISTRATION_ASK).toContain("only on the owner's word");
   });
   it("archives, never deletes, on a plan without AI", async () => {
     const { q, calls } = fake();

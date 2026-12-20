@@ -7,4 +7,4 @@ Push back when: asked to mark a standard-rated item as zero-rated to drop the pr
 
 ## ZA
 Consumer Protection Act: product descriptions and labels must be true; no misleading claims about origin, quality or contents.
-VAT templates: standard 15%; zero-rated basic foods (brown bread, maize meal, samp, rice, dried beans, lentils, eggs, milk, fresh fruit and vegetables, vegetable oil except olive oil, pilchards and the rest of Schedule 2 Part B of the VAT Act); exempt supplies.
+VAT templates (only for a VAT-registered company): standard 15%; zero-rated basic foods (brown bread, maize meal, samp, rice, dried beans, lentils, eggs, milk, fresh fruit and vegetables, vegetable oil except olive oil, pilchards and the rest of Schedule 2 Part B of the VAT Act); exempt supplies.
