@@ -35,7 +35,7 @@ import { companyName } from "./company-name.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
-import { ensureHiringRule } from "./hiring.js";
+import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { secondTryAfterFailure } from "./routine-second-try.js";
@@ -44,7 +44,7 @@ import { checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-doctor.js";
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
-import { mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
+import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount } from "./account-delete.js";
 import { type Tenant, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
@@ -128,7 +128,8 @@ import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
-import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore } from "./duty.js";
+import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours } from "./duty.js";
+import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
@@ -1208,6 +1209,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   {
     const duty = new DutyStore(sql);
     await duty.ensure();
+    const overtimeStore = new OvertimeStore(sql);
+    await overtimeStore.ensure();
     routineGates.push(async (routine, at) => dutyState(await duty.get(routine.botId), at).on_duty);
     // A routine that comes round often skips its tick while the Stick is still busy, so ticks don't pile up behind a
     // long run or after an outage (queue item 87, routine-busy-skip.ts). Pushed last: asked only when the other gates allow.
@@ -1228,24 +1231,88 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     };
     const dutyUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
     if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.duty, dutyPluginDocument(dutyUrl));
+    // Company hours (duty.ts): the chief of staff sets them through the plugin (engine secret, its own Stick must be
+    // a chief of staff); a person through the app must be the business's owner or admin. Every member may read them.
+    const mayKeepCompanyHours = async (c: { req: { header: (n: string) => string | undefined; raw: Request } }, stick: StickRef) => {
+      const secret = engineSecretFrom(dir);
+      if (secret !== undefined && bearerMatches(c.req.header("authorization"), secret)) {
+        const rows = (await sql(`SELECT "spawnKey", description FROM bots WHERE id = $1`, [stick.id])) as Array<{ spawnKey: string | null; description: string | null }>;
+        return rows[0] !== undefined && hiringKind(rows[0]) === "chief";
+      }
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      const person = raw ? await signedPersonOf(sql, raw) : undefined;
+      return person !== undefined && person.org === stick.org && holdsOrgAdminRole(person.role);
+    };
+    const companyHoursView = async (org: string) => {
+      const held = await duty.companyHours(org);
+      return { hours: held?.hours ?? null, source: held?.source ?? null, overtime_minutes: await overtimeStore.limitForOrg(org) };
+    };
     handles.app.get("/internal/duty", async (c) => {
       const bot = await botOf(c.req.query("stick"), c.req.query("thread"));
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
       if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
       const d = await duty.get(bot.id);
-      return c.json({ stick: bot.id, hours: d.hours, ...dutyState(d, new Date()) });
+      return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...dutyState(d, new Date()) });
     });
     handles.app.post("/internal/duty", async (c) => {
-      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; company_hours?: unknown };
       const bot = await botOf(body.stick_id, body.thread_id);
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
       if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
       try {
-        return c.json({ stick: bot.id, ...(await applyDutyChange(duty, bot.id, body, new Date())) });
+        if (body.company_hours !== undefined) {
+          if (!(await mayKeepCompanyHours(c, bot))) return c.json({ error: "only the chief of staff or the business's owner sets the company's hours" }, 403);
+          await duty.setCompanyHours(bot.org, body.company_hours === null ? null : parseHours(body.company_hours), "owner");
+        }
+        const state = await applyDutyChange(duty, bot.id, body, new Date());
+        const d = await duty.get(bot.id);
+        return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...state });
       } catch (error) {
         if (error instanceof DutyError) return c.json({ error: error.message }, 400);
         throw error;
       }
+    });
+    // Overtime (overtime.ts): one Stick's stretches for anyone who may act for it; every Stick's for the owner or an admin.
+    handles.app.get("/internal/overtime", async (c) => {
+      const stick = c.req.query("stick");
+      const limit = Number(c.req.query("limit") ?? 50);
+      if (stick) {
+        const bot = await botOf(stick, undefined);
+        if (!bot) return c.json({ error: "unknown Stick" }, 404);
+        if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
+        return c.json({ overtime: await overtimeStore.list({ botId: bot.id }, limit) });
+      }
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      const person = raw ? await signedPersonOf(sql, raw) : undefined;
+      if (!person || !holdsOrgAdminRole(person.role)) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ overtime: await overtimeStore.list({ org: person.org }, limit) });
+    });
+    // The app's read of the business's hours, for the signed-in person's organization; POST is owner or admin only.
+    handles.app.get("/internal/company/hours", async (c) => {
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      const person = raw ? await signedPersonOf(sql, raw) : undefined;
+      if (!person) return c.json({ error: "unauthorized" }, 401);
+      return c.json(await companyHoursView(person.org));
+    });
+    handles.app.post("/internal/company/hours", async (c) => {
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      const person = raw ? await signedPersonOf(sql, raw) : undefined;
+      if (!person) return c.json({ error: "unauthorized" }, 401);
+      if (!holdsOrgAdminRole(person.role)) return c.json({ error: "only the business's owner or an admin sets its hours" }, 403);
+      const body = (await c.req.json().catch(() => ({}))) as { hours?: unknown; overtime_minutes?: unknown };
+      if (!("hours" in body) && !("overtime_minutes" in body)) return c.json({ error: "hours (null removes them) or overtime_minutes is required" }, 400);
+      try {
+        if ("hours" in body) await duty.setCompanyHours(person.org, body.hours === null ? null : parseHours(body.hours), "owner");
+        if ("overtime_minutes" in body) {
+          const m = body.overtime_minutes;
+          if (m !== null && (typeof m !== "number" || !Number.isInteger(m) || m < 0 || m > 720)) throw new DutyError("overtime_minutes must be whole minutes from 0 to 720, or null for the default");
+          if (!(await overtimeStore.setLimit(person.org, m as number | null))) throw new DutyError("set the business's hours first");
+        }
+      } catch (error) {
+        if (error instanceof DutyError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
+      return c.json(await companyHoursView(person.org));
     });
 
     // "Use this computer" (owner-computer.ts; Hermes idea 2026-12-11). Off by default; the desktop app allows it per
@@ -1441,6 +1508,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           read,
           settings: () => settings.get().keepGoing,
           onDuty: async (botId, at) => dutyState(await duty.get(botId), at).on_duty,
+          overtime: (ev, at) => overtimeAfterRun(duty, overtimeStore, ev, at),
           draining: (ev) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
           // Near the credit limit the Stick wraps up and waits for the renewal (credits-wrap-up.ts).
           creditsHold: (ev) => runCredits?.holding(ev.runId) ?? false,

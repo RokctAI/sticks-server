@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR } from "../../../packages/core/src/runs/run-error.ts";
+import { accountKind, daysFrom, MAX_DAYS, NOT_RUN_MIN_SKIPS, summarise } from "./reliability.js";
 import { SKIPS_KEEP_DAYS } from "./routine-busy-skip.js";
-import { daysFrom, MAX_DAYS, NOT_RUN_MIN_SKIPS, summarise } from "./reliability.js";
 
 describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () => {
   it("counts runs, failures and stuck cancels per day, and the failed share of runs that ended", () => {
@@ -28,6 +29,8 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
       completed: 8,
       failed: 12,
       stuckCancelled: 0,
+      outOfCredit: 0,
+      creditsRefused: 0,
       failedShare: 0.6,
       starts: 3,
       jobsRestored: 4,
@@ -41,6 +44,8 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
       completed: 17,
       failed: 12,
       stuckCancelled: 1,
+      outOfCredit: 0,
+      creditsRefused: 0,
       failedShare: 0.406,
       starts: 4,
       jobsRestored: 4,
@@ -51,6 +56,64 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
     expect(report.deadJobs).toEqual([{ name: "history.compact", count: 1 }]);
     expect(report.routines).toBeNull();
     expect(report.skips).toEqual([]);
+    expect(report.account).toEqual({ outOfCredit: 0, creditsRefused: 0, lastOutOfCredit: null, runs: [] });
+  });
+
+  it("counts out-of-credit runs on the account line, apart from engine failures (queue item 95)", () => {
+    // 17 Dec as item 85 read it live: 14 ended, 7 failed, every one out of credit on the model account.
+    const report = summarise(
+      [
+        { day: "2026-12-17", status: "completed", stuck: false, account: null, count: 7 },
+        { day: "2026-12-17", status: "failed", stuck: false, account: "model", count: 7 },
+        { day: "2026-12-18", status: "completed", stuck: false, account: null, count: 6 },
+        { day: "2026-12-18", status: "failed", stuck: false, account: null, count: 1 },
+        { day: "2026-12-18", status: "failed", stuck: false, account: "credits", count: 2 },
+        { day: "2026-12-18", status: "cancelled", stuck: true, account: null, count: 1 },
+      ],
+      [],
+      [
+        { reason: "Your credit balance is too low to access the Anthropic API.", count: 7 },
+        { reason: "Model call failed", count: 1 },
+      ],
+      [],
+      [],
+      null,
+      [
+        { id: "run-7", at: new Date("2026-12-17T21:00:00Z") },
+        { id: "run-6", at: "2026-12-17T20:00:00.000Z" },
+      ],
+    );
+    expect(report.days[0]).toMatchObject({ failed: 7, outOfCredit: 7, creditsRefused: 0, failedShare: 0 });
+    // 1 failed + 1 stuck of 8 ended once the 2 credit refusals are left out.
+    expect(report.days[1]).toMatchObject({ failed: 3, outOfCredit: 0, creditsRefused: 2, failedShare: 0.25 });
+    expect(report.total).toMatchObject({ failed: 10, outOfCredit: 7, creditsRefused: 2, failedShare: round(2 / 15) });
+    expect(report.reasons).toEqual([{ reason: "Model call failed", count: 1 }]);
+    expect(report.account).toEqual({
+      outOfCredit: 7,
+      creditsRefused: 2,
+      lastOutOfCredit: "2026-12-17T21:00:00.000Z",
+      runs: [
+        { id: "run-7", at: "2026-12-17T21:00:00.000Z" },
+        { id: "run-6", at: "2026-12-17T20:00:00.000Z" },
+      ],
+    });
+  });
+
+  it("a day where every run ran out of credit has no engine failures", () => {
+    const report = summarise([{ day: "2026-12-17", status: "failed", stuck: false, account: "model", count: 3 }], [], [], []);
+    expect(report.days[0]).toMatchObject({ failed: 3, outOfCredit: 3, failedShare: 0 });
+    expect(report.total.failedShare).toBe(0);
+  });
+
+  it("tells a model account out of credit from the business's own credits and from other errors", () => {
+    expect(accountKind("Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing.")).toBe("model");
+    expect(accountKind("429 {\"error\":{\"type\":\"insufficient_quota\"}}")).toBe("model");
+    expect(accountKind("You exceeded your current quota, please check your plan and billing details.")).toBe("model");
+    expect(accountKind(STICKS_CREDITS_OUT_ERROR)).toBe("credits");
+    expect(accountKind(STICKS_DAILY_CAP_ERROR)).toBe("credits");
+    expect(accountKind("Model call failed")).toBeNull();
+    expect(accountKind("Bot has no computer")).toBeNull();
+    expect(accountKind(null)).toBeNull();
   });
 
   it("adds what the daily routine check found (queue item 89)", () => {
@@ -92,6 +155,7 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
       [],
       [],
       null,
+      [],
       [
         // s1's inbox watch is skipped at every tick and has not run since: it shows under notRun.
         { day: "2026-12-11", stick: "s1", routine: "inbox", skips: 20, notRun: true },
@@ -136,3 +200,5 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
     expect(daysFrom("1000")).toBe(MAX_DAYS);
   });
 });
+
+const round = (n: number) => Math.round(n * 1000) / 1000;

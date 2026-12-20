@@ -17,7 +17,33 @@ Ray: working hours, "off duty when told not to work", resting states.
 - `POST /internal/duty` with `stick_id` or `thread_id` and one of `{off:{until?, reason?}}`, `{on:true}`, `{hours}` or `{hours:null}`.
 - Both need the engine secret or a session of a member of the Stick's own organization, so one tenant can never read or change another tenant's Stick.
 
+## Company hours (Ray 2026-12-20)
+
+Ray: "Other sticks have to get working hours from company working hours"; "some sticks come set like in cortex but in normal tenants it's fine".
+
+- A business keeps its working hours once: `sticks_company_hours(org_id, hours, source)`, source `owner` or `default`.
+- A Stick with no hours of its own follows them. Its own hours, or `always_on`, always win, and nothing writes over them.
+- Not following them (stay on duty unless told otherwise): the chief of staff (its brief and Monday review run before the day starts, and it answers the owner any time), the platform's own Sticks (spawn keys `sticks-...` and `lesson-host:...`: onboarding, hub lead, senior chief of staff, reliability engineer, market watch, owner's PA, boards) and every Stick in the hub team's space.
+- When a business finishes onboarding, the chief of staff takes over and the business gets Monday to Friday 08:00 to 17:00 in its time zone (Pulsar's, else `STICKS_TIMEZONE`, else Africa/Johannesburg), only if it has no hours yet. The chief of staff asks the owner once in its first chat and saves the answer with `set_duty` `company_hours`.
+- Businesses that already exist are unchanged: no company hours means their Sticks stay always on, until the owner or the chief of staff sets hours.
+- A Stick that comes set up (a preset team such as Cortex's) gets its own hours or `always_on` when it is made, so the company's hours never apply to it.
+- `set_duty`: `hours` (own), `hours:null` (follow the company), `always_on:true`, `company_hours` (chief of staff only; patch 0084).
+- `GET /internal/duty` also answers `hours_from` (`own`, `company`, `always`, `none`) and `company_hours`.
+- `GET /internal/company/hours` (any member) and `POST /internal/company/hours {hours | null}` (owner or admin): the app's read and edit.
+- Meetings (rhythm.ts) use the chief of staff's own hours, else the company's, else 08:00 to 17:00.
+
+## Overtime (Ray 2026-12-20)
+
+Ray: Sticks given working hours refused jobs given after them; "Can't we give them overtime?" (overtime.ts).
+
+- Work a person gives a Stick after hours (in the app, on a messaging app, or from another Stick such as its manager) is approved overtime: the Stick does it, and keep-going carries it on while the last ask in that chat is under the overtime limit old.
+- Work still running when the day ends is finished, up to the limit after closing.
+- Past the limit the Stick is told once to ask whoever gave it the work whether to keep going, and it waits. A yes is a new ask in the chat, which starts the limit again.
+- The limit is 2 hours unless the business sets `overtime_minutes` (0 to 720) through `POST /internal/company/hours`.
+- Every stretch is written down in `sticks_overtime` (Stick, chat, why, from, to, whether it asked). `GET /internal/overtime?stick=ID` for one Stick, `GET /internal/overtime` for every Stick of the owner's business.
+- Unchanged: routines that were only scheduled still skip outside hours, and a Stick put off duty by the owner gets no overtime.
+
 ## Not yet
 
 - Keep-going now runs through `runFinishedHooks` and respects duty (see goal-loop.md).
-- The app's resting look (Sticks app thread).
+- The app's resting look and a company hours picker (Sticks app; queue).
