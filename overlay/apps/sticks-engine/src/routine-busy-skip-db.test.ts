@@ -9,11 +9,13 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { reliabilityReport } from "./reliability.js";
 import { busyRun } from "./routine-busy-skip.js";
 
 // Queue item 87, the part routine-busy-skip.test.ts could not check: on a real Postgres, with the engine's own tables
 // and login, the engine's routine gates skip an hourly routine's tick while its Stick is in a long run, and let it
-// run once the Stick is free. A daily routine still waits for the Stick instead of being skipped.
+// run once the Stick is free. A daily routine still waits for the Stick instead of being skipped. Each skip is counted
+// in the reliability report, per day and per Stick (queue item 101).
 const ORIGIN = "http://127.0.0.1:5173";
 // A fixture, not a credential. Kept apart from the header prefix so the header is built, not written out.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "0087";
@@ -118,6 +120,26 @@ describe("skip a routine tick while its Stick is busy, on a real database (queue
     await prisma.run.update({ where: { id: run.id }, data: { status: "completed", completedAt: new Date() } });
     expect(await busyRun(handles.sql, botId, due)).toBeUndefined();
     expect(await gatesAllow(hourly.id, due)).toBe(true);
+  });
+
+  it("counts each skipped tick in the reliability report, per day and per Stick, and lists a routine that never ran since (queue item 101)", async () => {
+    const due = new Date(Date.now() - 1000);
+    const watch = await routine("Price watch", new Date(due.getTime() - HOUR), due);
+    const run = await longRun(due, 40);
+    const before = await reliabilityReport(handles.sql, 1);
+    const had = before.skips.find((s) => s.stick === botId)?.skips ?? 0;
+    expect(await gatesAllow(watch.id, due)).toBe(false);
+    expect(await gatesAllow(watch.id, new Date(due.getTime() + 1))).toBe(false);
+    const report = await reliabilityReport(handles.sql, 1);
+    const mine = report.skips.find((s) => s.stick === botId);
+    expect(mine?.skips).toBe(had + 2);
+    expect(mine?.notRun).toContain(watch.id);
+    expect(report.total.routineSkips).toBe(before.total.routineSkips + 2);
+    expect(report.days.find((d) => d.day === due.toISOString().slice(0, 10))?.routineSkips).toBeGreaterThanOrEqual(2);
+    // Once the routine runs again, it is no longer listed as never running.
+    await prisma.routine.update({ where: { id: watch.id }, data: { lastRunAt: new Date() } });
+    expect((await reliabilityReport(handles.sql, 1)).skips.find((s) => s.stick === botId)?.notRun).not.toContain(watch.id);
+    await prisma.run.update({ where: { id: run.id }, data: { status: "completed", completedAt: new Date() } });
   });
 
   it("lets a daily routine wait for the busy Stick instead of skipping it", async () => {
