@@ -200,11 +200,10 @@ export const WORKING_HOURS_ASK =
   "When the owner changes the business's hours later, save them the same way.";
 /** VAT only when registered (Ray 2026-12-20). Onboarding asks it; the answer sets the business's Company at handover. */
 export const VAT_REGISTRATION_ASK =
-  "VAT: the business charges VAT only when it is registered for VAT (its Company in Pulsar has Registered for VAT " +
-  "ticked and its VAT number as the Tax ID). Until then it is not registered: no VAT on its quotes, orders or " +
-  "invoices, no tax invoices, and no input VAT claimed. If the owner said in onboarding that it is registered but " +
-  "gave no VAT number, ask for the number once; the company stays not registered until it has one. Change the " +
-  "company's VAT registration only on the owner's word.";
+  "VAT: the business charges VAT only when it is registered for VAT, and VAT unlocks only with its VAT number (the " +
+  "VAT number on its Company in Pulsar). Until then: no VAT on its quotes, orders or invoices, no tax invoices, and " +
+  "no input VAT claimed. If the owner said in onboarding that it is registered but gave no VAT number, ask for the " +
+  "number once; VAT stays locked until it has one. Change the company's VAT number only on the owner's word.";
 export const ONBOARDING_SUMMARY_PATH = "onboarding-summary.md";
 /** Replaces the onboarding instructions at finish: those name tools the chief of staff no longer has. */
 export const CHIEF_OF_STAFF_INSTRUCTIONS =
