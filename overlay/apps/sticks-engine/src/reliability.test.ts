@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR } from "../../../packages/core/src/runs/run-error.ts";
-import { accountKind, daysFrom, MAX_DAYS, summarise } from "./reliability.js";
+import { accountKind, daysFrom, MAX_DAYS, NOT_RUN_MIN_SKIPS, summarise } from "./reliability.js";
+import { SKIPS_KEEP_DAYS } from "./routine-busy-skip.js";
 
 describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () => {
   it("counts runs, failures and stuck cancels per day, and the failed share of runs that ended", () => {
@@ -34,6 +35,7 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
       starts: 3,
       jobsRestored: 4,
       routineProblems: 0,
+      routineSkips: 0,
     });
     expect(report.days[1]).toMatchObject({ runs: 12, stuckCancelled: 1, failedShare: 0.083 });
     expect(report.days[2]).toMatchObject({ runs: 0, starts: 1, failedShare: 0 });
@@ -48,10 +50,12 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
       starts: 4,
       jobsRestored: 4,
       routineProblems: 0,
+      routineSkips: 0,
     });
     expect(report.reasons).toEqual([{ reason: "Bot has no computer", count: 6 }]);
     expect(report.deadJobs).toEqual([{ name: "history.compact", count: 1 }]);
     expect(report.routines).toBeNull();
+    expect(report.skips).toEqual([]);
     expect(report.account).toEqual({ outOfCredit: 0, creditsRefused: 0, lastOutOfCredit: null, runs: [] });
   });
 
@@ -141,6 +145,51 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
     expect(report.routines?.problems).toHaveLength(3);
     expect(report.routines?.byKind).toMatchObject({ late: 2, tool_gone: 1, owner_off: 0 });
     expect(report.routines?.meanings.late).toContain("did not run");
+  });
+
+  it("counts routine ticks skipped while a Stick was busy, per day and per Stick (queue item 101)", () => {
+    const report = summarise(
+      [{ day: "2026-12-11", status: "completed", stuck: false, count: 2 }],
+      [],
+      [],
+      [],
+      [],
+      null,
+      [],
+      [
+        // s1's inbox watch is skipped at every tick and has not run since: it shows under notRun.
+        { day: "2026-12-11", stick: "s1", routine: "inbox", skips: 20, notRun: true },
+        { day: "2026-12-12", stick: "s1", routine: "inbox", skips: "24", notRun: true },
+        // Skipped, but it ran since: fine.
+        { day: "2026-12-12", stick: "s1", routine: "calendar", skips: 3, notRun: false },
+        // Skipped once and not run yet: one skip is not enough to say it never runs.
+        { day: "2026-12-12", stick: "s2", routine: "news", skips: 1, notRun: true },
+      ],
+    );
+    expect(report.days.map((d) => [d.day, d.routineSkips])).toEqual([
+      ["2026-12-11", 20],
+      ["2026-12-12", 28],
+    ]);
+    expect(report.days[1]).toMatchObject({ runs: 0, failedShare: 0 });
+    expect(report.total.routineSkips).toBe(48);
+    expect(report.skips).toEqual([
+      {
+        stick: "s1",
+        skips: 47,
+        routines: 2,
+        notRun: ["inbox"],
+        days: [
+          { day: "2026-12-11", skips: 20 },
+          { day: "2026-12-12", skips: 27 },
+        ],
+      },
+      { stick: "s2", skips: 1, routines: 1, notRun: [], days: [{ day: "2026-12-12", skips: 1 }] },
+    ]);
+    expect(NOT_RUN_MIN_SKIPS).toBe(2);
+  });
+
+  it("keeps skip counts as long as the longest report", () => {
+    expect(SKIPS_KEEP_DAYS).toBe(MAX_DAYS);
   });
 
   it("reads the days asked for, 7 by default, at most MAX_DAYS", () => {

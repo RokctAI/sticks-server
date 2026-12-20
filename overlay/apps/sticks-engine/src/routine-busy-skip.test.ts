@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUSY_SINCE_MS, BUSY_STALE_MS, OFTEN_MS, WORKING_STATUSES, busyGate, busyRun, comesOften, type BusySkip } from "./routine-busy-skip.js";
+import { BUSY_SINCE_MS, BUSY_STALE_MS, OFTEN_MS, SKIPS_KEEP_DAYS, WORKING_STATUSES, busyGate, busyRun, comesOften, recordSkip, type BusySkip } from "./routine-busy-skip.js";
 
 type Run = { id: string; botId: string; status: string; trigger: string; createdAt: Date; updatedAt: Date; wakeAt: Date | null };
 type Routine = { id: string; watch: string | null; lastRunAt: Date | null };
@@ -114,5 +114,29 @@ describe("skip a routine tick while its Stick is busy (queue item 87)", () => {
   it("asks for the oldest busy run of that Stick", async () => {
     const found = await busyRun(fakeDb([run({ id: "late", createdAt: ago(5 * min) }), run({ id: "early" })], []), "b1", due, now);
     expect(found?.id).toBe("early");
+  });
+
+  it("still skips the tick when counting the skip fails (queue item 101)", async () => {
+    const allowed = await busyGate(fakeDb([run()], [hourly]), async () => {
+      throw new Error("count failed");
+    }, () => now)(routine, due);
+    expect(allowed).toBe(false);
+  });
+});
+
+describe("count each skipped tick per day, Stick and routine (queue item 101)", () => {
+  it("adds one to the routine's row for the UTC day the tick was due, and drops counts past the keep days", async () => {
+    const calls: Array<{ text: string; values: unknown[] }> = [];
+    const query = async (text: string, values: unknown[] = []) => {
+      calls.push({ text, values });
+      return [];
+    };
+    await recordSkip(query, { routine: "r1", stick: "b1", due: "2026-12-19T23:30:00.000Z", busy_run: "run1", busy_trigger: "chat" });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.text).toContain("INSERT INTO sticks_routine_skips");
+    expect(calls[0]!.text).toContain("ON CONFLICT (day, stick, routine) DO UPDATE SET skips = sticks_routine_skips.skips + 1");
+    expect(calls[0]!.values).toEqual(["2026-12-19", "b1", "r1", new Date("2026-12-19T23:30:00.000Z")]);
+    expect(calls[1]!.text).toContain("DELETE FROM sticks_routine_skips WHERE day <");
+    expect(calls[1]!.values).toEqual([new Date(Date.parse("2026-12-19T23:30:00.000Z") - SKIPS_KEEP_DAYS * 86_400_000).toISOString().slice(0, 10)]);
   });
 });
