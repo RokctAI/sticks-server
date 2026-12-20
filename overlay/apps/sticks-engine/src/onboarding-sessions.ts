@@ -16,6 +16,7 @@ import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } fr
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { openPulsarSession } from "./pulsar-session.js";
 import { newOrg, reserveTenant } from "./tenants.js";
+import type { PrismaClient } from "../../../packages/db/src/index.ts";
 
 /**
  * Business health check added to the onboarding summary: the chief of staff starts on the gaps, not on guesses.
@@ -134,7 +135,7 @@ export async function sessionByStick(query: SqlQuery, stickId: unknown): Promise
  * Ends a finished signup: removes the Stick, then deletes its organization (cascading the space and everything in
  * it) and its user (cascading sign-ins and memberships), and forgets the session.
  */
-export async function endOnboardingSession(query: SqlQuery, key: string, summarise?: Summarise): Promise<void> {
+export async function endOnboardingSession(query: SqlQuery, key: string, summary?: OnboardingSummary): Promise<void> {
   await ensureTable(query);
   const rows = (await query(`SELECT org_id, user_id, tenant, ai_enabled, stick_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{
     org_id: string | null;
@@ -145,7 +146,7 @@ export async function endOnboardingSession(query: SqlQuery, key: string, summari
   }>;
   // Born in the tenant's own organization: the Stick stays as its chief of staff.
   if (rows[0]?.tenant && rows[0].stick_id) {
-    await keepAsChiefOfStaff(query, rows[0].stick_id, rows[0].ai_enabled !== false, summarise);
+    await keepAsChiefOfStaff(query, rows[0].stick_id, rows[0].ai_enabled !== false, summary);
     await closeOnboardingSession(query, key);
     return;
   }
@@ -162,15 +163,31 @@ export async function markSessionFinished(query: SqlQuery, key: string): Promise
 }
 
 /** Ends every signup that finished before `olderThan` but was never cleaned up (the engine stopped first). */
-export async function sweepFinishedSessions(query: SqlQuery, olderThan: Date, summarise?: Summarise): Promise<number> {
+export async function sweepFinishedSessions(query: SqlQuery, olderThan: Date, summary?: OnboardingSummary): Promise<number> {
   await ensureTable(query);
   const rows = (await query(`SELECT key FROM sticks_onboarding_sessions WHERE finished_at IS NOT NULL AND finished_at < $1`, [olderThan])) as Array<{ key: string }>;
-  for (const { key } of rows) await endOnboardingSession(query, key, summarise);
+  for (const { key } of rows) await endOnboardingSession(query, key, summary);
   return rows.length;
 }
 
 /** One cheap model call (the cheapest tier): the prompt in, the text out. */
 export type Summarise = (prompt: string) => Promise<string>;
+/** The onboarding chat of a Stick, oldest first, its words readable. */
+export type ChatReader = (stickId: string) => Promise<Array<{ role: string; blocks: unknown }>>;
+/** What the summary at finish needs: the model call and a way to read the chat. */
+export type OnboardingSummary = { summarise: Summarise; readChat: ChatReader };
+
+/**
+ * Reads a Stick's chat through upstream's Prisma client, as the system. The words of a chat are encrypted at rest,
+ * so a plain SQL read of messages.blocks gives no text: a summary built from it was empty (found 2026-12-20 on a real
+ * database, queue item 108).
+ */
+export function prismaChatReader(prisma: PrismaClient, asSystem: <T>(fn: () => Promise<T>) => Promise<T>): ChatReader {
+  return (stickId) =>
+    asSystem(() =>
+      prisma.message.findMany({ where: { thread: { botId: stickId } }, orderBy: [{ createdAt: "asc" }, { seq: "asc" }], select: { role: true, blocks: true } }),
+    );
+}
 
 export const CHIEF_OF_STAFF_SPAWN_KEY = "chief-of-staff";
 /** The chief of staff asks the business's hours once (Ray 2026-12-20, duty.ts "Company hours"). */
@@ -199,19 +216,16 @@ const MAX_TRANSCRIPT = 40_000;
  * goes into its own memory. On a plan without AI it is disabled (archived), never deleted. A failed summary is
  * skipped: the Stick is kept either way.
  */
-export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEnabled: boolean, summarise?: Summarise, now: Date = new Date()): Promise<void> {
+export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEnabled: boolean, summary?: OnboardingSummary, now: Date = new Date()): Promise<void> {
   const bot = (await query(`SELECT "spaceId", "userId" FROM bots WHERE id = $1`, [stickId])) as Array<{ spaceId: string; userId: string }>;
   if (!bot[0]) return;
-  if (summarise && aiEnabled) {
-    const lines = (await query(
-      `SELECT m.role, m.blocks FROM messages m JOIN threads t ON t.id = m."threadId" WHERE t."botId" = $1 ORDER BY m."createdAt", m.seq`,
-      [stickId],
-    )) as Array<{ role: string; blocks: unknown }>;
+  if (summary && aiEnabled) {
+    const lines = await summary.readChat(stickId);
     const transcript = lines.map((l) => `${l.role}: ${blocksText(l.blocks)}`).join("\n").slice(-MAX_TRANSCRIPT);
     if (transcript.trim()) {
       try {
-        const summary = (
-          await summarise(
+        const text = (
+          await summary.summarise(
             "Summarise this onboarding chat for the assistant who will keep working with this business. In English, as short " +
               "bullet points: the business, its people, its goals and anything they asked for or worried about. Facts only.\n" +
               ONBOARDING_HEALTH_CHECK +
@@ -219,12 +233,12 @@ export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEna
               transcript,
           )
         ).trim();
-        if (summary) {
+        if (text) {
           await query(
             `INSERT INTO memory_documents (id, "spaceId", "userId", "botId", scope, path, content, revision, "createdAt", "updatedAt")
              VALUES ($1, $2, $3, $4, 'bot', $5, $6, 1, $7, $7)
              ON CONFLICT ("spaceId", scope, "botId", path) DO UPDATE SET content = EXCLUDED.content, "updatedAt" = EXCLUDED."updatedAt"`,
-            [randomBytes(12).toString("hex"), bot[0].spaceId, bot[0].userId, stickId, ONBOARDING_SUMMARY_PATH, summary, now],
+            [randomBytes(12).toString("hex"), bot[0].spaceId, bot[0].userId, stickId, ONBOARDING_SUMMARY_PATH, text, now],
           );
         }
       } catch (error) {

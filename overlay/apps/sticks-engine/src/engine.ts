@@ -98,7 +98,7 @@ import { compactHistory } from "../../../packages/adapters/src/runtime/context/h
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
-import { endOnboardingSession, markSessionFinished, sessionByStick, startOnboardingSession, sweepFinishedSessions, type Summarise } from "./onboarding-sessions.js";
+import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
@@ -784,15 +784,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // One cheap summary of the onboarding chat (Ray 2026-12-07): the cheapest Auto tier, once, at finish.
     const summaryTier = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
     const summaryGateway = env.STICKS_GATEWAY_URL?.trim();
-    const onboardingSummary: Summarise | undefined =
+    const onboardingSummary: OnboardingSummary | undefined =
       summaryTier && summaryGateway
-        ? (prompt) =>
-            gatewayAsk({
-              baseFor: (p) => gatewayUrlFor(summaryGateway, p),
-              headersFor: (p) => gatewayHeaders(p, readGatewayKey()),
-              maxTokens: 600,
-              timeoutMs: 30_000,
-            })(summaryTier, prompt)
+        ? {
+            summarise: (prompt) =>
+              gatewayAsk({
+                baseFor: (p) => gatewayUrlFor(summaryGateway, p),
+                headersFor: (p) => gatewayHeaders(p, readGatewayKey()),
+                maxTokens: 600,
+                timeoutMs: 30_000,
+              })(summaryTier, prompt),
+            readChat: prismaChatReader(handles.prisma, (fn) => runAsSystem("sticks onboarding summary", fn)),
+          }
         : undefined;
     await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.hubOnboarding, onboardingPluginDocument(onboarding.engineUrl));
     const fail = (c: { json: (b: unknown, s: number) => Response }, error: unknown) => {

@@ -91,15 +91,17 @@ describe("keepAsChiefOfStaff", () => {
     const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
       calls.push({ sql, p });
       if (sql.includes("FROM bots WHERE id")) return [{ spaceId: "sp1", userId: "u1" }];
-      if (sql.includes("FROM messages m")) return [{ role: "user", blocks: [{ type: "text", text: "We sell shoes" }] }];
       return [];
     };
     return { q, calls };
   };
+  const chat = async () => [{ role: "user", blocks: [{ kind: "text", text: "We sell shoes" }] }];
   it("writes one summary and keeps the Stick with AI", async () => {
     const { q, calls } = fake();
     const now = new Date("2026-12-07T00:00:00Z");
-    await keepAsChiefOfStaff(q, "b1", true, async () => "- sells shoes", now);
+    const prompts: string[] = [];
+    await keepAsChiefOfStaff(q, "b1", true, { summarise: async (p) => (prompts.push(p), "- sells shoes"), readChat: chat }, now);
+    expect(prompts[0]).toContain("user: We sell shoes");
     const mem = calls.find((c) => c.sql.includes("INSERT INTO memory_documents"))!;
     expect(mem.p).toContain(ONBOARDING_SUMMARY_PATH);
     expect(mem.p).toContain("- sells shoes");
@@ -136,7 +138,7 @@ describe("keepAsChiefOfStaff", () => {
   it("archives, never deletes, on a plan without AI", async () => {
     const { q, calls } = fake();
     const now = new Date("2026-12-07T00:00:00Z");
-    await keepAsChiefOfStaff(q, "b1", false, async () => "x", now);
+    await keepAsChiefOfStaff(q, "b1", false, { summarise: async () => "x", readChat: chat }, now);
     expect(calls.some((c) => c.sql.includes("memory_documents") || c.sql.startsWith("DELETE"))).toBe(false);
     expect(calls.find((c) => c.sql.startsWith("UPDATE bots"))!.p[3]).toBe(now);
   });
