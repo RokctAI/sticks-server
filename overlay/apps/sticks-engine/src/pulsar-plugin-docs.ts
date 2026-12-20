@@ -79,19 +79,24 @@ export function documentsPluginDocument(engineUrl: string): unknown {
   };
 }
 
+/** The gateway takes only `payload` for the cmd's arguments (core http_api._gateway); any other top-level field is dropped. */
+function gatewayCall(cmd: string, payload: Record<string, unknown> = {}): { method: string; path: string; body: { cmd: string; payload: Record<string, unknown> } } {
+  return { method: "POST", path: GATEWAY_PATH, body: { cmd, payload } };
+}
+
 function documentsRequest(op: string, body: Record<string, unknown>, query?: URLSearchParams): { method: string; path: string; body?: unknown } {
   if (op === "result") {
     const readId = String(query?.get("read_id") ?? body.read_id ?? "");
     if (!/^[0-9a-f]{32}$/.test(readId)) throw new PulsarProxyError("bad read_id", 400);
-    return { method: "POST", path: GATEWAY_PATH, body: { cmd: "api.documents.parse_result", read_id: readId } };
+    return gatewayCall("api.documents.parse_result", { read_id: readId });
   }
-  if (op === "types") return { method: "POST", path: GATEWAY_PATH, body: { cmd: "api.documents.parser_types" } };
+  if (op === "types") return gatewayCall("api.documents.parser_types");
   if (op !== "parse") throw new PulsarProxyError("unknown operation", 404);
   const type = String(body.type ?? "");
   if (!(DOCUMENT_TYPES as readonly string[]).includes(type)) throw new PulsarProxyError("unknown document type", 400);
-  const payload: Record<string, unknown> = { cmd: "api.documents.parse", type };
+  const payload: Record<string, unknown> = { type };
   for (const k of ["file_base64", "kind", "text", "file_name"]) if (body[k] !== undefined) payload[k] = body[k];
-  return { method: "POST", path: GATEWAY_PATH, body: payload };
+  return gatewayCall("api.documents.parse", payload);
 }
 
 /** The OpenAPI document for one area. `find` and `get` are GET (read-only); the rest are POST (ask approval). */
