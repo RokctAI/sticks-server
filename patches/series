@@ -78,3 +78,4 @@
 0080-job-queue-retries-failed-jobs.patch
 0081-job-queue-journal.patch
 0082-turn-steers-see-tool-calls.patch
+0083-find-tool-keeps-builtin-definitions-whole.patch
