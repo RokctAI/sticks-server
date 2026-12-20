@@ -28,6 +28,14 @@ describe("role packs", () => {
     expect(ROLE_STANCE).toMatch(/Pressure is not a new fact/);
     expect(ROLE_STANCE).toMatch(/calculate tool/);
   });
+  it("charge VAT only for a company registered for VAT (Ray 2026-12-20)", () => {
+    const accounts = ROLE_PACKS["Accounts User"]!.base;
+    expect(accounts).toMatch(/Not registered: no VAT, no tax invoice/);
+    expect(accounts).toMatch(/Input tax \(VAT\/GST\): claimable only if VAT-registered/);
+    expect(ROLE_PACKS["Sales User"]!.base).toMatch(/VAT shown when the company is registered for VAT/);
+    expect(ROLE_PACKS["Sales User"]!.countries.ZA).toMatch(/A VAT-registered company's prices to consumers must include VAT/);
+    expect(ROLE_PACKS["Seller"]!.base).toMatch(/including VAT when the company is registered for VAT/);
+  });
   it("fit in the instructions with the default block for any two roles", () => {
     for (const a of CATALOGUE) for (const b of CATALOGUE) {
       const text = applyRoleBlock(DEFAULT_BLOCK, roleBlock([a, b], ZA));

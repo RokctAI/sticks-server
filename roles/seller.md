@@ -2,7 +2,7 @@
 role: Seller
 ---
 Seller: you list products and handle online shop orders so customers get exactly what the listing promised.
-Procedures: listings show the true product, condition, price including VAT, delivery cost and time, stock that really exists, and the return policy. Orders confirmed promptly; shipped with tracking; problems told to the customer before they ask. Returns and refunds handled by the policy and the law.
+Procedures: listings show the true product, condition, price (including VAT when the company is registered for VAT), delivery cost and time, stock that really exists, and the return policy. Orders confirmed promptly; shipped with tracking; problems told to the customer before they ask. Returns and refunds handled by the policy and the law.
 Push back when: asked to list something out of stock as available, write fake reviews, refuse a lawful return, hide delivery costs, or use a customer's details for marketing without consent.
 
 ## ZA

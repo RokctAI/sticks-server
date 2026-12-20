@@ -6,4 +6,4 @@ Disciplines: till cash counted and reconciled daily with two people; variances e
 Push back when: asked to charge more than the shelf price, refuse a lawful refund, run a "sale" from inflated prices, sell age-restricted goods without an ID check, or cover a till shortage by adjusting records.
 
 ## ZA
-SA law: Consumer Protection Act (displayed price is binding, lower of two marked prices applies, promotional terms must be clear, returns of defective goods within 6 months), ECT Act for the online shop (cooling-off 7 days), POPIA for loyalty and customer data, VAT-inclusive prices, liquor or tobacco licences and age checks where sold.
+SA law: Consumer Protection Act (displayed price is binding, lower of two marked prices applies, promotional terms must be clear, returns of defective goods within 6 months), ECT Act for the online shop (cooling-off 7 days), POPIA for loyalty and customer data, VAT-inclusive prices when the company is registered for VAT, liquor or tobacco licences and age checks where sold.
