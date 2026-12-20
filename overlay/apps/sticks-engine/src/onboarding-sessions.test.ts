@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMPANY_TEMPLATES_PATH } from "./company-templates.js";
-import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_INSTRUCTIONS, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH, ONBOARDING_HEALTH_CHECK } from "./onboarding-sessions.js";
+import { closeOnboardingSession, endOnboardingSession, openOnboardingSession, sessionByKey, sessionByStick, sessionSpawnKey, setSessionStick, sweepFinishedSessions, validSessionKey, keepAsChiefOfStaff, CHIEF_OF_STAFF_INSTRUCTIONS, WORKING_HOURS_ASK, CHIEF_OF_STAFF_SPAWN_KEY, ONBOARDING_SUMMARY_PATH, ONBOARDING_HEALTH_CHECK } from "./onboarding-sessions.js";
 
 function fakeDb() {
   const rows = new Map<string, { token: string; stick_id: string | null }>();
@@ -114,6 +114,24 @@ describe("keepAsChiefOfStaff", () => {
     expect(String(doc.p[5])).toContain("Influencer business");
     expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain("Never pick one for them");
     expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain(COMPANY_TEMPLATES_PATH);
+  });
+  it("asks the business's hours once and fills in the default week until then (Ray 2026-12-20)", async () => {
+    const calls: Array<{ sql: string; p: unknown[] }> = [];
+    const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
+      calls.push({ sql, p });
+      if (sql.includes("FROM bots WHERE id")) return [{ spaceId: "sp1", userId: "u1" }];
+      if (sql.includes('s."organizationId" AS org FROM bots b')) return [{ org: "o1" }];
+      if (sql.includes("INSERT INTO sticks_company_hours")) return [{ org_id: "o1" }];
+      return [];
+    };
+    await keepAsChiefOfStaff(q, "b1", true, undefined, new Date("2026-12-20T00:00:00Z"));
+    const filled = calls.find((c) => c.sql.includes("INSERT INTO sticks_company_hours"))!;
+    expect(filled.sql).toContain("DO NOTHING");
+    expect(filled.p[0]).toBe("o1");
+    expect(JSON.parse(String(filled.p[1]))).toEqual({ tz: "Africa/Johannesburg", days: { mon: [["08:00", "17:00"]], tue: [["08:00", "17:00"]], wed: [["08:00", "17:00"]], thu: [["08:00", "17:00"]], fri: [["08:00", "17:00"]] } });
+    expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain(WORKING_HOURS_ASK);
+    expect(WORKING_HOURS_ASK).toContain("company_hours");
+    expect(WORKING_HOURS_ASK).toContain("ask once");
   });
   it("archives, never deletes, on a plan without AI", async () => {
     const { q, calls } = fake();

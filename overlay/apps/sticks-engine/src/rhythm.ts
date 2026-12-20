@@ -8,7 +8,7 @@
 //     review). The chief of staff prepares the agenda; each person's assigned Stick sends a proxy update.
 //   - 6 or more people: a 15-minute MORNING HUDDLE on Tuesday to Friday at office start + 15 minutes (today's
 //     priorities and blockers). Monday has the team meeting instead.
-// Times follow the chief of staff's working hours (duty.ts); without them, office hours are 08:00 to 17:00.
+// Times follow the chief of staff's working hours, else the company's (duty.ts); without either, 08:00 to 17:00.
 // A meeting switched off by headcount comes back when headcount returns. One the owner paused stays paused.
 // The Monday meeting and the huddle also wait until the business has finished onboarding (onboarding-gate.ts), and
 // come back once it has; the Friday report does not wait.
@@ -117,7 +117,13 @@ export async function syncRhythm(
     const ready = await onboarding(lead).catch((): OnboardingState => "unknown");
     if (ready === "unknown") continue;
     const want = new Set(meetingsFor(Math.max(1, count)).filter((name) => ready === "done" || !WAITS_FOR_ONBOARDING.has(name)));
-    const duty = (await query(`SELECT hours FROM sticks_duty WHERE bot_id = $1`, [lead.id]).catch(() => [])) as Array<{ hours: Hours | null }>;
+    // The chief of staff's own hours, else the company's (duty.ts), else 08:00 to 17:00.
+    const duty = (await query(
+      `SELECT COALESCE(d.hours, c.hours) AS hours FROM bots b JOIN spaces s ON s.id = b."spaceId"
+         LEFT JOIN sticks_duty d ON d.bot_id = b.id LEFT JOIN sticks_company_hours c ON c.org_id = s."organizationId"
+        WHERE b.id = $1`,
+      [lead.id],
+    ).catch(() => [])) as Array<{ hours: Hours | null }>;
     const office = officeHours(duty[0]?.hours);
     for (const m of MEETINGS) {
       const rows = (await query(`SELECT id, active FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, m.name])) as Array<{ id: string; active: boolean }>;

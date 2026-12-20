@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { blocksText } from "./keep-going-wiring.js";
 
 import { OnboardingError } from "./hub-onboarding.js";
+import { fillDefaultCompanyHours } from "./duty.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { openPulsarSession } from "./pulsar-session.js";
@@ -172,6 +173,14 @@ export async function sweepFinishedSessions(query: SqlQuery, olderThan: Date, su
 export type Summarise = (prompt: string) => Promise<string>;
 
 export const CHIEF_OF_STAFF_SPAWN_KEY = "chief-of-staff";
+/** The chief of staff asks the business's hours once (Ray 2026-12-20, duty.ts "Company hours"). */
+export const WORKING_HOURS_ASK =
+  "Working hours: in your first chat with the owner after setup, ask once which days and hours the business works, " +
+  "in one short question. Save the answer with set_duty as company_hours (the time zone and each working day's " +
+  "times). Until then the business works Monday to Friday, 08:00 to 17:00; if the owner skips the question or does " +
+  "not know, keep that and do not ask again. Every Stick without hours of its own follows the company's hours; a " +
+  "Stick the owner gives its own hours, or tells to work around the clock, keeps that. You stay on call yourself. " +
+  "When the owner changes the business's hours later, save them the same way.";
 export const ONBOARDING_SUMMARY_PATH = "onboarding-summary.md";
 /** Replaces the onboarding instructions at finish: those name tools the chief of staff no longer has. */
 export const CHIEF_OF_STAFF_INSTRUCTIONS =
@@ -179,6 +188,8 @@ export const CHIEF_OF_STAFF_INSTRUCTIONS =
   "it from that chat (onboarding-summary.md in your memory). You work with the owner: keep the team and the work " +
   "on track, plan, follow up and help with whatever they need. Ask before any change that cannot be undone. You " +
   "are a Stick, never a bot, and you never name the engine.\n\n" +
+  WORKING_HOURS_ASK +
+  "\n\n" +
   companyOfferText();
 const MAX_TRANSCRIPT = 40_000;
 
@@ -233,4 +244,10 @@ export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEna
     `UPDATE bots SET "spawnKey" = $2, "disabledBuiltinTools" = $3, "archivedAt" = $4, instructions = $6, "updatedAt" = $5 WHERE id = $1`,
     [stickId, `${CHIEF_OF_STAFF_SPAWN_KEY}:${stickId}`, [], aiEnabled ? null : now, now, CHIEF_OF_STAFF_INSTRUCTIONS],
   );
+  // The business's default working week, until the owner gives theirs (duty.ts). A failure never stops the handover.
+  try {
+    await fillDefaultCompanyHours(query, stickId);
+  } catch (error) {
+    console.error(JSON.stringify({ level: "warn", event: "company_hours_default_failed", error: String(error) }));
+  }
 }
