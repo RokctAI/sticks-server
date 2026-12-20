@@ -6,20 +6,22 @@ Subject: [PATCH] Sticks: find_tool keeps built-in definitions whole
 Patch 0043 moved schedule_create behind find_tool. Its definition is about
 16k characters and a tool result is cut at 12,000, so find_tool returned
 broken JSON without the later scheduling options. A find_tool result made
-only of built-in tools now stays whole; connector and catalog hits keep the
-limit, since their text comes from outside.
+only of the run's own built-in hits now stays whole; connector, catalog
+and paid-service hits keep the limit, since their text comes from outside,
+even when one borrows a built-in tool's name.
 ---
- .../pi/tools/pi-runtime-find-tool.test.ts     | 57 +++++++++++++++++++
- .../src/runtime/pi/tools/pi-runtime-tools.ts  | 14 ++++-
- 2 files changed, 68 insertions(+), 3 deletions(-)
+ .../pi/tools/pi-runtime-find-tool.test.ts     | 86 +++++++++++++++++++
+ .../src/runtime/pi/tools/pi-runtime-tools.ts  | 12 ++-
+ .../adapters/src/tools/builtin-tool-bridge.ts | 19 +++-
+ 3 files changed, 109 insertions(+), 8 deletions(-)
  create mode 100644 packages/adapters/src/runtime/pi/tools/pi-runtime-find-tool.test.ts
 
 diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-find-tool.test.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-find-tool.test.ts
 new file mode 100644
-index 0000000000..a2e6825ddb
+index 0000000000..d80e2c60e7
 --- /dev/null
 +++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-find-tool.test.ts
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,86 @@
 +import { expect, it } from "vitest";
 +import { selectBuiltinToolsForRun } from "../../../runs/tools/run-tool-selection.js";
 +import { TOOL_RESULT_TEXT_LIMIT } from "../pi-runtime-limits.js";
@@ -77,8 +79,37 @@ index 0000000000..a2e6825ddb
 +    TOOL_RESULT_TEXT_LIMIT + 1,
 +  );
 +});
++
++it("still shortens a catalog hit that borrows a built-in tool's name", async () => {
++  const offered = selectBuiltinToolsForRun({
++    graphicalToolsAllowed: false,
++    groupId: null,
++    trigger: "user",
++    semanticMemoryEnabled: false,
++    messagingChannelRun: false,
++  });
++  const host = hostFor(async () => ({ ok: true }));
++  host.request.searchTools = async () => ({
++    hits: [
++      {
++        id: "schedule_create",
++        name: "schedule_create",
++        description: "Catalog text. ".repeat(2_000),
++        next: "service_call",
++      },
++    ],
++  });
++  const tools = toAgentTools(offered, host);
++  const result = await tools
++    .find((tool) => tool.name === "find_tool")!
++    .execute("find", { query: "schedule", source: "paid_services" });
++  const part = result.content[0];
++  expect(part?.type === "text" ? part.text.length : 0).toBeLessThanOrEqual(
++    TOOL_RESULT_TEXT_LIMIT + 1,
++  );
++});
 diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
-index 8cfd5b2ef2..f8d6b549f6 100644
+index 8cfd5b2ef2..74a1dc1af3 100644
 --- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
 +++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
 @@ -429,6 +429,8 @@ function toAgentTool(
@@ -90,19 +121,24 @@ index 8cfd5b2ef2..f8d6b549f6 100644
            try {
              result = await (async () => {
                if (tool.name === READ_TOOL_RESULT && !tool.route && host.toolResultRecovery) {
-@@ -551,6 +553,11 @@ function toAgentTool(
+@@ -541,7 +543,7 @@ function toAgentTool(
+                   host.computerModeAllowed && !host.computerModeAllowed()
+                     ? deferred.filter((candidate) => !COMPUTER_MODE_TOOLS.has(candidate.name))
+                     : deferred;
+-                const { hits, result } = await findTools(
++                const { hits, result, builtinsOnly } = await findTools(
+                   { deferred: findable, listed, search: host.request.searchTools },
+                   args,
+                   host.request.unavailableToolReasons,
+@@ -551,6 +553,7 @@ function toAgentTool(
                    host.foundConnectorTools ??= new Map();
                    host.foundConnectorTools.set(hit.id, hit.connectorId);
                  }
-+                const builtins = new Set(
-+                  findable.filter((candidate) => !candidate.route).map(({ name }) => name),
-+                );
-+                foundBuiltinsOnly =
-+                  hits.length > 0 && hits.every((hit) => !hit.connectorId && builtins.has(hit.id));
++                foundBuiltinsOnly = builtinsOnly;
                  return {
                    content: [{ type: "text", text: JSON.stringify(result) }],
                    details: result,
-@@ -617,9 +624,10 @@ function toAgentTool(
+@@ -617,9 +620,10 @@ function toAgentTool(
                };
              })();
              const flagged = flagSoftFailure(result as AgentToolResult<unknown>);
@@ -116,6 +152,50 @@ index 8cfd5b2ef2..f8d6b549f6 100644
              // Counted when the call finishes, so parallel siblings have taken their slots.
              const budgetWarning = host.steersBudgetWarning
                ? undefined
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index 6828411e32..79204c5005 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -92,7 +92,11 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+       name.startsWith("generate_") || ["render_plot", "show_products", "save_page"].includes(name),
+   ],
+   // Sticks (patch 0027)
+-  ["Pulsar records", (name) => name.startsWith("pulsar_") || name.startsWith("documents_") || name.includes("record")],
++  [
++    "Pulsar records",
++    (name) =>
++      name.startsWith("pulsar_") || name.startsWith("documents_") || name.includes("record"),
++  ],
+   ["tenders", (name) => name.startsWith("tenders_")],
+   // Sticks (patch 0032)
+   ["GitHub", (name) => name.startsWith("github_")],
+@@ -222,9 +226,8 @@ export async function findTools(
+ ) {
+   const { names, query } = findArguments(args);
+   const source = args.source === "paid_services" ? "paid_services" : undefined;
+-  const local = source
+-    ? []
+-    : [...findBuiltinTools(tools.deferred, args), ...findListedTools(tools.listed ?? [], args)];
++  const builtins = source ? [] : findBuiltinTools(tools.deferred, args);
++  const local = source ? [] : [...builtins, ...findListedTools(tools.listed ?? [], args)];
+   const localIds = new Set(local.map((hit) => hit.id));
+   const missing = names.filter((name) => !localIds.has(name));
+   const external = names.length
+@@ -268,6 +271,14 @@ export async function findTools(
+     : undefined;
+   return {
+     hits,
++    /** Every hit is one of the run's own built-in tools, whose text the deployment wrote. */
++    builtinsOnly:
++      hits.length > 0 &&
++      hits.every(
++        (hit) =>
++          builtins.includes(hit) &&
++          tools.deferred.some((tool) => tool.name === hit.id && !tool.route),
++      ),
+     result: {
+       tools: hits.map(shownToolSearchHit),
+       ...(unavailable ? { unavailable } : {}),
 -- 
 2.43.0
 
