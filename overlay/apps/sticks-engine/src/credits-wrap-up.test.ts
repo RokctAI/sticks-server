@@ -156,13 +156,13 @@ describe("the hub", () => {
   const hubDb = () => {
     const base = db();
     const query = async (sql: string, v: unknown[] = []) => {
-      if (sql.includes("FROM sticks_tenants")) return v[1] === "org1" ? [{ "?column?": 1 }] : [];
+      if (sql.includes("FROM sticks_tenants WHERE platform")) return v[0] === "org1" ? [{ "?column?": 1 }] : [];
       return base.query(sql, v);
     };
     return { query, writes: base.writes };
   };
 
-  it("is the organization registered as tenant hub, or every organization on the hub's own engine", async () => {
+  it("is the organization of the tenant marked as the platform's own, or every organization on the hub's own engine", async () => {
     expect(await isHubOrg(hubDb().query, "org1", {})).toBe(true);
     expect(await isHubOrg(hubDb().query, "org2", {})).toBe(false);
     expect(await isHubOrg(db().query, "org2", { STICKS_TENANT: "hub" })).toBe(true);

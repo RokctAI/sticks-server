@@ -47,7 +47,7 @@ import { AssignError, clearAssignment, listAssignments, saveAssignment } from ".
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount } from "./account-delete.js";
-import { type Tenant, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
+import { type Tenant, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, maySetOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
@@ -731,7 +731,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
     const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; user?: unknown };
     if (typeof body.user !== "string" || !body.user) return c.json({ error: "user required" }, 400);
-    let t: Pick<Tenant, "tenant" | "legacy"> = { tenant: (env.STICKS_TENANT ?? "").trim(), legacy: true };
+    // No site: the one-tenant engine, plain user ids; it is the platform's own when STICKS_TENANT is the hub's.
+    const oneTenant = (env.STICKS_TENANT ?? "").trim();
+    let t: Pick<Tenant, "userPrefix" | "legacy" | "platform"> = { userPrefix: oneTenant, legacy: true, platform: oneTenant === HUB_TENANT };
     if (typeof body.site === "string" && body.site) {
       const found = knownTenant(body.site) ?? (await tenantBySite(sql, body.site));
       if (!found) return c.json({ error: "unknown site" }, 404);
@@ -1200,6 +1202,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         return c.json({ draining: false, site: s.site });
       }
       await drain.set(false);
+      await loadTenants(sql); // a tenant renamed while drained (sticks-org rename-tenant) signs in under its new site
       await scheduler.kick(); // start what was held while draining
       return c.json({ draining: false });
     });

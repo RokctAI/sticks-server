@@ -161,9 +161,10 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
 
   it("the placeholder email can never receive mail", () => {
     expect(placeholderEmail("U 1", "T_1")).toBe("u-1@t_1.sticks.invalid");
-    expect(userIdentity("Administrator", "hub", { HUB_ADMIN_EMAIL: "Admin@UseSticks.com" })).toEqual({ email: "admin@usesticks.com", name: "Admin" });
-    expect(userIdentity("Administrator", "acme", { HUB_ADMIN_EMAIL: "admin@usesticks.com" }).email).toBe("administrator@acme.sticks.invalid");
-    expect(userIdentity("jane@acme.co", "acme", {}).email).toBe("jane-acme.co@acme.sticks.invalid");
+    expect(userIdentity("Administrator", "hub", true, { HUB_ADMIN_EMAIL: "Admin@UseSticks.com" })).toEqual({ email: "admin@usesticks.com", name: "Admin" });
+    expect(userIdentity("Administrator", "acme", false, { HUB_ADMIN_EMAIL: "admin@usesticks.com" }).email).toBe("administrator@acme.sticks.invalid");
+    expect(userIdentity("Administrator", "hub", false, { HUB_ADMIN_EMAIL: "admin@usesticks.com" }).email).toBe("administrator@hub.sticks.invalid");
+    expect(userIdentity("jane@acme.co", "acme", false, {}).email).toBe("jane-acme.co@acme.sticks.invalid");
   });
 
   it("two tenants in one engine: each signs in with its own key into its own organization", async () => {
