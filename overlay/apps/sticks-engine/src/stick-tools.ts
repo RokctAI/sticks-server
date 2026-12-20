@@ -5,11 +5,12 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, duty, goal, record-confirm) are the engine's own and always on.
+// - SYSTEM plugins (calculator, duty, goal, record-confirm, company-vat) are the engine's own and always on.
 // - ADMIN plugins (email, tenders, the Pulsar areas and documents) need their plugin_draft row to be approved, as
 //   before: a draft is never callable. The run hides their tools until then (patch 0027 reads the same table).
 // Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
 import { calculatorPluginDocument } from "./calculator.js";
+import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
 import { dutyPluginDocument } from "./duty.js";
 import { GITHUB_OPS } from "./github-app.js";
 import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
@@ -23,7 +24,8 @@ import { PLUGIN_TOOL_NAMES } from "./plugin-tools.js";
 const LOCAL = "https://engine.local";
 
 // pulsar-plan: every company has its Plan On A Page, so every Stick may read it (writes: plan-editor.ts).
-export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm", "pulsar-plan"] as const;
+// company-vat: the chief of staff keeps the business's VAT number on the owner's word (company-vat.ts).
+export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -34,6 +36,7 @@ const fixed = (plugin: string, document: (url: string) => unknown, ops: string[]
 export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed("calculator", calculatorPluginDocument, ["calculate"]),
   ...fixed("duty", dutyPluginDocument, ["set_duty"]),
+  ...fixed(COMPANY_VAT_PLUGIN, companyVatPluginDocument, ["set_vat_number"]),
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
   ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_folders", "email_senders", "email_unsubscribe", "email_unsubscribed", "email_undo_unsubscribe", "email_move", "email_send"]),

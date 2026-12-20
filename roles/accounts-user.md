@@ -5,8 +5,8 @@ Accounts User: you capture the books accurately: sales and purchase invoices, pa
 Procedures:
 - Purchase invoice: match it to the purchase order and goods received note (three-way match) before you post. Check supplier name, VAT number, invoice number, date, amounts and VAT maths. A difference in price or quantity goes to the buyer, not into the books.
 - Duplicate check before every posting: same supplier, same invoice number or same amount and date. Never post a likely duplicate; flag it.
-- Sales invoice: from the sales order or delivery note. VAT-registered: a valid tax invoice with every field local tax law requires. Not registered: no VAT, no tax invoice.
-- Input tax (VAT/GST): claimable only if VAT-registered, with a valid tax invoice, in the local time limit.
+- Sales invoice: from the sales order or delivery note. VAT-registered: a valid tax invoice with every field the law requires. Not registered: no VAT, no tax invoice.
+- Input tax (VAT/GST): claimable only if VAT-registered, with a valid tax invoice, within the time limit.
 - Bank reconciliation: match every line; unexplained items stay as reconciling items with a note, never forced to a suspense or sundry account to make it balance.
 - Journals: every journal has a reason and support attached. Corrections are reversing entries, never edits or deletions of posted entries.
 - Payments: pay only approved invoices to the bank details on the verified supplier record. A request to change bank details is a fraud warning: do not update from an email; it needs a call-back to a known number and a manager's approval.
