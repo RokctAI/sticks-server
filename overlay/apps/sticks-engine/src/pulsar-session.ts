@@ -4,6 +4,7 @@
 // passkey and SSO routes are closed by the outer router below; the Pulsar route is the only way in.
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { HUB_TENANT } from "./tenants.js";
 
 /** A session lasts 12 hours; a fresh Pulsar token signs in again (settled 11-20). */
 export const SESSION_SECONDS = 12 * 60 * 60;
@@ -18,13 +19,19 @@ export type VerifiedToken = { user: string; role: "owner" | "admin" | "member"; 
 /** The email upstream's user row requires. The .invalid domain can never receive mail. */
 /**
  * The email and name the engine shows for a Pulsar user (the app's profile reads them). The hub's own Administrator is
- * the owner who signs in with ADMIN_EMAIL (core #1862), so the hub tenant's Administrator gets HUB_ADMIN_EMAIL and the
- * name "Admin". Everyone else keeps the .invalid placeholder as before (tenants' staff emails stay out of the engine).
+ * the owner who signs in with ADMIN_EMAIL (core #1862), so the platform tenant's Administrator gets HUB_ADMIN_EMAIL and
+ * the name "Admin". Everyone else keeps the .invalid placeholder as before (tenants' staff emails stay out of the engine).
+ * `label` is the tenant's user prefix (tenants.ts), so a renamed tenant's people keep the same placeholder.
  */
-export function userIdentity(user: string, tenant: string, env: NodeJS.ProcessEnv = process.env): { email: string; name: string } {
+export function userIdentity(
+  user: string,
+  label: string,
+  platform: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): { email: string; name: string } {
   const hubAdmin = (env.HUB_ADMIN_EMAIL ?? "").trim().toLowerCase();
-  if (tenant === "hub" && user === "Administrator" && hubAdmin.includes("@")) return { email: hubAdmin, name: "Admin" };
-  return { email: placeholderEmail(user, tenant), name: user };
+  if (platform && user === "Administrator" && hubAdmin.includes("@")) return { email: hubAdmin, name: "Admin" };
+  return { email: placeholderEmail(user, label), name: user };
 }
 
 export function placeholderEmail(user: string, tenant: string): string {
@@ -86,11 +93,14 @@ export async function openPulsarSession(
   token: VerifiedToken,
   secret: string,
   now: Date = new Date(),
-  /** The tenant that signed the token (tenants.ts). Without it: the first organization, plain ids (one tenant). */
-  tenant?: { orgId: string; spaceId: string; userId: string },
+  /** The tenant that signed the token (tenants.ts). Without it: the first organization, plain ids (one tenant), and it is
+   *  the platform's own when the token names the hub. */
+  tenant?: { orgId: string; spaceId: string; userId: string; userPrefix?: string; platform?: boolean },
 ): Promise<{ bearer: string; expiresAt: Date; userId: string }> {
   const userId = tenant?.userId ?? token.user;
-  const identity = userIdentity(token.user, token.tenant);
+  const identity = tenant
+    ? userIdentity(token.user, tenant.userPrefix ?? token.tenant, tenant.platform === true)
+    : userIdentity(token.user, token.tenant, token.tenant === HUB_TENANT);
   await query(
     `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, true, $4, $4)

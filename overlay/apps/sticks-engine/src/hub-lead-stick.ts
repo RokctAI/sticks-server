@@ -6,8 +6,6 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
 import { namedStick, renameRoleNamedStick } from "./stick-names.js";
 
-/** The tenant name the hub registers under (core: STICKS_TENANT on the hub, PlatformStack #523). */
-export const HUB_TENANT = "hub";
 export const LEAD_SPAWN_KEY = "sticks-hub-lead";
 /** The role (description); the Stick itself gets a person's name (stick-names.ts, Ray 2026-12-13). */
 export const LEAD_PURPOSE = "Leads the hub's Sticks";

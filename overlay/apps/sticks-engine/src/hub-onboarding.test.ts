@@ -51,12 +51,12 @@ describe("hub onboarding (control#204 engine side)", () => {
 
 describe("the onboarding token is set by the hub only (shared engine)", () => {
   // tenants: null means a one-tenant engine (no registered tenants). Otherwise the hub's organization is "org-hub".
-  const db = (tenants: null | Array<{ tenant: string; org_id: string; legacy: boolean }>) => async (sql: string, v: unknown[] = []) => {
+  const db = (tenants: null | Array<{ tenant: string; org_id: string; legacy: boolean; platform?: boolean }>) => async (sql: string) => {
     if (sql.includes("FROM sticks_tenants WHERE NOT legacy")) return (tenants ?? []).filter((t) => !t.legacy).slice(0, 1).map(() => ({}));
-    if (sql.includes("FROM sticks_tenants WHERE tenant")) return (tenants ?? []).filter((t) => t.tenant === v[0]).map((t) => ({ org_id: t.org_id }));
+    if (sql.includes("FROM sticks_tenants WHERE platform")) return (tenants ?? []).filter((t) => t.platform === true).map((t) => ({ org_id: t.org_id }));
     return [];
   };
-  const shared = [{ tenant: "hub", org_id: "org-hub", legacy: false }, { tenant: "acme", org_id: "org-acme", legacy: false }];
+  const shared = [{ tenant: "hub", org_id: "org-hub", legacy: false, platform: true }, { tenant: "acme", org_id: "org-acme", legacy: false }];
 
   it("a one-tenant engine lets its signed-in people set it", async () => {
     expect(await maySetOnboardingToken(db(null), "org-only")).toBe(true);
@@ -66,5 +66,11 @@ describe("the onboarding token is set by the hub only (shared engine)", () => {
     expect(await maySetOnboardingToken(db(shared), "org-hub")).toBe(true);
     expect(await maySetOnboardingToken(db(shared), "org-acme")).toBe(false);
     expect(await maySetOnboardingToken(db(shared), undefined)).toBe(false);
+  });
+
+  it("goes by the platform flag, so the hub keeps it after it is renamed to Sticks Platforms", async () => {
+    const renamed = [{ tenant: "sticks-platforms", org_id: "org-hub", legacy: false, platform: true }, { tenant: "hub", org_id: "org-x", legacy: false }];
+    expect(await maySetOnboardingToken(db(renamed), "org-hub")).toBe(true);
+    expect(await maySetOnboardingToken(db(renamed), "org-x")).toBe(false);
   });
 });

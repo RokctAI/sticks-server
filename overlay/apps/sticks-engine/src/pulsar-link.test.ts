@@ -108,7 +108,8 @@ describe("credits reach each tenant's own Pulsar (shared engine)", () => {
     const tenants: Record<string, { tenant: string; site: string }> = { orgA: { tenant: "a", site: "a.usesticks.com" }, orgB: { tenant: "b", site: "b.usesticks.com" } };
     const stickOrg: Record<string, string> = { stickA: "orgA", stickB: "orgB", host: "orgLesson", stray: "orgNone" };
     const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
-      if (sql.startsWith("CREATE") || sql.startsWith("ALTER")) return [];
+      // The tenant table's own setup (tenants.ts ensureTenantsTable).
+      if (sql.startsWith("CREATE") || sql.startsWith("ALTER") || sql.startsWith("DO ") || sql.startsWith("UPDATE sticks_tenants SET user_prefix")) return [];
       if (sql.startsWith("SELECT c.key FROM sticks_caller_sites")) return p[0] === "b.usesticks.com" ? [{ key: "sck_b" }] : [];
       if (sql.includes("FROM sticks_lesson_runs")) return p[0] === "orgLesson" ? [{ org: "orgA" }] : [];
       if (sql.startsWith("SELECT p.url, t.site")) {

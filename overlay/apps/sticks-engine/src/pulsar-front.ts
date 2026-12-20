@@ -13,7 +13,7 @@ import { bearerIs, revokeSessions, SessionRevokeError, type RevokeTarget } from 
 import { noteAccessor, sessionFingerprint } from "./access-log.js";
 import { sessionIdentity } from "./drain.js";
 import { engineUserId, knownTenant } from "./tenants.js";
-import { ensureLeadStick, HUB_TENANT } from "./hub-lead-stick.js";
+import { ensureLeadStick } from "./hub-lead-stick.js";
 import { ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHubTeamSpace, ensureSeniorChiefOfStaff, hubTeamSpaceOn } from "./hub-team.js";
 
@@ -82,10 +82,13 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         }
         const session = await openPulsarSession(
           deps.query, verified, deps.authSecret, at,
-          registered ? { orgId: registered.orgId, spaceId: registered.spaceId, userId: engineUserId(registered, verified.user) } : undefined,
+          registered
+            ? { orgId: registered.orgId, spaceId: registered.spaceId, userId: engineUserId(registered, verified.user), userPrefix: registered.userPrefix, platform: registered.platform }
+            : undefined,
         );
-        // The hub never signs up, so it gets no onboarding Stick: its first owner sign-in makes its lead Stick.
-        if (registered?.tenant === HUB_TENANT && verified.role === "owner") {
+        // The platform's own business (the hub, Sticks Platforms) never signs up, so it gets no onboarding Stick: its
+        // first owner sign-in makes its lead Stick. Found by the tenant's platform flag, not its name (tenants.ts).
+        if (registered?.platform && verified.role === "owner") {
           const owner = engineUserId(registered, verified.user);
           await ensureLeadStick(deps.query, registered.spaceId, owner, at);
           // The hub team's own space and its senior chief of staff (hub-team.ts), once switched on; the reliability

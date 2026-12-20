@@ -7,7 +7,7 @@
 // Turned on by STICKS_HUB_ONBOARDING=1 with STICKS_HUB_URL. The built-in plugin "hub-onboarding" points at
 // the engine's proxy routes below, so the plugin itself carries no credential.
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { HUB_TENANT } from "./hub-lead-stick.js";
+import { ensureTenantsTable } from "./tenants.js";
 
 export const ONBOARDING_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_onboarding (
   id smallint PRIMARY KEY CHECK (id = 1),
@@ -53,7 +53,8 @@ export async function maySetOnboardingToken(query: SqlQuery, callerOrg: string |
   const shared = (await query(`SELECT 1 FROM sticks_tenants WHERE NOT legacy LIMIT 1`, [])) as unknown[];
   if (!shared.length) return true;
   if (!callerOrg) return false;
-  const hub = (await query(`SELECT org_id FROM sticks_tenants WHERE tenant = $1`, [HUB_TENANT])) as Array<{ org_id: string }>;
+  await ensureTenantsTable(query);
+  const hub = (await query(`SELECT org_id FROM sticks_tenants WHERE platform`, [])) as Array<{ org_id: string }>;
   return hub[0] !== undefined && hub[0].org_id === callerOrg;
 }
 

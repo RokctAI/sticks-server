@@ -15,7 +15,7 @@ function db(opts: { exists?: boolean; fkBlocks?: boolean } = {}) {
 describe("delete account in the engine (Ray 2026-12-12)", () => {
   it("drops sessions, memberships, guest marker, sign-in accounts and the user row", async () => {
     const d = db();
-    expect(await deleteEngineAccount(d.query, { tenant: "acme", legacy: false }, "jo@acme.com")).toEqual({ deleted: true, emptied: false });
+    expect(await deleteEngineAccount(d.query, { userPrefix: "acme", legacy: false, platform: false }, "jo@acme.com")).toEqual({ deleted: true, emptied: false });
     const sqls = d.calls.map((c) => c.sql.split(" WHERE")[0]);
     for (const t of ["DELETE FROM session", "DELETE FROM member", "DELETE FROM space_members", "DELETE FROM sticks_guest", "DELETE FROM account", 'DELETE FROM "user"']) {
       expect(sqls).toContain(t);
@@ -25,13 +25,17 @@ describe("delete account in the engine (Ray 2026-12-12)", () => {
 
   it("empties the user row when other rows still name it", async () => {
     const d = db({ fkBlocks: true });
-    expect(await deleteEngineAccount(d.query, { tenant: "acme", legacy: false }, "jo")).toEqual({ deleted: false, emptied: true });
+    expect(await deleteEngineAccount(d.query, { userPrefix: "acme", legacy: false, platform: false }, "jo")).toEqual({ deleted: false, emptied: true });
     expect(d.calls.at(-1)!.sql).toContain('UPDATE "user"');
   });
 
   it("refuses the hub admin and user names with a slash; a missing user is a no-op", async () => {
-    await expect(deleteEngineAccount(db().query, { tenant: "hub", legacy: false }, "Administrator")).rejects.toBeInstanceOf(AccountDeleteRefused);
-    await expect(deleteEngineAccount(db().query, { tenant: "acme", legacy: false }, "a/b")).rejects.toBeInstanceOf(AccountDeleteRefused);
-    expect(await deleteEngineAccount(db({ exists: false }).query, { tenant: "acme", legacy: false }, "x")).toEqual({ deleted: false, emptied: false });
+    await expect(deleteEngineAccount(db().query, { userPrefix: "hub", legacy: false, platform: true }, "Administrator")).rejects.toBeInstanceOf(AccountDeleteRefused);
+    // The platform's own tenant is found by its flag, not its name: renamed, its Administrator is still kept; a tenant
+    // merely named like the hub is not the platform's.
+    await expect(deleteEngineAccount(db().query, { userPrefix: "sticks-platforms", legacy: false, platform: true }, "Administrator")).rejects.toBeInstanceOf(AccountDeleteRefused);
+    expect(await deleteEngineAccount(db().query, { userPrefix: "hub", legacy: false, platform: false }, "Administrator")).toEqual({ deleted: true, emptied: false });
+    await expect(deleteEngineAccount(db().query, { userPrefix: "acme", legacy: false, platform: false }, "a/b")).rejects.toBeInstanceOf(AccountDeleteRefused);
+    expect(await deleteEngineAccount(db({ exists: false }).query, { userPrefix: "acme", legacy: false, platform: false }, "x")).toEqual({ deleted: false, emptied: false });
   });
 });

@@ -84,6 +84,8 @@ export async function importEngineRows(
     let added = 0;
     for (const raw of list) {
       let r = p.table === "sticks_pulsar_tokens" ? { ...raw, sealed: seal(unseal(String(raw.sealed), moveKey!), engineSecret!) } : raw;
+      // A tenant row from an engine before user prefixes (tenants.ts): its users' ids start with its name.
+      if (p.table === "sticks_tenants" && (raw.user_prefix === undefined || raw.user_prefix === null)) r = { ...r, user_prefix: raw.tenant };
       if (p.table === "space_keys" && raw.masterKeyId === MOVE_KEY_ID) {
         if (!moveKey || !keys.contentKey) throw new Error("the file carries re-wrapped space keys: import needs the same move key and this docker's content_key");
         r = rewrapFromMove(raw as SpaceKeyRow, keys.contentKey, moveKey);

@@ -5,15 +5,25 @@ const KEY_A = "A".repeat(43) + "=";
 const KEY_B = "B".repeat(43) + "=";
 
 function db() {
-  const t = { orgs: [] as Record<string, unknown>[], spaces: [] as Record<string, unknown>[], tenants: [] as Record<string, unknown>[], reserved: [] as Record<string, unknown>[] };
+  const t = {
+    orgs: [] as Record<string, unknown>[],
+    spaces: [] as Record<string, unknown>[],
+    tenants: [] as Record<string, unknown>[],
+    reserved: [] as Record<string, unknown>[],
+    renamed: [] as Record<string, unknown>[],
+  };
   const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
-    if (sql.startsWith("CREATE")) return [];
+    if (sql.startsWith("CREATE") || sql.startsWith("ALTER") || sql.startsWith("DO ")) return [];
+    if (sql.startsWith("UPDATE sticks_tenants SET user_prefix")) return [];
+    if (sql.includes("FROM sticks_tenants_renamed")) return t.renamed.filter((r) => r.tenant === p[0] || r.site === p[1]);
+    if (sql.includes("WHERE user_prefix = $1 AND tenant <> $1")) return t.tenants.filter((r) => r.user_prefix === p[0] && r.tenant !== p[0]);
+    if (sql.includes("FROM sticks_tenants WHERE platform")) return t.tenants.filter((r) => r.platform === true);
     if (sql.startsWith("INSERT INTO organization")) return void t.orgs.push({ id: p[0], slug: p[2] }), [];
     if (sql.startsWith("INSERT INTO spaces")) return void t.spaces.push({ id: p[0], org: p[1] }), [];
     if (sql.startsWith("INSERT INTO sticks_tenants")) {
       const legacy = sql.includes("true");
       const i = t.tenants.findIndex((r) => r.tenant === p[0]);
-      const row = { tenant: p[0], site: p[1], org_id: p[2], space_id: p[3], public_key: p[4], legacy };
+      const row = { tenant: p[0], site: p[1], org_id: p[2], space_id: p[3], public_key: p[4], legacy, user_prefix: p[0], platform: p[5] === true };
       if (i >= 0) t.tenants[i] = { ...t.tenants[i], site: p[1], public_key: p[4] };
       else t.tenants.push(row);
       return [];
@@ -67,6 +77,34 @@ describe("many tenants in one engine", () => {
     const fresh = await registerTenant(q, { tenant: "acme", site: "acme.rokct.ai", company: "Acme", publicKey: KEY_B });
     expect(engineUserId(old, "Administrator")).toBe("Administrator");
     expect(engineUserId(fresh, "Administrator")).toBe("acme/Administrator");
+  });
+
+  it("user ids keep the tenant's user prefix, so a renamed tenant keeps its people", () => {
+    expect(engineUserId({ userPrefix: "hub", legacy: false }, "Administrator")).toBe("hub/Administrator");
+  });
+
+  it("gives the platform flag to the first of the platform's names, and refuses the other then", async () => {
+    const { q, t } = db();
+    const acme = await registerTenant(q, { tenant: "acme", site: "acme.rokct.ai", company: "Acme", publicKey: KEY_A });
+    expect(acme.platform).toBe(false);
+    const hub = await registerTenant(q, { tenant: "hub", site: "platform.usesticks.com", company: "Sticks Platforms", publicKey: KEY_B });
+    expect(hub.platform).toBe(true);
+    // Registering Sticks Platforms under its one-site name beside the hub would make a second, empty space: refused.
+    await expect(
+      registerTenant(q, { tenant: "sticks-platforms", site: "sp.usesticks.com", company: "Sticks Platforms", publicKey: KEY_B }),
+    ).rejects.toThrow(/rename it/);
+    expect(t.tenants).toHaveLength(2);
+  });
+
+  it("refuses the name or address a renamed tenant left, and a name another tenant's users start with", async () => {
+    const { q, t } = db();
+    t.renamed.push({ tenant: "hub", site: "platform.usesticks.com", renamed_to: "sticks-platforms" });
+    t.tenants.push({ tenant: "sticks-platforms", site: "sp.usesticks.com", org_id: "o", space_id: "s", public_key: KEY_A, legacy: false, user_prefix: "hub", platform: true });
+    await expect(registerTenant(q, { tenant: "hub", site: "x.usesticks.com", company: "H", publicKey: KEY_B })).rejects.toThrow(/renamed/);
+    await expect(registerTenant(q, { tenant: "other", site: "platform.usesticks.com", company: "H", publicKey: KEY_B })).rejects.toThrow(/renamed/);
+    t.renamed.length = 0;
+    await expect(registerTenant(q, { tenant: "hub", site: "x.usesticks.com", company: "H", publicKey: KEY_B })).rejects.toThrow(/another tenant's users/);
+    await expect(reserveTenant(q, { tenant: "hub", site: "x.usesticks.com", company: "H" })).rejects.toThrow(/another tenant's users/);
   });
 
   it("refuses bad input", async () => {

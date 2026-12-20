@@ -5,6 +5,10 @@
 //   node sticks-org.mjs export --site <site> <file.json>   (the tenant whose Pulsar site this is; shared dockers)
 //   node sticks-org.mjs export --only-org <file.json>   (the database holds one tenant: export that one)
 //   node sticks-org.mjs import <file.json>        (running it twice changes nothing)
+//   node sticks-org.mjs rename-tenant <tenant> <new-tenant> <new-site> --backup <file.json> [--check]
+//     Renames a tenant in place (tenant-rename.ts): its organization, Sticks, chats, memories and people stay where they
+//     are. Drain the engine first; POST /internal/resume afterwards reloads the tenant list. --check only reports.
+//     The way back is the same command with the names swapped. The backup holds every row the rename changes.
 // Option --move-key <file> on both export and import: a one-off random key file the move runner makes and gives to
 // both sides. With it the tenant's Stick Pulsar tokens move too (engine-rows.ts); without it they are skipped and
 // must be rotated after the move. The engine's own rows for the tenant always move (engine-rows.ts).
@@ -17,7 +21,8 @@ import { createPool } from "../../../packages/db/src/database/client.ts";
 import { databaseUrlWithPassword, readSecret, SECRETS_DIR } from "./config.js";
 import { exportOrg, importOrg } from "./org-move.js";
 import { exportEngineRows, importEngineRows, type EngineRows } from "./engine-rows.js";
-import { TENANTS_TABLE_SQL } from "./tenants.js";
+import { ensureTenantsTable, TENANTS_TABLE_SQL } from "./tenants.js";
+import { renameTenant } from "./tenant-rename.js";
 import { STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
 import { KEEP_GOING_TABLE_SQL } from "./keep-going.js";
 import { CREDIT_PAUSED_TABLE_SQL } from "./pulsar-credits.js";
@@ -82,6 +87,23 @@ async function main(args: string[]): Promise<number> {
     return 0;
   };
   try {
+    if (cmd === "rename-tenant") {
+      const flags = argv.slice(1);
+      const check = flags.includes("--check");
+      const at = flags.indexOf("--backup");
+      const backupFile = at >= 0 ? flags[at + 1] : undefined;
+      const names = flags.filter((f, i) => f !== "--check" && f !== "--backup" && (at < 0 || i !== at + 1));
+      if (names.length !== 3 || (!check && !backupFile)) {
+        console.error("usage: sticks-org rename-tenant <tenant> <new-tenant> <new-site> --backup <file.json> [--check]");
+        return 1;
+      }
+      const report = await renameTenant(query, { from: names[0], to: names[1], site: names[2] }, {
+        check,
+        writeBackup: backupFile ? (json) => writeFileSync(backupFile, json, { mode: 0o600, flag: "wx" }) : undefined,
+      });
+      console.log(JSON.stringify(report));
+      return 0;
+    }
     if (cmd === "export" && a === "--site" && b && c) {
       await query(TENANTS_TABLE_SQL);
       const rows = (await query(`SELECT org_id FROM sticks_tenants WHERE site = $1`, [b])) as Array<{ org_id: string }>;
@@ -102,6 +124,7 @@ async function main(args: string[]): Promise<number> {
       try {
         const data = JSON.parse(readFileSync(a, "utf8")) as Parameters<typeof importOrg>[1] & { engine?: EngineRows };
         const counts = await importOrg(query, data);
+        await ensureTenantsTable(query); // the tenant row carries its user prefix and platform flag
         const engine = await importEngineRows(query, data.engine, { engineSecret: engineSecret(dir), moveKey, contentKey: contentKey(dir) }, ENGINE_TABLES);
         await query("COMMIT");
         console.log(JSON.stringify({ imported: counts, engine }));
@@ -111,7 +134,7 @@ async function main(args: string[]): Promise<number> {
         throw error;
       }
     }
-    console.error("usage: sticks-org export <organizationId>|--site <site>|--only-org <file.json> | import <file.json> [--move-key <file>]");
+    console.error("usage: sticks-org export <organizationId>|--site <site>|--only-org <file.json> | import <file.json> [--move-key <file>] | rename-tenant <tenant> <new-tenant> <new-site> --backup <file.json> [--check]");
     return 1;
   } finally {
     client.release();

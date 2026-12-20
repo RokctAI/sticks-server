@@ -5,17 +5,16 @@
 // The hub admin is never deleted (Ray 2026-12-12).
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { engineUserId, type Tenant } from "./tenants.js";
-import { HUB_TENANT } from "./hub-lead-stick.js";
 
 export class AccountDeleteRefused extends Error {}
 
 export async function deleteEngineAccount(
   query: SqlQuery,
-  tenant: Pick<Tenant, "tenant" | "legacy">,
+  tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">,
   pulsarUser: string,
 ): Promise<{ deleted: boolean; emptied: boolean }> {
   if (!pulsarUser || pulsarUser.includes("/")) throw new AccountDeleteRefused("bad user");
-  if (tenant.tenant === HUB_TENANT && pulsarUser === "Administrator") throw new AccountDeleteRefused("hub_admin_cannot_delete");
+  if (tenant.platform && pulsarUser === "Administrator") throw new AccountDeleteRefused("hub_admin_cannot_delete");
   const id = engineUserId(tenant, pulsarUser);
   const found = (await query(`SELECT 1 FROM "user" WHERE id = $1`, [id])) as unknown[];
   if (found.length === 0) return { deleted: false, emptied: false };

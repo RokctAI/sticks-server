@@ -31,3 +31,32 @@ reached over the docker network (core#1837, `STICKS_PULSAR_LISTEN`, calls carry 
   call to either a unix socket or a tenant's Pulsar with its site.
 - Next: credits, Engram, the Pulsar plugin proxy and Stick accounts pick the target per tenant (today they use the one
   engine-wide socket and `STICKS_TENANT`); wake-ups out of memory; then core's first start sends `pulsar_url`.
+
+## Renaming a tenant in place: the hub becomes Sticks Platforms (queue item 115, 2026-12-20)
+
+On the one Pulsar site the hub is the business `sticks-platforms` at `sp.usesticks.com`, while today's Sticks, chats
+and memories sit in tenant `hub` at `platform.usesticks.com`. The plan agreed on 2026-12-18 relabels the tenant rather
+than copying anything (agent `.rokct/sessions/2026-12-18-sticks-three-containers.md`, "Hub level").
+
+- **User prefix** (`sticks_tenants.user_prefix`): a tenant's engine user ids are `<user_prefix>/<Pulsar user>`. It is the
+  tenant's name at registration and never changes, so after a rename the owner is still `hub/Administrator` and keeps
+  their Sticks and chats. It is unique: no new tenant can take a name another tenant's users start with.
+- **Platform flag** (`sticks_tenants.platform`): the platform's own business (no credit limit, lead Stick and hub team
+  at the owner's sign-in, the onboarding token, the Administrator never deleted). Set once from the name `hub` when the
+  column is added, or at the first registration of `hub` or `sticks-platforms`; then it travels with the row. At most
+  one tenant has it. Registering the other platform name while one exists is refused, so the hub never gets a second,
+  empty Sticks Platforms space.
+- **Old names** (`sticks_tenants_renamed`): the name and address a tenant left. Registering under them is refused, so a
+  Pulsar still starting as `hub` at `platform.usesticks.com` gets an error, not a new empty organization.
+- **The command** (inside the engine container, `tenant-rename.ts`):
+  `node /opt/sticks/build/up/apps/sticks-engine/dist/sticks-org.mjs rename-tenant hub sticks-platforms sp.usesticks.com --backup /data/rename-hub.json [--check]`.
+  `--check` reports the rows it would change and the tenant's row counts, and changes nothing. Without it the engine
+  must be drained (`POST /internal/drain`); in one transaction it writes the backup (a new file, every row it changes),
+  renames the tenant row and the rows keyed by its name or address (`sticks_tenant_pulsar`,
+  `sticks_onboarding_sessions`, `sticks_site_features`, `sticks_caller_sites`, `sticks_drain_sites`), and counts the
+  tenant's rows in every table before and after (by organization, space, Stick, chat and user columns, read from the
+  schema), rolling back on any difference. `POST /internal/resume` then reloads the tenant list.
+- **Way back:** the same command with the names swapped (`rename-tenant sticks-platforms hub platform.usesticks.com`).
+- **Order in the switch:** drain, rename, then deploy business mode. If Pulsar registered `sticks-platforms` first, the
+  engine refuses it (the hub already holds the platform flag) and Pulsar logs it; the rename then lets it in unchanged.
+  Pulsar must keep signing with the hub's current key (the engine refuses a known tenant with another key).

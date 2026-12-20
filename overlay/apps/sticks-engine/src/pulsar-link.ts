@@ -6,7 +6,7 @@
 // for engines still bundled in a docker.
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { TENANTS_TABLE_SQL } from "./tenants.js";
+import { ensureTenantsTable } from "./tenants.js";
 import { siteKey } from "./caller-keys.js";
 import { LESSON_RUNS_HOST_SPACE_SQL, LESSON_RUNS_TABLE_SQL } from "./lesson-runs.js";
 import type { CreditsAnswer, CreditsTransport } from "./pulsar-credits.js";
@@ -115,7 +115,7 @@ export function ensureTable(query: SqlQuery, sql: string): Promise<unknown> {
 export async function targetForOrg(query: SqlQuery, org: string | undefined, socketPath?: string): Promise<PulsarTarget | undefined> {
   if (org) {
     await ensureTable(query, TENANT_PULSAR_TABLE_SQL);
-    await ensureTable(query, TENANTS_TABLE_SQL);
+    await ensureTenantsTable(query);
     const pulsarOf = async (o: string) =>
       (await query(
         `SELECT p.url, t.site FROM sticks_tenants t JOIN sticks_tenant_pulsar p ON p.tenant = t.tenant WHERE t.org_id = $1`,
@@ -210,7 +210,7 @@ export function runCreditsTransport(query: SqlQuery, secret: string, socketPath?
  */
 export async function siteWebOrigin(query: SqlQuery, site: string, webPort = 8000): Promise<string | undefined> {
   await ensureTable(query, TENANT_PULSAR_TABLE_SQL);
-  await ensureTable(query, TENANTS_TABLE_SQL);
+  await ensureTenantsTable(query);
   const rows = (await query(
     `SELECT p.url FROM sticks_tenants t JOIN sticks_tenant_pulsar p ON p.tenant = t.tenant WHERE t.site = $1`,
     [site],
