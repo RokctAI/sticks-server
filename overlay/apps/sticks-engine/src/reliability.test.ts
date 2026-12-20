@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR } from "../../../packages/core/src/runs/run-error.ts";
-import { accountKind, daysFrom, MAX_DAYS, NOT_RUN_MIN_SKIPS, summarise } from "./reliability.js";
-import { SKIPS_KEEP_DAYS } from "./routine-busy-skip.js";
+import { accountKind, daysFrom, MAX_DAYS, summarise } from "./reliability.js";
+import { NOT_RUN_MIN_SKIPS, SKIPS_KEEP_DAYS } from "./routine-busy-skip.js";
 
 describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () => {
   it("counts runs, failures and stuck cancels per day, and the failed share of runs that ended", () => {

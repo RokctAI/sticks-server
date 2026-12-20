@@ -30,6 +30,12 @@ type BusyRow = { id: string; trigger: string; createdAt: Date | string };
 /** Skip counts are kept this many days, as long as the longest reliability report (reliability.ts MAX_DAYS). */
 export const SKIPS_KEEP_DAYS = 90;
 
+/**
+ * A routine needs this many skipped ticks, and no run since the first, before it counts as never running: the Stick is
+ * busy at every tick. The reliability report (skips[].notRun) and the daily routine check (always_busy) both use it.
+ */
+export const NOT_RUN_MIN_SKIPS = 2;
+
 /** One row per day, Stick and routine: how many ticks were skipped, and the first and last skipped tick that day. */
 export const ROUTINE_SKIPS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_routine_skips (
   day date NOT NULL,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { NOT_RUN_MIN_SKIPS } from "./routine-busy-skip.js";
 import { countByKind, diagnose, FAILING_RUNS, LATE_MS, MAX_PROBLEMS, PROBLEM_KINDS, PROBLEM_MEANINGS, problemsOf, type RoutineRow } from "./routine-doctor.js";
 
 const NOW = new Date("2026-12-19T12:00:00.000Z");
@@ -23,6 +24,9 @@ const row = (over: Partial<RoutineRow> = {}): RoutineRow => ({
   toolThere: true,
   lastEnds: ["completed", "failed", "failed"],
   lastEndAt: new Date(NOW.getTime() - 30 * MIN),
+  busySkips: 0,
+  busyFirstDue: null,
+  busyNotRun: false,
   ...over,
 });
 
@@ -55,6 +59,20 @@ describe("daily routine check (queue item 89)", () => {
     // routine-busy-skip.ts (sticks-server #377) and off duty skip a tick; upstream then sets the next due time.
     // A routine that last ran two days ago but is due again in half an hour is fine.
     expect(diagnose(row({ lastEndAt: new Date(NOW.getTime() - 48 * 60 * MIN), lastEnds: ["completed"] }), NOW)).toBeUndefined();
+  });
+
+  it("finds a routine whose Stick is busy at every tick, by the reliability report's notRun rule (queue item 122)", () => {
+    const first = new Date(NOW.getTime() - 5 * 60 * MIN);
+    const busy = { busySkips: NOT_RUN_MIN_SKIPS, busyFirstDue: first, busyNotRun: true };
+    expect(diagnose(row(busy), NOW)).toEqual({ kind: "always_busy", since: first.toISOString() });
+    // Counts from Postgres can arrive as text.
+    expect(diagnose(row({ ...busy, busySkips: String(NOT_RUN_MIN_SKIPS + 10) }), NOW)?.kind).toBe("always_busy");
+    // One skipped tick is the skip doing its job; a run since the first skip means the routine still gets through.
+    expect(diagnose(row({ ...busy, busySkips: NOT_RUN_MIN_SKIPS - 1 }), NOW)).toBeUndefined();
+    expect(diagnose(row({ ...busy, busyNotRun: false }), NOW)).toBeUndefined();
+    expect(diagnose(row({ busySkips: null, busyFirstDue: null, busyNotRun: null }), NOW)).toBeUndefined();
+    // A sharper problem comes first: a switched-off owner explains every skip.
+    expect(diagnose(row({ ...busy, ownerOff: "2026-12-10T08:00:00.000Z" }), NOW)?.kind).toBe("owner_off");
   });
 
   it("finds a routine whose owner is switched off, or that has no chat to run in", () => {
