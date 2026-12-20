@@ -37,6 +37,7 @@ import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
+import { isChiefOfStaff, setVatNumber, VAT_NUMBER_PATH } from "./company-vat.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { secondTryAfterFailure } from "./routine-second-try.js";
 import { busyGate, recordSkip, ROUTINE_SKIPS_TABLE_SQL } from "./routine-busy-skip.js";
@@ -2410,6 +2411,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (!call) throw new Error("This Stick has no Pulsar account yet");
           return runPluginTool(tool, args, call);
         },
+      });
+      // The business's VAT number after onboarding (company-vat.ts, queue item 248): the chief of staff only, with the
+      // person who asked; the business's site checks that person is its owner.
+      handles.app.post(VAT_NUMBER_PATH, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const r = await setVatNumber({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, c.req.header("x-sticks-requested-by"), body);
+        return c.json(r.body, r.status);
       });
       handles.app.post("/internal/plugin-tools/:tool", async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
