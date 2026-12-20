@@ -9,6 +9,17 @@
 // Measure: the failed share of runs per week (failed + stuck-cancelled over all finished runs). The week of 9 to 12 Dec
 // was 12 failed of 21. A change that makes Sticks steadier shows as that share going down and staying down while
 // restarts go on, and as no dead jobs.
+//
+// Out of credit is not the engine failing (queue item 95, found by item 85: all 7 failed runs of 17 to 18 Dec were
+// "Your credit balance is too low to access the Anthropic API"). A failed run whose error says the model account ran out
+// of credit, or that the business's own credits refused the turn (a designed stop), is counted on an "account" line
+// instead, and left out of the failed share and the reasons, so the share measures the engine. The model-account ones
+// are also listed (run id and time only), so the hub owner sees that the account needs topping up.
+import {
+  STICKS_CREDIT_CAP_ERROR,
+  STICKS_CREDITS_OUT_ERROR,
+  STICKS_DAILY_CAP_ERROR,
+} from "../../../packages/core/src/runs/run-error.ts";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { type Check, countByKind, latestCheck, PROBLEM_MEANINGS, type ProblemKind, problemsByDay } from "./routine-doctor.js";
 
@@ -18,6 +29,34 @@ export const ENGINE_STARTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_engine
 )`;
 export const MAX_DAYS = 90;
 export const REASON_CHARS = 120;
+/** The newest model-account runs listed in the report. */
+export const OUT_OF_CREDIT_LISTED = 20;
+/**
+ * What a model provider says when the account it bills has no credit left (case ignored, anywhere in the error).
+ * Anthropic: "Your credit balance is too low to access the Anthropic API"; OpenAI: "insufficient_quota" / "You exceeded
+ * your current quota"; OpenRouter and others: "insufficient credits".
+ */
+export const OUT_OF_CREDIT_PATTERNS: readonly string[] = [
+  "credit balance is too low",
+  "insufficient_quota",
+  "exceeded your current quota",
+  "insufficient credits",
+];
+/** The business's own credits refused the turn (patch 0018, 0048): a stop by design, not a failure. */
+export const CREDITS_REFUSED_ERRORS: readonly string[] = [STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_CREDIT_CAP_ERROR];
+
+/** "model" when the model account ran out of credit, "credits" when the business's credits refused the turn. Pure; tested. */
+export function accountKind(error: string | null | undefined): "model" | "credits" | null {
+  const text = String(error ?? "");
+  if (CREDITS_REFUSED_ERRORS.includes(text.trim())) return "credits";
+  const lower = text.toLowerCase();
+  return OUT_OF_CREDIT_PATTERNS.some((p) => lower.includes(p)) ? "model" : null;
+}
+
+/** The same test as accountKind, as SQL on the `error` column; $2 is the CREDITS_REFUSED_ERRORS array. */
+const ACCOUNT_SQL = `CASE WHEN btrim(coalesce(error, '')) = ANY($2::text[]) THEN 'credits'
+       WHEN ${OUT_OF_CREDIT_PATTERNS.map((p) => `strpos(lower(coalesce(error, '')), '${p.replace(/'/g, "''")}') > 0`).join(" OR ")}
+       THEN 'model' END`;
 
 export async function recordEngineStart(query: SqlQuery, jobsRestored: number, at: Date = new Date()): Promise<void> {
   await query(ENGINE_STARTS_TABLE_SQL);
@@ -30,9 +69,17 @@ export type Day = {
   day: string;
   runs: number;
   completed: number;
+  /** Failed runs, the account ones below included. */
   failed: number;
   stuckCancelled: number;
-  /** failed + stuckCancelled over every run that ended (completed, failed or cancelled), 0 to 1. */
+  /** Failed because the model account ran out of credit (the hub owner tops it up). */
+  outOfCredit: number;
+  /** Stopped because the business's own credits or a Stick's limit refused the turn (by design). */
+  creditsRefused: number;
+  /**
+   * Engine failures: failed (less the two account counts) + stuckCancelled, over every run that ended (completed,
+   * failed or cancelled) less the account ones, 0 to 1.
+   */
   failedShare: number;
   starts: number;
   jobsRestored: number;
@@ -43,13 +90,17 @@ export type Day = {
 export type Report = {
   days: Day[];
   total: Omit<Day, "day">;
+  /** Reasons for engine failures (account ones left out). */
   reasons: Array<{ reason: string; count: number }>;
+  /** The model account ran out of credit: how many, the newest run ids and times, and when it last happened. */
+  account: { outOfCredit: number; creditsRefused: number; lastOutOfCredit: string | null; runs: Array<{ id: string; at: string }> };
   deadJobs: Array<{ name: string; count: number }>;
   /** The latest daily routine check (null before the first), with a count per kind and what each kind means. */
   routines: (Check & { byKind: Record<ProblemKind, number>; meanings: Record<ProblemKind, string> }) | null;
 };
 
-type StatusRow = { day: string; status: string; stuck: boolean; count: number | string };
+type StatusRow = { day: string; status: string; stuck: boolean; account?: "model" | "credits" | null; count: number | string };
+type AccountRun = { id: string; at: string | Date };
 type StartRow = { day: string; starts: number | string; restored: number | string };
 
 /** The report from the grouped rows. Pure; tested. */
@@ -60,12 +111,25 @@ export function summarise(
   deadJobs: Array<{ name: string; count: number | string }>,
   routineDays: Array<{ day: string; problems: number }> = [],
   routineCheck: Check | null = null,
+  outOfCreditRuns: AccountRun[] = [],
 ): Report {
   const days = new Map<string, Day>();
   const dayOf = (day: string) => {
     let found = days.get(day);
     if (!found) {
-      found = { day, runs: 0, completed: 0, failed: 0, stuckCancelled: 0, failedShare: 0, starts: 0, jobsRestored: 0, routineProblems: 0 };
+      found = {
+        day,
+        runs: 0,
+        completed: 0,
+        failed: 0,
+        stuckCancelled: 0,
+        outOfCredit: 0,
+        creditsRefused: 0,
+        failedShare: 0,
+        starts: 0,
+        jobsRestored: 0,
+        routineProblems: 0,
+      };
       days.set(day, found);
     }
     return found;
@@ -77,6 +141,8 @@ export function summarise(
     day.runs += count;
     if (row.status === "completed") day.completed += count;
     if (row.status === "failed") day.failed += count;
+    if (row.status === "failed" && row.account === "model") day.outOfCredit += count;
+    if (row.status === "failed" && row.account === "credits") day.creditsRefused += count;
     if (row.status === "cancelled" && row.stuck) day.stuckCancelled += count;
     if (row.status === "completed" || row.status === "failed" || row.status === "cancelled") {
       ended.set(day.day, (ended.get(day.day) ?? 0) + count);
@@ -90,7 +156,9 @@ export function summarise(
   for (const row of routineDays) dayOf(String(row.day).slice(0, 10)).routineProblems = Number(row.problems) || 0;
   const share = (bad: number, all: number) => (all > 0 ? Math.round((bad / all) * 1000) / 1000 : 0);
   const sorted = [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
-  for (const day of sorted) day.failedShare = share(day.failed + day.stuckCancelled, ended.get(day.day) ?? 0);
+  const accountOf = (d: Day) => d.outOfCredit + d.creditsRefused;
+  const engineBad = (d: Day) => d.failed - accountOf(d) + d.stuckCancelled;
+  for (const day of sorted) day.failedShare = share(engineBad(day), (ended.get(day.day) ?? 0) - accountOf(day));
   const sum = (pick: (d: Day) => number) => sorted.reduce((total, d) => total + pick(d), 0);
   const allEnded = [...ended.values()].reduce((a, b) => a + b, 0);
   const total = {
@@ -98,7 +166,9 @@ export function summarise(
     completed: sum((d) => d.completed),
     failed: sum((d) => d.failed),
     stuckCancelled: sum((d) => d.stuckCancelled),
-    failedShare: share(sum((d) => d.failed + d.stuckCancelled), allEnded),
+    outOfCredit: sum((d) => d.outOfCredit),
+    creditsRefused: sum((d) => d.creditsRefused),
+    failedShare: share(sum(engineBad), allEnded - sum(accountOf)),
     starts: sum((d) => d.starts),
     jobsRestored: sum((d) => d.jobsRestored),
     routineProblems: sum((d) => d.routineProblems),
@@ -106,7 +176,13 @@ export function summarise(
   return {
     days: sorted,
     total,
-    reasons: reasons.map((r) => ({ reason: r.reason, count: Number(r.count) || 0 })),
+    reasons: reasons.filter((r) => accountKind(r.reason) === null).map((r) => ({ reason: r.reason, count: Number(r.count) || 0 })),
+    account: {
+      outOfCredit: total.outOfCredit,
+      creditsRefused: total.creditsRefused,
+      lastOutOfCredit: outOfCreditRuns[0] ? new Date(outOfCreditRuns[0].at).toISOString() : null,
+      runs: outOfCreditRuns.map((r) => ({ id: String(r.id), at: new Date(r.at).toISOString() })),
+    },
     deadJobs: deadJobs.map((r) => ({ name: r.name, count: Number(r.count) || 0 })),
     routines: routineCheck ? { ...routineCheck, byKind: countByKind(routineCheck.problems), meanings: PROBLEM_MEANINGS } : null,
   };
@@ -125,9 +201,10 @@ export async function reliabilityReport(query: SqlQuery, days: number, now: Date
   // A stuck cancel carries its status line in `error` (upstream expireStuckRun); a person's stop leaves it empty.
   const statusRows = (await query(
     `SELECT to_char(date_trunc('day', "createdAt"), 'YYYY-MM-DD') AS day, status,
-            (status = 'cancelled' AND coalesce(error, '') <> '') AS stuck, count(*)::int AS count
-       FROM runs WHERE "createdAt" >= $1 GROUP BY 1, 2, 3`,
-    [since],
+            (status = 'cancelled' AND coalesce(error, '') <> '') AS stuck,
+            CASE WHEN status = 'failed' THEN ${ACCOUNT_SQL} END AS account, count(*)::int AS count
+       FROM runs WHERE "createdAt" >= $1 GROUP BY 1, 2, 3, 4`,
+    [since, CREDITS_REFUSED_ERRORS],
   )) as StatusRow[];
   const startRows = (await query(
     `SELECT to_char(date_trunc('day', started_at), 'YYYY-MM-DD') AS day, count(*)::int AS starts,
@@ -135,14 +212,22 @@ export async function reliabilityReport(query: SqlQuery, days: number, now: Date
        FROM sticks_engine_starts WHERE started_at >= $1 GROUP BY 1`,
     [since],
   )) as StartRow[];
+  // Engine failures only: the account ones have their own line, so they don't push real reasons out of the top 10.
   const reasons = (await query(
     `SELECT left(split_part(coalesce(error, ''), E'\\n', 1), ${REASON_CHARS}) AS reason, count(*)::int AS count
-       FROM runs WHERE status = 'failed' AND "createdAt" >= $1 GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10`,
-    [since],
+       FROM runs WHERE status = 'failed' AND "createdAt" >= $1 AND (${ACCOUNT_SQL}) IS NULL
+      GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 10`,
+    [since, CREDITS_REFUSED_ERRORS],
   )) as Array<{ reason: string; count: number }>;
+  const outOfCredit = (await query(
+    `SELECT id, "createdAt" AS at FROM runs
+      WHERE status = 'failed' AND "createdAt" >= $1 AND (${ACCOUNT_SQL}) = 'model'
+      ORDER BY "createdAt" DESC LIMIT ${OUT_OF_CREDIT_LISTED}`,
+    [since, CREDITS_REFUSED_ERRORS],
+  )) as AccountRun[];
   const dead = (await query(
     `SELECT name, count(*)::int AS count FROM sticks_jobs WHERE state = 'dead' AND updated_at >= $1 GROUP BY name ORDER BY 2 DESC, 1`,
     [since],
   )) as Array<{ name: string; count: number }>;
-  return summarise(statusRows, startRows, reasons, dead, await problemsByDay(query, since), await latestCheck(query));
+  return summarise(statusRows, startRows, reasons, dead, await problemsByDay(query, since), await latestCheck(query), outOfCredit);
 }
