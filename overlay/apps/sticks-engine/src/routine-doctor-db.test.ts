@@ -180,4 +180,68 @@ describe("daily routine check on a real database (queue item 89)", () => {
     // The check and the report's skips agree on which routine never runs.
     expect(report.skips.find((s) => s.stick === botId)?.notRun).toEqual([starved.id]);
   }, 120_000);
+
+  it("names a routine whose chat app, webhook key or email address is gone, and leaves connected ones (queue item 103)", async () => {
+    const now = new Date();
+    const events = { crons: [], nextRunAt: null };
+    // A second Stick with every way in: a Telegram identity, a webhook key, an address and a Slack install.
+    const wired = await rpc<{ id: string }>("bots/create", { name: "Wired", title: "Wired", description: "", instructions: "" });
+    const key = await prisma.secret.create({ data: { userId, spaceId, kind: "webhook", ciphertext: "sealed-for-tests" } });
+    await prisma.bot.update({ where: { id: wired.id }, data: { webhookSecretId: key.id } });
+    await prisma.messagingIdentity.create({ data: { provider: "telegram", address: `tg-${Date.now()}`, userId, spaceId, botId: wired.id } });
+    await prisma.botEmailAddress.create({ data: { name: `wired-${Date.now()}`, botId: wired.id } });
+    await prisma.messagingInstallation.create({
+      data: { provider: "slack", workspaceId: `T${Date.now()}`, workspaceName: "Team", spaceId, userId, botId: wired.id, ciphertext: "sealed-for-tests" },
+    });
+    // The server's own team chat Stick takes Slack messages with no identity or install.
+    const teamChat = await rpc<{ id: string }>("bots/create", { name: "Team chat", title: "Team chat", description: "", instructions: "" });
+
+    const on = (name: string, data: Record<string, unknown>, stick: string) => routine(name, { ...events, ...data }, stick);
+    const connected = [
+      await on("Telegram, connected", { messageProvider: "telegram" }, wired.id),
+      await on("Slack, through the install", { messageProvider: "slack" }, wired.id),
+      await on("Slack, team chat Stick", { messageProvider: "slack" }, teamChat.id),
+      await on("Webhook, keyed", { webhookEnabled: true }, wired.id),
+      await on("Git, keyed", { githubEnabled: true }, wired.id),
+      await on("Email, addressed", { emailSenders: "owner" }, wired.id),
+    ];
+    const chatGone = await on("WhatsApp, never connected", { messageProvider: "whatsapp" }, wired.id);
+    const slackGone = await on("Slack, no install", { messageProvider: "slack" }, botId);
+    const webhookGone = await on("Webhook, no key", { webhookEnabled: true }, botId);
+    const gitGone = await on("Git, no key", { githubEnabled: true }, botId);
+    const emailGone = await on("Email, no address", { emailSenders: "domain" }, botId);
+    // A key that is not the Stick creator's own "webhook" secret refuses every delivery, as upstream checks it.
+    const wrongKind = await rpc<{ id: string }>("bots/create", { name: "Odd key", title: "Odd key", description: "", instructions: "" });
+    const odd = await prisma.secret.create({ data: { userId, spaceId, kind: "api_key", ciphertext: "sealed-for-tests" } });
+    await prisma.bot.update({ where: { id: wrongKind.id }, data: { webhookSecretId: odd.id } });
+    const oddGone = await on("Webhook, wrong key", { webhookEnabled: true }, wrongKind.id);
+    // A schedule keeps running when its event is gone, but the event half is broken all the same.
+    const halfGone = await routine("Hourly and on email", { emailSenders: "owner", nextRunAt: new Date(now.getTime() + HOUR) }, botId);
+
+    const check = await checkRoutines(handles.sql, now, { teamChatBotId: teamChat.id });
+    const problem = (id: string) => check.problems.find((p) => p.routine === id);
+    for (const ok of connected) expect(problem(ok.id), ok.name).toBeUndefined();
+    expect(problem(chatGone.id)).toMatchObject({ kind: "trigger_gone", trigger: "chat", stick: wired.id });
+    expect(problem(slackGone.id)).toMatchObject({ kind: "trigger_gone", trigger: "chat" });
+    expect(problem(webhookGone.id)).toMatchObject({ kind: "trigger_gone", trigger: "webhook" });
+    expect(problem(gitGone.id)).toMatchObject({ kind: "trigger_gone", trigger: "webhook" });
+    expect(problem(oddGone.id)).toMatchObject({ kind: "trigger_gone", trigger: "webhook" });
+    expect(problem(emailGone.id)).toMatchObject({ kind: "trigger_gone", trigger: "email" });
+    expect(problem(halfGone.id)).toMatchObject({ kind: "trigger_gone", trigger: "email" });
+
+    // Without the team chat setting, that Stick's Slack routine has no way in either.
+    const plain = await checkRoutines(handles.sql, new Date(now.getTime() + 1000));
+    expect(plain.problems.find((p) => p.routine === connected[2]!.id)).toMatchObject({ kind: "trigger_gone", trigger: "chat" });
+
+    // Removing the Telegram identity breaks its routine on the next check.
+    await prisma.messagingIdentity.deleteMany({ where: { botId: wired.id, provider: "telegram" } });
+    const after = await checkRoutines(handles.sql, new Date(now.getTime() + 2000), { teamChatBotId: teamChat.id });
+    expect(after.problems.find((p) => p.routine === connected[0]!.id)).toMatchObject({ kind: "trigger_gone", trigger: "chat" });
+
+    const res = await handles.app.request("/internal/reliability?days=2", { headers: { authorization: `Bearer ${ENGINE_SECRET}` } });
+    const report = (await res.json()) as Report;
+    expect(report.routines?.byKind.trigger_gone).toBe(8);
+    expect(report.routines?.meanings.trigger_gone).toContain("can no longer arrive");
+    expect(JSON.stringify(report)).not.toContain("WhatsApp");
+  }, 120_000);
 });

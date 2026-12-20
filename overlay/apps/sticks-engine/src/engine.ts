@@ -40,7 +40,7 @@ import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-e
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { secondTryAfterFailure } from "./routine-second-try.js";
 import { busyGate, recordSkip, ROUTINE_SKIPS_TABLE_SQL } from "./routine-busy-skip.js";
-import { checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-doctor.js";
+import { checkOptionsFrom, checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-doctor.js";
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
@@ -257,8 +257,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   pruneJobsTimer.unref();
   // Once a day, every routine that is on is checked for being broken or late (routine-doctor.ts, queue item 89); the
   // reliability report shows what was found. The first look waits a little, so routines a deploy held can catch up.
+  const routineCheckOptions = checkOptionsFrom(env);
   const routineCheck = () =>
-    void checkRoutinesIfDue(ownerSql)
+    void checkRoutinesIfDue(ownerSql, new Date(), routineCheckOptions)
       .then((check) => {
         if (check) console.log(JSON.stringify({ msg: "routines checked", routines: check.routines, problems: check.problems.length }));
       })

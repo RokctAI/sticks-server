@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { NOT_RUN_MIN_SKIPS } from "./routine-busy-skip.js";
-import { countByKind, diagnose, FAILING_RUNS, LATE_MS, MAX_PROBLEMS, PROBLEM_KINDS, PROBLEM_MEANINGS, problemsOf, type RoutineRow } from "./routine-doctor.js";
+import {
+  checkOptionsFrom,
+  countByKind,
+  diagnose,
+  FAILING_RUNS,
+  goneTrigger,
+  LATE_MS,
+  MAX_PROBLEMS,
+  PROBLEM_KINDS,
+  PROBLEM_MEANINGS,
+  problemsOf,
+  type RoutineRow,
+} from "./routine-doctor.js";
 
 const NOW = new Date("2026-12-19T12:00:00.000Z");
 const MIN = 60_000;
@@ -22,6 +34,9 @@ const row = (over: Partial<RoutineRow> = {}): RoutineRow => ({
   hasChat: true,
   ownerOff: null,
   toolThere: true,
+  chatThere: true,
+  webhookKeyThere: true,
+  emailThere: true,
   lastEnds: ["completed", "failed", "failed"],
   lastEndAt: new Date(NOW.getTime() - 30 * MIN),
   busySkips: 0,
@@ -83,6 +98,32 @@ describe("daily routine check (queue item 89)", () => {
 
   it("finds a change watch whose MCP server was removed", () => {
     expect(diagnose(row({ crons: [], hasWatch: true, toolThere: false }), NOW)).toEqual({ kind: "tool_gone", since: null });
+  });
+
+  it("finds a routine whose event can no longer arrive, and says which event (queue item 103)", () => {
+    const events = { crons: [], nextRunAt: null, hasEvents: true };
+    expect(diagnose(row({ ...events, chatThere: false }), NOW)).toEqual({ kind: "trigger_gone", since: null, trigger: "chat" });
+    expect(diagnose(row({ ...events, webhookKeyThere: false }), NOW)).toEqual({ kind: "trigger_gone", since: null, trigger: "webhook" });
+    expect(diagnose(row({ ...events, emailThere: false }), NOW)).toEqual({ kind: "trigger_gone", since: null, trigger: "email" });
+    // A scheduled routine whose event is gone still runs on time, but the event half of it is broken.
+    expect(diagnose(row({ hasEvents: true, chatThere: false }), NOW)?.kind).toBe("trigger_gone");
+    // The first gone event is named; a sharper problem comes first.
+    expect(goneTrigger({ chatThere: true, webhookKeyThere: false, emailThere: false })).toBe("webhook");
+    expect(goneTrigger({ chatThere: true, webhookKeyThere: true, emailThere: true })).toBeUndefined();
+    expect(diagnose(row({ ...events, chatThere: false, ownerOff: "2026-12-10T08:00:00.000Z" }), NOW)?.kind).toBe("owner_off");
+    // It comes before lateness: a gone event explains more than one missed tick.
+    expect(diagnose(row({ hasEvents: true, emailThere: false, nextRunAt: new Date(NOW.getTime() - 2 * LATE_MS) }), NOW)?.kind).toBe(
+      "trigger_gone",
+    );
+    const [problem] = problemsOf([row({ ...events, webhookKeyThere: false })], NOW);
+    expect(problem).toEqual({ routine: "r1", stick: "s1", space: "sp", kind: "trigger_gone", since: null, trigger: "webhook" });
+  });
+
+  it("reads the server's team chat Stick from the same settings upstream reads", () => {
+    expect(checkOptionsFrom({})).toEqual({});
+    expect(checkOptionsFrom({ TEAM_CHAT_BOT_ID: " bot-1 " })).toEqual({ teamChatBotId: "bot-1" });
+    expect(checkOptionsFrom({ SLACK_RAKAZO_BOT_ID: "bot-2" })).toEqual({ teamChatBotId: "bot-2" });
+    expect(checkOptionsFrom({ TEAM_CHAT_BOT_ID: "bot-1", SLACK_RAKAZO_BOT_ID: "bot-2" })).toEqual({ teamChatBotId: "bot-1" });
   });
 
   it(`finds a routine whose last ${FAILING_RUNS} runs all failed, and one that failing runs paused`, () => {
