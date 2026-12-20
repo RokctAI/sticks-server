@@ -36,6 +36,8 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
       jobsRestored: 4,
       routineProblems: 0,
       routineSkips: 0,
+      uncheckedEnds: 0,
+      uncheckedShare: 0,
     });
     expect(report.days[1]).toMatchObject({ runs: 12, stuckCancelled: 1, failedShare: 0.083 });
     expect(report.days[2]).toMatchObject({ runs: 0, starts: 1, failedShare: 0 });
@@ -51,11 +53,15 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
       jobsRestored: 4,
       routineProblems: 0,
       routineSkips: 0,
+      uncheckedEnds: 0,
+      uncheckedShare: 0,
     });
     expect(report.reasons).toEqual([{ reason: "Bot has no computer", count: 6 }]);
     expect(report.deadJobs).toEqual([{ name: "history.compact", count: 1 }]);
     expect(report.routines).toBeNull();
     expect(report.skips).toEqual([]);
+    expect(report.unchecked).toEqual([]);
+    expect(report.uncheckedTools).toEqual([]);
     expect(report.account).toEqual({ outOfCredit: 0, creditsRefused: 0, lastOutOfCredit: null, runs: [] });
   });
 
@@ -186,6 +192,60 @@ describe("reliability report (Ray 2026-12-19: proof that Sticks fail less)", () 
       { stick: "s2", skips: 1, routines: 1, notRun: [], days: [{ day: "2026-12-12", skips: 1 }] },
     ]);
     expect(NOT_RUN_MIN_SKIPS).toBe(2);
+  });
+
+  it("counts runs that ended with a change no check followed, and their share, per day and per Stick (queue item 102)", () => {
+    const report = summarise(
+      [
+        { day: "2026-12-20", status: "completed", stuck: false, count: 8 },
+        { day: "2026-12-20", status: "failed", stuck: false, count: 2 },
+        // Still running: not ended, so not in the share.
+        { day: "2026-12-20", status: "running", stuck: false, count: 1 },
+        { day: "2026-12-21", status: "completed", stuck: false, count: 4 },
+      ],
+      [],
+      [],
+      [],
+      [],
+      null,
+      [],
+      [],
+      [
+        { day: "2026-12-20", stick: "s1", runs: 6, unchecked: "3" },
+        { day: "2026-12-20", stick: "s2", runs: 4, unchecked: 1 },
+        { day: "2026-12-21", stick: "s1", runs: 2, unchecked: 0 },
+        // A Stick that always checks is left out of the per-Stick list.
+        { day: "2026-12-21", stick: "s3", runs: 2, unchecked: 0 },
+      ],
+      [
+        { tool: "write_file", count: "3" },
+        { tool: "create_invoice", count: 1 },
+      ],
+    );
+    expect(report.days.map((d) => [d.day, d.uncheckedEnds, d.uncheckedShare])).toEqual([
+      ["2026-12-20", 4, 0.4],
+      ["2026-12-21", 0, 0],
+    ]);
+    expect(report.total).toMatchObject({ uncheckedEnds: 4, uncheckedShare: round(4 / 14) });
+    expect(report.unchecked).toEqual([
+      {
+        stick: "s1",
+        runs: 8,
+        unchecked: 3,
+        share: 0.375,
+        days: [
+          { day: "2026-12-20", runs: 6, unchecked: 3, share: 0.5 },
+          { day: "2026-12-21", runs: 2, unchecked: 0, share: 0 },
+        ],
+      },
+      { stick: "s2", runs: 4, unchecked: 1, share: 0.25, days: [{ day: "2026-12-20", runs: 4, unchecked: 1, share: 0.25 }] },
+    ]);
+    expect(report.uncheckedTools).toEqual([
+      { tool: "write_file", count: 3 },
+      { tool: "create_invoice", count: 1 },
+    ]);
+    // Unchecked ends are not failures: the failed share is the engine's alone.
+    expect(report.days[0]?.failedShare).toBe(0.2);
   });
 
   it("keeps skip counts as long as the longest report", () => {

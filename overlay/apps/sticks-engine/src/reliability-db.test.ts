@@ -8,12 +8,16 @@ import { sessionCookieHeader } from "../../../packages/testkit/src/index.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
+import { CheckedBeforeDone } from "./checked-before-done.js";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { type HarnessEvent, recordHarnessEvent } from "./harness.js";
 import type { Report } from "./reliability.js";
 
 // Queue item 95, the part reliability.test.ts could not check: on a real Postgres, with the engine's own runs table,
 // GET /internal/reliability puts a run that failed because the model account ran out of credit on the account line,
 // a run the business's own credits refused beside it, and leaves both out of the failed share and the reasons.
+// Queue item 102: a run that ended with a change no check followed (checked-before-done.ts writes unchecked_end) is
+// counted per day and per Stick, with its share of the runs that ended and the tools that made the change.
 const ORIGIN = "http://127.0.0.1:5173";
 // A fixture, not a credential.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "0095";
@@ -107,5 +111,54 @@ describe("out-of-credit runs on a real database (queue item 95)", () => {
     const accountRuns = report.total.outOfCredit + report.total.creditsRefused;
     expect(report.total.failedShare).toBeCloseTo(engineFailed / (ended - accountRuns), 3);
     expect(JSON.stringify(report)).not.toContain("Post the day's invoices.");
+  });
+
+  it("counts runs that ended with a change no check followed, per day and per Stick (queue item 102)", async () => {
+    const get = async () =>
+      (await (
+        await handles.app.request("/internal/reliability?days=2", { headers: { authorization: `Bearer ${ENGINE_SECRET}` } })
+      ).json()) as Report;
+    const before = await get();
+    // A Stick with no unchecked end is left out of the list, so its ended runs are counted here.
+    const hadUnchecked = before.unchecked.find((s) => s.stick === ids.botId)?.unchecked ?? 0;
+    const writes: Promise<void>[] = [];
+    const checked = new CheckedBeforeDone((e: HarnessEvent) => {
+      const write = recordHarnessEvent(handles.sql, e);
+      writes.push(write);
+      return write;
+    });
+    const now = new Date();
+    const edited = await run("completed", null, now);
+    const readBack = await run("completed", null, now);
+    await run("completed", null, now);
+    // One run changes a file and stops; one changes and reads it back; the third does neither.
+    checked.steer({ runId: edited.id, calls: [{ name: "write_file", args: { path: "a.txt" }, failed: false }] });
+    checked.steer({
+      runId: readBack.id,
+      calls: [
+        { name: "write_file", args: { path: "b.txt" }, failed: false },
+        { name: "read_file", args: { path: "b.txt" }, failed: false },
+      ],
+    });
+    for (const r of [edited, readBack]) checked.finished({ runId: r.id, botId: ids.botId, threadId: ids.threadId, outcome: "completed" });
+    await Promise.all(writes);
+    expect(writes).toHaveLength(1);
+
+    const report = await get();
+    const mine = report.unchecked.find((s) => s.stick === ids.botId);
+    const endedRuns = await prisma.run.count({
+      where: { botId: ids.botId, status: { in: ["completed", "failed", "cancelled"] }, createdAt: { gte: new Date(now.getTime() - 2 * 24 * HOUR) } },
+    });
+    expect(mine?.runs).toBe(endedRuns);
+    expect(mine?.unchecked).toBe(hadUnchecked + 1);
+    expect(mine?.share).toBeCloseTo((hadUnchecked + 1) / endedRuns, 3);
+    expect(report.total.uncheckedEnds).toBe(before.total.uncheckedEnds + 1);
+    const ended = report.total.completed + report.total.failed + report.total.stuckCancelled;
+    expect(report.total.uncheckedShare).toBeCloseTo(report.total.uncheckedEnds / ended, 3);
+    expect(report.days.find((d) => d.day === now.toISOString().slice(0, 10))?.uncheckedEnds).toBeGreaterThanOrEqual(1);
+    expect(report.uncheckedTools).toContainEqual({ tool: "write_file", count: 1 });
+    // The same run's event twice still counts the run once.
+    await recordHarnessEvent(handles.sql, { kind: "unchecked_end", stick: ids.botId, run: edited.id, tool: "write_file" });
+    expect((await get()).total.uncheckedEnds).toBe(report.total.uncheckedEnds);
   });
 });

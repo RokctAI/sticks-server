@@ -5,8 +5,10 @@
 // failed, how often the engine started (every start is a restart or a deploy), how many jobs a start put back, and
 // which background jobs gave up, and what the daily routine check found (routine-doctor.ts: routines that are broken or
 // did not run when due), and how many routine ticks were skipped because the Stick was still busy (routine-busy-skip.ts,
-// queue item 101), per day and per Stick, with the routines that have not run since their skips began. Counts, ids
-// and the first line of system errors only: never a message, a prompt or a name.
+// queue item 101), per day and per Stick, with the routines that have not run since their skips began, and how many runs
+// ended with a change no check followed (checked-before-done.ts, queue item 102), per day and per Stick with their
+// share of runs, and the tools that made those changes. Counts, ids, tool names and the first line of system errors
+// only: never a message, a prompt or a name.
 //
 // Measure: the failed share of runs per week (failed + stuck-cancelled over all finished runs). The week of 9 to 12 Dec
 // was 12 failed of 21. A change that makes Sticks steadier shows as that share going down and staying down while
@@ -22,6 +24,7 @@ import {
   STICKS_CREDITS_OUT_ERROR,
   STICKS_DAILY_CAP_ERROR,
 } from "../../../packages/core/src/runs/run-error.ts";
+import { HARNESS_EVENTS_TABLE_SQL } from "./harness.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ROUTINE_SKIPS_TABLE_SQL } from "./routine-busy-skip.js";
 import { type Check, countByKind, latestCheck, PROBLEM_MEANINGS, type ProblemKind, problemsByDay } from "./routine-doctor.js";
@@ -34,6 +37,8 @@ export const MAX_DAYS = 90;
 export const REASON_CHARS = 120;
 /** The newest model-account runs listed in the report. */
 export const OUT_OF_CREDIT_LISTED = 20;
+/** The tools listed as making the changes that runs left unchecked (for the review of checked-before-done.ts). */
+export const UNCHECKED_TOOLS_LISTED = 20;
 /**
  * What a model provider says when the account it bills has no credit left (case ignored, anywhere in the error).
  * Anthropic: "Your credit balance is too low to access the Anthropic API"; OpenAI: "insufficient_quota" / "You exceeded
@@ -90,6 +95,21 @@ export type Day = {
   routineProblems: number;
   /** Routine ticks skipped because the Stick was still busy (routine-busy-skip.ts). */
   routineSkips: number;
+  /** Runs that ended with a change no check followed (an unchecked_end event, checked-before-done.ts). */
+  uncheckedEnds: number;
+  /** uncheckedEnds over every run that ended (completed, failed or cancelled), 0 to 1. */
+  uncheckedShare: number;
+};
+
+/** One Stick's runs that ended with a change unchecked, over the report's days, most first (queue item 102). */
+export type StickUnchecked = {
+  stick: string;
+  /** Runs of this Stick that ended (completed, failed or cancelled). */
+  runs: number;
+  unchecked: number;
+  /** unchecked over runs, 0 to 1. */
+  share: number;
+  days: Array<{ day: string; runs: number; unchecked: number; share: number }>;
 };
 
 /** One Stick's skipped routine ticks over the report's days, most first. */
@@ -116,12 +136,18 @@ export type Report = {
   routines: (Check & { byKind: Record<ProblemKind, number>; meanings: Record<ProblemKind, string> }) | null;
   /** Skipped routine ticks per Stick (queue item 101); Sticks with none are left out. */
   skips: StickSkips[];
+  /** Runs that ended with a change unchecked, per Stick (queue item 102); Sticks with none are left out. */
+  unchecked: StickUnchecked[];
+  /** The tools that made the changes left unchecked, most first: a read counted as a change shows up here. */
+  uncheckedTools: Array<{ tool: string; count: number }>;
 };
 
 /** A routine needs this many skipped ticks, and no run since the first, before it counts as never running. */
 export const NOT_RUN_MIN_SKIPS = 2;
 
 type SkipRow = { day: string; stick: string; routine: string; skips: number | string; notRun: boolean };
+/** Ended runs and those of them with an unchecked_end, per day (the run's) and Stick. */
+type UncheckedRow = { day: string; stick: string; runs: number | string; unchecked: number | string };
 
 type StatusRow = { day: string; status: string; stuck: boolean; account?: "model" | "credits" | null; count: number | string };
 type AccountRun = { id: string; at: string | Date };
@@ -137,6 +163,8 @@ export function summarise(
   routineCheck: Check | null = null,
   outOfCreditRuns: AccountRun[] = [],
   skipRows: SkipRow[] = [],
+  uncheckedRows: UncheckedRow[] = [],
+  uncheckedTools: Array<{ tool: string; count: number | string }> = [],
 ): Report {
   const days = new Map<string, Day>();
   const dayOf = (day: string) => {
@@ -155,6 +183,8 @@ export function summarise(
         jobsRestored: 0,
         routineProblems: 0,
         routineSkips: 0,
+        uncheckedEnds: 0,
+        uncheckedShare: 0,
       };
       days.set(day, found);
     }
@@ -197,10 +227,31 @@ export function summarise(
     stick.routines.set(row.routine, routine);
   }
   const share = (bad: number, all: number) => (all > 0 ? Math.round((bad / all) * 1000) / 1000 : 0);
+  const unchecked = new Map<string, { runs: number; unchecked: number; days: Map<string, { runs: number; unchecked: number }> }>();
+  for (const row of uncheckedRows) {
+    const runs = Number(row.runs) || 0;
+    const count = Number(row.unchecked) || 0;
+    const day = String(row.day).slice(0, 10);
+    dayOf(day).uncheckedEnds += count;
+    let stick = unchecked.get(row.stick);
+    if (!stick) {
+      stick = { runs: 0, unchecked: 0, days: new Map() };
+      unchecked.set(row.stick, stick);
+    }
+    stick.runs += runs;
+    stick.unchecked += count;
+    const onDay = stick.days.get(day) ?? { runs: 0, unchecked: 0 };
+    onDay.runs += runs;
+    onDay.unchecked += count;
+    stick.days.set(day, onDay);
+  }
   const sorted = [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
   const accountOf = (d: Day) => d.outOfCredit + d.creditsRefused;
   const engineBad = (d: Day) => d.failed - accountOf(d) + d.stuckCancelled;
-  for (const day of sorted) day.failedShare = share(engineBad(day), (ended.get(day.day) ?? 0) - accountOf(day));
+  for (const day of sorted) {
+    day.failedShare = share(engineBad(day), (ended.get(day.day) ?? 0) - accountOf(day));
+    day.uncheckedShare = share(day.uncheckedEnds, ended.get(day.day) ?? 0);
+  }
   const sum = (pick: (d: Day) => number) => sorted.reduce((total, d) => total + pick(d), 0);
   const allEnded = [...ended.values()].reduce((a, b) => a + b, 0);
   const total = {
@@ -215,6 +266,8 @@ export function summarise(
     jobsRestored: sum((d) => d.jobsRestored),
     routineProblems: sum((d) => d.routineProblems),
     routineSkips: sum((d) => d.routineSkips),
+    uncheckedEnds: sum((d) => d.uncheckedEnds),
+    uncheckedShare: share(sum((d) => d.uncheckedEnds), allEnded),
   };
   const skips: StickSkips[] = [...sticks.entries()]
     .map(([stick, found]) => ({
@@ -241,6 +294,19 @@ export function summarise(
     deadJobs: deadJobs.map((r) => ({ name: r.name, count: Number(r.count) || 0 })),
     routines: routineCheck ? { ...routineCheck, byKind: countByKind(routineCheck.problems), meanings: PROBLEM_MEANINGS } : null,
     skips,
+    unchecked: [...unchecked.entries()]
+      .filter(([, found]) => found.unchecked > 0)
+      .map(([stick, found]) => ({
+        stick,
+        runs: found.runs,
+        unchecked: found.unchecked,
+        share: share(found.unchecked, found.runs),
+        days: [...found.days.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([day, d]) => ({ day, runs: d.runs, unchecked: d.unchecked, share: share(d.unchecked, d.runs) })),
+      }))
+      .sort((a, b) => b.unchecked - a.unchecked || a.stick.localeCompare(b.stick)),
+    uncheckedTools: uncheckedTools.map((r) => ({ tool: r.tool, count: Number(r.count) || 0 })),
   };
 }
 
@@ -294,7 +360,36 @@ export async function reliabilityReport(query: SqlQuery, days: number, now: Date
     await latestCheck(query),
     outOfCredit,
     await skipsSince(query, since),
+    ...(await uncheckedSince(query, since)),
   );
+}
+
+/**
+ * Runs that ended since `since`, per day (the run's start, as the rest of the report) and Stick, with how many of them
+ * wrote an unchecked_end (queue item 102); and the tools those events name, most first. An event counts once per run.
+ */
+export async function uncheckedSince(
+  query: SqlQuery,
+  since: Date,
+): Promise<[UncheckedRow[], Array<{ tool: string; count: number }>]> {
+  await query(HARNESS_EVENTS_TABLE_SQL);
+  const rows = (await query(
+    `WITH u AS (SELECT DISTINCT run FROM sticks_harness_events WHERE kind = 'unchecked_end' AND at >= $1 AND run <> '')
+     SELECT to_char(date_trunc('day', r."createdAt"), 'YYYY-MM-DD') AS day, coalesce(r."botId", '') AS stick,
+            count(*)::int AS runs, count(u.run)::int AS unchecked
+       FROM runs r LEFT JOIN u ON u.run = r.id::text
+      WHERE r."createdAt" >= $1 AND r.status IN ('completed', 'failed', 'cancelled')
+      GROUP BY 1, 2 ORDER BY 1, 2`,
+    [since],
+  )) as UncheckedRow[];
+  const tools = (await query(
+    `SELECT t AS tool, count(*)::int AS count
+       FROM sticks_harness_events, unnest(string_to_array(tool, ',')) AS t
+      WHERE kind = 'unchecked_end' AND at >= $1 AND t <> ''
+      GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${UNCHECKED_TOOLS_LISTED}`,
+    [since],
+  )) as Array<{ tool: string; count: number }>;
+  return [rows, tools];
 }
 
 /**
