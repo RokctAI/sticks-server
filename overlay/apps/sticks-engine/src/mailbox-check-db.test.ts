@@ -115,7 +115,7 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
       },
       timezone: "Africa/Johannesburg",
       wake: async () => undefined,
-      postAsk: (stick, text) => sys(() => store.postAsk(stick, text, "", undefined, { actions: CHECK_ACTIONS, task: CHECK_TASK })),
+      postAsk: (stick, text, detail) => sys(() => store.postAsk(stick, text, detail, undefined, { actions: CHECK_ACTIONS, task: CHECK_TASK, json: true })),
       postNote: (stick, text) => sys(() => store.postNote(stick, text)),
       closeAsk: (a) => sys(() => store.closeAsk(a)),
     };

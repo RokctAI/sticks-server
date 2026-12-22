@@ -42,11 +42,12 @@ export const CHECK_ACTIONS = [
 export const CHECK_TASK = "May I check your mailbox by myself (posted without a model turn)";
 export const CHECK_EVERY_MS = 60_000;
 
-/** The card's words. Pure; tested. */
-export const checkCard = (owner: string): string =>
+/** The card's words, and the same facts for the app, which shows them as a list in its own language. Pure; tested. */
+export const checkCard = (owner: string): { text: string; detail: string } => ({ text: words(owner), detail: JSON.stringify({ mailbox_check: { owner, app: "Gmail" } }) });
+const words = (owner: string): string =>
   [
-    `${owner}, may I check your Gmail by myself?`,
-    "I'd read new mail as it comes in, tell you what can't wait, and look for replies you're still waiting on. I only read: I never send, move or delete anything by myself.",
+    `${owner}, may I check your Gmail by myself? I only read: I never send, move or delete anything by myself.`,
+    "I'd read new mail as it comes in, tell you what can't wait, and look for replies you're still waiting on.",
     "This chat is also open to the business's other owners and admins, so they can read what I tell you here.",
     "I read nothing until you say yes. You can switch it off any time in Plugins, on the Gmail page.",
   ].join("\n");
@@ -62,7 +63,7 @@ export type CheckDeps = {
   connected: (stick: string, userId: string) => Promise<boolean | undefined>;
   timezone: string;
   wake: (routineId: string, at: Date) => Promise<unknown>;
-  postAsk: (stick: Lead, text: string) => Promise<PostedAsk | undefined>;
+  postAsk: (stick: Lead, text: string, detail: string) => Promise<PostedAsk | undefined>;
   postNote: (stick: Lead, text: string) => Promise<void>;
   closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
 };
@@ -225,7 +226,8 @@ export async function mailboxPass(deps: CheckDeps, now: Date = new Date()): Prom
         await forget(query, row);
       }
       if (is !== true || row) continue;
-      const card = await deps.postAsk(stick, checkCard(owner.name));
+      const { text, detail } = checkCard(owner.name);
+      const card = await deps.postAsk(stick, text, detail);
       if (!card) continue;
       await query(
         `INSERT INTO sticks_mailbox_check (bot_id, user_id, state, run_id, message_id) VALUES ($1, $2, 'asked', $3, $4) ON CONFLICT (bot_id, user_id) DO NOTHING`,

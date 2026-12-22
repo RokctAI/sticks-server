@@ -2532,7 +2532,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           },
           timezone: briefZone,
           wake: wakeRoutine,
-          postAsk: (stick, text) => checkSys(() => store.postAsk(stick, text, "", undefined, { actions: CHECK_ACTIONS, task: CHECK_TASK })),
+          postAsk: (stick, text, detail) => checkSys(() => store.postAsk(stick, text, detail, undefined, { actions: CHECK_ACTIONS, task: CHECK_TASK, json: true })),
           postNote: (stick, text) => checkSys(() => store.postNote(stick, text)),
           closeAsk: (a) => checkSys(() => store.closeAsk(a)),
         };

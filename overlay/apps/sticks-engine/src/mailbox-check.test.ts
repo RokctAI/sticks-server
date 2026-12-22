@@ -18,7 +18,8 @@ describe("what a check of an owner's mailbox may do (agent queue item 402)", () 
   });
 
   it("the card names the owner, what is read, who else can see it, and how to stop it", () => {
-    const text = checkCard("Ann");
+    const { text, detail } = checkCard("Ann");
+    expect(JSON.parse(detail)).toEqual({ mailbox_check: { owner: "Ann", app: "Gmail" } });
     expect(text).toMatch(/^Ann, may I check your Gmail by myself\?/);
     for (const said of ["never send, move or delete", "other owners and admins", "nothing until you say yes", "switch it off any time in Plugins"]) expect(text).toContain(said);
     expect(CHECK_ACTIONS.map((a) => a.id)).toEqual(["check_mailbox", "not_now"]);
