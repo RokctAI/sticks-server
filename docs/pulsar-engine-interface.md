@@ -60,6 +60,11 @@ this: a business is a tenant keyed by its own address, exactly as before. What P
 - **Answer engine calls by address:** the engine calls Pulsar with `Host: <abbr>.usesticks.com` (pulsar-site-fetch.ts),
   so Pulsar must serve every business address as the one site and read the business from the host, filtering every
   record by its owned-by field.
+- **Platform administrators:** they sign in to Pulsar at `platform.usesticks.com` only, and a business's address never
+  takes their token. Their engine token for a business they link also names that address (`platform_site` in the signed
+  body), and the engine keeps it (`sticks_platform_caller`). Their own Pulsar calls (person-gateway.ts) then go to the
+  platform address with the business in `X-Pulsar-Space`, and Pulsar runs each one as that business after checking that
+  it is on their list (core `pulsar.space_calls`).
 
 Tested in `pulsar-front.test.ts` ("one Pulsar site for every business").
 

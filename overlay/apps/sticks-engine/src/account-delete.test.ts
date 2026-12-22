@@ -17,7 +17,7 @@ describe("delete account in the engine (Ray 2026-12-12)", () => {
     const d = db();
     expect(await deleteEngineAccount(d.query, { userPrefix: "acme", legacy: false, platform: false }, "jo@acme.com")).toEqual({ deleted: true, emptied: false });
     const sqls = d.calls.map((c) => c.sql.split(" WHERE")[0]);
-    for (const t of ["DELETE FROM session", "DELETE FROM member", "DELETE FROM space_members", "DELETE FROM sticks_guest", "DELETE FROM account", 'DELETE FROM "user"']) {
+    for (const t of ["DELETE FROM session", "DELETE FROM member", "DELETE FROM space_members", "DELETE FROM sticks_guest", "DELETE FROM sticks_platform_caller", "DELETE FROM account", 'DELETE FROM "user"']) {
       expect(sqls).toContain(t);
     }
     expect(d.calls.every((c) => c.values.length === 0 || c.values[0] === "acme/jo@acme.com")).toBe(true);

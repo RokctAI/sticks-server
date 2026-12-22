@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { personGateway, pulsarAuthorization, PERSON_GATEWAY_PATH, type PersonGatewayDeps } from "./person-gateway.js";
 
-type Sent = { url: string; site: string | undefined; init: { method?: string; headers?: Record<string, string>; body?: string } };
+type Sent = { url: string; site: string | undefined; host?: string; init: { method?: string; headers?: Record<string, string>; body?: string } };
 
 function deps(over: Partial<PersonGatewayDeps> & { live?: boolean; site?: string; shared?: boolean } = {}) {
   const sent: Sent[] = [];
@@ -10,8 +10,9 @@ function deps(over: Partial<PersonGatewayDeps> & { live?: boolean; site?: string
     pulsarUrl: "http://pulsar:8000",
     siteForSession: async () => over.site,
     sharedTenants: async () => over.shared ?? false,
-    fetchForSite: (site) => async (url, init) => {
-      sent.push({ url, site, init });
+    platformCaller: async () => undefined,
+    fetchForSite: (site, host) => async (url, init) => {
+      sent.push({ url, site, ...(host ? { host } : {}), init });
       return new Response(JSON.stringify({ message: { ok: true } }), { status: 200, headers: { "content-type": "application/json" } });
     },
     ...over,
@@ -58,6 +59,31 @@ describe("person gateway", () => {
     const res = await personGateway(call({ authorization: "Bearer sess", "x-pulsar-token": "abc" }), d);
     expect(res.status).toBe(503);
     expect(sent).toHaveLength(0);
+  });
+
+  it("sends a platform administrator's call to the platform address, naming the business (agent queue item 130)", async () => {
+    const { d, sent } = deps({
+      site: "acme.usesticks.com",
+      shared: true,
+      platformCaller: async (raw) => (raw === "sess" ? { platformSite: "platform.usesticks.com", business: "acme" } : undefined),
+    });
+    // What the app puts in the header itself is never passed on: the business is the session's own.
+    const headers = { authorization: "Bearer sess", "x-pulsar-token": "abc", "x-pulsar-space": "globex" };
+    expect((await personGateway(call(headers, { cmd: "api.goals.list" }), d)).status).toBe(200);
+    const [first] = sent as [Sent];
+    expect(first.site).toBe("acme.usesticks.com"); // the same Pulsar as the business's
+    expect(first.host).toBe("platform.usesticks.com");
+    expect(first.init.headers?.["x-pulsar-space"]).toBe("acme");
+    expect(first.init.headers?.authorization).toBe("Bearer abc");
+    expect(JSON.parse(first.init.body!)).toEqual({ cmd: "api.goals.list" });
+  });
+
+  it("names no business for anyone else, whatever header they send", async () => {
+    const { d, sent } = deps({ site: "acme.usesticks.com", shared: true });
+    expect((await personGateway(call({ authorization: "Bearer sess", "x-pulsar-token": "abc", "x-pulsar-space": "globex" }), d)).status).toBe(200);
+    const [first] = sent as [Sent];
+    expect([first.site, first.host]).toEqual(["acme.usesticks.com", undefined]);
+    expect(first.init.headers).not.toHaveProperty("x-pulsar-space");
   });
 
   it("only takes POST", async () => {

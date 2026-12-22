@@ -1,7 +1,8 @@
 // Delete account (Ray 2026-12-12; app stores require it). The person's Pulsar site deletes the Pulsar account and
 // posts {site, user} here with its caller key or the engine secret, so the engine drops what it holds for them:
-// sessions, org and space memberships, the guest marker, sign-in accounts and the user row. Where other engine
-// rows still point at the user row, it is emptied instead (no email, name "Deleted"), so nothing is orphaned.
+// sessions, org and space memberships, the guest and platform administrator markers, sign-in accounts and the user
+// row. Where other engine rows still point at the user row, it is emptied instead (no email, name "Deleted"), so
+// nothing is orphaned.
 // The hub admin is never deleted (Ray 2026-12-12).
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { engineUserId, type Tenant } from "./tenants.js";
@@ -22,6 +23,7 @@ export async function deleteEngineAccount(
   await query(`DELETE FROM member WHERE "userId" = $1`, [id]);
   await query(`DELETE FROM space_members WHERE "userId" = $1`, [id]);
   await query(`DELETE FROM sticks_guest WHERE user_id = $1`, [id]);
+  await query(`DELETE FROM sticks_platform_caller WHERE user_id = $1`, [id]);
   await query(`DELETE FROM account WHERE "userId" = $1`, [id]);
   try {
     await query(`DELETE FROM "user" WHERE id = $1`, [id]);

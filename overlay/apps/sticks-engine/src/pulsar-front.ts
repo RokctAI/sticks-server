@@ -13,6 +13,7 @@ import { bearerIs, revokeSessions, SessionRevokeError, type RevokeTarget } from 
 import { noteAccessor, sessionFingerprint } from "./access-log.js";
 import { sessionIdentity } from "./drain.js";
 import { engineUserId, knownTenant } from "./tenants.js";
+import { notePlatformCaller, platformSiteIn } from "./platform-callers.js";
 import { ensureLeadStick } from "./hub-lead-stick.js";
 import { ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHubTeamSpace, ensureSeniorChiefOfStaff, hubTeamSpaceOn } from "./hub-team.js";
@@ -51,6 +52,7 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         const at = now();
         let verified;
         let registered: ReturnType<typeof knownTenant>;
+        let platformSite: string | undefined;
         try {
           const envelope = envelopeFromAuthorization(request.headers.get("authorization") ?? undefined);
           // Many tenants (tenants.ts): the signing site names the tenant; its own key must verify the token.
@@ -67,6 +69,7 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
             roleMap: STICKS_ROLE_MAP,
           });
           verified = { user: checked.user, role: checked.role, tenant: checked.tenant, guest: checked.tokenRole === GUEST_ROLE };
+          platformSite = platformSiteIn(envelope); // signed with the rest of the body, checked above
         } catch (error) {
           if (error instanceof HubTokenError) return json(401, { error: error.code });
           return json(401, { error: "malformed" });
@@ -86,6 +89,8 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
             ? { orgId: registered.orgId, spaceId: registered.spaceId, userId: engineUserId(registered, verified.user), userPrefix: registered.userPrefix, platform: registered.platform }
             : undefined,
         );
+        // Where this person's own Pulsar calls go from now on (platform-callers.ts).
+        if (registered) await notePlatformCaller(deps.query, session.userId, platformSite);
         // The platform's own business (the hub, Sticks Platforms) never signs up, so it gets no onboarding Stick: its
         // first owner sign-in makes its lead Stick. Found by the tenant's platform flag, not its name (tenants.ts).
         if (registered?.platform && verified.role === "owner") {

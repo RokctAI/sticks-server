@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { fetchForSite } from "./pulsar-site-fetch.js";
+import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 
 async function withServer(fn: (base: string, seen: Array<{ host?: string; method?: string; body: string; auth?: string }>) => Promise<void>) {
   const seen: Array<{ host?: string; method?: string; body: string; auth?: string }> = [];
@@ -57,6 +57,17 @@ describe("calls to one tenant's Pulsar site", () => {
     await withServer(async (base, seen) => {
       await fetchForSite("beta.example")(`${base}/api/resource/Customer?limit=1`, { method: "GET", headers: { authorization: "token b" } });
       expect(seen[0]!.host).toBe("beta.example");
+    });
+  });
+  it("asks the site's own Pulsar for another of its addresses when a host is given (the platform address)", async () => {
+    await withServer(async (base, seen) => {
+      useSiteOrigins(async (site) => (site === "acme.usesticks.com" ? base : undefined));
+      try {
+        await fetchForSite("acme.usesticks.com", undefined, "platform.usesticks.com")("http://nobody.invalid:1/x", { method: "GET" });
+      } finally {
+        useSiteOrigins(undefined);
+      }
+      expect(seen[0]!.host).toBe("platform.usesticks.com");
     });
   });
   it("without a site (one tenant per engine) the URL's own host is used", async () => {

@@ -50,6 +50,7 @@ import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAu
 import { AccountDeleteRefused, deleteEngineAccount } from "./account-delete.js";
 import { type Tenant, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
+import { PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, maySetOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
@@ -276,6 +277,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   await seedBuiltinPlugin(sqlDraftRepository(ownerSql), GITHUB_PLUGIN_NAME, GITHUB_PLUGIN_DOCUMENT);
   // Guest sign-ins are recorded here (brief task 9): the front door lets them only read.
   await ownerSql(GUEST_TABLE_SQL);
+  // Platform administrators, whose own Pulsar calls go to the platform address (platform-callers.ts).
+  await ownerSql(PLATFORM_CALLERS_TABLE_SQL);
   // Corrected replies keep an audit row here (the runtime login cannot create it): see message-edits-table.ts.
   await ownerSql(MESSAGE_EDITS_TABLE_SQL);
   await grantMessageEditsToRuntime(ownerSql);
@@ -2451,7 +2454,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           pulsarUrl,
           siteForSession: (raw) => pulsarSiteForSession(sql, raw),
           sharedTenants: () => hasSharedTenants(sql),
-          fetchForSite,
+          platformCaller: (raw) => platformCallerOf(sql, raw),
+          fetchForSite: (site, host) => fetchForSite(site, undefined, host),
         }),
       );
       handles.app.all("/internal/pulsar/:area/:op", async (c) => {
