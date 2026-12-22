@@ -11,6 +11,7 @@
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
+import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { DAYS, type Day, type Hours } from "./duty.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
@@ -286,32 +287,41 @@ export async function askOnConnect(deps: OfferDeps, now: Date = new Date()): Pro
   return asked;
 }
 
+/** The offer notes Sticks wrote. */
+export type NoteReader = () => Promise<Array<{ botId: string; path: string; content: string }>>;
+
+/** Reads the notes through upstream's client: a note a Stick writes is encrypted at rest, so plain SQL reads no words. */
+export function prismaNoteReader(prisma: PrismaClient, asSystem: <T>(fn: () => Promise<T>) => Promise<T>): NoteReader {
+  return async () => {
+    const rows = await asSystem(() => prisma.memoryDocument.findMany({ where: { scope: "bot", path: { startsWith: ROUTINE_OFFER_PREFIX } } }));
+    return rows.flatMap((r) => (r.botId && r.content.trim() ? [{ botId: r.botId, path: r.path, content: r.content }] : []));
+  };
+}
+
 /** Turns every filled offer note into one open card per Stick and app (a newer note replaces an open card). */
 export async function collectRoutineOffers(
   query: SqlQuery,
+  readNotes: NoteReader,
   hoursOf: (botId: string) => Promise<Hours | null>,
   timezone: string,
   now: Date = new Date(),
 ): Promise<number> {
   await ensureTables(query);
-  const notes = (await query(
-    `SELECT m."botId" AS bot_id, m.path, m.content, c.connected
-       FROM memory_documents m JOIN bots b ON b.id = m."botId"
-       LEFT JOIN sticks_app_connections c ON c.space_id = b."spaceId" AND m.path = $1::text || c.app || '.md'
-      WHERE m.scope = 'bot' AND m.path LIKE $1::text || '%' AND m.content <> ''`,
-    [ROUTINE_OFFER_PREFIX],
-  )) as Array<{ bot_id: string; path: string; content: string; connected: boolean | null }>;
   let made = 0;
-  for (const n of notes) {
-    await query(`UPDATE memory_documents SET content = '', "updatedAt" = $3 WHERE "botId" = $1 AND scope = 'bot' AND path = $2`, [n.bot_id, n.path, now]);
-    if (n.connected !== true) continue;
+  for (const n of await readNotes()) {
+    await query(`UPDATE memory_documents SET content = '', "updatedAt" = $3 WHERE "botId" = $1 AND scope = 'bot' AND path = $2`, [n.botId, n.path, now]);
     const app = n.path.slice(ROUTINE_OFFER_PREFIX.length, -".md".length);
-    const hours = await hoursOf(n.bot_id);
+    const there = (await query(
+      `SELECT 1 FROM bots b JOIN sticks_app_connections c ON c.space_id = b."spaceId" WHERE b.id = $1 AND c.app = $2 AND c.connected LIMIT 1`,
+      [n.botId, app],
+    )) as unknown[];
+    if (!there.length) continue;
+    const hours = await hoursOf(n.botId);
     const jobs = parseJobs(n.content, hours);
     if (!jobs.length) continue;
-    await query(`DELETE FROM sticks_routine_offers WHERE bot_id = $1 AND app = $2 AND decision IS NULL`, [n.bot_id, app]);
+    await query(`DELETE FROM sticks_routine_offers WHERE bot_id = $1 AND app = $2 AND decision IS NULL`, [n.botId, app]);
     await query(`INSERT INTO sticks_routine_offers (id, bot_id, app, jobs, timezone, created_at) VALUES ($1, $2, $3, $4::jsonb, $5, $6)`, [
-      randomUUID(), n.bot_id, app, JSON.stringify(jobs), hours?.tz ?? timezone, now,
+      randomUUID(), n.botId, app, JSON.stringify(jobs), hours?.tz ?? timezone, now,
     ]);
     made++;
   }

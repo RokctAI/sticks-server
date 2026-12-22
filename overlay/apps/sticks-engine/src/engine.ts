@@ -26,7 +26,7 @@ import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
-import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, routineOfferBot } from "./routine-offers.js";
+import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, prismaNoteReader, routineOfferBot } from "./routine-offers.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
@@ -2409,10 +2409,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         setTimeout(() => void connections(), 100_000).unref();
         setInterval(() => void connections(), CONNECTIONS_EVERY_MS).unref();
         const duties = new DutyStore(sql);
+        const notes = prismaNoteReader(handles.prisma, (fn) => runAsSystem("sticks routine offers", fn));
         const cards = once(() =>
           duties
             .ensure()
-            .then(() => collectRoutineOffers(sql, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
+            .then(() => collectRoutineOffers(sql, notes, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
             .catch((error) => logger.error("regular work offers failed", error)),
         );
         setInterval(() => void cards(), 60_000).unref();
