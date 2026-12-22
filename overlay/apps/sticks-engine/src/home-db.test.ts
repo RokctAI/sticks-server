@@ -1,0 +1,145 @@
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
+import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
+import type { PrismaClient } from "../../../packages/db/src/index.ts";
+import { asSystem, runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { type EngineHandles, startEngine } from "./engine.js";
+import { homeView } from "./home.js";
+import { CREDIT_RUNS_STICK_SQL, CREDIT_RUNS_TABLE_SQL } from "./pulsar-credits.js";
+import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
+import type { NodeEnv } from "./serve.js";
+import { registerTenant } from "./tenants.js";
+
+// Agent queue item 480, on a real Postgres: what the website's home reads. A question reaches only the person it was
+// asked of, a business's credits only its owner and admins, and every business's credits only the platform's owner.
+const ORIGIN = "http://127.0.0.1:5173";
+// Fixtures, not credentials.
+const ENGINE_SECRET = "engine-secret-for-tests-" + "0480";
+const AUTH_SECRET = "auth-secret-for-tests-" + "0480-0480-0480";
+const pair = generateKeyPairSync("ed25519");
+const privateRaw = (pair.privateKey.export({ format: "der", type: "pkcs8" }) as Buffer).subarray(-32).toString("base64");
+const publicRaw = (pair.publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
+const NOW = new Date();
+
+describe("the website's home (agent queue item 480)", () => {
+  let pg: DisposablePostgres;
+  let secrets: string;
+  let dataDir: string;
+  let handles: EngineHandles;
+  let prisma: PrismaClient;
+  let nonce = 0;
+
+  /** Signs in with the token Pulsar signs, and gives back the bearer the website then sends. */
+  const signIn = async (tenant: string, site: string, user: string, role: string) => {
+    const now = Math.floor(Date.now() / 1000);
+    const envelope = signEnvelope({ tenant, user, role, exp: now + 300 }, {
+      privateKey: privateKeyFromRawBase64(privateRaw), sender: { kind: "site", id: site }, nowSeconds: now, nonce: `h${(nonce += 1)}`,
+    });
+    const front = pulsarFront(handles.app, { query: handles.sql, authSecret: AUTH_SECRET, publicKey: () => undefined, sender: { kind: "site", id: "" }, tenant: "", env: {} });
+    const authorization = `Bearer ${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
+    const res = await front.fetch(new Request(`http://engine${SIGN_IN_PATH}`, { method: "POST", headers: { authorization } }), {} as NodeEnv);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { token: string }).token;
+  };
+  const home = async (bearer: string, query = "") => {
+    const res = await handles.app.request(`/internal/home${query}`, { headers: { authorization: `Bearer ${bearer}` } });
+    expect(res.status).toBe(200);
+    return (await res.json()) as Awaited<ReturnType<typeof homeView>>;
+  };
+  const org = async (tenant: string) =>
+    ((await handles.sql(`SELECT org_id, space_id FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ org_id: string; space_id: string }>)[0]!;
+  const stick = (spaceId: string, userId: string, name: string, description: string) =>
+    prisma.bot.create({ data: { spaceId, userId, name, title: name, description, instructions: "", color: "#3E63DD" } as never });
+  /** A run of the Stick for this person that waits with `blocks`. */
+  const asks = async (bot: { id: string; spaceId: string }, userId: string, blocks: unknown[]) => {
+    const thread =
+      (await prisma.thread.findFirst({ where: { botId: bot.id, userId } })) ??
+      (await prisma.thread.create({ data: { spaceId: bot.spaceId, botId: bot.id, userId } }));
+    const task = await prisma.task.create({ data: { spaceId: bot.spaceId, userId, botId: bot.id, threadId: thread.id, prompt: "A job.", status: "waiting_input" } });
+    const run = await prisma.run.create({ data: { spaceId: bot.spaceId, userId, botId: bot.id, threadId: thread.id, taskId: task.id, status: "waiting_input", trigger: "user" } });
+    const seq = await prisma.message.count({ where: { threadId: thread.id } });
+    await prisma.message.create({ data: { threadId: thread.id, runId: run.id, seq: seq + 1, role: "bot", blocks: blocks as never } });
+    return run;
+  };
+
+  beforeAll(async () => {
+    pg = await startPostgres();
+    const uri = new URL(pg.getConnectionUri());
+    const password = decodeURIComponent(uri.password);
+    uri.password = "";
+    secrets = await mkdtemp(join(tmpdir(), "sticks-home-secrets-"));
+    await writeFile(join(secrets, "db_password"), password);
+    await writeFile(join(secrets, "content_key"), randomBytes(32).toString("base64"));
+    await writeFile(join(secrets, "engine_secret"), ENGINE_SECRET);
+    dataDir = await mkdtemp(join(tmpdir(), "sticks-home-data-"));
+    handles = await startEngine({
+      env: { STICKS_DATABASE_URL: uri.toString() },
+      secretsDir: secrets,
+      overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN, authSecret: AUTH_SECRET },
+    });
+    prisma = asSystem(handles.prisma);
+  }, 600_000);
+
+  afterAll(async () => {
+    await handles?.stop();
+    await pg?.stop();
+    await rm(secrets, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it("gives each person their own questions and the credits they may see", async () => {
+    await registerTenant(handles.sql, { tenant: "hub", site: "platform.usesticks.com", company: "Sticks Platforms", publicKey: publicRaw });
+    await registerTenant(handles.sql, { tenant: "acme", site: "acme.usesticks.com", company: "Acme", publicKey: publicRaw });
+    const platform = await signIn("hub", "platform.usesticks.com", "Administrator", "Sticks Owner");
+    const owner = await signIn("acme", "acme.usesticks.com", "owner@example.com", "Sticks Owner");
+    const admin = await signIn("acme", "acme.usesticks.com", "admin@example.com", "Sticks Admin");
+    const acme = await org("acme");
+    const [ownerId, adminId] = ["acme/owner@example.com", "acme/admin@example.com"];
+
+    expect((await home(owner)).waiting).toEqual({ count: 0, first: null });
+
+    const sipho = await stick(acme.space_id, ownerId, "Sipho", "Sales (He/him)\nSends quotes");
+    const first = await asks(sipho, ownerId, [{ kind: "ask", text: "Should I send the quote?", status: "pending", actions: [{ id: "yes", label: "Send" }] }]);
+    await asks(sipho, ownerId, [{ kind: "choice", question: "Which branch?", options: [{ id: "a", letter: "A", label: "One" }] }]);
+    await asks(sipho, ownerId, [{ kind: "ask", text: "Old", status: "answered", answer: "yes" }]);
+
+    const mine = await home(owner, "?tz=Africa/Johannesburg&since=2026-01-01");
+    expect(mine.waiting.count).toBe(2);
+    expect(mine.waiting.first).toMatchObject({ question: "Should I send the quote?", site: null, answer_by: null, stick: { name: "Sipho", role: "Sales (He/him)", color: "#3E63DD", pronouns: "he" } });
+    // Nobody else, in the business or on the platform, sees the owner's questions, and a business never gets `platform`.
+    expect((await home(admin)).waiting.count).toBe(0);
+    expect((await home(platform)).waiting.count).toBe(0);
+    expect(mine).not.toHaveProperty("platform");
+    expect(await home(platform)).toHaveProperty("platform");
+
+    // Credits: 5 on a Claude model for the owner, 2 on another model for the admin.
+    await handles.sql(CREDIT_RUNS_TABLE_SQL);
+    await handles.sql(CREDIT_RUNS_STICK_SQL);
+    const second = await asks(sipho, adminId, [{ kind: "text", text: "Busy" }]);
+    await prisma.run.update({ where: { id: first.id }, data: { modelId: "anthropic/claude-test" } as never });
+    await prisma.run.update({ where: { id: second.id }, data: { modelId: "openai/gpt-test" } as never });
+    for (const [id, used] of [[first.id, 50_000], [second.id, 20_000]] as const) {
+      await handles.sql(`INSERT INTO sticks_credit_runs (run_id, block_micros, used_micros, stick_id) VALUES ($1, 500000, $2, $3)`, [id, used, sipho.id]);
+    }
+    const deps = { prisma: handles.prisma, query: handles.sql, metered: true, asSystem: <T>(fn: () => Promise<T>) => runAsSystem("home test", fn) };
+    const see = (userId: string, role: string, tenant: { org_id: string }, isPlatform = false) =>
+      homeView(deps, { userId, org: tenant.org_id, role, platform: isPlatform }, { zone: "Africa/Johannesburg", since: new Date(NOW.getTime() - 86_400_000).toISOString() });
+    expect((await see(ownerId, "owner", acme)).credits).toMatchObject({ total: 7 });
+    expect((await see(ownerId, "member", acme)).credits).toMatchObject({ total: 5 });
+    expect(await see(ownerId, "owner", acme)).not.toHaveProperty("platform");
+    const all = await see("hub/Administrator", "owner", await org("hub"), true);
+    expect(all.credits).toMatchObject({ total: 0 });
+    expect(all.platform).toMatchObject({ credits: { total: 7 }, claude_spent_usd: 0.05 });
+    // An admin of the platform's own business does not see the other businesses' credits.
+    expect(await see("hub/Administrator", "admin", await org("hub"), true)).not.toHaveProperty("platform");
+  }, 120_000);
+
+  it("refuses anyone who is not signed in", async () => {
+    expect((await handles.app.request("/internal/home")).status).toBe(401);
+    expect((await handles.app.request("/internal/home", { headers: { authorization: "Bearer nobody" } })).status).toBe(401);
+  });
+});
