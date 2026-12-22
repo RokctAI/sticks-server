@@ -67,7 +67,8 @@ describe("the platform's owner through the one-site switch (agent queue item 379
     const rows = (await handles.sql(`SELECT "userId" FROM session WHERE token = $1`, [raw])) as Array<{ userId: string }>;
     return { bearer, raw, userId: rows[0]!.userId };
   };
-  const rpc = async <T>(bearer: string, procedure: string, json: unknown, space?: string): Promise<T> => {
+  // A call with no input sends the body {} (the app's RemoteClient): the engine refuses {"json":null} for spaces/list.
+  const rpc = async <T>(bearer: string, procedure: string, json?: unknown, space?: string): Promise<T> => {
     const res = await handles.app.request(`/rpc/${procedure}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${bearer}`, origin: ORIGIN, ...(space ? { "x-rakazo-space-id": space } : {}) },
@@ -84,10 +85,10 @@ describe("the platform's owner through the one-site switch (agent queue item 379
   };
   /** What the app's home and a chat read, with the calls the app makes (agent RemoteStickData). */
   const seenBy = async (bearer: string, stickId: string) => {
-    const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(bearer, "spaces/list", {});
+    const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(bearer, "spaces/list");
     const ids = spaces.map((s) => s.id).sort();
     const sticks: Record<string, string[]> = {};
-    for (const id of ids) sticks[id] = (await rpc<Array<{ id: string }>>(bearer, "bots/list", null, id)).map((b) => b.id).sort();
+    for (const id of ids) sticks[id] = (await rpc<Array<{ id: string }>>(bearer, "bots/list", undefined, id)).map((b) => b.id).sort();
     const page = await rpc<{ messages: Array<{ id: string }> }>(bearer, "threads/messages", { botId: stickId });
     return { hub: await hubSpace(bearer), sticks, messages: page.messages.map((m) => m.id) };
   };
@@ -159,6 +160,11 @@ describe("the platform's owner through the one-site switch (agent queue item 379
     expect(before.sticks[chief.spaceId]).toContain(chief.id);
     expect(before.messages).toContain(said.id);
 
+    const nav = await rpc<{ current: { id: string }; spaces: Array<{ id: string }> }>(today.bearer, "spaces/list");
+    expect(nav.current.id).toBe(lead.spaceId);
+    expect(nav.spaces.map((s) => s.id).sort()).toEqual([lead.spaceId, chief.spaceId].sort());
+    await expect(rpc(today.bearer, "spaces/list", null)).rejects.toThrow(/400/);
+
     // The switch. By email they would be a new person, without the hub team's space.
     await rename("hub", "sticks-platforms", HOME);
     const byEmail = await signIn("sticks-platforms", HOME, { user: EMAIL, role: "Sticks Admin", platform_site: PLATFORM });
@@ -181,7 +187,7 @@ describe("the platform's owner through the one-site switch (agent queue item 379
     expect(acmeAdmin.userId).toBe("acme/Administrator");
     for (const other of [acme, acmeAdmin]) {
       expect(await hubSpace(other.bearer)).toBeNull();
-      const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(other.bearer, "spaces/list", {});
+      const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(other.bearer, "spaces/list");
       expect(spaces.map((s) => s.id)).not.toContain(lead.spaceId);
     }
 
