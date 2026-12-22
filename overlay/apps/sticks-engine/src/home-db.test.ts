@@ -53,7 +53,7 @@ describe("the website's home (agent queue item 480)", () => {
   const org = async (tenant: string) =>
     ((await handles.sql(`SELECT org_id, space_id FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ org_id: string; space_id: string }>)[0]!;
   const stick = (spaceId: string, userId: string, name: string, description: string) =>
-    prisma.bot.create({ data: { spaceId, userId, name, title: name, description, instructions: "", color: "#3E63DD" } as never });
+    prisma.bot.create({ data: { spaceId, userId, name, description, instructions: "", color: "#3E63DD" } as never });
   /** A run of the Stick for this person that waits with `blocks`. */
   const asks = async (bot: { id: string; spaceId: string }, userId: string, blocks: unknown[]) => {
     const thread =
