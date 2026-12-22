@@ -117,5 +117,8 @@ export async function answerWaiting(
   const answer = answerValue(row, given);
   if (answer === undefined) return { status: 400, body: { error: "not_an_answer" } };
   const res = await send(row.space, { botId: row.waiting.stick.id, runId: row.run, messageId: row.waiting.message, answer });
-  return res.ok ? { status: 200, body: { answered: true } } : { status: 502, body: { error: "not_sent" } };
+  if (res.ok) return { status: 200, body: { answered: true } };
+  // Never the answer itself: only what upstream said of it.
+  console.warn(`sticks waiting: an answer was refused (${res.status}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
+  return { status: 502, body: { error: "not_sent" } };
 }

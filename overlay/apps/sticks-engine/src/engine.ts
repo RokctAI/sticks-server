@@ -1818,7 +1818,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
       const rows = await runAsSystem("sticks waiting", () => waitingRows(handles.prisma, user));
       const out = await answerWaiting(rows, given, async (space, input) => {
-        const headers = new Headers({ "content-type": "application/json", "x-rakazo-space-id": space });
+        // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
+        const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
         for (const name of ["authorization", "cookie", "origin"]) {
           const value = c.req.header(name);
           if (value) headers.set(name, value);

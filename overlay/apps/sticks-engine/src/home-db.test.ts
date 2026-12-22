@@ -55,10 +55,10 @@ describe("the website's home (agent queue item 480)", () => {
     ((await handles.sql(`SELECT org_id, space_id FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ org_id: string; space_id: string }>)[0]!;
   const stick = (spaceId: string, userId: string, name: string, description: string) =>
     prisma.bot.create({ data: { spaceId, userId, name, description, instructions: "", color: "#3E63DD" } as never });
-  /** A run of the Stick for this person that waits with `blocks`. */
+  /** A Stick has one thread. A run of the Stick for this person that waits with `blocks`. */
   const asks = async (bot: { id: string; spaceId: string }, userId: string, blocks: unknown[]) => {
     const thread =
-      (await prisma.thread.findFirst({ where: { botId: bot.id, userId } })) ??
+      (await prisma.thread.findFirst({ where: { botId: bot.id } })) ??
       (await prisma.thread.create({ data: { spaceId: bot.spaceId, botId: bot.id, userId } }));
     const task = await prisma.task.create({ data: { spaceId: bot.spaceId, userId, botId: bot.id, threadId: thread.id, prompt: "A job.", status: "waiting_input" } });
     const run = await prisma.run.create({ data: { spaceId: bot.spaceId, userId, botId: bot.id, threadId: thread.id, taskId: task.id, status: "waiting_input", trigger: "user" } });
