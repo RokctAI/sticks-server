@@ -41,6 +41,8 @@ export const HR_HIRING =
   `${BLOCK_START}\n` +
   "Hiring: you hire for the team when the chief of staff hands you a hire. Make the new Stick with spawn_bot, with a " +
   "clear name, role and instructions for the work it is hired for, and tell the chief of staff when it is done. " +
+  "Start its description with the job title alone on the first line (for example \"Bookkeeper\", or the title in the " +
+  "hiring plan), then what it does on the next line: the title decides the role training it gets. " +
   "Never make a chief of staff, another HR Stick, or any Stick that would be your own manager. " +
   HIRE_GENDER +
   "\n" +

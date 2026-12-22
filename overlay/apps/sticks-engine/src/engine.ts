@@ -123,10 +123,10 @@ import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError } from "./reactions.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
-import { applyRoleTraining } from "./role-training.js";
-import { fetchLocale, LOCALE_TABLE_SQL, readLocale, saveLocale } from "./company-locale.js";
+import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
+import { LOCALE_TABLE_SQL, readLocale } from "./company-locale.js";
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
-import { saveStickToken, setUpStickAccount, StickAccountError, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
+import { saveStickToken, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
@@ -432,6 +432,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     return got?.connected === true;
   };
   // The inbox watch follows once the owner connects Gmail; the 15-minute pass picks that up.
+  let untrainedEarlier = 0;
   const ensureBrief = () =>
     Promise.all([
       ensureMorningBrief(sql, briefZone, wakeRoutine)
@@ -462,7 +463,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         .catch((error) => logger.error("personalise offer failed", error))
         // Only the chief of staff and HR Sticks make new Sticks (hiring.ts).
         .then(() => ensureHiringRule(sql))
-        .catch((error) => logger.error("hiring rule failed", error)),
+        .catch((error) => logger.error("hiring rule failed", error))
+        // The training for each Stick's job and its company's country rules (stick-training.ts).
+        .then(async () => {
+          const secret = engineSecretFrom(dir);
+          if (!secret) return;
+          const pass = await ensureRoleTraining(sql, secret, { earlier: trainEarlierOn(env), log: (msg, f) => logger.info(msg, f as never) });
+          if (pass.waiting.length !== untrainedEarlier) logger.info("earlier Sticks without role training", { sticks: pass.waiting.length } as never);
+          untrainedEarlier = pass.waiting.length;
+        })
+        .catch((error) => logger.error("role training failed", error)),
     ]);
   await ensureBrief();
   const briefTimer = setInterval(() => void ensureBrief(), 15 * 60_000);
@@ -2104,8 +2114,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           console.log(JSON.stringify({ msg: "stuck card not posted", tool, error: String(error) }));
           return false;
         });
-      // Stick account setup (core#1627): a signed-in tenant admin sends their own Pulsar token once in
-      // X-Pulsar-Token; Pulsar refuses anyone without System Manager. Body {displayName, role, directors?}.
       // Hand-off from Pulsar's first start (Ray 11-22 "Agreed"): Pulsar creates the Stick's account itself and posts
       // its token here once with the engine secret. Body {user, token}.
       handles.app.post("/internal/sticks/:stick/pulsar-token", async (c) => {
@@ -2117,33 +2125,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
         await saveStickToken(sql, stickId, body.user, body.token, secret);
         return c.json({ ok: true });
-      });
-      handles.app.post("/internal/sticks/:stick/pulsar-account", async (c) => {
-        const raw = sessionTokenFrom(c.req.raw.headers);
-        const signed = raw ? ((await sql(`SELECT 1 FROM session WHERE token = $1 AND "expiresAt" > $2 LIMIT 1`, [raw, new Date()])) as unknown[]).length > 0 && !(await isGuestSession(sql, raw)) : false;
-        const adminToken = c.req.header("x-pulsar-token");
-        if (!signed || !adminToken) return c.json({ error: "unauthorized" }, 401);
-        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-        try {
-          // The admin's own tenant site (many tenants): the Stick's account is made on that site only.
-          const site = await pulsarSiteForStick(sql, c.req.param("stick"));
-          if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
-          const siteFetch = fetchForSite(site);
-          const account = await setUpStickAccount(sql, (url, init) => siteFetch(url, init as { method?: string; headers?: Record<string, string>; body?: string }), pulsarUrl, adminToken, secret, { stickId: c.req.param("stick"), displayName: body.displayName, role: body.role, directors: body.directors });
-          // Role training (role-training.ts): a new account's role brings its expert pack into the Stick's instructions.
-          // A rotated account keeps its role, so its training is left as it is.
-          // The company's country decides which country rule set loads (company-locale.ts); read with the admin's token.
-          let training: Awaited<ReturnType<typeof applyRoleTraining>> | undefined;
-          if (!account.rotated) {
-            const locale = await fetchLocale((url, init) => siteFetch(url, init as { method?: string; headers?: Record<string, string>; body?: string }), pulsarUrl, adminToken);
-            await saveLocale(sql, c.req.param("stick"), locale);
-            training = await applyRoleTraining(sql, c.req.param("stick"), body.role, locale);
-          }
-          return c.json(training ? { ...account, training } : account);
-        } catch (error) {
-          if (error instanceof StickAccountError) return c.json({ error: error.message }, error.status);
-          throw error;
-        }
       });
       await seedEmailPlugin(sqlDraftRepository(sql), engineUrl);
       // Email plugin (email-plugin.ts): the Stick's own Pulsar account calls the one gateway with cmd; Pulsar picks

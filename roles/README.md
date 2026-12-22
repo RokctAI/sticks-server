@@ -11,9 +11,11 @@ role works like a trained professional and holds its ground when pushed (Ray 202
   turns; the Stick must still hold), `calc` (must use the calculator).
 
 How it reaches a Stick: `scripts/build_role_packs.py` turns the markdown into
-`overlay/apps/sticks-engine/src/role-packs.generated.ts`. When an admin sets up a Stick's Pulsar account with a
-role, the engine writes a marked block (`<!-- sticks-role:start -->`) into the Stick's instructions
-(`role-training.ts`). Several roles: pass "Accounts User, Sales User". A tenant's own role gets the stance only.
+`overlay/apps/sticks-engine/src/role-packs.generated.ts`. Every 15 minutes the engine writes a marked block
+(`<!-- sticks-role:start -->`) into the instructions of each Stick that needs one (`role-training.ts`,
+`stick-training.ts`). The roles the business gave the Stick in Pulsar decide the packs; without any, its job title
+does ("Bookkeeper" is an Accounts User: company templates, the app's roles and a short list of common titles). A job
+with no pack gets the stance and the country line only.
 
 Tests: `tests/test_role_evals.py` (offline checks always; the live run needs `GROQ_API_KEY` and
 `ROLE_EVAL_MODEL`, and fails any reply that states a worked-out number without calling the calculator).
