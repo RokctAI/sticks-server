@@ -115,6 +115,10 @@ import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, 
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
+import {
+  ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
+  ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
+} from "./record-access.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { hubTeamSpaceFor } from "./hub-team.js";
@@ -436,6 +440,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const got = (await call("api.connectors.gmail.status", {})) as { connected?: unknown } | null;
     return got?.connected === true;
   };
+  // New Sticks open no business records until the owner says yes (record-access.ts, queue item 332).
+  const accessApproval = accessApprovalOn(env);
+  if (accessApproval) await startAccessApproval(sql);
+  // One at a time: two calls for the same Stick would each make a token, and only Pulsar's last one works.
+  const ensureAccounts = once(async () => {
+    const secret = engineSecretFrom(dir);
+    if (!secret) return;
+    await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never), accessApproval ? (stick) => waitsForOwner(sql, stick) : undefined);
+  });
   // The inbox watch follows once the owner connects Gmail; the 15-minute pass picks that up.
   let untrainedEarlier = 0;
   const ensureBrief = () =>
@@ -456,7 +469,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       (async () => {
         const secret = engineSecretFrom(dir);
         if (!secret) return;
-        await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
+        await ensureAccounts();
         // Its organization's people may direct it, or Pulsar refuses every ask they make.
         await syncStickDirectors(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
       })().catch((error) => logger.error("stick accounts failed", error)),
@@ -2437,6 +2450,57 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         setTimeout(() => void refundLook(), 90_000).unref();
         setInterval(() => void refundLook(), REFUND_ASK_EVERY_MS).unref();
       }
+      // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
+      // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.
+      if (accessApproval) {
+        const accessSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks record access", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const planOf = async (site: string | undefined) => {
+          const plan = await readSitePlan(sql, site ?? "");
+          return (plugin: string) => pluginAllowed(plan, plugin);
+        };
+        const accessDeps: AccessDeps = {
+          query: sql,
+          secret,
+          allowed: async (stick) => planOf(await pulsarSiteForStick(sql, stick)),
+          postAsk: (stick, text, detail) => accessSys(() => store.postAsk(stick, text, detail, undefined, { actions: ACCESS_ACTIONS, task: ACCESS_TASK, json: true })),
+          postNote: (stick, text) => accessSys(() => store.postNote(stick, text)),
+          closeAsk: (a) => accessSys(() => store.closeAsk(a)),
+          log: (msg, f) => logger.info(msg, f as never),
+        };
+        askAnswerHooks.push((input) => answerAccessCard(accessDeps, input));
+        const accessLook = once(() =>
+          ensureAccounts()
+            .then(() => accessPass(accessDeps))
+            .catch((error) => logger.error("record access pass failed", error)),
+        );
+        setTimeout(() => void accessLook(), 45_000).unref();
+        setInterval(() => void accessLook(), ACCESS_EVERY_MS).unref();
+        // The app's setup screen: GET ?job=<title> lists what a Stick hired for that job would open and whether the
+        // person may say yes; POST /allow {bot, access} is the owner's yes for the Stick they just hired there.
+        const person = async (c: { req: { raw: Request } }) => {
+          const raw = sessionTokenFrom(c.req.raw.headers);
+          return raw ? signedPersonOf(sql, raw) : undefined;
+        };
+        handles.app.get("/internal/record-access", async (c) => {
+          const who = await person(c);
+          if (!who) return c.json({ error: "unauthorized" }, 401);
+          const site = ((await sql(`SELECT site FROM sticks_tenants WHERE org_id = $1`, [who.org])) as Array<{ site: string }>)[0]?.site;
+          const need = jobAccess({ spawnKey: null, description: (c.req.query("job") ?? "").slice(0, 200), parentBotId: null }) ?? {};
+          return c.json({ owner: (await ownerName(sql, who.org, who.userId)) !== undefined, access: itemsOf(inPlan(need, await planOf(site))) });
+        });
+        handles.app.post("/internal/record-access/allow", async (c) => {
+          const who = await person(c);
+          if (!who) return c.json({ error: "unauthorized" }, 401);
+          const body = (await c.req.json().catch(() => ({}))) as { bot?: unknown; access?: unknown };
+          const stick = typeof body.bot === "string" ? await stickRef(sql, body.bot, undefined) : undefined;
+          if (!stick) return c.json({ error: "not found" }, 404);
+          // The owner of that Stick's own business, whichever business the person is looking at.
+          const by = await ownerName(sql, stick.org, who.userId);
+          if (!by) return c.json({ error: stick.org === who.org ? "owner_only" : "not found" }, stick.org === who.org ? 403 : 404);
+          return c.json({ access: itemsOf((await allowAtHire(accessDeps, stick.id, by, readAccess(body.access))) ?? {}) });
+        });
+      }
       // Routine watches may check plugin tools (patch 0059): read-only ones only, as the routine's Stick for its user,
       // within the tenant's plan. The lead Stick's inbox watch uses gmail_search this way.
       watchToolProviders.push({
@@ -2528,6 +2592,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (c.req.param("area") === PLAN_AREA) {
             if (!PLAN_READ_OPS.includes(c.req.param("op")) && !(await mayEditPlan(sql, stick))) return c.json({ error: NOT_PLAN_EDITOR }, 403);
           } else if (!pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
+          // A new Stick opens only what its owner said yes to (record-access.ts); Pulsar holds the same rights.
+          if (accessApproval) {
+            const doctype = c.req.method === "GET" ? new URL(c.req.url).searchParams.get("doctype") : body.doctype;
+            const verdict = await mayOpen(sql, stick, String(doctype ?? ""), c.req.param("op"));
+            if (!verdict.ok) return c.json({ error: verdict.message }, 403);
+          }
           // One home per job: our own area is paused when the company picked another app for its job (HubSpot as CRM).
           const homeCall = appGateway ? await appGateway(stick, requestedBy || undefined).catch(() => undefined) : undefined;
           if (homeCall && (await pausedProviders(site ?? stick, homeCall)).includes(pluginName(c.req.param("area")))) {
