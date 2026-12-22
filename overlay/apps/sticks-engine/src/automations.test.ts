@@ -31,7 +31,7 @@ function deps(answer: unknown, chief = true): VatDeps & { sent: Sent[] } {
 describe("the chief of staff switches messages to customers on for the owner (queue item 468)", () => {
   it("are tools every run has, always on, with the Stick taken from the run", () => {
     expect(pluginOn(AUTOMATIONS_PLUGIN, new Set())).toBe(true);
-    for (const tool of ["list_automations", "switch_on_automation", "switch_off_automation"]) expect(hiddenStickTools(new Set())).not.toContain(tool);
+    for (const tool of ["list_automations", "switch_on_automation", "switch_off_automation", "leave_out_of_automations"]) expect(hiddenStickTools(new Set())).not.toContain(tool);
     const r = stickToolRequest("switch_on_automation", { ...WORDS, stick_id: "other" }, { stickId: "cos", threadId: "t1" }, new Set());
     expect(r).toEqual({ plugin: AUTOMATIONS_PLUGIN, method: "POST", path: `${AUTOMATIONS_PATH}/switch-on`, body: { ...WORDS, stick_id: "cos", thread_id: "t1" } });
   });
@@ -80,6 +80,18 @@ describe("the chief of staff switches messages to customers on for the owner (qu
       ["api.automations.list", {}],
       ["api.automations.switch_off", { key: "booking-made" }],
     ]);
+  });
+
+  it("leaves one disputed invoice out, and lets it in again, on the owner's word", async () => {
+    const about = { doctype: "Sales Invoice", name: "SINV-1" };
+    const d = deps({ ...about, left_out: true });
+    expect(await automationsCall(d, "leave-out", "cos", OWNER, about)).toEqual({ status: 200, body: { ...about, left_out: true } });
+    await automationsCall(d, "leave-out", "cos", OWNER, { ...about, on: false });
+    expect(d.sent.map((s) => [s.cmd, s.payload.on])).toEqual([["api.automations.leave_out", 1], ["api.automations.leave_out", 0]]);
+    expect((await automationsCall(d, "leave-out", "cos", OWNER, { doctype: "Sales Invoice" })).status).toBe(400);
+    expect((await automationsCall(d, "leave-out", "cos", undefined, about)).status).toBe(403);
+    expect((await automationsCall(deps({}, false), "leave-out", "clerk", OWNER, about)).status).toBe(403);
+    expect(toolRequiresApproval("leave_out_of_automations", false)).toBe(false);
   });
 
   it("refuses a call without the words, any other Stick, and a call nobody asked for, before Pulsar is asked", async () => {

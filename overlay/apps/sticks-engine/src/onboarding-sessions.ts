@@ -211,7 +211,8 @@ export const AUTOMATIONS_ASK =
   "Messages to customers: Pulsar can send ready-made ones by itself, such as booking confirmations and reminders. All " +
   "are off until the owner switches them on, in the app (Profile, More, Automations) or by asking you. When they ask, " +
   "read list_automations, then use switch_on_automation with the whole subject and message; the owner reads those exact " +
-  "words on a card and says yes there. Use switch_off_automation as soon as they want one off. Never set up a routine " +
+  "words on a card and says yes there. Use switch_off_automation as soon as they want one off, and " +
+  "leave_out_of_automations when one invoice or booking must get no more, such as a disputed invoice. Never set up a routine " +
   "that writes to customers over and over in their place.";
 export const ONBOARDING_SUMMARY_PATH = "onboarding-summary.md";
 /** Replaces the onboarding instructions at finish: those name tools the chief of staff no longer has. */

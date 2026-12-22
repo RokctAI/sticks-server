@@ -1,8 +1,8 @@
 // Ready-made messages a business sends its customers by itself: booking confirmations, invoice reminders (agent queue
 // item 468; Ray 2026-12-22: "Build", to messages whose fixed words the owner approves once). They run in Pulsar's own
 // automation workflows (core pulsar ready_automations), never in a Stick. The owner switches them on in the app, or asks
-// their chief of staff, which has three tools for it (patch 0088):
-//   - list_automations, switch_on_automation, switch_off_automation: only the chief of staff (hiring.ts rules), and only
+// their chief of staff, which has four tools for it (patch 0088):
+//   - list_automations, switch_on_automation, switch_off_automation, leave_out_of_automations: only the chief of staff (hiring.ts rules), and only
 //     for a person who asked.
 //   - Switching on always asks the owner on a card with the exact words, in every approval mode and with no "Always
 //     allow" (action-approval and approval-ask, patch 0088). So the words must come with the call.
@@ -13,13 +13,14 @@ import { isChiefOfStaff, type VatDeps } from "./company-vat.js";
 
 export const AUTOMATIONS_PLUGIN = "automations";
 export const AUTOMATIONS_PATH = "/internal/automations";
-export const AUTOMATION_ACTIONS = ["list", "switch-on", "switch-off"] as const;
+export const AUTOMATION_ACTIONS = ["list", "switch-on", "switch-off", "leave-out"] as const;
 export type AutomationAction = (typeof AUTOMATION_ACTIONS)[number];
 
 const CMDS: Record<AutomationAction, string> = {
   list: "api.automations.list",
   "switch-on": "api.automations.switch_on",
   "switch-off": "api.automations.switch_off",
+  "leave-out": "api.automations.leave_out",
 };
 export const NOT_CHIEF_OF_STAFF =
   "Only the chief of staff Stick looks after the messages that go to customers by themselves. Tell the chief of staff. Nothing was changed.";
@@ -50,6 +51,12 @@ export function automationsPluginDocument(engineUrl: string): unknown {
         ["key", "subject", "message"],
       ),
       [`${AUTOMATIONS_PATH}/switch-off`]: post("switch_off_automation", "Chief of staff only, for the owner: switch one off at once.", { key }, ["key"]),
+      [`${AUTOMATIONS_PATH}/leave-out`]: post(
+        "leave_out_of_automations",
+        "Chief of staff only, for the owner: no more of these messages about one invoice or booking, or again.",
+        { doctype: text("Sales Invoice or Appointment"), name: text("Its number in Pulsar"), on: { type: "boolean", description: "false lets them go out again" } },
+        ["doctype", "name"],
+      ),
     },
   };
 }
@@ -72,7 +79,14 @@ export type AutomationsReply = { status: 200 | 400 | 403 | 503; body: Row };
 /** One automations call from a Stick's run. Pure apart from deps; tested. */
 export async function automationsCall(deps: VatDeps, action: AutomationAction, stick: string, requestedBy: string | undefined, body: Row): Promise<AutomationsReply> {
   const payload: Row = {};
-  if (action !== "list") {
+  if (action === "leave-out") {
+    for (const field of ["doctype", "name"]) {
+      if (typeof body[field] !== "string" || !(body[field] as string).trim())
+        return { status: 400, body: { error: "Which one? Pass its doctype and its number. Nothing was changed." } };
+      payload[field] = body[field];
+    }
+    payload.on = body.on === false ? 0 : 1;
+  } else if (action !== "list") {
     payload.key = body.key;
     if (typeof body.key !== "string" || !body.key.trim()) return { status: 400, body: { error: "Which one? Pass its key from list_automations. Nothing was changed." } };
   }
@@ -91,6 +105,8 @@ export async function automationsCall(deps: VatDeps, action: AutomationAction, s
   if (!call) return { status: 503, body: { error: "This Stick has no Pulsar account yet. Nothing was changed." } };
   const answer = await call(CMDS[action], payload);
   if (answer && typeof answer === "object" && Array.isArray((answer as Row).automations)) return { status: 200, body: forStick(answer as Row) };
+  if (action === "leave-out" && answer && typeof answer === "object" && typeof (answer as Row).left_out === "boolean")
+    return { status: 200, body: { doctype: payload.doctype, name: payload.name, left_out: (answer as Row).left_out } };
   const said = answer && typeof answer === "object" ? (answer as Row).message : answer;
   const message = typeof said === "string" && said ? said : "Pulsar did not answer.";
   return { status: 400, body: { error: /Nothing was changed\.$/.test(message) ? message : `${message} Nothing was changed.` } };
