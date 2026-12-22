@@ -84,7 +84,7 @@ describe("the platform's owner through the one-site switch (agent queue item 379
   };
   /** What the app's home and a chat read, with the calls the app makes (agent RemoteStickData). */
   const seenBy = async (bearer: string, stickId: string) => {
-    const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(bearer, "spaces/list", null);
+    const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(bearer, "spaces/list", {});
     const ids = spaces.map((s) => s.id).sort();
     const sticks: Record<string, string[]> = {};
     for (const id of ids) sticks[id] = (await rpc<Array<{ id: string }>>(bearer, "bots/list", null, id)).map((b) => b.id).sort();
@@ -181,7 +181,7 @@ describe("the platform's owner through the one-site switch (agent queue item 379
     expect(acmeAdmin.userId).toBe("acme/Administrator");
     for (const other of [acme, acmeAdmin]) {
       expect(await hubSpace(other.bearer)).toBeNull();
-      const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(other.bearer, "spaces/list", null);
+      const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(other.bearer, "spaces/list", {});
       expect(spaces.map((s) => s.id)).not.toContain(lead.spaceId);
     }
 
