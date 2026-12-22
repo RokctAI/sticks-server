@@ -1,6 +1,6 @@
 // What a person's home on the website shows from their Sticks (Ray 2026-12-22, agent queue item 480): the questions that
 // wait for them, the credits used per day, and the open tasks. One read, GET /internal/home, so the website never reads
-// whole chats. Built by Claude Duet, 2026-12-22.
+// whole chats. The page where they answer is waiting.ts. Built by Claude Duet, 2026-12-22.
 //
 // Who sees what: a question only the person its run belongs to, whoever else is in the business. The credits of the
 // whole business only its owner and admins; anyone else sees their own. The platform's owner, signed in to the platform's
@@ -17,9 +17,9 @@ const MAX_WAITS = 100;
 const MAX_QUESTION = 200;
 export const HOME_DAYS = 30;
 
-type Block = Record<string, unknown>;
-const words = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-const isMap = (v: unknown): v is Block => !!v && typeof v === "object" && !Array.isArray(v);
+export type Block = Record<string, unknown>;
+export const words = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+export const isMap = (v: unknown): v is Block => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** The first paragraph of a question, short enough for a card. Pure; tested. */
 export function shortQuestion(text: string): string {
@@ -38,18 +38,26 @@ export type OpenQuestion = { question: string; site: string | null; answer_by: s
  * website, `answer_by` (a date) when a tender closes. Undefined with none. Pure; tested.
  */
 export function openQuestion(blocks: unknown): OpenQuestion | undefined {
+  return openBlock(blocks)?.open;
+}
+
+/** `openQuestion` with the block it was read from, for the page that answers it (waiting.ts). */
+export function openBlock(blocks: unknown): { open: OpenQuestion; block: Block } | undefined {
   if (!Array.isArray(blocks)) return undefined;
   for (const b of blocks) {
     if (!isMap(b)) continue;
     if (b.kind === "choice" && !words(b.answerId) && Array.isArray(b.options) && b.options.length > 0) {
-      return { question: shortQuestion(words(b.question)), site: null, answer_by: null };
+      return { open: { question: shortQuestion(words(b.question)), site: null, answer_by: null }, block: b };
     }
     if (b.kind !== "ask" || b.status === "answered" || b.dismissed === true || words(b.answer)) continue;
     const closes = isMap(b.tender) ? words(b.tender.closes) : "";
     return {
-      question: shortQuestion(words(b.text)),
-      site: words(b.site) || null,
-      answer_by: /^\d{4}-\d{2}-\d{2}$/.test(closes) ? closes : null,
+      open: {
+        question: shortQuestion(words(b.text)),
+        site: words(b.site) || null,
+        answer_by: /^\d{4}-\d{2}-\d{2}$/.test(closes) ? closes : null,
+      },
+      block: b,
     };
   }
   return undefined;
@@ -68,8 +76,11 @@ export type Waiting = OpenQuestion & {
   asked_at: string;
 };
 
+/** A question with where its answer goes. Only inside the engine. */
+export type WaitingRow = { waiting: Waiting; space: string; run: string; block: Block; blocks: unknown[] };
+
 /** Every question that waits for this person, the oldest first. One that cannot be read is left out. */
-export async function waitingFor(prisma: PrismaClient, userId: string): Promise<Waiting[]> {
+export async function waitingRows(prisma: PrismaClient, userId: string): Promise<WaitingRow[]> {
   const runs = await prisma.run.findMany({
     where: { userId, status: "waiting_input" },
     orderBy: { updatedAt: "asc" },
@@ -82,7 +93,7 @@ export async function waitingFor(prisma: PrismaClient, userId: string): Promise<
     select: { id: true, name: true, description: true, instructions: true, color: true },
   });
   const byId = new Map(bots.map((b) => [b.id, b]));
-  const out: Waiting[] = [];
+  const out: WaitingRow[] = [];
   for (const run of runs) {
     const bot = byId.get(run.botId);
     if (!bot) continue;
@@ -94,10 +105,10 @@ export async function waitingFor(prisma: PrismaClient, userId: string): Promise<
       select: { id: true, blocks: true, createdAt: true },
     });
     for (const m of messages) {
-      const open = openQuestion(m.blocks);
-      if (!open) continue;
-      out.push({
-        ...open,
+      const found = openBlock(m.blocks);
+      if (!found) continue;
+      const waiting: Waiting = {
+        ...found.open,
         stick: {
           id: bot.id,
           name: bot.name,
@@ -107,11 +118,12 @@ export async function waitingFor(prisma: PrismaClient, userId: string): Promise<
         },
         message: m.id,
         asked_at: m.createdAt.toISOString(),
-      });
+      };
+      out.push({ waiting, space: run.spaceId, run: run.id, block: found.block, blocks: m.blocks as unknown[] });
       break;
     }
   }
-  return out.sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+  return out.sort((a, b) => a.waiting.asked_at.localeCompare(b.waiting.asked_at));
 }
 
 /** A time zone name the database and Intl both know, else UTC. */
@@ -195,14 +207,14 @@ export async function homeView(deps: HomeDeps, who: HomePerson, ask: { zone?: st
     [who.org, who.userId],
   )) as Array<{ id: string }>;
   const [waiting, credits, tasks, all, spent] = await Promise.all([
-    asSystem(() => waitingFor(prisma, who.userId)),
+    asSystem(() => waitingRows(prisma, who.userId)),
     deps.metered ? creditDays(query, runsIt ? { org: who.org } : { userId: who.userId }, zone, now) : null,
     asSystem(() => openTasks(prisma, spaces.map((s) => s.id))),
     everyone && deps.metered ? creditDays(query, { everyone: true }, zone, now) : null,
     everyone && deps.metered && since && !Number.isNaN(since.getTime()) ? claudeSpentMicros(query, since) : null,
   ]);
   return {
-    waiting: { count: waiting.length, first: waiting[0] ?? null },
+    waiting: { count: waiting.length, first: waiting[0]?.waiting ?? null },
     credits,
     tasks,
     ...(everyone ? { platform: { credits: all, claude_spent_usd: spent === null ? null : Math.round(spent / 10_000) / 100 } } : {}),

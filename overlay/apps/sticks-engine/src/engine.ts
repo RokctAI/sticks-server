@@ -101,7 +101,7 @@ import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restor
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
-import { homeView } from "./home.js";
+import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
@@ -129,6 +129,7 @@ import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError } from "./reactions.js";
+import { answerWaiting, waitingCards } from "./waiting.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
@@ -1803,6 +1804,28 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           { zone: c.req.query("tz"), since: c.req.query("since") },
         ),
       );
+    });
+    // The page where they answer (waiting.ts): GET /internal/waiting -> every open question in full, and
+    // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer, as the person.
+    handles.app.get("/internal/waiting", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json(await runAsSystem("sticks waiting", () => waitingCards(handles.prisma, user)));
+    });
+    handles.app.post("/internal/waiting/answer", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+      const rows = await runAsSystem("sticks waiting", () => waitingRows(handles.prisma, user));
+      const out = await answerWaiting(rows, given, async (space, input) => {
+        const headers = new Headers({ "content-type": "application/json", "x-rakazo-space-id": space });
+        for (const name of ["authorization", "cookie", "origin"]) {
+          const value = c.req.header(name);
+          if (value) headers.set(name, value);
+        }
+        return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
+      });
+      return c.json(out.body, out.status);
     });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.

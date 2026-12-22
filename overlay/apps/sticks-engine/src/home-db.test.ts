@@ -13,6 +13,7 @@ import { CREDIT_RUNS_STICK_SQL, CREDIT_RUNS_TABLE_SQL } from "./pulsar-credits.j
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import type { NodeEnv } from "./serve.js";
 import { registerTenant } from "./tenants.js";
+import type { AnswerCard } from "./waiting.js";
 
 // Agent queue item 480, on a real Postgres: what the website's home reads. A question reaches only the person it was
 // asked of, a business's credits only its owner and admins, and every business's credits only the platform's owner.
@@ -138,8 +139,36 @@ describe("the website's home (agent queue item 480)", () => {
     expect(await see("hub/Administrator", "admin", await org("hub"), true)).not.toHaveProperty("platform");
   }, 120_000);
 
+  it("sends an answer back to the Stick, for the person it was asked of only", async () => {
+    await registerTenant(handles.sql, { tenant: "beta", site: "beta.usesticks.com", company: "Beta", publicKey: publicRaw });
+    const owner = await signIn("beta", "beta.usesticks.com", "owner@example.com", "Sticks Owner");
+    const admin = await signIn("beta", "beta.usesticks.com", "admin@example.com", "Sticks Admin");
+    const beta = await org("beta");
+    const thandi = await stick(beta.space_id, "beta/owner@example.com", "Thandi", "Sales");
+    await asks(thandi, "beta/owner@example.com", [
+      { kind: "text", text: "Two customers asked." },
+      { kind: "choice", question: "Which branch?", options: [{ id: "a", letter: "A", label: "One" }, { id: "b", letter: "B", label: "Two" }] },
+    ]);
+    const waiting = async (bearer: string) =>
+      ((await (await handles.app.request("/internal/waiting", { headers: { authorization: `Bearer ${bearer}` } })).json()) as { items: AnswerCard[] }).items;
+    const answer = (bearer: string, body: unknown) =>
+      handles.app.request("/internal/waiting/answer", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) });
+
+    const [card] = await waiting(owner);
+    expect(card).toMatchObject({ full: "Which branch?", said: "Two customers asked.", typed: true, in_app: false, options: [{ id: "a", label: "One" }, { id: "b", label: "Two" }] });
+    expect(await waiting(admin)).toEqual([]);
+    expect((await answer(admin, { message: card!.message, option: "a" })).status).toBe(409);
+    expect((await answer(owner, { message: card!.message, option: "c" })).status).toBe(400);
+    const sent = await answer(owner, { message: card!.message, option: "b" });
+    expect(await sent.json()).toEqual({ answered: true });
+    expect(await waiting(owner)).toEqual([]);
+    expect((await answer(owner, { message: card!.message, option: "a" })).status).toBe(409);
+  }, 120_000);
+
   it("refuses anyone who is not signed in", async () => {
     expect((await handles.app.request("/internal/home")).status).toBe(401);
+    expect((await handles.app.request("/internal/waiting")).status).toBe(401);
+    expect((await handles.app.request("/internal/waiting/answer", { method: "POST", body: "{}" })).status).toBe(401);
     expect((await handles.app.request("/internal/home", { headers: { authorization: "Bearer nobody" } })).status).toBe(401);
   });
 });
