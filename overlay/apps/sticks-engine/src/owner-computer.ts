@@ -94,6 +94,11 @@ export class OwnerComputer {
     }
   }
 
+  /** Ends every grant a person gave: they left the business. */
+  endFor(userId: string): void {
+    for (const g of [...this.grants.values()]) if (g.userId === userId) this.end(g.stickId);
+  }
+
   status(stickId: string): { in_use: boolean; device?: string; user_id?: string } {
     const g = this.live(stickId);
     return g ? { in_use: true, device: g.device, user_id: g.userId } : { in_use: false };

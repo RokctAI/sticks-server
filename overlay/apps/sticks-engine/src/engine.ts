@@ -49,8 +49,8 @@ import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./aske
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
-import { AccountDeleteRefused, deleteEngineAccount } from "./account-delete.js";
-import { type Tenant, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
+import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
+import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
@@ -110,7 +110,7 @@ import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
-import { liveScripts, openStreams } from "./activity.js";
+import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
@@ -781,11 +781,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   let wakePaused: ((botId: string, where: PausedRun, reason?: string) => Promise<void>) | undefined;
 
   // Delete account (account-delete.ts): the person's Pulsar posts {site, user} after deleting the Pulsar account.
-  handles.app.post("/internal/users/delete", async (c) => {
+  // Leave: it posts {site, user, apps} when they are taken off the business or their account there is switched off.
+  // What they have open closes at once. endComputerOf is set below ("Use this computer").
+  let endComputerOf: (userId: string) => void = () => {};
+  handles.app.post("/internal/users/:how{delete|leave}", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
     if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; user?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; user?: unknown; apps?: unknown };
     if (typeof body.user !== "string" || !body.user) return c.json({ error: "user required" }, 400);
     // No site: the one-tenant engine, plain user ids; it is the platform's own when STICKS_TENANT is the hub's.
     const oneTenant = (env.STICKS_TENANT ?? "").trim();
@@ -795,8 +798,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!found) return c.json({ error: "unknown site" }, 404);
       t = found;
     }
+    const enqueue = (job: Parameters<typeof handles.jobs.enqueue>[0]) => handles.jobs.enqueue(job);
+    const closeAll = (userId: string) => {
+      closeStreamsOf(userId);
+      endComputerOf(userId);
+    };
     try {
-      return c.json(await deleteEngineAccount(sql, t, body.user, (job) => handles.jobs.enqueue(job)));
+      if (c.req.param("how") === "leave") {
+        closeAll(await leaveEngine(sql, t, body.user, body.apps === true, enqueue));
+        return c.json({ left: true });
+      }
+      const result = await deleteEngineAccount(sql, t, body.user, enqueue);
+      closeAll(engineUserId(t, body.user));
+      return c.json(result);
     } catch (e) {
       if (e instanceof AccountDeleteRefused) return c.json({ error: e.message }, 403);
       throw e;
@@ -1382,6 +1396,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // the Stick acts through the built-in plugin with the engine secret.
     {
       const oc = new OwnerComputer();
+      endComputerOf = (userId) => oc.endFor(userId);
       if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.thisComputer, ownerComputerPluginDocument(dutyUrl));
       const personOf = async (c: { req: { raw: Request } }) => {
         const raw = sessionTokenFrom(c.req.raw.headers);
@@ -2129,7 +2144,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       handles.app.all("/internal/voice/v1/*", async (c) => {
         const path = new URL(c.req.url).pathname.replace(/^\/internal\/voice\/v1\//, "");
         return forwardVoice(
-          { gatewayUrl, gatewayKey: readGatewayKey(dir, env), engineSecret: secret, credits: pulsarSocket ? socketTransport(pulsarSocket, secret) : undefined },
+          {
+            gatewayUrl,
+            gatewayKey: readGatewayKey(dir, env),
+            engineSecret: secret,
+            credits: pulsarSocket ? socketTransport(pulsarSocket, secret) : undefined,
+            belongs: async (who) => ((await sql(`SELECT 1 FROM member WHERE "userId" = $1 AND "organizationId" = $2`, [who.user, who.org])) as unknown[]).length > 0,
+          },
           path,
           c.req.raw,
         );
