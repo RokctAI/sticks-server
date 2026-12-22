@@ -52,6 +52,7 @@ import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAu
 import { AccountDeleteRefused, deleteEngineAccount } from "./account-delete.js";
 import { type Tenant, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
+import { ADOPT_EVERY_MS, adoptOurPhoneLines } from "./phone-host.js";
 import { PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, maySetOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
@@ -532,6 +533,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   const waitsTimer = setInterval(() => void waitsCheck(), UNANSWERABLE_EVERY_MS);
   waitsTimer.unref();
   setTimeout(() => void waitsCheck(), 2 * 60_000).unref();
+
+  // A phone login that older apps saved with our own phone server's name gets our mark instead, so the name is kept on
+  // the hub alone and nobody sees it (phone-host.ts, agent queue item 482).
+  const ownPhoneLines = async () => {
+    const secret = engineSecretFrom(dir);
+    if (!secret) return;
+    const marked = await adoptOurPhoneLines({ query: sql, secret, ...(pulsarSocket ? { socketPath: pulsarSocket } : {}) });
+    if (marked > 0) logger.info("phone lines now follow the hub's setting", { lines: marked } as never);
+  };
+  const phoneLines = () => void ownPhoneLines().catch((error) => logger.error("phone lines check failed", error));
+  setTimeout(phoneLines, 60_000).unref();
+  setInterval(phoneLines, ADOPT_EVERY_MS).unref();
 
   // Settings from Pulsar (brief task 11): stored settings first, then a pull from STICKS_SETTINGS_URL when set.
   // A failed pull keeps the stored settings. Pulsar also pushes changes to POST /internal/settings.
