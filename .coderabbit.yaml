@@ -1,0 +1,139 @@
+# yaml-language-server: $schema=https://storage.googleapis.com/coderabbit_public_assets/schema.v2.json
+#
+# Trial of an outside code reviewer on this repo only (Ray, 2026-12-22). It leaves comments and
+# nothing else: no approvals, no commits, no check or status on a pull request, so it can never hold
+# up a merge. This file does nothing until the reviewer's app is installed. To end the trial,
+# uninstall the app and delete this file.
+language: en-GB
+early_access: false
+
+reviews:
+  profile: quiet
+
+  # Never approve, request changes, label or assign.
+  auto_approvals:
+    enabled: false
+  suggested_labels: false
+  auto_apply_labels: false
+  suggested_reviewers: false
+  auto_assign_reviewers: false
+
+  # Post no check run and no commit status: our own checks alone decide a merge.
+  review_progress: false
+  commit_status: false
+  fail_commit_status: false
+
+  # Findings only. No summary, diagrams, scores or decoration.
+  high_level_summary: false
+  review_status: false
+  review_details: false
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: false
+  in_progress_fortune: false
+  poem: false
+  slop_detection:
+    enabled: false
+
+  # One review per pull request, not one per push.
+  auto_review:
+    enabled: true
+    drafts: false
+    auto_incremental_review: false
+  abort_on_close: true
+
+  # Nothing here may write to a branch.
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+  pre_merge_checks:
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+
+  path_filters:
+    - "!LICENSE"
+    - "!NOTICE"
+    - "!VERSION"
+
+  path_instructions:
+    - path: "**/*"
+      instructions: >-
+        Comment only on a fault this change brings in that would make the product do the wrong thing:
+        wrong results, lost or mixed-up data, one business seeing another's data, a security hole, a
+        crash, or a job that hangs or silently never runs. For each, name the input or sequence of
+        events that sets it off and what a person would see. If you cannot name both, leave it out.
+        Leave out style, naming, wording, formatting, missing comments, missing tests and "consider"
+        suggestions. Keep each comment to a few sentences. Finding nothing is a good result. Do not
+        state any upstream version, commit or repository name in a comment.
+    - path: "patches/**"
+      instructions: >-
+        Each file is a git patch applied in the order listed in patches/series to code that is not in
+        this repo. Judge only the lines a patch adds or removes. Surrounding lines and unusual
+        structure come from that other code and are not ours to change here.
+
+  # Style and prose checkers add noise; keep the ones that look for faults, secrets and unsafe workflows.
+  tools:
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+    yamllint:
+      enabled: false
+    biome:
+      enabled: false
+    eslint:
+      enabled: false
+    oxc:
+      enabled: false
+    ruff:
+      enabled: false
+    flake8:
+      enabled: false
+    pylint:
+      enabled: false
+    hadolint:
+      enabled: false
+    stylelint:
+      enabled: false
+
+chat:
+  art: false
+  # Answer only when mentioned, and only people in our organisation.
+  auto_reply: false
+  allow_non_org_members: false
+
+# Keep what it learns to this repo.
+knowledge_base:
+  web_search:
+    enabled: false
+  learnings:
+    scope: local
+  issues:
+    scope: local
+  pull_requests:
+    scope: local
+
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    enabled: false
+    auto_planning:
+      enabled: false
