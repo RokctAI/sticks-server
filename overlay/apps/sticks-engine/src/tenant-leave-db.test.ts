@@ -57,7 +57,7 @@ describe("a business that leaves, on a real database (agent queue items 466 and 
     await prisma.routine.create({
       data: { ...at, threadId: thread.id, name: "Morning", prompt: "Check.", crons: ["0 * * * *"], active: true, nextRunAt: new Date(Date.now() + DAY) },
     });
-    const task = await prisma.task.create({ data: { ...at, threadId: thread.id, prompt: "Under way" } });
+    const task = await prisma.task.create({ data: { ...at, threadId: thread.id, prompt: "Under way", status: "queued" } });
     await prisma.run.create({ data: { ...at, threadId: thread.id, taskId: task.id, trigger: "user", status: "queued" } });
     await prisma.connection.create({
       data: { organizationId: t.orgId, connectorId: "composio", provider: "notion", displayName: "Notion", status: "connected", providerRef: `acct_${tenant}` },
