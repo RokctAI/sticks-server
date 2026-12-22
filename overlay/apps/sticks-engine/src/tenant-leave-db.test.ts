@@ -141,7 +141,7 @@ describe("a business that leaves, on a real database (agent queue items 466 and 
     const later = new Date(Date.now() + 2 * DAY);
     const broken = { ...hooks, deleteOrganization: async () => Promise.reject(new Error("the provider did not answer")) };
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    expect(await eraseDueTenants(handles.sql, broken, later)).toEqual({ erased: [], failed: ["globex.usesticks.com"] });
+    expect(await eraseDueTenants(handles.sql, broken, later)).toEqual({ erased: [], failed: [{ site: "globex.usesticks.com", error: "the provider did not answer" }] });
     log.mockRestore();
     expect(await eraseDueTenants(handles.sql, hooks, later)).toEqual({ erased: ["globex.usesticks.com"], failed: [] });
     expect(await rowsOf("globex")).toEqual({});

@@ -82,9 +82,9 @@ async function stopTenant(query: SqlQuery, t: Tenant, hooks: LeaveHooks): Promis
 }
 
 /** Erases every business whose day has come. One that fails is logged and tried again at the next look. */
-export async function eraseDueTenants(query: SqlQuery, hooks: LeaveHooks, now = new Date()): Promise<{ erased: string[]; failed: string[] }> {
+export async function eraseDueTenants(query: SqlQuery, hooks: LeaveHooks, now = new Date()): Promise<{ erased: string[]; failed: Array<{ site: string; error: string }> }> {
   const due = await rowsOf<{ site: string }>(query, `SELECT site FROM sticks_tenants_leaving WHERE erased_at IS NULL AND erase_at <= $1 ORDER BY erase_at`, [now]);
-  const out = { erased: [] as string[], failed: [] as string[] };
+  const out = { erased: [] as string[], failed: [] as Array<{ site: string; error: string }> };
   for (const { site } of due) {
     try {
       const t = await tenantBySite(query, site);
@@ -92,8 +92,9 @@ export async function eraseDueTenants(query: SqlQuery, hooks: LeaveHooks, now = 
       await query(`UPDATE sticks_tenants_leaving SET erased_at = $2 WHERE site = $1`, [site, now]);
       out.erased.push(site);
     } catch (e) {
-      out.failed.push(site);
-      console.error(JSON.stringify({ msg: "a business that left could not be erased yet", site, error: e instanceof Error ? e.message : String(e) }));
+      const error = e instanceof Error ? e.message : String(e);
+      out.failed.push({ site, error });
+      console.error(JSON.stringify({ msg: "a business that left could not be erased yet", site, error }));
     }
   }
   return out;
