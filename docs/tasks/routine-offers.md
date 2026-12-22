@@ -14,7 +14,7 @@ The words on the card are the routine's instructions, so the owner says yes to e
 
 ## Also fixed here
 
-The engine asked Pulsar about Gmail (for the inbox watch and Waiting on replies) and ran routine watches with the engine's user id instead of the person's sign-in email. Pulsar refuses an id that is not one of the Stick's people, so in a business those routines never started. They now send the email, as Stick runs already do (patch 0027).
+The engine asked Pulsar about Gmail (for the inbox watch and Waiting on replies) and ran routine watches with the engine's user id instead of the person's sign-in email. Pulsar refuses an id that is not one of the Stick's people, so in a business those routines never started. They now send the name Pulsar knows the person by, as Stick runs do (`asker.ts`, patch 0087).
 
 ## Not yet
 

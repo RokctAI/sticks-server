@@ -1,0 +1,91 @@
+From 851795d366a5a5fd5c9974087fa0b37a3b91be15 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Tue, 22 Dec 2026 15:12:05 +0000
+Subject: [PATCH] Sticks: the engine works out who asked for a run
+
+A Stick opens a person's connected apps only for the person who asked. The
+run used to send that person's engine email, which for everyone but the
+platform's owner is a made-up address Pulsar has never heard of, so a
+business's Sticks found nothing connected (agent queue item 393). The run
+now sends its own id, and whether it answers someone else than its own
+person in a shared chat app; the Sticks engine (asker.ts) finds the person
+from the run and names them as Pulsar knows them. Built by Claude Duet.
+---
+ .../assembly/run-assembly-capabilities.ts     |  7 ++-----
+ .../src/runs/tools/run-tools-sticks.ts        | 19 +++++++++----------
+ 2 files changed, 11 insertions(+), 15 deletions(-)
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+index 441a68c..7e850c6 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+@@ -637,11 +637,8 @@ export async function resolveRunCapabilities(
+   // Sticks (patch 0026): the lesson script tool belongs to live lesson hosts only.
+   if (!bot.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) disabledBuiltinTools.add("lesson_script_so_far");
+   // Sticks (patch 0027): the engine's plugin tools (only STICKS_TOOL_NAMES; never the onboarding or lesson tools), less the plugins nobody switched on.
+-  // Sticks (patch 0055): and the apps the person behind the run never connected, so the Stick never calls them.
+-  const sticksPerson = await deps.prisma.user
+-    .findUnique({ where: { id: run.userId }, select: { email: true } })
+-    .catch(() => null);
+-  for (const name of await hiddenSticksTools(bot.id, sticksPerson?.email ?? undefined)) disabledBuiltinTools.add(name);
++  // Sticks (patch 0055): and the apps the person who asked for the run never connected, so the Stick never calls them.
++  for (const name of await hiddenSticksTools(bot.id, runId, nonOwnerChatRun)) disabledBuiltinTools.add(name);
+   // Sticks (patch 0072): the built-in calendar and reminder tools only when this run can reach a calendar through them.
+   // Otherwise every call answers "unavailable in this run"; the Stick names the plugin to connect instead.
+   if (!(await personalCalendarsReachable(deps, run, sourceMessage?.nativeCalendarDeviceDigest)))
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+index fed59ce..07ab024 100644
+--- a/packages/adapters/src/runs/tools/run-tools-sticks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+@@ -1,6 +1,6 @@
+ // Sticks (patch 0027): the engine's built-in plugins as built-in tools. Every call goes to the Sticks engine over
+-// loopback with the engine secret. The Stick, the chat and the person behind the run come from the run itself,
+-// never from the model, so a Stick cannot act as another Stick or in another chat.
++// loopback with the engine secret. The Stick, the chat and the run come from the run itself, never from the model, so a
++// Stick cannot act as another Stick or in another chat. The engine works out who asked from the run (Sticks patch 0087).
+ import { readFile } from "node:fs/promises";
+ import { join } from "node:path";
+ import { STICKS_TOOL_NAMES } from "@rakazo/contracts";
+@@ -16,14 +16,15 @@ export async function sticksEngineSecret(): Promise<string> {
+   }
+ }
+ 
+-/** Sticks tools this run must not offer: plugins nobody switched on, and (Sticks patch 0055) apps the person behind
+- * the run never connected. All of them when the engine cannot say.
++/** Sticks tools this run must not offer: plugins nobody switched on, and (Sticks patch 0055) apps the person who asked
++ * for the run never connected. All of them when the engine cannot say. `someoneElse`: the run answers another person
++ * than its own in a shared chat app, so none of its person's apps are theirs to use (Sticks patch 0087).
+  * Only ever names from STICKS_TOOL_NAMES, so the onboarding and lesson host tools are never touched here. */
+-export async function hiddenSticksTools(stickId: string, person?: string): Promise<readonly string[]> {
++export async function hiddenSticksTools(stickId: string, runId: string, someoneElse: boolean): Promise<readonly string[]> {
+   const secret = await sticksEngineSecret();
+   if (!secret) return STICKS_TOOL_NAMES;
+   try {
+-    const q = new URLSearchParams({ stick: stickId, ...(person ? { person } : {}) });
++    const q = new URLSearchParams({ stick: stickId, run: runId, someone_else: someoneElse ? "1" : "0" });
+     const res = await fetch(`${engineBase()}/internal/stick-tools/hidden?${q}`, {
+       headers: { authorization: `Bearer ${secret}` },
+       signal: AbortSignal.timeout(5_000),
+@@ -40,9 +41,6 @@ const sticksTool =
+   async (ctx, call) => {
+     const secret = await sticksEngineSecret();
+     if (!secret) return call.finish({ error: "This tool is not set up on this server. Nothing was done." });
+-    const person = await ctx.deps.prisma.user
+-      .findUnique({ where: { id: ctx.run.userId }, select: { email: true } })
+-      .catch(() => null);
+     try {
+       const res = await fetch(`${engineBase()}/internal/stick-tools/call`, {
+         method: "POST",
+@@ -50,7 +48,8 @@ const sticksTool =
+         body: JSON.stringify({
+           stick_id: ctx.bot.id,
+           thread_id: ctx.thread.id,
+-          requested_by: person?.email ?? undefined,
++          run_id: ctx.runId,
++          someone_else: ctx.source.messagingChannelRun,
+           tool: name,
+           args: call.args ?? {},
+         }),
+-- 
+2.43.0
+
