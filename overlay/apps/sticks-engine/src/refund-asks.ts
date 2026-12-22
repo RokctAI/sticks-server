@@ -5,7 +5,8 @@
 // - Raising: a timer lists the hub's Requested refunds (control:refund_list, as the hub Stick) and posts one card for each
 //   refund not asked yet. Each refund is asked once (sticks_refund_asks).
 // - Approve: control:refund_approve, sent for the owner who answered (their email as the requester, never a Stick's own
-//   rights). Decline: control:refund_decline. The result is posted back as a line in the Stick's chat.
+//   rights). Decline: control:refund_decline. The result is posted back as a line in the Stick's chat. When the payment
+//   company refused it the hub marks the refund Failed, which is its end: the card closes and the line says why.
 // - The hub's session user is the Stick, so the hook adds the owner's signed approval (refundApprovalProof: approver and
 //   approval_proof), bound to this refund and verb. Only this hook makes one: it is never given to a Stick tool, so a
 //   Stick's model cannot approve a refund (control#325 checks it).
@@ -43,6 +44,9 @@ export type HubRefund = {
   site_name?: string;
   source_name?: string;
   provider?: string;
+  /** A plan's payment in words (its amount, day, plan and number), and the business that paid it. */
+  payment?: string;
+  business?: string;
 };
 
 export type RefundVerb = "approve" | "decline";
@@ -58,13 +62,14 @@ export function refundApprovalProof(secret: string, verb: RefundVerb, refund: st
   return `t=${t},v1=${mac}`;
 }
 
-/** The card's one line and its detail. The hub's record has no payer's name, so the paying company's site stands in. */
+/** The card's one line and its detail. The hub's record has no payer's name, so the business that paid stands in, or its site. */
 export function refundAskText(r: HubRefund): { text: string; detail: string } {
-  const who = (r.site_name ?? "").trim() || "the paying customer";
+  const who = (r.business ?? "").trim() || (r.site_name ?? "").trim() || "the paying customer";
   const reason = (r.reason ?? "").trim() || "no reason given";
+  const payment = (r.payment ?? "").trim();
   return {
     text: `Approve refund of R${r.amount} to ${who} (${reason})?`,
-    detail: `${r.provider || "Payment"} refund ${r.name} of the payment ${r.source_name || "(no reference)"}. Nothing is refunded until you approve.`,
+    detail: `${payment ? `The payment: ${payment}. Refund ${r.name}.` : `${r.provider || "Payment"} refund ${r.name} of the payment ${r.source_name || "(no reference)"}.`} Nothing is refunded until you approve.`,
   };
 }
 
@@ -119,13 +124,14 @@ export function hubOutcome(raw: unknown): { ok: boolean; state?: string; reason?
   const o = raw as { ok?: unknown; state?: unknown; reason?: unknown; message?: unknown };
   const message = typeof o.message === "string" ? o.message.trim() : "";
   if (o.ok === true) return { ok: true, state: typeof o.state === "string" ? o.state : undefined, message };
-  return { ok: false, reason: typeof o.reason === "string" ? o.reason : "refused", message };
+  return { ok: false, state: typeof o.state === "string" ? o.state : undefined, reason: typeof o.reason === "string" ? o.reason : "refused", message };
 }
 
 /**
  * The ask-answer hook: true when the answer was a refund card's (taken here), false for any other card. Only the owner
- * of the Stick may approve or decline; anyone else is refused in the chat and the card stays open. A refusal or a
- * failure from the hub is posted and the card is left open for another answer.
+ * of the Stick may approve or decline; anyone else is refused in the chat and the card stays open. A refusal from the
+ * hub is posted and the card is left open for another answer. A refund that is no longer Requested on the hub (Failed, or
+ * decided there already) is over: it closes the card.
  */
 export async function answerRefundAsk(deps: RefundAskDeps, input: RefundAnswer): Promise<boolean> {
   await deps.query(REFUND_ASKS_TABLE_SQL, []);
@@ -164,6 +170,12 @@ export async function answerRefundAsk(deps: RefundAskDeps, input: RefundAnswer):
       message: error instanceof Error ? error.message : String(error),
     })),
   );
+  if (!out.ok && out.state && out.state !== "Requested") {
+    await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer });
+    const what = out.state === "Failed" ? "did not go through, and no money went back" : "was settled before this";
+    await deps.postNote(lead, `Refund ${ask.refund} ${what}. ${out.message}`.trim());
+    return true;
+  }
   if (!out.ok) {
     // The refund is still Requested on the hub, so the card opens again for the owner's next answer.
     await deps.query(`UPDATE sticks_refund_asks SET answer = NULL WHERE run_id = $1 AND message_id = $2`, [input.runId, input.messageId]);
