@@ -39,7 +39,7 @@ describe("answerValue", () => {
     expect(answerValue(plain, { option: "always" })).toBeUndefined();
     expect(answerValue(plain, { text: "Maybe" })).toBeUndefined();
     const pick = row({ kind: "choice", question: "Which?", options: [{ id: "a", label: "One" }] });
-    expect(answerValue(pick, { option: "a" })).toBe("a");
+    expect(answerValue(pick, { option: "a" })).toBe("One");
     expect(answerValue(pick, { text: " Neither " })).toBe("Neither");
     expect(answerValue(pick, { text: "x".repeat(5_000) })).toBeUndefined();
   });
@@ -58,6 +58,9 @@ describe("answerWaiting", () => {
     expect(answerCard(open)).toMatchObject({ typed: true, in_app: false, options: [] });
     expect((await answerWaiting([open], { message: "m1", text: "Bakery" }, send)).status).toBe(200);
     expect(send).toHaveBeenCalledWith("sp1", "threads/send", { botId: "s1", text: "Bakery", clientNonce: expect.any(String) });
+    const pick = row({ kind: "choice", question: "Which?", options: [{ id: "a", label: "One" }] });
+    expect((await answerWaiting([pick], { message: "m1", option: "a" }, send)).status).toBe(200);
+    expect(send).toHaveBeenLastCalledWith("sp1", "threads/send", { botId: "s1", text: "One", clientNonce: expect.any(String) });
   });
 
   it("sends to the question's own space, once it is still waiting", async () => {

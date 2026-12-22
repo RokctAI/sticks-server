@@ -82,7 +82,7 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
 
 const REFUSALS = new Set(["deny", "decline"]);
 
-/** What threads.answer takes for this option or these words; undefined when the question does not offer it. Pure; tested. */
+/** What goes to the Stick for this option or these words; undefined when the question does not offer it. Pure; tested. */
 export function answerValue(row: Pick<WaitingRow, "waiting" | "block" | "blocks">, given: { option?: unknown; text?: unknown }): string | undefined {
   const card = answerCard(row);
   if (card.in_app) return undefined;
@@ -90,6 +90,7 @@ export function answerValue(row: Pick<WaitingRow, "waiting" | "block" | "blocks"
   if (text) return card.typed && text.length <= MAX_TYPED ? text : undefined;
   const option = card.options.find((o) => o.id === words(given.option));
   if (!option) return undefined;
+  if (row.block.kind === "choice") return option.label;
   const values = isMap(row.block.outgoingDraft) ? row.block.outgoingDraft.values : undefined;
   if (!isMap(values) || REFUSALS.has(option.id)) return option.id;
   // A yes to a draft carries the draft, as the app sends it. The website sends it as the Stick wrote it.
@@ -119,8 +120,9 @@ export async function answerWaiting(
   const answer = answerValue(row, given);
   if (answer === undefined) return { status: 400, body: { error: "not_an_answer" } };
   const botId = row.waiting.stick.id;
-  // Words for a question with no buttons go into the chat, which is where upstream takes them from.
-  const res = optionsOf(row.block).length
+  // threads.answer takes only an ask with buttons: it refuses a picker (409, home-db.test.ts). A pick, and words for a
+  // question with no buttons, go into the chat, which is where upstream takes an answer from too.
+  const res = row.block.kind === "ask" && optionsOf(row.block).length
     ? await send(row.space, "threads/answer", { botId, runId: row.run, messageId: row.waiting.message, answer })
     : await send(row.space, "threads/send", { botId, text: answer, clientNonce: randomUUID() });
   if (res.ok) return { status: 200, body: { answered: true } };

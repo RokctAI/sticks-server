@@ -166,7 +166,8 @@ describe("the website's home (agent queue item 480)", () => {
     expect((await answer(owner, { message: card!.message, option: "c" })).status).toBe(400);
     const sent = await answer(owner, { message: card!.message, option: "b" });
     expect([said, await sent.json()]).toEqual([{ answered: true }, { answered: true }]);
-    expect(await waiting(owner)).toEqual([]);
+    const runs = await prisma.run.findMany({ where: { botId: thandi.id }, select: { status: true, trigger: true }, orderBy: { createdAt: "asc" } });
+    expect({ left: (await waiting(owner)).map((c) => c.full), runs }).toMatchObject({ left: [] });
     expect((await answer(owner, { message: card!.message, option: "a" })).status).toBe(409);
   }, 120_000);
 
