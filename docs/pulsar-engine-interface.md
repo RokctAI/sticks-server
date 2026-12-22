@@ -65,6 +65,10 @@ this: a business is a tenant keyed by its own address, exactly as before. What P
   body), and the engine keeps it (`sticks_platform_caller`). Their own Pulsar calls (person-gateway.ts) then go to the
   platform address with the business in `X-Pulsar-Space`, and Pulsar runs each one as that business after checking that
   it is on their list (core `pulsar.space_calls`).
+- **The platform's owner:** in Sticks Platforms, Pulsar names the platform's own administrator `Administrator` with the
+  owner role, as the hub always did, although they now sign in by email. So they stay the engine user who owns the hub's
+  Sticks, chats and team space. In any other business, and for any other platform administrator, the token names the
+  email (core `pulsar.engine_registration`). Tested in `platform-owner-switch-db.test.ts`.
 
 Tested in `pulsar-front.test.ts` ("one Pulsar site for every business").
 
