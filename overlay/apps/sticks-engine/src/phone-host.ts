@@ -6,7 +6,7 @@
 //   - a number of ours: its site is OUR_PHONE_LINE, a mark that names no server. The person, the app and a Stick's
 //     list of logins see only the mark, never the host.
 //   - a number from another provider: its site is that provider's host, which the person typed and can see.
-// Apps before agent_sdk 1.158.7 wrote our host into each new line. adoptOurPhoneLines puts the mark on those, for every
+// Apps before agent_sdk 1.159.2 wrote our host into each new line. adoptOurPhoneLines puts the mark on those, for every
 // host that is or was ours by the hub's list, and on nothing else.
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { pulsarCall, targetForOrg, type PulsarTarget } from "./pulsar-link.js";
