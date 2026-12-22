@@ -104,7 +104,7 @@ export async function waitingCards(prisma: PrismaClient, userId: string): Promis
   return { items: (await waitingRows(prisma, userId)).map(answerCard) };
 }
 
-export type Answered = { status: 200; body: { answered: true } } | { status: 400 | 409 | 502; body: { error: string } };
+export type Answered = { status: 200; body: { answered: true } } | { status: 400 | 409 | 502; body: { error: string; reason?: string } };
 
 /** Sends one answer as the person. 409 when the question no longer waits, 400 when it does not offer that answer. */
 export async function answerWaiting(
@@ -118,7 +118,6 @@ export async function answerWaiting(
   if (answer === undefined) return { status: 400, body: { error: "not_an_answer" } };
   const res = await send(row.space, { botId: row.waiting.stick.id, runId: row.run, messageId: row.waiting.message, answer });
   if (res.ok) return { status: 200, body: { answered: true } };
-  // Never the answer itself: only what upstream said of it.
-  console.warn(`sticks waiting: an answer was refused (${res.status}): ${(await res.text().catch(() => "")).slice(0, 300)}`);
-  return { status: 502, body: { error: "not_sent" } };
+  // Upstream's own words for why, for the person who answered.
+  return { status: 502, body: { error: "not_sent", reason: `${res.status} ${await res.text().catch(() => "")}`.slice(0, 300) } };
 }
