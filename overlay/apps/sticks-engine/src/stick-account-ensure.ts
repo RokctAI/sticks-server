@@ -24,15 +24,24 @@ export async function sticksWithoutAccount(query: SqlQuery): Promise<Array<{ id:
   )) as Array<{ id: string; name: string; org: string }>;
 }
 
-/** Gives each Stick without a token its account; answers the ids that got one. */
-export async function ensureStickAccounts(query: SqlQuery, secret: string, call?: AccountCall, log: (msg: string, f: Record<string, unknown>) => void = () => {}): Promise<string[]> {
+/**
+ * Gives each Stick without a token its account; answers the ids that got one. `waits`: whether this Stick's account is
+ * made with no business records open until its owner says yes (record-access.ts).
+ */
+export async function ensureStickAccounts(
+  query: SqlQuery,
+  secret: string,
+  call?: AccountCall,
+  log: (msg: string, f: Record<string, unknown>) => void = () => {},
+  waits: (stick: string) => Promise<boolean> = async () => false,
+): Promise<string[]> {
   const send: AccountCall = call ?? ((target, body) => pulsarCall(target, "/sticks/account", secret, body, 15_000));
   const done: string[] = [];
   for (const stick of await sticksWithoutAccount(query)) {
     const target = await targetForOrg(query, stick.org);
     if (!target || !("url" in target)) continue; // no tenant Pulsar on the network: nothing to ask
     try {
-      const answer = await send(target, { stick: stick.id, name: stick.name });
+      const answer = await send(target, { stick: stick.id, name: stick.name, ...((await waits(stick.id)) ? { waiting: true } : {}) });
       if (answer.ok === true && typeof answer.user === "string" && typeof answer.token === "string") {
         await saveStickToken(query, stick.id, answer.user, answer.token, secret);
         done.push(stick.id);

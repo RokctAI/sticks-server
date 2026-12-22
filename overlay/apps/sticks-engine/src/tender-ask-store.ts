@@ -19,8 +19,8 @@ export const OLD_TENDER_FIND_TRIGGER = "tender_find";
 type Deps = { prisma: PrismaClient; realtime: RealtimeFanout; enqueue: (runId: string) => Promise<void> };
 /** The run's prompt for a tender card (the card has no model turn). */
 const TENDER_TASK = "Tender find (posted without a model turn)";
-/** What a card offers: its buttons and the run's prompt. */
-export type AskCard = { actions: ReadonlyArray<{ id: string; label: string }>; task: string };
+/** What a card offers: its buttons and the run's prompt. json: the detail is JSON the app draws, not words. */
+export type AskCard = { actions: ReadonlyArray<{ id: string; label: string }>; task: string; json?: boolean };
 
 async function threadOf(prisma: PrismaClient, botId: string): Promise<string | undefined> {
   const t = await prisma.thread.findFirst({ where: { botId }, select: { id: true } });
@@ -74,7 +74,7 @@ export function tenderAskStore(deps: Deps) {
       postMessage(
         lead,
         // A tender card is for the owner only: the Stick never sees it (patch 0066, Ray 2026-12-15). Refund cards stay visible.
-        [{ kind: "ask", text, detail, ...(tender ? { tender, displayOnly: true } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
+        [{ kind: "ask", text, detail, ...(card?.json ? { detailFormat: "code" } : {}), ...(tender ? { tender, displayOnly: true } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
         true,
         card?.task ?? TENDER_TASK,
       ),

@@ -30,6 +30,14 @@ describe("every Stick gets its own Pulsar account (the hub's Sticks never go thr
     expect(unseal(saved[0]![2] as string, "s3cret")).toBe("tok");
   });
 
+  it("asks for an account with nothing open for a Stick that waits for its owner's yes", async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const call = async (_t: unknown, body: Record<string, unknown>) => (asked.push(body), { ok: true, user: "mandy@sticks.local", token: "tok" });
+    await ensureStickAccounts(db().q, "s", call, undefined, async (stick) => stick === "mandy");
+    await ensureStickAccounts(db().q, "s", call, undefined, async () => false);
+    expect(asked).toEqual([{ stick: "mandy", name: "Mandy", waiting: true }, { stick: "mandy", name: "Mandy" }]);
+  });
+
   it("keeps nothing when Pulsar says no, and asks nobody when the tenant has no Pulsar", async () => {
     const refused = db();
     expect(await ensureStickAccounts(refused.q, "s", async () => ({ ok: false, reason: "disabled" }))).toEqual([]);
