@@ -96,7 +96,7 @@ describe("regular work offered on connect, on a real database (queue item 298)",
     care = await make("Thandi", "Customer care");
     // The answer route belongs to a business: this person's organization and space, as a registered tenant.
     const org = (await handles.sql(`SELECT "organizationId" AS id FROM spaces WHERE id = $1`, [chief.spaceId])) as Array<{ id: string }>;
-    await handles.sql(`INSERT INTO sticks_tenants (tenant, site, org_id, space_id, public_key) VALUES ('acme', 'acme.usesticks.com', $1, $2, 'test')`, [org[0]!.id, chief.spaceId]);
+    await handles.sql(`INSERT INTO sticks_tenants (tenant, site, org_id, space_id, public_key, user_prefix) VALUES ('acme', 'acme.usesticks.com', $1, $2, 'test', 'acme')`, [org[0]!.id, chief.spaceId]);
   }, 600_000);
 
   afterAll(async () => {
