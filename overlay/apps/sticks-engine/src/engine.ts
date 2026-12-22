@@ -796,7 +796,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       t = found;
     }
     try {
-      return c.json(await deleteEngineAccount(sql, t, body.user));
+      return c.json(await deleteEngineAccount(sql, t, body.user, (job) => handles.jobs.enqueue(job)));
     } catch (e) {
       if (e instanceof AccountDeleteRefused) return c.json({ error: e.message }, 403);
       throw e;
