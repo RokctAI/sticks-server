@@ -181,7 +181,7 @@ claude_spent_usd}`: every business's credits, and with `&since=<date>` what Clau
 `GET /internal/waiting` (signed in): `{items: [...]}`, every question that waits for the person, the oldest first. Each has what
 `first` has, and `full` (the whole question), `said` (what the Stick wrote above it), `detail`, `draft` (`{kind, to, subject,
 body, reply_to, files}` for an email, message, post or tender, else null), `options: [{id, label}]`, `typed` (their own words are
-an answer too) and `in_app` (only the app can take the answer: a password, a card or another secret).
+an answer too) and `in_app` (only the app can take the answer: a password, a code, a card or another secret).
 `POST /internal/waiting/answer` with `{message, option}` or `{message, text}` sends one answer as the person: 200 `{answered:
 true}`, 409 `not_waiting`, 400 `not_an_answer`, 502 `not_sent` with a `reason`. Code: `waiting.ts`.
 

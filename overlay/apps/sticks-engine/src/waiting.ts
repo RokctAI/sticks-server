@@ -6,6 +6,7 @@
 // typed words it wants to send. The answer itself is made here, the way the app makes it (agent remote_stick_data.dart
 // `answerConfirm`), and goes through upstream's own threads.answer as the person, so every check on an answer still
 // holds. A question that needs a password, a card or anything else typed as a secret is only answered in the app.
+import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type Block, isMap, type Waiting, type WaitingRow, waitingRows, words } from "./home.js";
 
@@ -61,9 +62,10 @@ const optionsOf = (b: Block) =>
 /** The card the website draws. Pure; tested. */
 export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">): AnswerCard {
   const b = row.block;
-  const secret = b.input !== undefined || b.loginFields !== undefined || b.credential !== undefined;
+  const secret = b.input !== undefined || b.loginFields !== undefined || b.credential !== undefined || b.oneTimeCode !== undefined;
   const options = secret ? [] : optionsOf(b);
-  const typed = !secret && (b.kind === "choice" || isMap(b.stuck));
+  // A question with no buttons is answered in the person's own words, as in the chat.
+  const typed = !secret && (b.kind === "choice" || isMap(b.stuck) || options.length === 0);
   const draft = draftOf(b);
   const above = row.blocks.slice(0, row.blocks.indexOf(b)).filter(isMap);
   return {
@@ -74,7 +76,7 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
     draft,
     options,
     typed,
-    in_app: secret || (options.length === 0 && !typed),
+    in_app: secret,
   };
 }
 
@@ -110,14 +112,20 @@ export type Answered = { status: 200; body: { answered: true } } | { status: 400
 export async function answerWaiting(
   rows: WaitingRow[],
   given: { message?: unknown; option?: unknown; text?: unknown },
-  send: (space: string, input: { botId: string; runId: string; messageId: string; answer: string }) => Promise<Response>,
+  send: (space: string, procedure: "threads/answer" | "threads/send", input: Record<string, string>) => Promise<Response>,
 ): Promise<Answered> {
   const row = rows.find((r) => r.waiting.message === words(given.message));
   if (!row) return { status: 409, body: { error: "not_waiting" } };
   const answer = answerValue(row, given);
   if (answer === undefined) return { status: 400, body: { error: "not_an_answer" } };
-  const res = await send(row.space, { botId: row.waiting.stick.id, runId: row.run, messageId: row.waiting.message, answer });
+  const botId = row.waiting.stick.id;
+  // Words for a question with no buttons go into the chat, which is where upstream takes them from.
+  const res = optionsOf(row.block).length
+    ? await send(row.space, "threads/answer", { botId, runId: row.run, messageId: row.waiting.message, answer })
+    : await send(row.space, "threads/send", { botId, text: answer, clientNonce: randomUUID() });
   if (res.ok) return { status: 200, body: { answered: true } };
+  // Answered or stopped a moment ago, in the app for instance.
+  if (res.status === 409) return { status: 409, body: { error: "not_waiting", reason: (await res.text().catch(() => "")).slice(0, 300) } };
   // Upstream's own words for why, for the person who answered.
   return { status: 502, body: { error: "not_sent", reason: `${res.status} ${await res.text().catch(() => "")}`.slice(0, 300) } };
 }

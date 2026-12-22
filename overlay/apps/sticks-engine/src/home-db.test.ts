@@ -154,13 +154,18 @@ describe("the website's home (agent queue item 480)", () => {
     const answer = (bearer: string, body: unknown) =>
       handles.app.request("/internal/waiting/answer", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) });
 
-    const [card] = await waiting(owner);
+    const ayanda = await stick(beta.space_id, "beta/owner@example.com", "Ayanda", "Sales");
+    await asks(ayanda, "beta/owner@example.com", [{ kind: "ask", text: "Send it?", status: "pending", actions: [{ id: "yes", label: "Send" }, { id: "deny", label: "Don't send" }] }]);
+    const plain = (await waiting(owner)).find((c) => c.stick.name === "Ayanda")!;
+    const said = await (await answer(owner, { message: plain.message, option: "yes" })).json();
+
+    const card = (await waiting(owner)).find((c) => c.stick.name === "Thandi");
     expect(card).toMatchObject({ full: "Which branch?", said: "Two customers asked.", typed: true, in_app: false, options: [{ id: "a", label: "One" }, { id: "b", label: "Two" }] });
     expect(await waiting(admin)).toEqual([]);
     expect((await answer(admin, { message: card!.message, option: "a" })).status).toBe(409);
     expect((await answer(owner, { message: card!.message, option: "c" })).status).toBe(400);
     const sent = await answer(owner, { message: card!.message, option: "b" });
-    expect(await sent.json()).toEqual({ answered: true });
+    expect([said, await sent.json()]).toEqual([{ answered: true }, { answered: true }]);
     expect(await waiting(owner)).toEqual([]);
     expect((await answer(owner, { message: card!.message, option: "a" })).status).toBe(409);
   }, 120_000);

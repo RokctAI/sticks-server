@@ -25,7 +25,7 @@ describe("answerCard", () => {
   });
 
   it("leaves a secret to the app", () => {
-    for (const secret of [{ input: "text" }, { loginFields: [] }, { credential: {} }]) {
+    for (const secret of [{ input: "text" }, { loginFields: [] }, { credential: {} }, { oneTimeCode: {} }]) {
       expect(answerCard(row({ kind: "ask", text: "Sign in", actions, ...secret }))).toMatchObject({ in_app: true, options: [], typed: false });
       expect(answerValue(row({ kind: "ask", text: "Sign in", actions, ...secret }), { option: "yes" })).toBeUndefined();
     }
@@ -52,14 +52,23 @@ describe("answerValue", () => {
 });
 
 describe("answerWaiting", () => {
+  it("sends words into the chat for a question with no buttons", async () => {
+    const send = vi.fn(async () => new Response("{}"));
+    const open = row({ kind: "ask", text: "What should I call the project?" });
+    expect(answerCard(open)).toMatchObject({ typed: true, in_app: false, options: [] });
+    expect((await answerWaiting([open], { message: "m1", text: "Bakery" }, send)).status).toBe(200);
+    expect(send).toHaveBeenCalledWith("sp1", "threads/send", { botId: "s1", text: "Bakery", clientNonce: expect.any(String) });
+  });
+
   it("sends to the question's own space, once it is still waiting", async () => {
     const send = vi.fn(async () => new Response("{}"));
     const rows = [row({ kind: "ask", text: "Send?", actions })];
     expect(await answerWaiting(rows, { message: "m1", option: "yes" }, send)).toEqual({ status: 200, body: { answered: true } });
-    expect(send).toHaveBeenCalledWith("sp1", { botId: "s1", runId: "r1", messageId: "m1", answer: "yes" });
+    expect(send).toHaveBeenCalledWith("sp1", "threads/answer", { botId: "s1", runId: "r1", messageId: "m1", answer: "yes" });
     expect((await answerWaiting(rows, { message: "m2", option: "yes" }, send)).status).toBe(409);
     expect((await answerWaiting(rows, { message: "m1", option: "x" }, send)).status).toBe(400);
     expect(send).toHaveBeenCalledTimes(1);
     expect((await answerWaiting(rows, { message: "m1", option: "yes" }, async () => new Response("", { status: 500 }))).status).toBe(502);
+    expect((await answerWaiting(rows, { message: "m1", option: "yes" }, async () => new Response("", { status: 409 }))).status).toBe(409);
   });
 });
