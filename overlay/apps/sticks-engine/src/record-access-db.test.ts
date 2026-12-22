@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
+import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
@@ -321,6 +322,8 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
   describe("with the approval switched on in the engine", () => {
     beforeAll(async () => {
       await handles.stop();
+      // One process holds one engine live: the stopped one's answer hooks still ask its closed database.
+      askAnswerHooks.length = 0;
       await start(true);
     }, 600_000);
 
