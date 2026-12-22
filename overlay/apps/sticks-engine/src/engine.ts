@@ -45,6 +45,7 @@ import { busyGate, recordSkip, ROUTINE_SKIPS_TABLE_SQL } from "./routine-busy-sk
 import { checkOptionsFrom, checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-doctor.js";
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
+import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./asker.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
@@ -59,7 +60,7 @@ import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
-import { PLUGIN_TOOL_INDEX, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
+import { PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, unconnectedAppTools } from "./connected-apps.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
@@ -425,12 +426,34 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // defaults pass so a tenant's first Stick gets it soon after it is made.
   const briefZone = tenantTimezone(env, offset);
   const wakeRoutine = (id: string, at: Date) => handles.jobs.enqueue(routineWakeupJob(id, at));
-  // Pulsar knows a person by their sign-in email, never by the engine's user id: an id is refused ("may not direct").
-  const emailOf = async (userId: string): Promise<string | undefined> =>
-    ((await sql(`SELECT email FROM "user" WHERE id = $1`, [userId])) as Array<{ email: string }>)[0]?.email;
+  // Whose apps a Stick may open (asker.ts, agent queue item 393): Pulsar is told who asked, by the name it knows them by.
+  const nameFor = (stick: string, userId: string) => pulsarNameFor(sql, stick, userId);
+  const asking = <T>(fn: () => Promise<T>) => runAsSystem("sticks who asked", fn);
+  const askerDeps: AskerDeps = {
+    run: (id) =>
+      asking(() =>
+        handles.prisma.run.findUnique({
+          where: { id },
+          select: { id: true, botId: true, spaceId: true, userId: true, trigger: true, sourceMessageId: true, delegatedFromRunId: true },
+        }),
+      ),
+    senderRunOf: async (messageId) => {
+      const woke = await asking(() => handles.prisma.message.findUnique({ where: { id: messageId }, select: { blocks: true } }));
+      const sent = (Array.isArray(woke?.blocks) ? woke.blocks : []).map((b) => (b as { returnToMessageId?: unknown } | null)?.returnToMessageId).find((id) => typeof id === "string");
+      if (typeof sent !== "string") return undefined;
+      return (await asking(() => handles.prisma.message.findUnique({ where: { id: sent }, select: { runId: true } })))?.runId ?? undefined;
+    },
+    peopleIn: (spaceId) => peopleInSpace(sql, spaceId),
+  };
+  /** The Pulsar name of the person who asked for this Stick's run, or undefined (then no person's apps open). */
+  const askerFor = async (stick: string, runId: unknown, someoneElse: boolean): Promise<string | undefined> => {
+    if (typeof runId !== "string" || !runId) return undefined;
+    const userId = await askerOfRun(askerDeps, stick, runId, someoneElse);
+    return userId ? nameFor(stick, userId) : undefined;
+  };
   // Gmail counts as connected when Pulsar's shared connection says connected for the lead's owner (the Gmail plugin's).
   const hasGmail: HasGmail = async (lead) => {
-    const call = appGateway ? await appGateway(lead.id, await emailOf(lead.userId)) : undefined;
+    const call = appGateway ? await appGateway(lead.id, await nameFor(lead.id, lead.userId)) : undefined;
     if (!call) return false;
     // status, not connection: the check never fetches the mailbox token.
     const got = (await call("api.connectors.gmail.status", {})) as { connected?: unknown } | null;
@@ -2382,7 +2405,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             connected: async (lead, app) => {
               const site = await pulsarSiteForStick(sql, lead.id);
               if (!pluginAllowed(await readSitePlan(sql, site ?? ""), app)) return undefined;
-              const call = await stickGateway(lead.id, await emailOf(lead.userId));
+              const call = await stickGateway(lead.id, await nameFor(lead.id, lead.userId));
               const status = call ? await call(`api.connectors.${app}.status`, {}) : undefined;
               return (status as { paused?: unknown } | undefined)?.paused === true ? undefined : connectedFrom(status);
             },
@@ -2451,7 +2474,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const site = await pulsarSiteForStick(sql, routine.botId);
           if (!site && (await hasSharedTenants(sql))) throw new Error("This Stick's tenant is not known on this docker");
           if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) throw new Error(NOT_IN_PLAN);
-          const call = await stickGateway(routine.botId, await emailOf(routine.userId));
+          const call = await stickGateway(routine.botId, await nameFor(routine.botId, routine.userId));
           if (!call) throw new Error("This Stick has no Pulsar account yet");
           return runPluginTool(tool, args, call);
         },
@@ -2614,7 +2637,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   handles.app.post("/internal/stick-tools/call", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; requested_by?: unknown; tool?: unknown; args?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; run_id?: unknown; someone_else?: unknown; tool?: unknown; args?: unknown };
     const stickId = typeof body.stick_id === "string" ? body.stick_id : "";
     const threadId = typeof body.thread_id === "string" ? body.thread_id : "";
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(stickId) || !threadId) return c.json({ error: "stick_id and thread_id are required" }, 400);
@@ -2650,7 +2673,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const look = await secondLook(secondLookDeps, { stick: stickId, thread: threadId, tool: String(body.tool ?? ""), args });
         if (!look.ok) return c.json({ error: look.reply }, 409);
       }
-      const requestedBy = typeof body.requested_by === "string" ? body.requested_by.slice(0, 140) : "";
+      const requestedBy = await askerFor(stickId, body.run_id, body.someone_else !== false);
       const res = await handles.app.request(r.path, {
         method: r.method,
         headers: {
@@ -2771,16 +2794,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Apps the person behind the run never connected (patch 0055, connected-apps.ts), and apps paused because the
     // company picked another home for their job (one home per job).
     const stick = c.req.query("stick") ?? "";
-    const person = c.req.query("person") ?? "";
+    const valid = /^[A-Za-z0-9_-]{1,64}$/.test(stick);
+    const person = valid ? await askerFor(stick, c.req.query("run"), c.req.query("someone_else") !== "0").catch(() => undefined) : undefined;
     const extra: string[] = [];
-    if (appGateway && /^[A-Za-z0-9_-]{1,64}$/.test(stick)) {
-      const call = await appGateway(stick, person || undefined).catch(() => undefined);
+    if (appGateway && valid) {
+      const call = await appGateway(stick, person).catch(() => undefined);
       if (call) {
         const site = (await pulsarSiteForStick(sql, stick).catch(() => undefined)) ?? stick;
         const paused = await pausedProviders(site, call);
         for (const p of paused) approved.delete(p);
         extra.push(...pausedAppTools(paused));
-        extra.push(...(await unconnectedAppTools(`${stick}:${person.toLowerCase()}`, call)));
+        // Nobody asked: no person's app opens, so none is offered.
+        extra.push(...(person ? await unconnectedAppTools(`${stick}:${person.toLowerCase()}`, call) : PLUGIN_TOOL_NAMES));
       }
     }
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
