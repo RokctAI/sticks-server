@@ -32,6 +32,14 @@ reached over the docker network (core#1837, `STICKS_PULSAR_LISTEN`, calls carry 
 - Next: credits, Engram, the Pulsar plugin proxy and Stick accounts pick the target per tenant (today they use the one
   engine-wide socket and `STICKS_TENANT`); wake-ups out of memory; then core's first start sends `pulsar_url`.
 
+## A business that leaves (queue items 466 and 467, 2026-12-22)
+
+`tenant-leave.ts` erases a tenant for good, after the days its Pulsar names. `sticks_tenants_leaving` holds who left and
+when each is erased; a look every hour erases what is due. The engine's own rows go first (found by the same columns as
+a rename counts), then upstream's own organization deletion (patch 0090) ends app access and removes Sticks, computers,
+files and chats, then the people and the tenant row. A new `sticks_` table needs nothing here when it has an
+organization, space, Stick, chat, user, tenant or site column. Tested on a real database in `tenant-leave-db.test.ts`.
+
 ## Renaming a tenant in place: the hub becomes Sticks Platforms (queue item 115, 2026-12-20)
 
 On the one Pulsar site the hub is the business `sticks-platforms` at `sp.usesticks.com`, while today's Sticks, chats
