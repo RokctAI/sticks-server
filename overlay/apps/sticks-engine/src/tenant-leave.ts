@@ -27,8 +27,9 @@ export const LEAVING_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tenants_leav
 
 /** Kept when a business is erased: who left (nobody's data), and the names a rename left behind. */
 const TENANT_TABLES = ["sticks_tenants", "sticks_tenants_leaving", "sticks_tenants_renamed", "sticks_reserved_tenants"];
-/** What stays: upstream's audit log, which says that the organization was deleted (its own time limit clears it). */
-const RECORDS = ["audit_events"];
+/** What stays, nobody's data in either: upstream's audit log, which says that the organization was deleted (its own time
+ *  limit clears it), and its billing log, which the database lets nobody delete from (empty here: billing is off). */
+const RECORDS = ["audit_events", "billing_audit_events"];
 const MAX_KEEP_DAYS = 3650;
 const DAY_MS = 24 * 60 * 60_000;
 
