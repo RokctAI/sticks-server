@@ -45,7 +45,7 @@ import { checkOptionsFrom, checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-d
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./asker.js";
-import { answerCheckCard, type Asked, callerFor, CHECK_ACTIONS, CHECK_EVERY_MS, CHECK_TASK, type CheckDeps, checkSwitch, mailboxPass, setCheck } from "./mailbox-check.js";
+import { answerCheckCard, type Asked, callerFor, CHECK_ACTIONS, CHECK_EVERY_MS, CHECK_TASK, type CheckDeps, checkSwitch, mailboxPass, NEW_WORK_TOOL, setCheck } from "./mailbox-check.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
@@ -2919,6 +2919,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
     // What the person's yes does not cover (mailbox-check.ts): a check of a mailbox reads mail and opens no other app.
     if (person) extra.push(...[...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)].filter((tool) => !person.covers(tool)));
+    // Nor does it start work that would go on after the owner switches it off (patch 0088).
+    if (person && !person.covers(NEW_WORK_TOOL)) extra.push(NEW_WORK_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
     return c.json({ hidden });
   });

@@ -14,6 +14,7 @@ import { forgetConnectedApps } from "./connected-apps.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { FOLLOW_UP_NAME } from "./follow-up-watch.js";
 import { BRIEF_NAME, INBOX_WATCH, INBOX_WATCH_NAME, leadSticks } from "./lead-stick.js";
+import { hiddenSticksTools } from "../../../packages/adapters/src/runs/tools/run-tools-sticks.ts";
 import { answerCheckCard, CHECK_ACTIONS, CHECK_TASK, type CheckDeps, mailboxPass, ownersOf } from "./mailbox-check.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { setTenantPulsar } from "./pulsar-link.js";
@@ -98,10 +99,13 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
   };
   /** The tools the run is offered, of the ones that matter here. */
   const offered = async (stick: string, runId: string) => {
+    const hidden = await hiddenFrom(stick, runId);
+    return ["gmail_search", "gmail_send", "gmail_sort", "email_search", "xero_list_invoices"].filter((tool) => !hidden.includes(tool));
+  };
+  const hiddenFrom = async (stick: string, runId: string) => {
     forgetConnectedApps();
     const res = await handles.app.request(`/internal/stick-tools/hidden?${new URLSearchParams({ stick, run: runId, someone_else: "0" })}`, { headers: { authorization: `Bearer ${ENGINE_SECRET}` } });
-    const { hidden } = (await res.json()) as { hidden: string[] };
-    return ["gmail_search", "gmail_send", "gmail_sort", "email_search", "xero_list_invoices"].filter((tool) => !hidden.includes(tool));
+    return ((await res.json()) as { hidden: string[] }).hidden;
   };
   const deps = (): CheckDeps => {
     const store = tenderAskStore({ prisma: handles.prisma, realtime: { publish: async () => {} } as never, enqueue: async () => {} });
@@ -379,6 +383,20 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     expect(await activeChecks("hiredco")).toEqual([]);
     await answer("hiredco", "zola@hired.co", "zola@hired.co", YES);
     expect(await call(chief.hiredco, brief, "gmail_search")).toContain("opened hiredco.usesticks.com gmail zola@hired.co");
+    // Her check can set up nothing that would go on, in her name, after she switches it off. What she asks for herself can.
+    const zolas = (await rowOf("hiredco", "zola@hired.co"))!;
+    for (const id of [zolas.inbox_routine!, zolas.replies_routine!]) {
+      const run = await makeRun(chief.hiredco, zola, { trigger: "routine", routineId: id });
+      expect(await offered(chief.hiredco, run)).toEqual(["gmail_search"]);
+      expect(await hiddenFrom(chief.hiredco, run)).toContain("schedule_create");
+    }
+    expect(await hiddenFrom(chief.hiredco, await makeRun(chief.hiredco, zola))).not.toContain("schedule_create");
+    // The run takes it from the engine's answer (patch 0088), and only that one of the tools that are not a plugin's.
+    const reach = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ hidden: ["gmail_send", "schedule_create", "schedule_list"] })));
+    vi.stubEnv("STICKS_SECRETS_DIR", secrets);
+    expect(await hiddenSticksTools(chief.hiredco, "r1", false)).toEqual(["gmail_send", "schedule_create"]);
+    reach.mockRestore();
+    vi.unstubAllEnvs();
     // A routine she asked for herself is hers: it opens what she connected, as before.
     const hers = randomUUID();
     await handles.sql(

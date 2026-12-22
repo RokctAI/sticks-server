@@ -7,7 +7,7 @@
 // - A yes starts two routines, the inbox watch (lead-stick.ts) and Waiting on replies (follow-up-watch.ts). They run as
 //   the chief of staff's own user, whom Pulsar does not know. Only a call from one of these two routines, by that Stick,
 //   for a tool that reads Gmail, is made in the owner's name (allowedInCheck). So nothing such a run starts, passes on or
-//   schedules carries the owner's name with it.
+//   schedules carries the owner's name with it. It cannot schedule anything at all (patch 0088).
 // - A check only reads. Sorting and sending stay with the owner: they answer in the chat, and that run is theirs.
 // - Off stops it at once: every call looks here first, the routines stop, and a run that waits to start is dropped. The
 //   owner switches it on the Gmail page in the app (GET and POST /internal/mailbox-check).
@@ -30,6 +30,8 @@ import { REVIEW_NAME } from "./weekly-review.js";
 
 /** What a check may call: Gmail's tools that only read. */
 export const CHECK_TOOLS: ReadonlySet<string> = new Set([...PLUGIN_TOOL_INDEX].filter(([, x]) => x.plugin === "gmail" && !x.tool.write).map(([name]) => name));
+/** The tool that sets up work for later. A check does not get it: such work would go on after the check is off. */
+export const NEW_WORK_TOOL = "schedule_create";
 /** Every tool that opens a person's mail, whichever app it is in. */
 export const opensMail = (tool: string): boolean => /^(gmail|email)_/.test(tool) || /^m365_.*mail/.test(tool);
 /** Routines the engine itself gives a chief of staff. Its person did not ask for them, so they open no mail unasked. */
