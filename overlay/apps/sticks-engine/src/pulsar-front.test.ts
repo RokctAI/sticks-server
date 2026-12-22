@@ -221,6 +221,35 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
     expect((await f.fetch(post(SIGN_IN_PATH, { authorization: tokenFor("acme", "nobody.usesticks.com", "s4") }), env)).status).toBe(401);
     expect(db.calls.filter((c) => c.sql.startsWith("INSERT INTO member"))).toHaveLength(2);
   });
+
+  it("a platform administrator's token notes the platform address for their calls; anyone else's clears it (agent queue item 130)", async () => {
+    await registerTenant(async () => [] as unknown[], { tenant: "acme", site: "acme.usesticks.com", company: "Acme", publicKey: publicRaw });
+    const tokenFor = (nonce: string, more: Record<string, unknown> = {}) => {
+      const body = { tenant: "acme", user: "ray@usesticks.com", role: "Sticks Admin", exp: NOW.getTime() / 1000 + 300, ...more };
+      const envelope = signEnvelope(body, {
+        privateKey: privateKeyFromRawBase64(privateRaw), sender: { kind: "site", id: "acme.usesticks.com" }, nowSeconds: NOW.getTime() / 1000, nonce,
+      });
+      return { envelope, bearer: (e: unknown) => `Bearer ${Buffer.from(JSON.stringify(e)).toString("base64url")}` };
+    };
+    const signIn = async (authorization: string) => {
+      const db = fakeDb();
+      const status = (await front(db, "").fetch(post(SIGN_IN_PATH, { authorization }), env)).status;
+      return { status, notes: db.calls.filter((c) => c.sql.includes("sticks_platform_caller")) };
+    };
+    const admin = tokenFor("p1", { platform_site: "platform.usesticks.com" });
+    const noted = await signIn(admin.bearer(admin.envelope));
+    expect(noted.status).toBe(200);
+    expect(noted.notes.map((c) => c.values)).toEqual([["acme/ray@usesticks.com", "platform.usesticks.com"]]);
+    const plain = tokenFor("p2");
+    const cleared = await signIn(plain.bearer(plain.envelope));
+    expect(cleared.notes.map((c) => [c.sql.startsWith("DELETE"), c.values])).toEqual([[true, ["acme/ray@usesticks.com"]]]);
+    // An address added to someone's own token breaks its signature, and one that is no host name is not kept.
+    const forged = tokenFor("p3");
+    const added = { ...forged.envelope, body: { ...(forged.envelope.body as object), platform_site: "platform.usesticks.com" } };
+    expect((await signIn(forged.bearer(added))).status).toBe(401);
+    const odd = tokenFor("p4", { platform_site: "evil.example/x y" });
+    expect((await signIn(odd.bearer(odd.envelope))).notes.every((c) => c.sql.startsWith("DELETE"))).toBe(true);
+  });
 });
 
 describe("hub owner's sign-in and the hub team space (hub-team.ts)", () => {
