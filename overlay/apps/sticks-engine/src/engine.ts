@@ -26,6 +26,7 @@ import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
+import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, prismaNoteReader, routineOfferBot } from "./routine-offers.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
@@ -58,8 +59,9 @@ import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
-import { PLUGIN_TOOL_INDEX, PluginToolError, runPluginTool, type GatewayCall } from "./plugin-tools.js";
-import { pausedAppTools, pausedProviders, unconnectedAppTools } from "./connected-apps.js";
+import { PLUGIN_TOOL_INDEX, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
+import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
+import { connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, unconnectedAppTools } from "./connected-apps.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -423,9 +425,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // defaults pass so a tenant's first Stick gets it soon after it is made.
   const briefZone = tenantTimezone(env, offset);
   const wakeRoutine = (id: string, at: Date) => handles.jobs.enqueue(routineWakeupJob(id, at));
+  // Pulsar knows a person by their sign-in email, never by the engine's user id: an id is refused ("may not direct").
+  const emailOf = async (userId: string): Promise<string | undefined> =>
+    ((await sql(`SELECT email FROM "user" WHERE id = $1`, [userId])) as Array<{ email: string }>)[0]?.email;
   // Gmail counts as connected when Pulsar's shared connection says connected for the lead's owner (the Gmail plugin's).
   const hasGmail: HasGmail = async (lead) => {
-    const call = appGateway ? await appGateway(lead.id, lead.userId) : undefined;
+    const call = appGateway ? await appGateway(lead.id, await emailOf(lead.userId)) : undefined;
     if (!call) return false;
     // status, not connection: the check never fetches the mailbox token.
     const got = (await call("api.connectors.gmail.status", {})) as { connected?: unknown } | null;
@@ -1801,6 +1806,27 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         return c.json({ error: (error as Error).message }, 400);
       }
     });
+    // Regular work a Stick offers when the owner connects an app (routine-offers.ts, queue item 298): the open card for
+    // one Stick, and the owner's answer. {decision: "start", jobs: [positions]} makes the routines; "not_now" drops it.
+    handles.app.get("/internal/routine-offers", async (c) => {
+      const { org } = await ownerOrgOfSession(c);
+      const bot = c.req.query("bot") ?? "";
+      if (org === undefined || !bot || !(await offerSpaceOk(org, bot))) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ offer: await openRoutineOffer(sql, bot, pluginLabel) });
+    });
+    handles.app.post("/internal/routine-offers/answer", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const body = (await c.req.json().catch(() => ({}))) as { id?: unknown; decision?: unknown; jobs?: unknown };
+      const bot = typeof body.id === "string" ? await routineOfferBot(sql, body.id) : null;
+      if (!bot || !(await offerSpaceOk(org, bot))) return c.json({ error: "not found" }, 404);
+      try {
+        return c.json(await answerRoutineOffer(sql, body.id as string, body, pluginLabel, wakeRoutine));
+      } catch (error) {
+        return c.json({ error: (error as Error).message }, 400);
+      }
+    });
     // Noticed for you (noticed.ts, Ray 2026-12-11): open items for the space, and the owner's answer.
     handles.app.get("/internal/noticed", async (c) => {
       const { org } = await ownerOrgOfSession(c);
@@ -2342,6 +2368,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
       };
       appGateway = stickGateway;
+      // Regular work offered when an app is connected (routine-offers.ts, queue item 298). Which apps are connected is
+      // read every few minutes with the lead's account for its owner; an app the plan leaves out, or one paused
+      // because the company uses another for its job, is left alone.
+      {
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const connections = once(() =>
+          askOnConnect({
+            query: sql,
+            leads: () => leadSticks(sql),
+            apps: Object.keys(PLUGIN_TOOLS),
+            label: pluginLabel,
+            connected: async (lead, app) => {
+              const site = await pulsarSiteForStick(sql, lead.id);
+              if (!pluginAllowed(await readSitePlan(sql, site ?? ""), app)) return undefined;
+              const call = await stickGateway(lead.id, await emailOf(lead.userId));
+              const status = call ? await call(`api.connectors.${app}.status`, {}) : undefined;
+              return (status as { paused?: unknown } | undefined)?.paused === true ? undefined : connectedFrom(status);
+            },
+            startStick: (stick, prompt) => runAsSystem("sticks routine offers", () => store.startStick(stick, prompt)),
+            forget: forgetConnectedApps,
+          }).catch((error) => logger.error("asking for regular work failed", error)),
+        );
+        setTimeout(() => void connections(), 100_000).unref();
+        setInterval(() => void connections(), CONNECTIONS_EVERY_MS).unref();
+        const duties = new DutyStore(sql);
+        const notes = prismaNoteReader(handles.prisma, (fn) => runAsSystem("sticks routine offers", fn));
+        const cards = once(() =>
+          duties
+            .ensure()
+            .then(() => collectRoutineOffers(sql, notes, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
+            .catch((error) => logger.error("regular work offers failed", error)),
+        );
+        setInterval(() => void cards(), 60_000).unref();
+      }
       // Refund asks (refund-asks.ts, Ray 2026-12-13): the hub's Stick shows each Requested refund as an Approve/Decline card.
       // Plain code: the hub's lead Stick lists the refunds, and the owner's answer goes to the hub as the owner.
       {
@@ -2391,7 +2451,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const site = await pulsarSiteForStick(sql, routine.botId);
           if (!site && (await hasSharedTenants(sql))) throw new Error("This Stick's tenant is not known on this docker");
           if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) throw new Error(NOT_IN_PLAN);
-          const call = await stickGateway(routine.botId, routine.userId);
+          const call = await stickGateway(routine.botId, await emailOf(routine.userId));
           if (!call) throw new Error("This Stick has no Pulsar account yet");
           return runPluginTool(tool, args, call);
         },
