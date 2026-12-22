@@ -134,6 +134,13 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
   const asks = async (bearer: string) =>
     (await handles.app.request("/internal/assignments/mine", { headers: { authorization: `Bearer ${bearer}` } })).status;
 
+  /** One after another: the first call makes the assignments table. */
+  const allAsk = async (bearers: string[]) => {
+    const out: number[] = [];
+    for (const bearer of bearers) out.push(await asks(bearer));
+    return out;
+  };
+
   it("somebody who leaves a business is out at once, keeps the rest, and their Sticks and chats stay", async () => {
     const cleo = await personWithApps("acme", "cleo@x.co");
     const elsewhere = await personWithApps("globex", "cleo@x.co");
@@ -150,13 +157,13 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
     const link = await mintTeachLink(handles.sql, "https://engine.example.com", stick, cleo);
     const taught = () => handles.app.request(`/teach/${stick}`, { headers: { authorization: `Bearer ${new URL(link.url).searchParams.get("t")}` } });
     expect((await taught()).status).toBe(200);
-    expect(await Promise.all([here, second, there, colleague].map(asks))).toEqual([200, 200, 200, 200]);
+    expect(await allAsk([here, second, there, colleague])).toEqual([200, 200, 200, 200]);
 
     expect((await leave("acme.usesticks.com", "cleo@x.co", false, "wrong")).status).toBe(401);
     expect((await leave("nobody.usesticks.com", "cleo@x.co", false)).status).toBe(404);
     expect((await leave("acme.usesticks.com", "cleo@x.co", false)).status).toBe(200);
 
-    expect(await Promise.all([here, second, there, colleague].map(asks))).toEqual([401, 401, 200, 200]);
+    expect(await allAsk([here, second, there, colleague])).toEqual([401, 401, 200, 200]);
     expect((await taught()).status).toBe(401);
     expect(await prisma.spaceMember.count({ where: { userId: cleo } })).toBe(0);
     expect(await prisma.spaceMember.count({ where: { userId: elsewhere } })).toBe(1);
