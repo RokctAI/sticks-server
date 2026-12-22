@@ -1,7 +1,7 @@
 // The engine's own rows for one tenant, carried with a docker move (sticks-org export/import; Paramount thread).
 // The upstream rows move through org-move.ts by foreign key; the engine's sticks_* tables have no foreign keys, so
 // each is picked here by the tenant's organization: its sticks_tenants row, its Sticks' Pulsar tokens, what
-// their owner lets them open, keep-going switches and credit pauses (by bot), its record cards (by thread) and its guest marks (by user).
+// their owner lets them open, which mailboxes they may check, keep-going switches and credit pauses (by bot), its record cards (by thread) and its guest marks (by user).
 // Stick Pulsar tokens are sealed with the docker's engine secret, which differs per docker. Export opens them and
 // seals them again with a one-off move key (a file the move runner makes and gives to both sides, then deletes);
 // import opens them with that key and seals them with the target engine secret, so no token needs rotating.
@@ -25,6 +25,7 @@ export const PICKS: Array<{ table: string; keys: string[]; where: string }> = [
   { table: "sticks_tenants", keys: ["tenant"], where: `org_id = $1` },
   { table: "sticks_pulsar_tokens", keys: ["stick_id"], where: `stick_id IN (${BOTS})` },
   { table: "sticks_record_access", keys: ["bot_id"], where: `bot_id IN (${BOTS})` },
+  { table: "sticks_mailbox_check", keys: ["bot_id", "user_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_keep_going", keys: ["bot_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_credit_paused", keys: ["bot_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_record_requests", keys: ["request_id"], where: `thread_id IN (${THREADS})` },
