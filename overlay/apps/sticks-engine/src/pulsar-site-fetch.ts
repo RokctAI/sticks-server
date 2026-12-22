@@ -16,8 +16,11 @@ export function useSiteOrigins(lookup: ((site: string) => Promise<string | undef
   siteOrigin = lookup;
 }
 
-/** A fetch-like call that sends `Host: site` when a site is given; plain fetch otherwise. */
-export function fetchForSite(site: string | undefined, timeoutMs = 30_000): SiteFetch {
+/**
+ * A fetch-like call that sends `Host: site` when a site is given; plain fetch otherwise. `host` asks that same Pulsar for
+ * another of its addresses (the platform address, person-gateway.ts); the connection still goes to the site's own Pulsar.
+ */
+export function fetchForSite(site: string | undefined, timeoutMs = 30_000, host: string | undefined = site): SiteFetch {
   if (!site) return (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   return async (url, init) => {
     const origin = siteOrigin ? await siteOrigin(site) : undefined;
@@ -36,7 +39,7 @@ export function fetchForSite(site: string | undefined, timeoutMs = 30_000): Site
           // arrived empty and every forwarded gateway call answered 400 "cmd is required".
           headers: {
             ...(init.headers ?? {}),
-            host: site,
+            host,
             ...(init.body !== undefined ? { "content-length": String(Buffer.byteLength(init.body)) } : {}),
           },
           ...(u.protocol === "https:" ? { servername: u.hostname } : {}),
