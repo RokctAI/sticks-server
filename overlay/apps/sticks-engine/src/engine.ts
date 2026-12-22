@@ -1806,7 +1806,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       );
     });
     // The page where they answer (waiting.ts): GET /internal/waiting -> every open question in full, and
-    // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer or threads.send, as the person.
+    // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer, as the person.
     handles.app.get("/internal/waiting", async (c) => {
       const user = await sessionUser(c);
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
@@ -1817,14 +1817,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
       const rows = await runAsSystem("sticks waiting", () => waitingRows(handles.prisma, user));
-      const out = await answerWaiting(rows, given, async (space, procedure, input) => {
+      const out = await answerWaiting(rows, given, async (space, input) => {
         // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
         const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
         for (const name of ["authorization", "cookie", "origin"]) {
           const value = c.req.header(name);
           if (value) headers.set(name, value);
         }
-        return handles.app.request(`/rpc/${procedure}`, { method: "POST", headers, body: JSON.stringify({ json: input }) });
+        return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
       });
       return c.json(out.body, out.status);
     });

@@ -105,7 +105,7 @@ describe("the website's home (agent queue item 480)", () => {
 
     const sipho = await stick(acme.space_id, ownerId, "Sipho", "Sales (He/him)\nSends quotes");
     const first = await asks(sipho, ownerId, [{ kind: "ask", text: "Should I send the quote?", status: "pending", actions: [{ id: "yes", label: "Send" }] }]);
-    await asks(sipho, ownerId, [{ kind: "choice", question: "Which branch?", options: [{ id: "a", letter: "A", label: "One" }] }]);
+    await asks(sipho, ownerId, [{ kind: "ask", text: "Which branch?", status: "pending", actions: [{ id: "a", label: "One" }] }]);
     await asks(sipho, ownerId, [{ kind: "ask", text: "Old", status: "answered", answer: "yes" }]);
 
     const mine = await home(owner, "?tz=Africa/Johannesburg&since=2026-01-01");
@@ -144,31 +144,26 @@ describe("the website's home (agent queue item 480)", () => {
     const owner = await signIn("beta", "beta.usesticks.com", "owner@example.com", "Sticks Owner");
     const admin = await signIn("beta", "beta.usesticks.com", "admin@example.com", "Sticks Admin");
     const beta = await org("beta");
-    const thandi = await stick(beta.space_id, "beta/owner@example.com", "Thandi", "Sales");
-    await asks(thandi, "beta/owner@example.com", [
-      { kind: "text", text: "Two customers asked." },
-      { kind: "choice", question: "Which branch?", options: [{ id: "a", letter: "A", label: "One" }, { id: "b", letter: "B", label: "Two" }] },
-    ]);
+    const mine = "beta/owner@example.com";
+    const buttons = { kind: "ask", text: "Send it?", status: "pending", actions: [{ id: "yes", label: "Send" }, { id: "deny", label: "Don't send" }] };
+    await asks(await stick(beta.space_id, mine, "Thandi", "Sales"), mine, [{ kind: "text", text: "Two customers asked." }, buttons]);
+    await asks(await stick(beta.space_id, mine, "Ayanda", "Sales"), mine, [{ kind: "ask", text: "What should I call it?", status: "pending" }]);
     const waiting = async (bearer: string) =>
       ((await (await handles.app.request("/internal/waiting", { headers: { authorization: `Bearer ${bearer}` } })).json()) as { items: AnswerCard[] }).items;
-    const answer = (bearer: string, body: unknown) =>
-      handles.app.request("/internal/waiting/answer", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) });
+    const answer = async (bearer: string, body: unknown) => {
+      const res = await handles.app.request("/internal/waiting/answer", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
+    };
 
-    const ayanda = await stick(beta.space_id, "beta/owner@example.com", "Ayanda", "Sales");
-    await asks(ayanda, "beta/owner@example.com", [{ kind: "ask", text: "Send it?", status: "pending", actions: [{ id: "yes", label: "Send" }, { id: "deny", label: "Don't send" }] }]);
-    const plain = (await waiting(owner)).find((c) => c.stick.name === "Ayanda")!;
-    const said = await (await answer(owner, { message: plain.message, option: "yes" })).json();
-
-    const card = (await waiting(owner)).find((c) => c.stick.name === "Thandi");
-    expect(card).toMatchObject({ full: "Which branch?", said: "Two customers asked.", typed: true, in_app: false, options: [{ id: "a", label: "One" }, { id: "b", label: "Two" }] });
+    const [card, open] = await waiting(owner);
+    expect(card).toMatchObject({ full: "Send it?", said: "Two customers asked.", typed: false, in_app: false, options: [{ id: "yes", label: "Send" }, { id: "deny", label: "Don't send" }] });
+    expect(open).toMatchObject({ full: "What should I call it?", typed: true, in_app: false, options: [] });
     expect(await waiting(admin)).toEqual([]);
-    expect((await answer(admin, { message: card!.message, option: "a" })).status).toBe(409);
-    expect((await answer(owner, { message: card!.message, option: "c" })).status).toBe(400);
-    const sent = await answer(owner, { message: card!.message, option: "b" });
-    expect([said, await sent.json()]).toEqual([{ answered: true }, { answered: true }]);
-    const runs = await prisma.run.findMany({ where: { botId: thandi.id }, select: { status: true, trigger: true }, orderBy: { createdAt: "asc" } });
-    expect({ left: (await waiting(owner)).map((c) => c.full), runs }).toMatchObject({ left: [] });
-    expect((await answer(owner, { message: card!.message, option: "a" })).status).toBe(409);
+    expect((await answer(admin, { message: card!.message, option: "yes" })).status).toBe(409);
+    expect((await answer(owner, { message: card!.message, option: "other" })).status).toBe(400);
+    const sent = [await answer(owner, { message: card!.message, option: "yes" }), await answer(owner, { message: open!.message, text: "Bakery" })];
+    expect({ sent, left: (await waiting(owner)).map((c) => c.full) }).toEqual({ sent: [{ status: 200, body: { answered: true } }, { status: 200, body: { answered: true } }], left: [] });
+    expect((await answer(owner, { message: card!.message, option: "yes" })).status).toBe(409);
   }, 120_000);
 
   it("refuses anyone who is not signed in", async () => {

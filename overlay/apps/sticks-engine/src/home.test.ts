@@ -4,9 +4,8 @@ import { fillDays, openQuestion, pronounsOf, shortQuestion, zoneOr } from "./hom
 const ask = (extra: Record<string, unknown>) => ({ kind: "ask", text: "Send it?", status: "pending", actions: [{ id: "yes", label: "Send" }], ...extra });
 
 describe("openQuestion", () => {
-  it("reads an open ask, a picker and a website ask", () => {
+  it("reads an open ask and a website ask", () => {
     expect(openQuestion([{ kind: "text", text: "Hello" }, ask({})])).toEqual({ question: "Send it?", site: null, answer_by: null });
-    expect(openQuestion([{ kind: "choice", question: "Which one?", options: [{ id: "a" }] }])?.question).toBe("Which one?");
     expect(openQuestion([ask({ site: "example.com" })])?.site).toBe("example.com");
   });
 
@@ -15,9 +14,9 @@ describe("openQuestion", () => {
     expect(openQuestion([ask({ tender: { closes: "" } })])?.answer_by).toBeNull();
   });
 
-  it("passes over what is answered, dismissed or picked, and what it cannot read", () => {
+  it("passes over what is answered or dismissed, a picker, and what it cannot read", () => {
     expect(openQuestion([ask({ status: "answered" }), ask({ dismissed: true }), ask({ answer: "yes" })])).toBeUndefined();
-    expect(openQuestion([{ kind: "choice", question: "Q", answerId: "a", options: [{ id: "a" }] }])).toBeUndefined();
+    expect(openQuestion([{ kind: "choice", question: "Q", options: [{ id: "a" }] }])).toBeUndefined();
     expect(openQuestion("ciphertext")).toBeUndefined();
   });
 });

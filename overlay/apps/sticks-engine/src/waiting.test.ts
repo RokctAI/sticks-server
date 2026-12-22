@@ -38,10 +38,10 @@ describe("answerValue", () => {
     expect(answerValue(plain, { option: "yes" })).toBe("yes");
     expect(answerValue(plain, { option: "always" })).toBeUndefined();
     expect(answerValue(plain, { text: "Maybe" })).toBeUndefined();
-    const pick = row({ kind: "choice", question: "Which?", options: [{ id: "a", label: "One" }] });
-    expect(answerValue(pick, { option: "a" })).toBe("One");
-    expect(answerValue(pick, { text: " Neither " })).toBe("Neither");
-    expect(answerValue(pick, { text: "x".repeat(5_000) })).toBeUndefined();
+    const stuck = row({ kind: "ask", text: "I'm stuck", stuck: {}, actions: [{ id: "a", label: "Try again" }, { id: "leave", label: "Leave it" }] });
+    expect(answerValue(stuck, { option: "a" })).toBe("a");
+    expect(answerValue(stuck, { text: " Use the old one " })).toBe("Use the old one");
+    expect(answerValue(stuck, { text: "x".repeat(5_000) })).toBeUndefined();
   });
 
   it("sends the draft with a yes and only the no with a no", () => {
@@ -52,22 +52,17 @@ describe("answerValue", () => {
 });
 
 describe("answerWaiting", () => {
-  it("sends words into the chat for a question with no buttons", async () => {
-    const send = vi.fn(async () => new Response("{}"));
+  it("takes words for a question with no buttons", () => {
     const open = row({ kind: "ask", text: "What should I call the project?" });
     expect(answerCard(open)).toMatchObject({ typed: true, in_app: false, options: [] });
-    expect((await answerWaiting([open], { message: "m1", text: "Bakery" }, send)).status).toBe(200);
-    expect(send).toHaveBeenCalledWith("sp1", "threads/send", { botId: "s1", text: "Bakery", clientNonce: expect.any(String) });
-    const pick = row({ kind: "choice", question: "Which?", options: [{ id: "a", label: "One" }] });
-    expect((await answerWaiting([pick], { message: "m1", option: "a" }, send)).status).toBe(200);
-    expect(send).toHaveBeenLastCalledWith("sp1", "threads/send", { botId: "s1", text: "One", clientNonce: expect.any(String) });
+    expect(answerValue(open, { text: "Bakery" })).toBe("Bakery");
   });
 
   it("sends to the question's own space, once it is still waiting", async () => {
     const send = vi.fn(async () => new Response("{}"));
     const rows = [row({ kind: "ask", text: "Send?", actions })];
     expect(await answerWaiting(rows, { message: "m1", option: "yes" }, send)).toEqual({ status: 200, body: { answered: true } });
-    expect(send).toHaveBeenCalledWith("sp1", "threads/answer", { botId: "s1", runId: "r1", messageId: "m1", answer: "yes" });
+    expect(send).toHaveBeenCalledWith("sp1", { botId: "s1", runId: "r1", messageId: "m1", answer: "yes" });
     expect((await answerWaiting(rows, { message: "m2", option: "yes" }, send)).status).toBe(409);
     expect((await answerWaiting(rows, { message: "m1", option: "x" }, send)).status).toBe(400);
     expect(send).toHaveBeenCalledTimes(1);

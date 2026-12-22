@@ -34,7 +34,7 @@ export type OpenQuestion = { question: string; site: string | null; answer_by: s
 
 /**
  * The open question in a message's blocks, as the app draws its card (agent RemoteStickData `_confirmFrom`): an ask
- * that is not answered or dismissed, or a picker nothing was picked from. `site` is set when the Stick asks to open a
+ * that is not answered or dismissed. A picker (`choice`) is none: upstream takes no answer for one (home-db.test.ts). `site` is set when the Stick asks to open a
  * website, `answer_by` (a date) when a tender closes. Undefined with none. Pure; tested.
  */
 export function openQuestion(blocks: unknown): OpenQuestion | undefined {
@@ -46,9 +46,6 @@ export function openBlock(blocks: unknown): { open: OpenQuestion; block: Block }
   if (!Array.isArray(blocks)) return undefined;
   for (const b of blocks) {
     if (!isMap(b)) continue;
-    if (b.kind === "choice" && !words(b.answerId) && Array.isArray(b.options) && b.options.length > 0) {
-      return { open: { question: shortQuestion(words(b.question)), site: null, answer_by: null }, block: b };
-    }
     if (b.kind !== "ask" || b.status === "answered" || b.dismissed === true || words(b.answer)) continue;
     const closes = isMap(b.tender) ? words(b.tender.closes) : "";
     return {

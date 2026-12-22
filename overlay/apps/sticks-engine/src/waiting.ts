@@ -6,7 +6,6 @@
 // typed words it wants to send. The answer itself is made here, the way the app makes it (agent remote_stick_data.dart
 // `answerConfirm`), and goes through upstream's own threads.answer as the person, so every check on an answer still
 // holds. A question that needs a password, a card or anything else typed as a secret is only answered in the app.
-import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type Block, isMap, type Waiting, type WaitingRow, waitingRows, words } from "./home.js";
 
@@ -54,7 +53,7 @@ function draftOf(b: Block): Draft | null {
 }
 
 const optionsOf = (b: Block) =>
-  ((b.kind === "choice" ? b.options : b.actions) as unknown[] | undefined ?? [])
+  ((b.actions as unknown[] | undefined) ?? [])
     .filter(isMap)
     .map((o) => ({ id: words(o.id), label: words(o.label) || words(o.id) }))
     .filter((o) => o.id);
@@ -64,13 +63,13 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
   const b = row.block;
   const secret = b.input !== undefined || b.loginFields !== undefined || b.credential !== undefined || b.oneTimeCode !== undefined;
   const options = secret ? [] : optionsOf(b);
-  // A question with no buttons is answered in the person's own words, as in the chat.
-  const typed = !secret && (b.kind === "choice" || isMap(b.stuck) || options.length === 0);
+  // A question with no buttons is answered in the person's own words.
+  const typed = !secret && (isMap(b.stuck) || options.length === 0);
   const draft = draftOf(b);
   const above = row.blocks.slice(0, row.blocks.indexOf(b)).filter(isMap);
   return {
     ...row.waiting,
-    full: clip(words(b.kind === "choice" ? b.question : b.text)),
+    full: clip(words(b.text)),
     said: clip(above.filter((x) => x.kind === "text").map((x) => words(x.text)).filter(Boolean).join("\n\n")),
     detail: draft ? "" : clip(words(b.detail)),
     draft,
@@ -82,7 +81,7 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
 
 const REFUSALS = new Set(["deny", "decline"]);
 
-/** What goes to the Stick for this option or these words; undefined when the question does not offer it. Pure; tested. */
+/** What threads.answer takes for this option or these words; undefined when the question does not offer it. Pure; tested. */
 export function answerValue(row: Pick<WaitingRow, "waiting" | "block" | "blocks">, given: { option?: unknown; text?: unknown }): string | undefined {
   const card = answerCard(row);
   if (card.in_app) return undefined;
@@ -90,7 +89,6 @@ export function answerValue(row: Pick<WaitingRow, "waiting" | "block" | "blocks"
   if (text) return card.typed && text.length <= MAX_TYPED ? text : undefined;
   const option = card.options.find((o) => o.id === words(given.option));
   if (!option) return undefined;
-  if (row.block.kind === "choice") return option.label;
   const values = isMap(row.block.outgoingDraft) ? row.block.outgoingDraft.values : undefined;
   if (!isMap(values) || REFUSALS.has(option.id)) return option.id;
   // A yes to a draft carries the draft, as the app sends it. The website sends it as the Stick wrote it.
@@ -113,18 +111,13 @@ export type Answered = { status: 200; body: { answered: true } } | { status: 400
 export async function answerWaiting(
   rows: WaitingRow[],
   given: { message?: unknown; option?: unknown; text?: unknown },
-  send: (space: string, procedure: "threads/answer" | "threads/send", input: Record<string, string>) => Promise<Response>,
+  send: (space: string, input: { botId: string; runId: string; messageId: string; answer: string }) => Promise<Response>,
 ): Promise<Answered> {
   const row = rows.find((r) => r.waiting.message === words(given.message));
   if (!row) return { status: 409, body: { error: "not_waiting" } };
   const answer = answerValue(row, given);
   if (answer === undefined) return { status: 400, body: { error: "not_an_answer" } };
-  const botId = row.waiting.stick.id;
-  // threads.answer takes only an ask with buttons: it refuses a picker (409, home-db.test.ts). A pick, and words for a
-  // question with no buttons, go into the chat, which is where upstream takes an answer from too.
-  const res = row.block.kind === "ask" && optionsOf(row.block).length
-    ? await send(row.space, "threads/answer", { botId, runId: row.run, messageId: row.waiting.message, answer })
-    : await send(row.space, "threads/send", { botId, text: answer, clientNonce: randomUUID() });
+  const res = await send(row.space, { botId: row.waiting.stick.id, runId: row.run, messageId: row.waiting.message, answer });
   if (res.ok) return { status: 200, body: { answered: true } };
   // Answered or stopped a moment ago, in the app for instance.
   if (res.status === 409) return { status: 409, body: { error: "not_waiting", reason: (await res.text().catch(() => "")).slice(0, 300) } };
