@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AssignError, assignedBlock, clearAssignment, parseAssignment, saveAssignment, signInAllowed, withAssignedBlock } from "./assigned-people.js";
+import { AssignError, assignedBlock, clearAssignment, clearAssignmentsOf, parseAssignment, saveAssignment, signInAllowed, withAssignedBlock } from "./assigned-people.js";
 
 function fakeDb(instructions = "Be helpful.") {
   let ins = instructions;
@@ -55,6 +55,27 @@ describe("a Stick assigned to a person (Ray 2026-12-06)", () => {
     expect(db.instructions()).not.toContain("junior");
     await clearAssignment(db.query, "thandi");
     expect(db.instructions()).toBe("Be helpful.");
+  });
+
+  it("somebody taken off the business: their Sticks work with nobody, everybody else's stay (agent queue item 514)", async () => {
+    const kept = [
+      { bot_id: "naledi", person: "sipho", space_id: "s1" }, { bot_id: "max", person: "sipho", space_id: "s1" },
+      { bot_id: "thandi", person: "ann", space_id: "s1" }, { bot_id: "lebo", person: "sipho", space_id: "s2" },
+    ];
+    const instructions: Record<string, string> = Object.fromEntries(kept.map((k) => [k.bot_id, withAssignedBlock("Be helpful.", assignedBlock("pa", k.person))]));
+    const query = async (text: string, values: unknown[] = []) => {
+      if (text.startsWith("SELECT bot_id FROM sticks_assignments")) return kept.filter((k) => k.person === values[0] && (values[1] === null || k.space_id === values[1]));
+      if (text.startsWith("DELETE FROM sticks_assignments")) kept.splice(kept.findIndex((k) => k.bot_id === values[0]), 1);
+      if (text.startsWith("SELECT instructions")) return [{ instructions: instructions[values[0] as string] }];
+      if (text.startsWith("UPDATE bots SET instructions")) instructions[values[1] as string] = values[0] as string;
+      return [];
+    };
+    expect(await clearAssignmentsOf(query, "sipho", "s1")).toEqual(["naledi", "max"]);
+    expect(kept.map((k) => k.bot_id)).toEqual(["thandi", "lebo"]);
+    expect(instructions.naledi).toBe("Be helpful.");
+    expect(instructions.thandi).toContain("ann's PA");
+    expect(await clearAssignmentsOf(query, "sipho")).toEqual(["lebo"]);
+    expect(await clearAssignmentsOf(query, "nobody", "s1")).toEqual([]);
   });
 
   it("leaves the rest of the instructions alone", () => {

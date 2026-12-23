@@ -48,7 +48,7 @@ import { checkOptionsFrom, checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-d
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./asker.js";
-import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
+import { AssignError, clearAssignment, clearAssignmentsOf, listAssignments, saveAssignment } from "./assigned-people.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
@@ -810,7 +810,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (typeof body.user !== "string" || !body.user) return c.json({ error: "user required" }, 400);
     // No site: the one-tenant engine, plain user ids; it is the platform's own when STICKS_TENANT is the hub's.
     const oneTenant = (env.STICKS_TENANT ?? "").trim();
-    let t: Pick<Tenant, "userPrefix" | "legacy" | "platform"> = { userPrefix: oneTenant, legacy: true, platform: oneTenant === HUB_TENANT };
+    let t: Pick<Tenant, "userPrefix" | "legacy" | "platform"> & { spaceId?: string } = { userPrefix: oneTenant, legacy: true, platform: oneTenant === HUB_TENANT };
     if (typeof body.site === "string" && body.site) {
       const found = knownTenant(body.site) ?? (await tenantBySite(sql, body.site));
       if (!found) return c.json({ error: "unknown site" }, 404);
@@ -824,10 +824,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     try {
       if (c.req.param("how") === "leave") {
         closeAll(await leaveEngine(sql, t, body.user, body.apps === true, enqueue));
+        // apps: taken off the business for good (a weaker role alone keeps their Stick), agent queue item 514.
+        if (body.apps === true) await clearAssignmentsOf(sql, body.user, t.spaceId);
         return c.json({ left: true });
       }
       const result = await deleteEngineAccount(sql, t, body.user, enqueue);
       closeAll(engineUserId(t, body.user));
+      await clearAssignmentsOf(sql, body.user, t.spaceId);
       return c.json(result);
     } catch (e) {
       if (e instanceof AccountDeleteRefused) return c.json({ error: e.message }, 403);
