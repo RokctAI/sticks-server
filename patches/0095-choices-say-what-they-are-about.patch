@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Wed, 23 Dec 2026 11:24:04 +0000
+Subject: [PATCH] Sticks: a list of choices says what it is about
+
+A Stick asks its person to pick with ask_user: a question, two to four choices,
+and the explanation in `detail`. The Sticks app draws the question and the
+choices and never the lines under it, so a person picked without reading what
+the choices were about. The explanation now stands in the question itself, for
+every app and for the website (agent queue item 749). A notification still
+carries only the question. Built by Claude Duet.
+---
+ packages/adapters/src/runs/turn/run-turn-pause.ts | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/packages/adapters/src/runs/turn/run-turn-pause.ts b/packages/adapters/src/runs/turn/run-turn-pause.ts
+index 02a079e..74081ff 100644
+--- a/packages/adapters/src/runs/turn/run-turn-pause.ts
++++ b/packages/adapters/src/runs/turn/run-turn-pause.ts
+@@ -27,6 +27,14 @@ export function resumeActions(actions: RuntimeEvent<"ask">["actions"], coordinat
+   return actions?.map(({ id, label }) => ({ id, label: redactSecrets(label, coordinates) }));
+ }
+ 
++/**
++ * Sticks (patch 0095): the words a Stick puts under its question stand in the question itself. The Sticks app draws a
++ * question with its choices, and never the lines under it, so a person picked without reading what the choices are about.
++ */
++export function sticksWholeQuestion(text: string, detail: string | undefined): string {
++  return [text.trim(), detail?.trim()].filter(Boolean).join("\n\n");
++}
++
+ export async function pauseForAnswer(ctx: RunContext, event: RuntimeEvent<"ask">) {
+   const { deps, run, runId, bot, thread, workerId, fence } = ctx;
+   if (!(await renewRunLease(deps, runId, workerId, fence))) return;
+@@ -55,10 +63,7 @@ export async function pauseForAnswer(ctx: RunContext, event: RuntimeEvent<"ask">
+     blocks: [
+       {
+         kind: "ask",
+-        text: safeText,
+-        detail: safeDetail,
+-        // A runtime ask's detail is prose the bot wrote, never tool arguments.
+-        ...(safeDetail ? { detailFormat: "text" as const } : {}),
++        text: sticksWholeQuestion(safeText, safeDetail),
+         status: "pending",
+         actions: (await isFirstBotOpening(ctx))
+           ? [...(safeActions ?? []), IMPORT_ACTION]
+-- 
+2.43.0
+
