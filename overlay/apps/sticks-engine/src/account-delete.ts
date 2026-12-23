@@ -83,6 +83,15 @@ export async function deleteEngineAccount(
   if (found.length === 0) return { deleted: false, emptied: false };
   const connected = await dropSignIns(query, id);
   await endPlace(query, id);
+  await query(`DELETE FROM session WHERE "userId" = $1`, [id]);
+  await query(`DELETE FROM member WHERE "userId" = $1`, [id]);
+  await query(`DELETE FROM space_members WHERE "userId" = $1`, [id]);
+  await query(`DELETE FROM sticks_guest WHERE user_id = $1`, [id]);
+  await query(`DELETE FROM sticks_platform_caller WHERE user_id = $1`, [id]);
+  // Whose day a Stick planned (day-plan.ts): its own routine for it stops too.
+  await query(`UPDATE routines SET active = false, "nextRunAt" = NULL WHERE id IN (SELECT routine_id FROM sticks_day_plan_owners WHERE user_id = $1)`, [id]);
+  await query(`DELETE FROM sticks_day_plan_owners WHERE user_id = $1`, [id]);
+  await query(`DELETE FROM sticks_day_plans WHERE user_id = $1`, [id]);
   await query(`DELETE FROM account WHERE "userId" = $1`, [id]);
   const result = await dropUserRow(query, id);
   if (enqueue) await endAccess(connected, id, enqueue);

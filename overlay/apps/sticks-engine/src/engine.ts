@@ -28,6 +28,7 @@ import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-o
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
 import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, prismaNoteReader, routineOfferBot } from "./routine-offers.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
+import { answerPlan, DayPlanError, dayPlanForRun, dayPlanMayRun, dayPlanView, ensureDayPlanTables, planWritten, setDayPlan, withoutPlan, type DayPlanDeps } from "./day-plan.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone, type HasGmail } from "./lead-stick.js";
@@ -141,7 +142,7 @@ import { saveStickToken, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
-import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours } from "./duty.js";
+import { applyDutyChange, COMPANY_HOURS_TABLE_SQL, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours } from "./duty.js";
 import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
@@ -459,6 +460,45 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const userId = await askerOfRun(askerDeps, stick, runId, someoneElse);
     return userId ? nameFor(stick, userId) : undefined;
   };
+  // A Stick plans its owner's day (day-plan.ts, agent queue item 483): the note its runs get, and the owner's answers.
+  const dayPlanSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks day plan", fn);
+  const callFor = async (stick: string, userId: string) => (appGateway ? appGateway(stick, await nameFor(stick, userId)) : undefined);
+  const dayPlanDeps: DayPlanDeps = {
+    query: sql,
+    timezone: briefZone,
+    hoursOf: async (org) => (await new DutyStore(sql).companyHours(org))?.hours ?? null,
+    connected: async (stick, userId, app) => {
+      const site = await pulsarSiteForStick(sql, stick);
+      if (!pluginAllowed(await readSitePlan(sql, site ?? ""), app)) return false;
+      const status = await (await callFor(stick, userId))?.(`api.connectors.${app}.status`, {});
+      return (status as { paused?: unknown } | undefined)?.paused !== true && connectedFrom(status) === true;
+    },
+    runTool: async (stick, userId, tool, args) => {
+      const call = await callFor(stick, userId);
+      if (!call) throw new Error("This Stick has no Pulsar account yet");
+      return runPluginTool(tool, args, call);
+    },
+    label: pluginLabel,
+    pulsar: async (stick, userId, cmd, payload) => {
+      const call = await callFor(stick, userId);
+      if (!call) throw new Error("This Stick has no Pulsar account yet");
+      return call(cmd, payload);
+    },
+    message: async (id) => {
+      const m = await dayPlanSys(() =>
+        handles.prisma.message.findUnique({ where: { id }, select: { role: true, runId: true, blocks: true, createdAt: true, thread: { select: { botId: true } } } }),
+      );
+      return m && m.role === "bot" && m.thread.botId ? { botId: m.thread.botId, runId: m.runId, text: blocksText(m.blocks), at: m.createdAt } : undefined;
+    },
+    lastReply: async (runId) =>
+      (await dayPlanSys(() => handles.prisma.message.findFirst({ where: { runId, role: "bot" }, orderBy: { seq: "desc" }, select: { id: true } })))?.id,
+    wake: wakeRoutine,
+  };
+  await sql(COMPANY_HOURS_TABLE_SQL, []);
+  await ensureDayPlanTables(sql);
+  sticksRunNotes.push((r) => dayPlanForRun(dayPlanDeps, r));
+  runFinishedHooks.push((e) => planWritten(dayPlanDeps, e));
+  routineGates.push((routine) => dayPlanMayRun(dayPlanDeps, routine));
   // Gmail counts as connected when Pulsar's shared connection says connected for the lead's owner (the Gmail plugin's).
   const hasGmail: HasGmail = async (lead) => {
     const call = appGateway ? await appGateway(lead.id, await nameFor(lead.id, lead.userId)) : undefined;
@@ -1639,7 +1679,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const task = await sys(() => handles.prisma.run.findUnique({ where: { id: e.runId }, select: { task: { select: { prompt: true } } } }));
       const prompt = task?.task?.prompt ?? "";
       if (!shouldGuard(prompt, lastUser ? blocksText(lastUser.blocks) : "")) return;
-      const reply = blocksText(last.blocks);
+      const reply = withoutPlan(blocksText(last.blocks));
       const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
       const sources = [instructions, prompt, ...recent.slice(1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
       const bad = uncalculatedNumbers(reply, sources);
@@ -1941,6 +1981,39 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         return c.json(await answerRoutineOffer(sql, body.id as string, body, pluginLabel, wakeRoutine));
       } catch (error) {
         return c.json({ error: (error as Error).message }, 400);
+      }
+    });
+    // The owner's day, planned by their most senior Stick (day-plan.ts): whether they said yes, which Stick, and what
+    // became of its plans; POST {on} is their yes or no to being planned for. An owner only, for their own day.
+    // POST answer {message_id, decision: "yes" | "not_today", calendar?: [{title, from, until}]} answers one plan.
+    const dayPlanPerson = async (c: { req: { raw: Request } }) => {
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      return raw ? signedPersonOf(sql, raw) : undefined;
+    };
+    handles.app.get("/internal/day-plan", async (c) => {
+      const who = await dayPlanPerson(c);
+      return who ? c.json(await dayPlanView(dayPlanDeps, who)) : c.json({ error: "unauthorized" }, 401);
+    });
+    handles.app.post("/internal/day-plan", async (c) => {
+      const who = await dayPlanPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      const { on } = (await c.req.json().catch(() => ({}))) as { on?: unknown };
+      if (typeof on !== "boolean") return c.json({ error: "on must be true or false" }, 400);
+      try {
+        return c.json(await setDayPlan(dayPlanDeps, who, on));
+      } catch (error) {
+        if (error instanceof DayPlanError) return c.json({ error: error.message }, error.status);
+        throw error;
+      }
+    });
+    handles.app.post("/internal/day-plan/answer", async (c) => {
+      const who = await dayPlanPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      try {
+        return c.json(await answerPlan(dayPlanDeps, who, (await c.req.json().catch(() => ({}))) as Record<string, unknown>));
+      } catch (error) {
+        if (error instanceof DayPlanError) return c.json({ error: error.message }, error.status);
+        throw error;
       }
     });
     // Noticed for you (noticed.ts, Ray 2026-12-11): open items for the space, and the owner's answer.
