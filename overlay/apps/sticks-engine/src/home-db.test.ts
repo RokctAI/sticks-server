@@ -190,7 +190,7 @@ describe("the website's home (agent queue item 480)", () => {
     const group = { id: teamThread.groupId! };
     const task = await prisma.task.create({ data: { spaceId: gamma.space_id, userId: mine, botId: sipho.id, threadId: teamThread.id, prompt: "A job.", status: "waiting_input" } });
     const teamRun = await prisma.run.create({ data: { spaceId: gamma.space_id, userId: mine, botId: sipho.id, threadId: teamThread.id, taskId: task.id, status: "waiting_input", trigger: "user" } });
-    await prisma.message.create({ data: { threadId: teamThread.id, runId: teamRun.id, botId: sipho.id, seq: 1, role: "bot", blocks: [{ kind: "ask", text: "Who drives?", status: "pending" }] as never } });
+    await prisma.message.create({ data: { threadId: teamThread.id, runId: teamRun.id, botId: sipho.id, seq: 1 + (await prisma.message.count({ where: { threadId: teamThread.id } })), role: "bot", blocks: [{ kind: "ask", text: "Who drives?", status: "pending" }] as never } });
     await openOffers(handles.sql, gamma.space_id);
     await openRoutineOffers(handles.sql, gamma.space_id, () => "Gmail");
     const offer = (id: string, bot: string, proposed: string, at: string) =>
