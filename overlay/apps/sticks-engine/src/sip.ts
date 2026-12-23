@@ -1,7 +1,7 @@
 // The SIP leg's building blocks (voice calls plan, piece 2), pure TypeScript with no native dependency, so it
 // fits the one tenant container: SIP message build/parse, digest auth (RFC 2617/8760 MD5), SDP offer/answer for
-// G.711 u-law (PCMU), RTP packets, and the u-law codec. The UDP transport that wires these to voip.rokct.ai
-// and to CallMedia is the next step; nothing here touches the network.
+// G.711 u-law (PCMU), RTP packets, and the u-law codec. The UDP transport that wires these to the line's phone
+// server (phone-host.ts phoneLineHost) and to CallMedia is the next step; nothing here touches the network.
 import { createHash, randomBytes } from "node:crypto";
 
 export type SipMessage = { start: string; headers: Array<[string, string]>; body: string };

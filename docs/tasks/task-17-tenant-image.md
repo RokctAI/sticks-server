@@ -21,6 +21,6 @@ One PR per task off main, no stacking. Raw SQL tables; no secrets, model names o
   - `STICKS_PULSAR_SOCKET` (the unix socket to Pulsar in the same container)
   - `STICKS_GATEWAY_URL`
   - `STICKS_ENGINE_URL` (the public https address)
-- Optional env: `STICKS_SETTINGS_URL`, `STICKS_IDLE_PUSH_URL`, `STICKS_HUB_ONBOARDING`/`STICKS_HUB_URL`, `STICKS_SIP_DOMAIN`, `STICKS_SANDBOX_SOCKET`, `STICKS_END_OF_DAY`, `STICKS_COMPANY_NAME`, `STICKS_TZ_OFFSET_MINUTES`.
+- Optional env: `STICKS_SETTINGS_URL`, `STICKS_IDLE_PUSH_URL`, `STICKS_HUB_ONBOARDING`/`STICKS_HUB_URL`, `STICKS_SANDBOX_SOCKET`, `STICKS_END_OF_DAY`, `STICKS_COMPANY_NAME`, `STICKS_TZ_OFFSET_MINUTES`.
 - Secrets in /run/secrets: `db_password`, `content_key`, `gateway_key`, `pulsar_public_key`, and the engine secret shared with Pulsar.
 - No provider `*_API_KEY` may be set: the engine refuses to start.
