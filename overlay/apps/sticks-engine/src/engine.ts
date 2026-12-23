@@ -778,6 +778,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // A Stick that wrapped up waits for the renewal: its routines skip until then (the schedule is kept).
     routineGates.push(async (routine) => !(await wrappedUp(sql, routine.botId)));
     const lowTransport = runTransport();
+    setInterval(() => void runCredits.settleStopped().catch((error) => logger.error("credits of stopped runs not settled; trying again", error)), 60_000).unref();
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
       // Credits low: summarise today's chats into Engram now, once per low event (credits-low.ts).

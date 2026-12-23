@@ -42,3 +42,27 @@ describe("a chat run refused credits", () => {
     expect(seen).toContainEqual(["bot1", "tenant_credits_exhausted", "r1", "t1", "s1", "u1"]);
   });
 });
+
+describe("a run that a person stops (agent queue item 842)", () => {
+  it("is settled without a finish, once its last step is counted, and only once", async () => {
+    const settled: unknown[] = [];
+    const paying: CreditsTransport = {
+      call: async (path, body) => {
+        if (path === "/credits/settle") settled.push(body.used_micros);
+        return { ok: true, block_micros: 100_000 };
+      },
+    };
+    let stopped: string[] = [];
+    const runs = async (sql: string, v: unknown[] = []) => (sql.startsWith("SELECT id FROM runs") ? stopped.filter((id) => (v[0] as string[]).includes(id)).map((id) => ({ id })) : []);
+    const hook = creditsRunHook(paying, runs, async () => "bot1");
+    const observer = hook.observer({ userId: "u1", spaceId: "s1" });
+    const step = await observer.beforeCall({ runId: "r1", provider: "p", modelId: "m", inputTokensEstimate: 1, maxOutputTokens: 10, maxCostUsd: 0.5 } as never);
+    expect(await hook.settleStopped()).toBe(0); // still at work
+    stopped = ["r1"];
+    expect(await hook.settleStopped()).toBe(0); // its step isn't counted yet
+    await observer.afterCall(step as string, { costUsd: 0.02 } as never);
+    expect(await hook.settleStopped()).toBe(1);
+    expect(await hook.settleStopped()).toBe(0);
+    expect(settled).toEqual([20_000]);
+  });
+});

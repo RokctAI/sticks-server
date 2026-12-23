@@ -136,10 +136,42 @@ export function microsOf(maxCostUsd: number | undefined): number {
   return Math.max(0, Math.ceil(maxCostUsd * 1_000_000 - 1e-6));
 }
 
+/**
+ * What a step cost, in dollars; undefined when that can't be told. A step that was cut off (Stop, a dropped line) has no
+ * bill, or one from before the answer was written: Anthropic's first event holds the prompt and a placeholder for the
+ * answer. Then the engine's own low count (`countedTokens`) fills what the bill leaves out, at the model's prices
+ * (`pricingSnapshot`). A step that never left costs nothing.
+ */
+export function stepCostUsd(usage: Usage): number | undefined {
+  const rates = (usage.pricingSnapshot ?? {}) as Record<string, unknown>;
+  const rate = (key: string) => {
+    const v = rates[key];
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v / 1_000_000 : 0;
+  };
+  const tokens = (key: string) => (typeof usage[key] === "number" ? (usage[key] as number) : 0);
+  const counted = (usage.countedTokens ?? {}) as { inputTokens?: number; outputTokens?: number };
+  const unbilled = Math.max(0, (counted.outputTokens ?? 0) - tokens("outputTokens"));
+  if (typeof usage.costUsd === "number") return usage.costUsd + unbilled * rate("output");
+  const cacheRead = tokens("cacheReadTokens");
+  const cacheWrite = tokens("cacheWriteTokens");
+  const guessed = typeof usage.inputTokens === "number" ? 0 : Math.max(0, (counted.inputTokens ?? 0) - cacheRead - cacheWrite);
+  const output = tokens("outputTokens") + unbilled;
+  if (tokens("inputTokens") + guessed + cacheRead + cacheWrite + output === 0) return 0;
+  if (rate("input") + rate("output") === 0) return undefined;
+  // A prompt that nobody billed counts as read from the cache, the cheap way: a guess never costs a customer too much.
+  return (
+    tokens("inputTokens") * rate("input") +
+    guessed * (rate("cacheRead") || rate("input")) +
+    cacheRead * rate("cacheRead") +
+    cacheWrite * rate("cacheWrite") +
+    output * rate("output")
+  );
+}
+
 /** One run's block. Shaped like upstream's ModelCallObserver (beforeCall/afterCall) so it can stand in for it. */
 export class RunCredits {
   private remaining: number;
-  private used = 0;
+  private steps = 0;
   private extending: Promise<void> | undefined;
   private usage: Usage = {};
   private settled = false;
@@ -174,8 +206,8 @@ export class RunCredits {
       });
     if (this.remaining <= 0) throw new CreditsRefused("credits exhausted");
     this.remaining -= cost;
-    this.used += cost;
-    const id = call.callId ?? `${this.runId}:${this.used}`;
+    this.steps += 1;
+    const id = call.callId ?? `${this.runId}:${this.steps}`;
     this.going.set(id, cost);
     return id;
   }
@@ -184,15 +216,23 @@ export class RunCredits {
   async afterCall(reservationId: string, usage: Usage | null): Promise<void> {
     const most = this.going.get(reservationId);
     this.going.delete(reservationId);
-    if (most !== undefined && (!usage || typeof usage.costUsd === "number")) this.remaining += most - microsOf(usage?.costUsd ?? 0);
+    let cost = usage ? microsOf(stepCostUsd(usage)) : 0;
+    if (usage && typeof usage.costUsd !== "number") cost = Math.min(cost, most ?? cost); // our own count, never over the most
+    if (most !== undefined) this.remaining += most - cost;
     if (!usage) return;
-    for (const [k, v] of Object.entries(usage)) if (typeof v === "number") this.usage[k] = ((this.usage[k] as number) ?? 0) + v;
+    const counted = { ...usage, costUsd: cost / 1_000_000 };
+    for (const [k, v] of Object.entries(counted)) if (typeof v === "number") this.usage[k] = ((this.usage[k] as number) ?? 0) + v;
     await this.query(`UPDATE sticks_credit_runs SET used_micros = $2, usage = $3::jsonb WHERE run_id = $1`, [this.runId, this.usedMicros(), JSON.stringify(this.usage)]);
   }
 
-  /** Real use when the provider reported a cost, else the maxima taken off the block. */
+  /** What the finished steps cost. */
   usedMicros(): number {
-    return typeof this.usage.costUsd === "number" ? microsOf(this.usage.costUsd) : this.used;
+    return microsOf(this.usage.costUsd ?? 0);
+  }
+
+  /** Whether a step is still going. */
+  get busy(): boolean {
+    return this.going.size > 0;
   }
 
   /**
