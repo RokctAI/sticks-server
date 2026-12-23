@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Tue, 22 Dec 2026 19:44:52 +0000
+Subject: [PATCH] Sticks: a check of a person's mailbox starts no other work
+
+A chief of staff may check an owner's mailbox by itself once that owner has
+said yes, and off stops it at once (agent queue item 402). A schedule made
+during a check runs in the chief of staff's own user's name, so for one a
+person hired it went on after the switch was off. The Sticks engine now
+names schedule_create among the tools a check does not get, and the run
+takes that name from it too. Built by Claude Duet.
+---
+ packages/adapters/src/runs/tools/run-tools-sticks.ts | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+index 07ab024..a128b08 100644
+--- a/packages/adapters/src/runs/tools/run-tools-sticks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+@@ -19,7 +19,8 @@ export async function sticksEngineSecret(): Promise<string> {
+ /** Sticks tools this run must not offer: plugins nobody switched on, and (Sticks patch 0055) apps the person who asked
+  * for the run never connected. All of them when the engine cannot say. `someoneElse`: the run answers another person
+  * than its own in a shared chat app, so none of its person's apps are theirs to use (Sticks patch 0087).
+- * Only ever names from STICKS_TOOL_NAMES, so the onboarding and lesson host tools are never touched here. */
++ * Only ever names from STICKS_TOOL_NAMES, so the onboarding and lesson host tools are never touched here; and
++ * schedule_create, which a check of a person's mailbox does not get (Sticks patch 0096). */
+ export async function hiddenSticksTools(stickId: string, runId: string, someoneElse: boolean): Promise<readonly string[]> {
+   const secret = await sticksEngineSecret();
+   if (!secret) return STICKS_TOOL_NAMES;
+@@ -30,7 +31,7 @@ export async function hiddenSticksTools(stickId: string, runId: string, someoneE
+       signal: AbortSignal.timeout(5_000),
+     });
+     const body = (await res.json()) as { hidden?: unknown };
+-    return res.ok && Array.isArray(body.hidden) ? body.hidden.filter((n): n is string => typeof n === "string" && (STICKS_TOOL_NAMES as readonly string[]).includes(n)) : STICKS_TOOL_NAMES;
++    return res.ok && Array.isArray(body.hidden) ? body.hidden.filter((n): n is string => typeof n === "string" && (n === "schedule_create" || (STICKS_TOOL_NAMES as readonly string[]).includes(n))) : STICKS_TOOL_NAMES;
+   } catch {
+     return STICKS_TOOL_NAMES;
+   }
+-- 
+2.43.0
+

@@ -68,7 +68,11 @@ export type AskedRun = {
   trigger: string;
   sourceMessageId: string | null;
   delegatedFromRunId: string | null;
+  routineId: string | null;
 };
+
+/** The engine user who asked, and the routine the work started from, if it was one (mailbox-check.ts callerFor). */
+export type Asker = { userId: string; routineId?: string };
 
 export type AskerDeps = {
   run: (id: string) => Promise<AskedRun | null>;
@@ -88,12 +92,14 @@ const MAX_STEPS = 12;
  *   A Stick of another space, or a chain that cannot be followed, is not the person asking;
  * - a ticket wakes its Stick as the person who made the Stick, whoever wrote the ticket. With one person in the space
  *   that is them; with more nobody can tell.
- * A routine runs for the person whose routine it is (only they can edit it).
+ * A routine runs for the person whose routine it is (only they can edit it). The answer names that routine, because what
+ * the engine itself scheduled opens less (mailbox-check.ts).
  */
-export async function askerOfRun(deps: AskerDeps, stickId: string, runId: string, someoneElse: boolean): Promise<string | undefined> {
+export async function askerOfRun(deps: AskerDeps, stickId: string, runId: string, someoneElse: boolean): Promise<Asker | undefined> {
   if (someoneElse) return undefined;
   const first = await deps.run(runId);
   if (!first || first.botId !== stickId) return undefined;
+  const asker = (from: AskedRun): Asker => ({ userId: first.userId, ...(from.trigger === "routine" && from.routineId ? { routineId: from.routineId } : {}) });
   let at = first;
   let relayed = false;
   for (let step = 0; step < MAX_STEPS; step++) {
@@ -104,10 +110,10 @@ export async function askerOfRun(deps: AskerDeps, stickId: string, runId: string
     } else if (at.trigger === "helper" || at.trigger === "helper_result") {
       from = at.delegatedFromRunId;
     } else if (at.trigger === "tickets") {
-      return (await deps.peopleIn(at.spaceId)) === 1 ? first.userId : undefined;
+      return (await deps.peopleIn(at.spaceId)) === 1 ? asker(at) : undefined;
     } else {
       // Upstream's check covered the run itself, not the run of a Stick that passed a chat app's message on.
-      return relayed && at.trigger === "messaging" ? undefined : first.userId;
+      return relayed && at.trigger === "messaging" ? undefined : asker(at);
     }
     const before = from ? await deps.run(from) : null;
     if (!before || before.spaceId !== first.spaceId || before.userId !== first.userId) return undefined;

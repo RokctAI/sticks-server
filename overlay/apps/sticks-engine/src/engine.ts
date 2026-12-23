@@ -30,11 +30,10 @@ import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVE
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
-import { ensureInboxWatch, ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone, type HasGmail } from "./lead-stick.js";
+import { ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { businessChiefs } from "./business-chiefs.js";
 import { companyName } from "./company-name.js";
-import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
@@ -48,6 +47,7 @@ import { checkOptionsFrom, checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-d
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./asker.js";
+import { answerCheckCard, type Asked, callerFor, CHECK_ACTIONS, CHECK_EVERY_MS, CHECK_TASK, type CheckDeps, checkSwitch, mailboxPass, NEW_WORK_TOOL, setCheck } from "./mailbox-check.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
@@ -116,7 +116,7 @@ import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
-import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
+import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
@@ -444,7 +444,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       asking(() =>
         handles.prisma.run.findUnique({
           where: { id },
-          select: { id: true, botId: true, spaceId: true, userId: true, trigger: true, sourceMessageId: true, delegatedFromRunId: true },
+          select: { id: true, botId: true, spaceId: true, userId: true, trigger: true, sourceMessageId: true, delegatedFromRunId: true, routineId: true },
         }),
       ),
     senderRunOf: async (messageId) => {
@@ -455,20 +455,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     },
     peopleIn: (spaceId) => peopleInSpace(sql, spaceId),
   };
-  /** The Pulsar name of the person who asked for this Stick's run, or undefined (then no person's apps open). */
-  const askerFor = async (stick: string, runId: unknown, someoneElse: boolean): Promise<string | undefined> => {
-    if (typeof runId !== "string" || !runId) return undefined;
-    const userId = await askerOfRun(askerDeps, stick, runId, someoneElse);
-    return userId ? nameFor(stick, userId) : undefined;
+  /** Who a call is made for: their Pulsar name, and which tools it covers. Undefined: nobody, so no person's apps open. */
+  type For = { name: string; covers: (tool: string) => boolean };
+  const madeFor = async (stick: string, asked: Asked | undefined): Promise<For | undefined> => {
+    const caller = await callerFor(sql, stick, asked);
+    const name = caller && (await nameFor(stick, caller.userId));
+    return caller && name ? { name, covers: caller.covers } : undefined;
   };
-  // Gmail counts as connected when Pulsar's shared connection says connected for the lead's owner (the Gmail plugin's).
-  const hasGmail: HasGmail = async (lead) => {
-    const call = appGateway ? await appGateway(lead.id, await nameFor(lead.id, lead.userId)) : undefined;
-    if (!call) return false;
-    // status, not connection: the check never fetches the mailbox token.
-    const got = (await call("api.connectors.gmail.status", {})) as { connected?: unknown } | null;
-    return got?.connected === true;
-  };
+  const askerFor = async (stick: string, runId: unknown, someoneElse: boolean): Promise<For | undefined> =>
+    typeof runId === "string" && runId ? madeFor(stick, await askerOfRun(askerDeps, stick, runId, someoneElse)) : undefined;
   // New Sticks open no business records until the owner says yes (record-access.ts, queue item 332).
   const accessApproval = accessApprovalOn(env);
   if (accessApproval) await startAccessApproval(sql);
@@ -478,18 +473,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!secret) return;
     await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never), accessApproval ? (stick) => waitsForOwner(sql, stick) : undefined);
   });
-  // The inbox watch follows once the owner connects Gmail; the 15-minute pass picks that up.
   let untrainedEarlier = 0;
   const ensureBrief = () =>
     Promise.all([
       ensureMorningBrief(sql, briefZone, wakeRoutine)
         .then(() => syncBriefAudience(sql))
         .catch((error) => logger.error("morning brief setup failed", error)),
-      moveInboxWatches(sql)
-        .then(() => ensureInboxWatch(sql, briefZone, wakeRoutine, hasGmail))
-        .catch((error) => logger.error("inbox watch setup failed", error)),
-      // Emails the owner is still waiting on (follow-up-watch.ts), also once Gmail is connected.
-      ensureFollowUpWatch(sql, briefZone, wakeRoutine, hasGmail).catch((error) => logger.error("follow-up watch setup failed", error)),
+      moveInboxWatches(sql).catch((error) => logger.error("inbox watch setup failed", error)),
       // Every company's permanent Market watch and its Monday check (market-watch.ts).
       leadSticks(sql)
         .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
@@ -2657,6 +2647,52 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           return c.json({ access: itemsOf((await allowAtHire(accessDeps, stick.id, by, readAccess(body.access))) ?? {}) });
         });
       }
+      // The chief of staff checks an owner's mailbox by itself once that owner says yes (mailbox-check.ts, queue item 402):
+      // on a card in its chat, or with the switch on the app's Gmail page.
+      {
+        const checkSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks mailbox check", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const checkDeps: CheckDeps = {
+          query: sql,
+          leads: () => leadSticks(sql),
+          connected: async (stick, userId) => {
+            const site = await pulsarSiteForStick(sql, stick);
+            if (!pluginAllowed(await readSitePlan(sql, site ?? ""), "gmail")) return undefined;
+            const name = await nameFor(stick, userId);
+            const call = name ? await stickGateway(stick, name) : undefined;
+            // status, not connection: the check never fetches the mailbox token.
+            return call ? connectedFrom(await call("api.connectors.gmail.status", {})) : undefined;
+          },
+          timezone: briefZone,
+          wake: wakeRoutine,
+          postAsk: (stick, text, detail) => checkSys(() => store.postAsk(stick, text, detail, undefined, { actions: CHECK_ACTIONS, task: CHECK_TASK, json: true })),
+          postNote: (stick, text) => checkSys(() => store.postNote(stick, text)),
+          closeAsk: (a) => checkSys(() => store.closeAsk(a)),
+        };
+        askAnswerHooks.push((input) => answerCheckCard(checkDeps, input));
+        const checkLook = once(() => mailboxPass(checkDeps).catch((error) => logger.error("mailbox check pass failed", error)));
+        setTimeout(() => void checkLook(), 75_000).unref();
+        setInterval(() => void checkLook(), CHECK_EVERY_MS).unref();
+        // The owner's own switch: {available, on}. Only for an owner of the business, for their own mailbox.
+        const person = async (c: { req: { raw: Request } }) => {
+          const raw = sessionTokenFrom(c.req.raw.headers);
+          return raw ? signedPersonOf(sql, raw) : undefined;
+        };
+        handles.app.get("/internal/mailbox-check", async (c) => {
+          const who = await person(c);
+          if (!who) return c.json({ error: "unauthorized" }, 401);
+          const at = await checkSwitch(checkDeps, who.org, who.userId);
+          return c.json({ available: at !== undefined, on: at?.on === true });
+        });
+        handles.app.post("/internal/mailbox-check", async (c) => {
+          const who = await person(c);
+          if (!who) return c.json({ error: "unauthorized" }, 401);
+          const { on } = (await c.req.json().catch(() => ({}))) as { on?: unknown };
+          if (typeof on !== "boolean") return c.json({ error: "on must be true or false" }, 400);
+          const done = await setCheck(checkDeps, who.org, who.userId, on);
+          return done ? c.json({ available: true, on: done.on }) : c.json({ error: "not yours to set" }, 403);
+        });
+      }
       // Routine watches may check plugin tools (patch 0059): read-only ones only, as the routine's Stick for its user,
       // within the tenant's plan. The lead Stick's inbox watch uses gmail_search this way.
       watchToolProviders.push({
@@ -2671,7 +2707,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const site = await pulsarSiteForStick(sql, routine.botId);
           if (!site && (await hasSharedTenants(sql))) throw new Error("This Stick's tenant is not known on this docker");
           if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) throw new Error(NOT_IN_PLAN);
-          const call = await stickGateway(routine.botId, await nameFor(routine.botId, routine.userId));
+          // A check of an owner's mailbox runs in that owner's name, and only while they allow it (mailbox-check.ts).
+          const who = await madeFor(routine.botId, { userId: routine.userId, routineId: routine.id });
+          const call = await stickGateway(routine.botId, who?.covers(tool) ? who.name : undefined);
           if (!call) throw new Error("This Stick has no Pulsar account yet");
           return runPluginTool(tool, args, call);
         },
@@ -2889,7 +2927,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const look = await secondLook(secondLookDeps, { stick: stickId, thread: threadId, tool: String(body.tool ?? ""), args });
         if (!look.ok) return c.json({ error: look.reply }, 409);
       }
-      const requestedBy = await askerFor(stickId, body.run_id, body.someone_else !== false);
+      const who = await askerFor(stickId, body.run_id, body.someone_else !== false);
+      const requestedBy = who?.covers(String(body.tool ?? "")) ? who.name : undefined;
       const res = await handles.app.request(r.path, {
         method: r.method,
         headers: {
@@ -3014,16 +3053,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const person = valid ? await askerFor(stick, c.req.query("run"), c.req.query("someone_else") !== "0").catch(() => undefined) : undefined;
     const extra: string[] = [];
     if (appGateway && valid) {
-      const call = await appGateway(stick, person).catch(() => undefined);
+      const call = await appGateway(stick, person?.name).catch(() => undefined);
       if (call) {
         const site = (await pulsarSiteForStick(sql, stick).catch(() => undefined)) ?? stick;
         const paused = await pausedProviders(site, call);
         for (const p of paused) approved.delete(p);
         extra.push(...pausedAppTools(paused));
         // Nobody asked: no person's app opens, so none is offered.
-        extra.push(...(person ? await unconnectedAppTools(`${stick}:${person.toLowerCase()}`, call) : PLUGIN_TOOL_NAMES));
+        extra.push(...(person ? await unconnectedAppTools(`${stick}:${person.name.toLowerCase()}`, call) : PLUGIN_TOOL_NAMES));
       }
     }
+    // What the person's yes does not cover (mailbox-check.ts): a check of a mailbox reads mail and opens no other app.
+    if (person) extra.push(...[...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)].filter((tool) => !person.covers(tool)));
+    // Nor does it start work that would go on after the owner switches it off (patch 0096).
+    if (person && !person.covers(NEW_WORK_TOOL)) extra.push(NEW_WORK_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
     return c.json({ hidden });
   });

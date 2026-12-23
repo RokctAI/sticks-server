@@ -4,7 +4,7 @@ import { type AskedRun, type AskerDeps, askerOfRun, pulsarNameFor, sendableName 
 const ANN = "acme/ann@acme.co";
 const BEN = "acme/ben@acme.co";
 const run = (id: string, more: Partial<AskedRun> = {}): AskedRun => ({
-  id, botId: "sam", spaceId: "acme", userId: ANN, trigger: "user", sourceMessageId: `m-${id}`, delegatedFromRunId: null, ...more,
+  id, botId: "sam", spaceId: "acme", userId: ANN, trigger: "user", sourceMessageId: `m-${id}`, delegatedFromRunId: null, routineId: null, ...more,
 });
 /** Runs by id, the run each waking message was sent from, and the people in the space. */
 const deps = (runs: AskedRun[], sent: Record<string, string> = {}, people = 2): AskerDeps => ({
@@ -16,9 +16,9 @@ const deps = (runs: AskedRun[], sent: Record<string, string> = {}, people = 2): 
 describe("who asked for a run (agent queue item 393)", () => {
   it("is the person who wrote to the Stick, or whose routine it is", async () => {
     for (const trigger of ["user", "follow_up", "reaction", "call_end", "routine", "messaging"]) {
-      expect(await askerOfRun(deps([run("r", { trigger })]), "sam", "r", false)).toBe(ANN);
+      expect((await askerOfRun(deps([run("r", { trigger })]), "sam", "r", false))?.userId).toBe(ANN);
     }
-    expect(await askerOfRun(deps([run("r", { userId: BEN })]), "sam", "r", false)).toBe(BEN);
+    expect((await askerOfRun(deps([run("r", { userId: BEN })]), "sam", "r", false))?.userId).toBe(BEN);
   });
 
   it("is nobody when someone else wrote in a shared chat app, whatever the run says", async () => {
@@ -36,7 +36,7 @@ describe("who asked for a run (agent queue item 393)", () => {
     const between = run("second", { botId: "hr", trigger: "bot_message", sourceMessageId: "to-hr" });
     const last = run("third", { trigger: "bot_message", sourceMessageId: "to-sam" });
     const sent = { "to-hr": "first", "to-sam": "second" };
-    expect(await askerOfRun(deps([asked, between, last], sent), "sam", "third", false)).toBe(ANN);
+    expect((await askerOfRun(deps([asked, between, last], sent), "sam", "third", false))?.userId).toBe(ANN);
     // Passed on from a chat app, where anyone may have written: not theirs to use.
     const outside = { ...asked, trigger: "messaging" };
     expect(await askerOfRun(deps([outside, between, last], sent), "sam", "third", false)).toBeUndefined();
@@ -60,12 +60,23 @@ describe("who asked for a run (agent queue item 393)", () => {
   it("gives a helper the person of the run it helps", async () => {
     const helper = run("helper", { trigger: "helper", delegatedFromRunId: "r", sourceMessageId: null });
     const result = run("result", { trigger: "helper_result", delegatedFromRunId: "helper", sourceMessageId: null });
-    expect(await askerOfRun(deps([run("r"), helper, result]), "sam", "result", false)).toBe(ANN);
+    expect((await askerOfRun(deps([run("r"), helper, result]), "sam", "result", false))?.userId).toBe(ANN);
+  });
+
+  it("names the routine the work started from, also for a Stick or a helper it was passed to", async () => {
+    const daily = run("r", { trigger: "routine", routineId: "daily" });
+    const helper = run("helper", { trigger: "helper", delegatedFromRunId: "r", sourceMessageId: null });
+    const passed = run("passed", { botId: "lebo", trigger: "bot_message", sourceMessageId: "to-lebo" });
+    const all = deps([daily, helper, passed], { "to-lebo": "r" });
+    for (const [stick, id] of [["sam", "r"], ["sam", "helper"], ["lebo", "passed"]] as const) {
+      expect(await askerOfRun(all, stick, id, false)).toEqual({ userId: ANN, routineId: "daily" });
+    }
+    expect(await askerOfRun(deps([run("u")]), "sam", "u", false)).toEqual({ userId: ANN });
   });
 
   it("takes a ticket for its person's only when they are alone in the space", async () => {
     const ticket = run("t", { trigger: "tickets", sourceMessageId: null });
-    expect(await askerOfRun(deps([ticket], {}, 1), "sam", "t", false)).toBe(ANN);
+    expect((await askerOfRun(deps([ticket], {}, 1), "sam", "t", false))?.userId).toBe(ANN);
     expect(await askerOfRun(deps([ticket], {}, 2), "sam", "t", false)).toBeUndefined();
   });
 });
