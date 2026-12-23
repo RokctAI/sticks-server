@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AssignError, assignedBlock, clearAssignment, clearAssignmentsOf, parseAssignment, saveAssignment, signInAllowed, withAssignedBlock } from "./assigned-people.js";
+import { AssignError, assignedBlock, clearAssignment, clearAssignmentsOf, listAssignments, parseAssignment, saveAssignment, signInAllowed, withAssignedBlock } from "./assigned-people.js";
 
 function fakeDb(instructions = "Be helpful.") {
   let ins = instructions;
@@ -76,6 +76,18 @@ describe("a Stick assigned to a person (Ray 2026-12-06)", () => {
     expect(instructions.thandi).toContain("ann's PA");
     expect(await clearAssignmentsOf(query, "sipho")).toEqual(["lebo"]);
     expect(await clearAssignmentsOf(query, "nobody", "s1")).toEqual([]);
+  });
+
+  it("lists who works with which Stick, by the Stick's name too", async () => {
+    const query = async (text: string, values: unknown[] = []) => {
+      if (text.startsWith("CREATE TABLE")) return [];
+      expect(text).toContain("b.name FROM sticks_assignments");
+      expect(values).toEqual(["s1"]);
+      return [{ bot_id: "b1", space_id: "s1", person: "sipho", person_name: "Sipho Dube", kind: "pa", credit_cap: 0.2, name: "Naledi" }];
+    };
+    expect(await listAssignments(query, "s1")).toEqual([
+      { botId: "b1", botName: "Naledi", spaceId: "s1", person: "sipho", personName: "Sipho Dube", kind: "pa", creditCap: 0.2 },
+    ]);
   });
 
   it("leaves the rest of the instructions alone", () => {
