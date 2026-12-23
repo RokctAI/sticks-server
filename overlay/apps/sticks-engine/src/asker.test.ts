@@ -6,11 +6,12 @@ const BEN = "acme/ben@acme.co";
 const run = (id: string, more: Partial<AskedRun> = {}): AskedRun => ({
   id, botId: "sam", spaceId: "acme", userId: ANN, trigger: "user", sourceMessageId: `m-${id}`, delegatedFromRunId: null, routineId: null, ...more,
 });
-/** Runs by id, the run each waking message was sent from, and the people in the space. */
-const deps = (runs: AskedRun[], sent: Record<string, string> = {}, people = 2): AskerDeps => ({
+/** Runs by id, the run each waking message was sent from, the people in the space, and which run started a run. */
+const deps = (runs: AskedRun[], sent: Record<string, string> = {}, people = 2, started: Record<string, string | null> = {}): AskerDeps => ({
   run: async (id) => runs.find((r) => r.id === id) ?? null,
   senderRunOf: async (message) => sent[message],
   peopleIn: async () => people,
+  startedFrom: async (id) => started[id],
 });
 
 describe("who asked for a run (agent queue item 393)", () => {
@@ -76,8 +77,29 @@ describe("who asked for a run (agent queue item 393)", () => {
 
   it("takes a ticket for its person's only when they are alone in the space", async () => {
     const ticket = run("t", { trigger: "tickets", sourceMessageId: null });
-    expect((await askerOfRun(deps([ticket], {}, 1), "sam", "t", false))?.userId).toBe(ANN);
-    expect(await askerOfRun(deps([ticket], {}, 2), "sam", "t", false)).toBeUndefined();
+    expect((await askerOfRun(deps([ticket], {}, 1, { t: null }), "sam", "t", false))?.userId).toBe(ANN);
+    expect(await askerOfRun(deps([ticket], {}, 2, { t: null }), "sam", "t", false)).toBeUndefined();
+    // Nobody kept who wrote it.
+    expect(await askerOfRun(deps([ticket], {}, 1), "sam", "t", false)).toBeUndefined();
+  });
+
+  it("follows a ticket a Stick wrote back to who asked that Stick, or to the routine it wrote it in (item 862)", async () => {
+    const ticket = run("t", { trigger: "tickets", sourceMessageId: null });
+    const written = (writer: AskedRun, people = 1) => askerOfRun(deps([ticket, writer], {}, people, { t: "w" }), "sam", "t", false);
+    expect(await written(run("w", { botId: "chief" }))).toEqual({ userId: ANN });
+    expect(await written(run("w", { botId: "chief", trigger: "routine", routineId: "brief" }))).toEqual({ userId: ANN, routineId: "brief" });
+    for (const other of [{ userId: BEN }, { spaceId: "globex" }, { trigger: "messaging" }]) expect(await written(run("w", { botId: "chief", ...other }))).toBeUndefined();
+    expect(await written(run("w", { botId: "chief" }), 2)).toBeUndefined();
+    expect(await askerOfRun(deps([ticket], {}, 1, { t: "gone" }), "sam", "t", false)).toBeUndefined();
+  });
+
+  it("a run pushed on by the engine is for whoever the run before it was for (item 862)", async () => {
+    const pushed = run("p", { trigger: "follow_up", sourceMessageId: null });
+    const after = (before: AskedRun) => askerOfRun(deps([pushed, before], {}, 1, { p: "b" }), "sam", "p", false);
+    expect(await after(run("b"))).toEqual({ userId: ANN });
+    expect(await after(run("b", { trigger: "messaging" }))).toEqual({ userId: ANN });
+    expect(await after(run("b", { trigger: "routine", routineId: "brief" }))).toEqual({ userId: ANN, routineId: "brief" });
+    expect(await askerOfRun(deps([pushed], {}, 1, { p: "gone" }), "sam", "p", false)).toBeUndefined();
   });
 });
 

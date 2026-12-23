@@ -6,7 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
+import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
+import { createTicketChangeNotifier } from "../../../packages/adapters/src/tasks/ticket-changes.ts";
+import { ticketWakeHooks } from "../../../packages/adapters/src/tasks/ticket-wake.ts";
+import { createTicket, updateTicket } from "../../../packages/adapters/src/tasks/ticket-tools.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { asSystem, runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
@@ -209,6 +213,7 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     await rm(secrets, { recursive: true, force: true });
     await rm(dataDir, { recursive: true, force: true });
     askAnswerHooks.length = 0;
+    ticketWakeHooks.length = 0;
   });
 
   it("asks each owner with a mailbox connected, once, and reads nothing", async () => {
@@ -398,7 +403,7 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     const brief = await makeRun(chief.hiredco, zola, { trigger: "routine", routineId: old[BRIEF_NAME] });
     expect(await offered(chief.hiredco, brief)).toEqual(["xero_list_invoices"]);
     // Nor does it set up a routine of its own, which would run as something she asked for, with her mail.
-    expect(await hiddenFrom(chief.hiredco, brief)).toContain("schedule_create");
+    expect(await hiddenFrom(chief.hiredco, brief)).toEqual(expect.arrayContaining(["schedule_create", "schedule_update"]));
     expect(await call(chief.hiredco, brief, "gmail_search")).not.toContain("opened");
     expect(await call(chief.hiredco, await makeRun(chief.hiredco, zola, { trigger: "routine", routineId: old[INBOX_WATCH_NAME] }), "gmail_search")).not.toContain("opened");
     expect(opened).toEqual([]);
@@ -416,9 +421,9 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     }
     expect(await hiddenFrom(chief.hiredco, await makeRun(chief.hiredco, zola))).not.toContain("schedule_create");
     // The run takes it from the engine's answer (patch 0096), and only that one of the tools that are not a plugin's.
-    const reach = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ hidden: ["gmail_send", "schedule_create", "schedule_list"] })));
+    const reach = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ hidden: ["gmail_send", "schedule_create", "schedule_update", "schedule_list"] })));
     vi.stubEnv("STICKS_SECRETS_DIR", secrets);
-    expect(await hiddenSticksTools(chief.hiredco, "r1", false)).toEqual(["gmail_send", "schedule_create"]);
+    expect(await hiddenSticksTools(chief.hiredco, "r1", false)).toEqual(["gmail_send", "schedule_create", "schedule_update"]);
     reach.mockRestore();
     vi.unstubAllEnvs();
     // A routine she asked for herself is hers: it opens what she connected, as before.
@@ -428,5 +433,76 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
       [hers, tenants.hiredco.spaceId, chief.hiredco, zola],
     );
     expect(await call(chief.hiredco, await makeRun(chief.hiredco, zola, { trigger: "routine", routineId: hers }), "xero_list_invoices")).toContain("opened hiredco.usesticks.com xero zola@hired.co");
+  });
+
+  it("work a hired chief of staff leaves itself or another Stick in its brief opens no mail (agent queue item 862)", async () => {
+    const zola = people["hiredco zola@hired.co"]!.id;
+    const { spaceId } = tenants.hiredco!;
+    const mandy = chief.hiredco!;
+    const lebo = await hire("hiredco", "Lebo", zola);
+    const [briefs] = (await handles.sql(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2`, [mandy, BRIEF_NAME])) as Array<{ id: string }>;
+    const brief = await makeRun(mandy, zola, { trigger: "routine", routineId: briefs!.id });
+    const asked = await makeRun(mandy, zola);
+    /** A change on the board as a run's own tool makes it (`by`), or as a person does in the app. Answers the run it wakes. */
+    const woken: string[] = [];
+    const board = {
+      prisma: handles.prisma,
+      onTicketChange: createTicketChangeNotifier({
+        prisma: handles.prisma,
+        boardEvents: { notify: async () => {} } as never,
+        jobs: { enqueue: async (job: { payload: { runId: string } }) => void woken.push(job.payload.runId) } as never,
+        deploymentLabs: ["board"],
+      }),
+    };
+    const ticket = async (to: string, by?: { botId: string; runId: string }) => {
+      const made = (await runAsSystem("test", () => createTicket(board as never, { spaceId, userId: zola, title: "Read the new mail", ownerBotId: to, ...by }))) as { ticket?: { id: string }; error?: string };
+      expect(made.error).toBeUndefined();
+      return { id: made.ticket!.id, run: woken.pop() };
+    };
+    /** The run the engine pushes the Stick on with when `after` ends and there is work left. */
+    const pushes: string[] = [];
+    const push = async (after: string) => {
+      await handles.sql(`DELETE FROM sticks_keep_going WHERE bot_id = $1`, [mandy]);
+      const { threadId } = await prisma.run.update({ where: { id: after }, data: { status: "completed", completedAt: new Date() } });
+      const last = await prisma.message.findFirst({ where: { threadId }, orderBy: { seq: "desc" } });
+      await prisma.message.create({ data: { threadId, seq: (last?.seq ?? 0) + 1, role: "bot", botId: mandy, runId: after, blocks: [{ kind: "text", text: "I left the rest on my list." }] } });
+      for (const hook of runFinishedHooks) await Promise.resolve(hook({ runId: after, outcome: "completed", spaceId, threadId, botId: mandy })).catch(() => undefined);
+      const run = await prisma.run.findFirstOrThrow({ where: { botId: mandy, trigger: "follow_up", id: { notIn: pushes } }, orderBy: { createdAt: "desc" } });
+      pushes.push(run.id);
+      return run.id;
+    };
+    await theSwitch("hiredco zola@hired.co", false);
+    expect((await rowOf("hiredco", "zola@hired.co"))?.state).toBe("off");
+
+    // A ticket for another Stick, and one of its own that it hands on to another.
+    const written = await ticket(lebo, { botId: mandy, runId: brief });
+    expect(await prisma.run.findUniqueOrThrow({ where: { id: written.run! } })).toMatchObject({ botId: lebo, trigger: "tickets", userId: zola });
+    const own = await ticket(mandy, { botId: mandy, runId: brief });
+    expect(own.run).toBeUndefined();
+    await runAsSystem("test", () => updateTicket(board as never, { spaceId, userId: zola, id: own.id, ownerBotId: lebo, botId: mandy, runId: brief }));
+    for (const run of [written.run!, woken.pop()!]) {
+      expect(await call(lebo, run, "gmail_search")).not.toContain("opened");
+      expect(await offered(lebo, run)).toEqual(["xero_list_invoices"]);
+      expect(await hiddenFrom(lebo, run)).toEqual(expect.arrayContaining(["schedule_create", "schedule_update"]));
+    }
+    // What the brief left for itself, on its list or on the board: the push that follows is the brief still, and so is
+    // the push after that.
+    await ticket(mandy, { botId: mandy, runId: brief });
+    const first = await push(brief);
+    const second = await push(first);
+    for (const run of [first, second]) {
+      expect(await call(mandy, run, "gmail_search")).not.toContain("opened");
+      expect(await offered(mandy, run)).toEqual(["xero_list_invoices"]);
+    }
+    expect(opened.filter((at) => at.includes(" gmail "))).toEqual([]);
+
+    // What she asked for herself goes on as hers: by the Stick she asked, by one it gave a ticket, and by her own ticket.
+    for (const [stick, run] of [[mandy, await push(asked)], [lebo, (await ticket(lebo, { botId: mandy, runId: asked })).run!], [lebo, (await ticket(lebo)).run!]] as const) {
+      expect(await call(stick, run, "gmail_search")).toContain("opened hiredco.usesticks.com gmail zola@hired.co");
+    }
+    // With her yes, the brief's own next step may read again. The other Stick still may not.
+    await theSwitch("hiredco zola@hired.co", true);
+    expect(await call(mandy, first, "gmail_search")).toContain("opened");
+    expect(await call(lebo, written.run!, "gmail_search")).not.toContain("opened");
   });
 });

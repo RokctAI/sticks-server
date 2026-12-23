@@ -47,7 +47,8 @@ import { checkOptionsFrom, checkRoutinesIfDue, LOOK_EVERY_MS } from "./routine-d
 import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js";
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./asker.js";
-import { answerCheckCard, type Asked, callerFor, CHECK_ACTIONS, CHECK_EVERY_MS, CHECK_TASK, type CheckDeps, checkSwitch, mailboxPass, NEW_WORK_TOOL, setCheck } from "./mailbox-check.js";
+import { KEEP_PUSH_SQL, keepTicketRun, startedFrom, startRunFrom } from "./run-from.js";
+import { answerCheckCard, type Asked, callerFor, CHECK_ACTIONS, CHECK_EVERY_MS, CHECK_TASK, type CheckDeps, checkSwitch, mailboxPass, NEW_WORK_TOOLS, setCheck } from "./mailbox-check.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
@@ -144,6 +145,7 @@ import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from 
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours } from "./duty.js";
 import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
+import { ticketWakeHooks } from "../../../packages/adapters/src/tasks/ticket-wake.ts";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
@@ -454,7 +456,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return (await asking(() => handles.prisma.message.findUnique({ where: { id: sent }, select: { runId: true } })))?.runId ?? undefined;
     },
     peopleIn: (spaceId) => peopleInSpace(sql, spaceId),
+    startedFrom: (id) => startedFrom(sql, id),
   };
+  // Which run a board ticket or a push to carry on came from (run-from.ts, agent queue item 862).
+  await startRunFrom(sql);
+  ticketWakeHooks.push((woke) => keepTicketRun(sql, woke.runId, woke.writtenByRunId).catch((error) => logger.error("who wrote a ticket was not kept", error)));
   /** Who a call is made for: their Pulsar name, and which tools it covers. Undefined: nobody, so no person's apps open. */
   type For = { name: string; covers: (tool: string) => boolean };
   const madeFor = async (stick: string, asked: Asked | undefined): Promise<For | undefined> => {
@@ -1551,6 +1557,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const run = await tx.run.create({
               data: { spaceId: e.spaceId, botId: e.botId, threadId: e.threadId, taskId: task.id, userId, status: "queued", trigger: "follow_up", wakeAt },
             });
+            // It goes on for whoever the run before it was for, and opens no more than that one did (run-from.ts).
+            if (e.runId) await tx.$executeRawUnsafe(KEEP_PUSH_SQL, run.id, e.runId);
             return run.id;
           }),
         ),
@@ -3066,7 +3074,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // What the person's yes does not cover (mailbox-check.ts): a check of a mailbox reads mail and opens no other app.
     if (person) extra.push(...[...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)].filter((tool) => !person.covers(tool)));
     // Nor does it start work that would go on after the owner switches it off (patch 0096).
-    if (person && !person.covers(NEW_WORK_TOOL)) extra.push(NEW_WORK_TOOL);
+    if (person) extra.push(...NEW_WORK_TOOLS.filter((tool) => !person.covers(tool)));
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
     return c.json({ hidden });
   });

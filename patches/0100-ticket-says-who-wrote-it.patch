@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Wed, 23 Dec 2026 17:30:00 +0000
+Subject: [PATCH] Sticks: a ticket says which run wrote it when it wakes its Stick
+
+A ticket on the team board starts a run of the Stick it is given to, in that
+Stick's person's name, and nothing said who wrote it. So a ticket the chief of
+staff wrote during its own morning brief counted as its person asking, with
+their mail open (agent queue item 862). The run that writes a ticket now goes
+along to the wake, and a hook hears it before the new run starts; the Sticks
+engine keeps it (run-from.ts). Built by Claude Duet.
+---
+diff --git a/packages/adapters/src/runs/tools/run-tools-tasks.ts b/packages/adapters/src/runs/tools/run-tools-tasks.ts
+index 8c08774..459e86e 100644
+--- a/packages/adapters/src/runs/tools/run-tools-tasks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-tasks.ts
+@@ -201,6 +201,7 @@ export const taskTools: ToolHandlers = {
+         spaceId: run.spaceId,
+         botId: bot.id,
+         userId: run.userId,
++        runId: run.id,
+         title: String(args.title ?? ""),
+         description: args.description !== undefined ? String(args.description) : undefined,
+         priority: args.priority !== undefined ? String(args.priority) : undefined,
+@@ -216,6 +217,7 @@ export const taskTools: ToolHandlers = {
+         spaceId: run.spaceId,
+         botId: bot.id,
+         userId: run.userId,
++        runId: run.id,
+         id: String(args.id ?? ""),
+         title: args.title !== undefined ? String(args.title) : undefined,
+         description: args.description !== undefined ? String(args.description) : undefined,
+diff --git a/packages/adapters/src/tasks/ticket-changes.ts b/packages/adapters/src/tasks/ticket-changes.ts
+index 91b890f..d4cf3a6 100644
+--- a/packages/adapters/src/tasks/ticket-changes.ts
++++ b/packages/adapters/src/tasks/ticket-changes.ts
+@@ -9,6 +9,8 @@ export type TicketChange = {
+   ticketId: string;
+   assigneeBotId: string | null;
+   wakeAssignee: boolean;
++  /** Sticks: the run whose Stick wrote this change. Not set when a person did. */
++  writtenByRunId?: string;
+ };
+ export type TicketChangeNotifier = (change: TicketChange) => Promise<void>;
+ 
+@@ -25,6 +27,7 @@ export function createTicketChangeNotifier(deps: {
+         spaceId: change.spaceId,
+         ticketId: change.ticketId,
+         botId: change.assigneeBotId,
++        writtenByRunId: change.writtenByRunId,
+       });
+     }
+   };
+diff --git a/packages/adapters/src/tasks/ticket-tools.ts b/packages/adapters/src/tasks/ticket-tools.ts
+index c855856..c353c23 100644
+--- a/packages/adapters/src/tasks/ticket-tools.ts
++++ b/packages/adapters/src/tasks/ticket-tools.ts
+@@ -218,6 +218,7 @@ export async function createTicket(
+     spaceId: string;
+     botId?: string;
+     userId: string;
++    runId?: string;
+     title: string;
+     description?: string;
+     priority?: string;
+@@ -254,6 +255,7 @@ export async function createTicket(
+     ticketId: row.id,
+     assigneeBotId: row.assigneeBotId,
+     wakeAssignee: row.assigneeBotId !== input.botId,
++    writtenByRunId: input.runId,
+   });
+   return { ticket: toTicketDto(row, board.ticketPrefix) };
+ }
+@@ -264,6 +266,7 @@ export async function updateTicket(
+     spaceId: string;
+     botId?: string;
+     userId: string;
++    runId?: string;
+     id: string;
+     title?: string;
+     description?: string | null;
+@@ -327,6 +330,7 @@ export async function updateTicket(
+     ticketId: result.row.id,
+     assigneeBotId: result.row.assigneeBotId,
+     wakeAssignee,
++    writtenByRunId: input.runId,
+   });
+   return { ticket: toTicketDto(result.row, board.ticketPrefix) };
+ }
+diff --git a/packages/adapters/src/tasks/ticket-wake.ts b/packages/adapters/src/tasks/ticket-wake.ts
+index 66d67db..8dae420 100644
+--- a/packages/adapters/src/tasks/ticket-wake.ts
++++ b/packages/adapters/src/tasks/ticket-wake.ts
+@@ -10,10 +10,13 @@ import type { PrismaClient } from "@rakazo/db";
+ import { wakeRun } from "../runs/wakeups/wake-run.js";
+ import { ticketWakePrompt } from "../runs/wakeups/wakes.prompt.js";
+ 
++/** Sticks: told which run wrote the ticket, before the ticket's own run starts. No `writtenByRunId`: a person did. */
++export const ticketWakeHooks: Array<(woke: { runId: string; writtenByRunId?: string }) => Promise<void>> = [];
++
+ /** Assignment wakes only its current owner, without posting a chat message. */
+ export async function wakeTicketAssignee(
+   deps: { prisma: PrismaClient; jobs: JobPublisher; deploymentLabs?: readonly LabFeature[] },
+-  input: { spaceId: string; ticketId: string; botId: string },
++  input: { spaceId: string; ticketId: string; botId: string; writtenByRunId?: string },
+ ): Promise<void> {
+   const run = await deps.prisma.$transaction(async (tx) => {
+     const ticket = await tx.ticket.findFirst({
+@@ -58,5 +61,6 @@ export async function wakeTicketAssignee(
+     });
+   });
+   if (!run) return;
++  for (const hook of ticketWakeHooks) await hook({ runId: run.id, writtenByRunId: input.writtenByRunId });
+   await wakeRun(deps.jobs, run.id);
+ }
+-- 
+2.43.0
