@@ -41,6 +41,10 @@ async function endPlace(query: SqlQuery, id: string): Promise<void> {
   await query(`DELETE FROM sticks_guest WHERE user_id = $1`, [id]);
   await query(`DELETE FROM sticks_platform_caller WHERE user_id = $1`, [id]);
   await query(`DELETE FROM sticks_teach_tokens WHERE user_id = $1`, [id]);
+  // Whose day a Stick planned (day-plan.ts): its own routine for it stops too.
+  await query(`UPDATE routines SET active = false, "nextRunAt" = NULL WHERE id IN (SELECT routine_id FROM sticks_day_plan_owners WHERE user_id = $1)`, [id]);
+  await query(`DELETE FROM sticks_day_plan_owners WHERE user_id = $1`, [id]);
+  await query(`DELETE FROM sticks_day_plans WHERE user_id = $1`, [id]);
 }
 
 /** The app sign-ins with no link to the user row go; returns those whose access is still to be ended at the provider. */

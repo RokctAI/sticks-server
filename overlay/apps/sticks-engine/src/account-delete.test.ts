@@ -72,7 +72,13 @@ describe("leaving a business (agent queue item 454)", () => {
     const d = db({ apps: APPS });
     expect(await leaveEngine(d.query, acme, "jo", false)).toBe("acme/jo");
     expect(d.calls.map((c) => c.sql.split(" WHERE")[0])).toEqual(
-      ["session", "member", "space_members", "sticks_guest", "sticks_platform_caller", "sticks_teach_tokens"].map((t) => `DELETE FROM ${t}`),
+      [
+        ...["session", "member", "space_members", "sticks_guest", "sticks_platform_caller", "sticks_teach_tokens"].map((t) => `DELETE FROM ${t}`),
+        // Nobody plans the day of somebody who left (day-plan.ts).
+        'UPDATE routines SET active = false, "nextRunAt" = NULL',
+        "DELETE FROM sticks_day_plan_owners",
+        "DELETE FROM sticks_day_plans",
+      ],
     );
     expect(d.calls.every((c) => c.values[0] === "acme/jo")).toBe(true);
   });
