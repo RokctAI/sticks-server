@@ -184,7 +184,7 @@ export class RunCredits {
   async afterCall(reservationId: string, usage: Usage | null): Promise<void> {
     const most = this.going.get(reservationId);
     this.going.delete(reservationId);
-    if (most !== undefined && (!usage || typeof usage.costUsd === "number")) this.remaining += most - Math.ceil((usage?.costUsd ?? 0) * 1_000_000);
+    if (most !== undefined && (!usage || typeof usage.costUsd === "number")) this.remaining += most - microsOf(usage?.costUsd ?? 0);
     if (!usage) return;
     for (const [k, v] of Object.entries(usage)) if (typeof v === "number") this.usage[k] = ((this.usage[k] as number) ?? 0) + v;
     await this.query(`UPDATE sticks_credit_runs SET used_micros = $2, usage = $3::jsonb WHERE run_id = $1`, [this.runId, this.usedMicros(), JSON.stringify(this.usage)]);
@@ -192,7 +192,7 @@ export class RunCredits {
 
   /** Real use when the provider reported a cost, else the maxima taken off the block. */
   usedMicros(): number {
-    return typeof this.usage.costUsd === "number" ? Math.ceil(this.usage.costUsd * 1_000_000) : this.used;
+    return typeof this.usage.costUsd === "number" ? microsOf(this.usage.costUsd) : this.used;
   }
 
   /**
