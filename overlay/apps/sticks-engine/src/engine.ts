@@ -75,7 +75,7 @@ import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/ru
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
-import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { autoModelChooser, gatewayAsk, parseAutoTiers, workOfRun } from "./model-chooser.js";
 import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, triesLeft, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
@@ -678,12 +678,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       sticksModelChoosers.push(
         autoModelChooser({
           tiers,
-          task: async (threadId) => {
-            const m = await runAsSystem("auto: latest user task", () =>
-              handles.prisma.message.findFirst({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, select: { blocks: true } }),
-            );
-            return m ? blocksText(m.blocks) : undefined;
-          },
+          work: (run) =>
+            workOfRun(sql, run, async (threadId) => {
+              const m = await runAsSystem("auto: latest user task", () =>
+                handles.prisma.message.findFirst({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, select: { blocks: true } }),
+              );
+              return m ? blocksText(m.blocks) : undefined;
+            }),
           ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)) }),
           log: (msg, data) => console.log(JSON.stringify({ msg, ...data })),
           record: (choice) => {

@@ -4,7 +4,18 @@
 // run then goes to that model with the full chat. One choice per task: the same task text in the same chat keeps
 // its choice, so a task does not jump between models half way. Any failure keeps the cheap model.
 //
+// Regular work goes by itself, not by the chat it runs in (agent queue item 752): one hard question used to leave every
+// brief and every mail check on the strongest model until the person wrote again. The engine's own routines (the
+// brief, the mail check and so on, OWN_ROUTINES) stay on the cheapest model; one that a person set up is chosen for from
+// its own prompt, once.
+//
 // Upstream calls `sticksModelChoosers` (patch 0031) just before a run's model starts.
+
+import { FOLLOW_UP_NAME } from "./follow-up-watch.js";
+import { BRIEF_NAME, INBOX_WATCH_NAME } from "./lead-stick.js";
+import { PERSONALIZE_NAME } from "./personalize.js";
+import type { SqlQuery } from "./plugin-draft-store.js";
+import { REVIEW_NAME } from "./weekly-review.js";
 
 /** One model on the Auto ladder, cheapest first. */
 export type AutoTier = { provider: string; id: string; family: string };
@@ -65,16 +76,38 @@ export function isSimpleAsk(task: string): boolean {
 
 export type ChooserDeps = {
   tiers: AutoTier[];
-  /** The newest message the person wrote in the chat (the task), or undefined. */
-  task: (threadId: string) => Promise<string | undefined>;
+  /** What the run is asked to do (workOfRun), or undefined. */
+  work: (run: { runId: string; threadId: string }) => Promise<Work | undefined>;
   /** Sends one prompt to the cheapest model and returns its text. */
   ask: (tier: AutoTier, prompt: string) => Promise<string>;
-  /** Choices kept, by chat; bounded. */
+  /** Choices kept, by chat or routine; bounded. */
   memory?: Map<string, { task: string; chosen: AutoTier }>;
   log?: (msg: string, fields: Record<string, unknown>) => void;
   /** Writes each choice as a durable route event (harness.ts), so the switch can be measured per role. */
   record?: (choice: { runId: string; threadId: string; family: string; reason: string }) => void;
 };
+
+/** What a run is asked to do. `key` is what its choice is kept by; `regular`: the engine's own routine. */
+export type Work = { key: string; text: string; regular?: boolean };
+
+/** The routines that the engine gives a customer's Stick by itself. */
+const OWN_ROUTINES: ReadonlySet<string> = new Set([BRIEF_NAME, INBOX_WATCH_NAME, FOLLOW_UP_NAME, REVIEW_NAME, PERSONALIZE_NAME]);
+
+/**
+ * The work of a run: a routine's own prompt when a routine started it, else the newest message the person wrote in the
+ * chat (`latest`). A run that carries on after a person's task (keep-going, a renewal) stays with that task.
+ */
+export async function workOfRun(query: SqlQuery, run: { runId: string; threadId: string }, latest: (threadId: string) => Promise<string | undefined>): Promise<Work | undefined> {
+  const rows = (await query(
+    `SELECT r."trigger", r."routineId", ro.prompt, ro.name FROM runs r LEFT JOIN routines ro ON ro.id = r."routineId" WHERE r.id = $1`,
+    [run.runId],
+  )) as Array<{ trigger: string | null; routineId: string | null; prompt: string | null; name: string | null }>;
+  const r = rows[0];
+  if (r?.trigger === "routine" && r.routineId)
+    return { key: `routine:${r.routineId}`, text: r.prompt ?? "", regular: OWN_ROUTINES.has(r.name ?? "") };
+  const text = await latest(run.threadId);
+  return text === undefined ? undefined : { key: run.threadId, text };
+}
 
 /** The chooser upstream calls; undefined keeps the model upstream selected. */
 export function autoModelChooser(d: ChooserDeps) {
@@ -85,9 +118,14 @@ export function autoModelChooser(d: ChooserDeps) {
     // Only a Stick on Auto (running the cheapest model) is chosen for.
     if (input.provider !== cheap.provider || input.id !== cheap.id) return undefined;
     try {
-      const task = (await d.task(input.threadId))?.trim();
-      if (!task) return undefined;
-      const kept = memory.get(input.threadId);
+      const work = await d.work({ runId: input.runId, threadId: input.threadId });
+      const task = work?.text.trim();
+      if (!work || !task) return undefined;
+      if (work.regular) {
+        d.record?.({ runId: input.runId, threadId: input.threadId, family: cheap.family, reason: "regular work, no chooser call" });
+        return undefined;
+      }
+      const kept = memory.get(work.key);
       let chosen = kept && kept.task === task ? kept.chosen : undefined;
       if (!chosen && isSimpleAsk(task)) {
         d.record?.({ runId: input.runId, threadId: input.threadId, family: cheap.family, reason: "simple ask, no chooser call" });
@@ -95,8 +133,8 @@ export function autoModelChooser(d: ChooserDeps) {
       }
       if (!chosen) {
         chosen = familyIn(d.tiers, await d.ask(cheap, choosePrompt(d.tiers, cheap.family, task))) ?? cheap;
-        memory.delete(input.threadId);
-        memory.set(input.threadId, { task, chosen });
+        memory.delete(work.key);
+        memory.set(work.key, { task, chosen });
         while (memory.size > 500) memory.delete(memory.keys().next().value as string);
         d.log?.("auto model chosen", { runId: input.runId, family: chosen.family });
         d.record?.({ runId: input.runId, threadId: input.threadId, family: chosen.family, reason: chosen === cheap ? "kept cheapest" : "predicted harder task" });

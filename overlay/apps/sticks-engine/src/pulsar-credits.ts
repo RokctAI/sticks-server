@@ -1,7 +1,9 @@
 // Credits from Pulsar (brief task 12, spec 6 and 5.3 rows 2-3). A run spends from a block that Pulsar reserves:
 // - run start: reserve(run, stick, user). A refusal means the run does not start, with Pulsar's reason;
-// - each model call: the call's maximum cost comes off the block in memory, with no network call;
-// - below 20 percent of the block: extend(run). A refusal is upstream's "credits exhausted" error;
+// - each model call: the call's maximum cost comes off the block in memory, with no network call; once it is over, what it
+//   really cost stands there instead (a call costs a small part of its maximum, so a job would seem out of credits early);
+// - below 20 percent of the block: extend(run). A call goes on while anything is left; with nothing left it is upstream's
+//   "credits exhausted" error. So a step is finished, and what it cost over the block is settled;
 // - run end: settle(run, used_micros, usage), idempotent on the run id;
 // - boot: settle again every run that was not settled (a crash between the last call and settle).
 // Units are micro-dollars; 10,000 make one credit (1 credit = 1 US cent).
@@ -140,6 +142,8 @@ export class RunCredits {
   private extending: Promise<void> | undefined;
   private usage: Usage = {};
   private settled = false;
+  /** The maximum taken off the block for each call that is still going. */
+  private readonly going = new Map<string, number>();
 
   private constructor(
     private readonly t: CreditsTransport,
@@ -160,18 +164,26 @@ export class RunCredits {
     return new RunCredits(t, query, run.runId, r.block_micros);
   }
 
-  /** Takes the call's maximum cost off the block. Asks Pulsar for more below 20 percent; a refusal throws. */
+  /** Takes the call's maximum cost off the block. Asks Pulsar for more below 20 percent; throws once nothing is left. */
   async beforeCall(call: { maxCostUsd?: number; callId?: string }): Promise<string> {
     const cost = microsOf(call.maxCostUsd);
-    if (this.remaining - cost < this.block * EXTEND_BELOW) await this.extend();
-    if (this.remaining < cost) throw new CreditsRefused("credits exhausted");
+    if (this.remaining - Math.min(cost, this.block) < this.block * EXTEND_BELOW)
+      await this.extend().catch((error) => {
+        if (this.remaining <= 0) throw error;
+      });
+    if (this.remaining <= 0) throw new CreditsRefused("credits exhausted");
     this.remaining -= cost;
     this.used += cost;
-    return call.callId ?? `${this.runId}:${this.used}`;
+    const id = call.callId ?? `${this.runId}:${this.used}`;
+    this.going.set(id, cost);
+    return id;
   }
 
-  /** Records what the call really used. The block keeps the maximum; settle reports the real total. */
-  async afterCall(_reservationId: string, usage: Usage | null): Promise<void> {
+  /** Records what the call really used, on the block too. A call that failed (no usage) gives its maximum back. */
+  async afterCall(reservationId: string, usage: Usage | null): Promise<void> {
+    const most = this.going.get(reservationId);
+    this.going.delete(reservationId);
+    if (most !== undefined && (!usage || typeof usage.costUsd === "number")) this.remaining += most - Math.ceil((usage?.costUsd ?? 0) * 1_000_000);
     if (!usage) return;
     for (const [k, v] of Object.entries(usage)) if (typeof v === "number") this.usage[k] = ((this.usage[k] as number) ?? 0) + v;
     await this.query(`UPDATE sticks_credit_runs SET used_micros = $2, usage = $3::jsonb WHERE run_id = $1`, [this.runId, this.usedMicros(), JSON.stringify(this.usage)]);

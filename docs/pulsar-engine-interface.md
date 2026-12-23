@@ -157,7 +157,7 @@ tenants draw on an empty platform account). The engine never shows the reason it
 message (`friendlyCreditsMessage`) that never mentions our balance. Work done before a refusal is kept, and settle
 charges only what ran.
 
-Each model call takes its maximum cost off the block in memory, with no call to Pulsar. Below 20 percent left, the engine extends. Runs are kept in `sticks_credit_runs`. At boot the engine settles every run that has no `settled_at`, so a crash before settle is still charged.
+Each model call takes its maximum cost off the block in memory, with no call to Pulsar; once it is over, what it really cost stands there instead. Below 20 percent left, the engine extends. A step goes on while anything is left, so it is finished, and settle reports what it cost. Runs are kept in `sticks_credit_runs`. At boot the engine settles every run that has no `settled_at`, so a crash before settle is still charged.
 
 **Wrap up before the limit (Ray 2026-12-17; `credits-wrap-up.ts`).** At a run's start, at each extend and every five
 minutes of a long run, the engine asks `/credits/balance` for the run's tenant (the transport routes on `run` and
