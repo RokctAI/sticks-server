@@ -293,6 +293,9 @@ export type BoardDeps = {
   postNote: (stick: Lead, text: string) => Promise<void>;
   /** Whether the business finished onboarding (onboarding-gate.ts); a board sits only when it is done. */
   onboarding: (lead: Lead) => Promise<OnboardingState>;
+  /** Whether this board looks for money to win (grants, funders, tenders). Not in the hub team's space: what fits a
+   *  business is brought by that business's chief alone, never the senior chief of staff (Ray 2026-12-23). */
+  opportunities: (lead: Lead) => Promise<boolean>;
   timezone: string;
 };
 
@@ -322,9 +325,10 @@ async function permanentId(query: SqlQuery, lead: Lead, of: Permanent, now: Date
 }
 
 /** Makes the seat Sticks for a sitting, owned by the space's owner. Proxies carry their permanent Stick's brief. */
-async function seatSticks(query: SqlQuery, lead: Lead, sittingId: string, board: BoardKind, now: Date): Promise<Array<{ id: string; seat: Seat; permanent?: string }>> {
+async function seatSticks(query: SqlQuery, lead: Lead, sittingId: string, board: BoardKind, now: Date, opportunities: boolean): Promise<Array<{ id: string; seat: Seat; permanent?: string }>> {
   const out: Array<{ id: string; seat: Seat; permanent?: string }> = [];
   for (const seat of SEATS[board]) {
+    if (seat.key === FUNDING_SEAT && !opportunities) continue;
     const id = randomUUID();
     let card = seat.card;
     let permanent: string | undefined;
@@ -343,10 +347,12 @@ async function seatSticks(query: SqlQuery, lead: Lead, sittingId: string, board:
   return out;
 }
 
-/** Opens a sitting: seats the board and starts the chair. Returns the sitting id. */
+/** The seat and the standing item about money to win; left out where a board looks for none (BoardDeps.opportunities). */
+const FUNDING_SEAT = "funding";
+const FUNDING_ITEM = "Funding, grants and tenders worth going for";
 /** Standing items each board covers at a regular sitting. */
 export const STANDING_ITEMS: Record<BoardKind, string[]> = {
-  advisory: ["The market since the last sitting", "Customers and sales", "Funding, grants and tenders worth going for", "How companies in this sector are doing it better"],
+  advisory: ["The market since the last sitting", "Customers and sales", FUNDING_ITEM, "How companies in this sector are doing it better"],
   directors: ["Performance against the quarter's goals", "Cash, books and audit", "Risks, compliance and tax", "The chief of staff's plans for next quarter"],
 };
 
@@ -355,11 +361,11 @@ export const STANDING_ITEMS: Record<BoardKind, string[]> = {
  * actions from the last minutes, what called the sitting, then the board's standing items. A special sitting gets a
  * short agenda around the decision that called it. Pure; tested.
  */
-export function buildAgenda(board: BoardKind, regular: boolean, reasons: string[], lastMinutes?: string): string[] {
+export function buildAgenda(board: BoardKind, regular: boolean, reasons: string[], lastMinutes?: string, opportunities = true): string[] {
   const items: string[] = [];
   if (lastMinutes) items.push("Open actions from the last minutes");
   for (const r of reasons) items.push(regular ? `Raised: ${r}` : `Decision: ${r}`);
-  if (regular) items.push(...STANDING_ITEMS[board]);
+  if (regular) items.push(...STANDING_ITEMS[board].filter((x) => opportunities || x !== FUNDING_ITEM));
   else if (board === "directors") items.push("Risks and cost of the decision", "Approve, push back or block");
   else items.push("Is it the market or the company?", "Advice to whoever runs the company");
   return items;
@@ -397,7 +403,7 @@ export async function openSitting(deps: BoardDeps, lead: Lead, board: BoardKind,
     `SELECT minutes FROM sticks_board_sittings WHERE space_id = $1 AND board = $2 AND minutes IS NOT NULL ORDER BY opened_at DESC LIMIT 1`,
     [lead.spaceId, board],
   )) as Array<{ minutes: string }>;
-  const agenda = agendaText(buildAgenda(board, regular, reasons, last[0]?.minutes));
+  const agenda = agendaText(buildAgenda(board, regular, reasons, last[0]?.minutes, await deps.opportunities(lead)));
   const reason = reasons.length ? reasons.join("; ") : regular ? (board === "advisory" ? "the weekly sitting" : "the quarterly sitting") : "called";
   await query(`INSERT INTO sticks_board_sittings (id, space_id, board, reason, regular, agenda, phase, opened_at) VALUES ($1, $2, $3, $4, $5, $6, 'briefing', $7)`, [
     id, lead.spaceId, board, reason, regular, agenda, now,
@@ -420,7 +426,7 @@ export async function seatSitting(deps: BoardDeps, lead: Lead, s: SittingRow, no
     `SELECT minutes FROM sticks_board_sittings WHERE space_id = $1 AND board = $2 AND minutes IS NOT NULL ORDER BY opened_at DESC LIMIT 1`,
     [lead.spaceId, s.board],
   )) as Array<{ minutes: string }>;
-  const members = await seatSticks(query, lead, s.id, s.board, now);
+  const members = await seatSticks(query, lead, s.id, s.board, now, await deps.opportunities(lead));
   const seats = Object.fromEntries(members.map((m) => [m.seat.key, m.id]));
   const proxies = Object.fromEntries(members.filter((m) => m.permanent).map((m) => [m.seat.key, m.permanent]));
   await query(`UPDATE sticks_board_sittings SET seats = $2, proxies = $3, phase = 'sitting', seated_at = $4 WHERE id = $1`, [s.id, JSON.stringify(seats), JSON.stringify(proxies), now]);
