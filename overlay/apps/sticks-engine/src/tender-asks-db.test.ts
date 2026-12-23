@@ -1,0 +1,229 @@
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
+import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
+import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { businessChiefs } from "./business-chiefs.js";
+import { type EngineHandles, startEngine } from "./engine.js";
+import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
+import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
+import { leadSticks } from "./lead-stick.js";
+import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
+import { sessionTokenFrom } from "./pulsar-session.js";
+import type { NodeEnv } from "./serve.js";
+import { ensureStickSetup } from "./stick-setup.js";
+import { answerTenderAsk, raiseTenderAsks, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { tenderAskStore } from "./tender-ask-store.js";
+import { registerTenant } from "./tenants.js";
+
+// Ray 2026-12-23, on a real Postgres with the whole engine: the hub's owner had every tender twice, at the lead of
+// Sticks Platforms and at the senior chief of staff in the hub team's own space. What he sees is read the way the app
+// reads it (bots/list, threads/get). Pulsar is a stand-in that, like the real one, answers per business.
+const ORIGIN = "http://127.0.0.1:5173";
+// Fixtures, not credentials.
+const AUTH_SECRET = "auth-secret-for-tests-" + "2312-2312-2312";
+const pair = generateKeyPairSync("ed25519");
+const privateRaw = (pair.privateKey.export({ format: "der", type: "pkcs8" }) as Buffer).subarray(-32).toString("base64");
+const publicRaw = (pair.publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
+const HUB = "platform.usesticks.com";
+const ACME = "acme.usesticks.com";
+const T = (slug: string) => ({ slug, title: `Tender Opportunity: ${slug}`, institution: "City", closing_date: "2027-01-18" });
+
+describe("each tender at one chief only, on a real database (Ray 2026-12-23)", () => {
+  let pg: DisposablePostgres;
+  let secrets: string;
+  let dataDir: string;
+  let databaseUrl: string;
+  let handles: EngineHandles;
+  let nonce = 0;
+  const bearers: Record<string, string> = {};
+  const sticks: Record<string, { id: string; spaceId: string; userId: string }> = {};
+  const answers: Array<[string, string, string]> = [];
+  const started: string[] = [];
+
+  /** The engine from its start, as after a release. */
+  const start = async () => {
+    handles = await startEngine({
+      env: { STICKS_DATABASE_URL: databaseUrl, STICKS_ENGINE_URL: "https://engine.example" },
+      secretsDir: secrets,
+      overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN, authSecret: AUTH_SECRET },
+    });
+  };
+  const signIn = async (tenant: string, site: string, user: string) => {
+    const now = Math.floor(Date.now() / 1000);
+    const envelope = signEnvelope({ tenant, user, role: "Sticks Owner", exp: now + 300 }, {
+      privateKey: privateKeyFromRawBase64(privateRaw), sender: { kind: "site", id: site }, nowSeconds: now, nonce: `n${(nonce += 1)}`,
+    });
+    const front = pulsarFront(handles.app, {
+      query: handles.sql, authSecret: AUTH_SECRET, publicKey: () => undefined, sender: { kind: "site", id: "" }, tenant: "", env: { STICKS_HUB_TEAM_SPACE: "1", SANDBOX_PROVIDER: "fake" },
+    });
+    const authorization = `Bearer ${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
+    const res = await front.fetch(new Request(`http://engine${SIGN_IN_PATH}`, { method: "POST", headers: { authorization } }), {} as NodeEnv);
+    expect(res.status).toBe(200);
+    bearers[tenant] = ((await res.json()) as { token: string }).token;
+    const raw = sessionTokenFrom(new Headers({ authorization: `Bearer ${bearers[tenant]}` }))!;
+    return ((await handles.sql(`SELECT "userId" FROM session WHERE token = $1`, [raw])) as Array<{ userId: string }>)[0]!.userId;
+  };
+  const rpc = async <R>(who: string, space: string, procedure: string, json: unknown): Promise<R> => {
+    const res = await handles.app.request(`/rpc/${procedure}`, {
+      method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, authorization: `Bearer ${bearers[who]}`, "x-rakazo-space-id": space }, body: JSON.stringify({ json }),
+    });
+    const parsed = (await res.json()) as { json?: R };
+    if (res.status >= 400) throw new Error(`${procedure} ${res.status}: ${JSON.stringify(parsed)}`);
+    return parsed.json as R;
+  };
+  const deps = (): TenderAskDeps => {
+    const store = tenderAskStore({ prisma: handles.prisma, realtime: { publish: async () => {} } as never, enqueue: async () => {} });
+    const sys = <R>(fn: () => Promise<R>) => runAsSystem("test", fn);
+    return {
+      query: handles.sql,
+      chiefs: () => businessChiefs(handles.sql),
+      businessName: async (chief) => (chief.id === sticks.lead!.id ? "Sticks Platforms" : "Acme"),
+      allowed: async () => true,
+      pulsar: async (bot, cmd, payload) => {
+        const business = bot === sticks.acme?.id ? "acme" : "hub";
+        if (cmd === "api.sticks.tenders.matches") {
+          const done = answers.filter(([b]) => b === business).map(([, slug]) => slug);
+          return { matches: (payload.kind === "tender" ? [T("road"), T("fence")] : [T("seed-fund")]).filter((m) => !done.includes(m.slug)) };
+        }
+        answers.push([business, String(payload.slug), String(payload.answer)]);
+        return { status: "accepted", project: null };
+      },
+      postAsk: (lead, text, detail, tender) => sys(() => store.postAsk(lead, text, detail, tender)),
+      postNote: (lead, text) => sys(() => store.postNote(lead, text)),
+      closeAsk: (a) => sys(() => store.closeAsk(a)),
+      copyAsk: (a, to) => sys(() => store.copyAsk(a, to)),
+      withdrawAsk: (a) => sys(() => store.withdrawAsk(a)),
+      startStick: async (lead) => void started.push(lead.id),
+    };
+  };
+  /** As the engine did it before the rule: a card at this Stick, whoever else has one. */
+  const oldCard = async (stick: string, slug: string, kind: "tender" | "grant" = "tender") => {
+    const lead = sticks[stick]!;
+    const { text, detail, tender } = tenderAskText(kind, T(slug));
+    const ask = (await deps().postAsk(lead, text, detail, tender))!;
+    await handles.sql(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5)`, [lead.id, kind, slug, ask.runId, ask.messageId]);
+    return ask;
+  };
+  const cards = async () =>
+    ((await handles.sql(`SELECT bot_id, slug, answer FROM sticks_tender_asks ORDER BY slug, bot_id`, [])) as Array<{ bot_id: string; slug: string; answer: string | null }>).map(
+      (a) => `${Object.entries(sticks).find(([, s]) => s.id === a.bot_id)?.[0]}:${a.slug}:${a.answer}`,
+    );
+  /** One Stick as the app's home shows it. */
+  const onHome = async (who: string, stick: string) => {
+    const s = sticks[stick]!;
+    const team = await rpc<Array<{ id: string; preview?: string; unread?: boolean; threadStatus?: string; status?: string }>>(who, s.spaceId, "bots/list", undefined);
+    const b = team.find((x) => x.id === s.id)!;
+    return { words: b.preview ?? "", dot: b.unread === true, waiting: (b.threadStatus ?? b.status) === "waiting_input" };
+  };
+  const by = async (where: string, value: string) =>
+    ((await handles.sql(`SELECT id, "spaceId", "userId" FROM bots WHERE "${where}" = $1`, [value])) as Array<{ id: string; spaceId: string; userId: string }>)[0]!;
+
+  beforeAll(async () => {
+    pg = await startPostgres();
+    const uri = new URL(pg.getConnectionUri());
+    const password = decodeURIComponent(uri.password);
+    uri.password = "";
+    secrets = await mkdtemp(join(tmpdir(), "sticks-tenders-secrets-"));
+    await writeFile(join(secrets, "db_password"), password);
+    await writeFile(join(secrets, "content_key"), randomBytes(32).toString("base64"));
+    dataDir = await mkdtemp(join(tmpdir(), "sticks-tenders-data-"));
+    databaseUrl = uri.toString();
+    await start();
+    await registerTenant(handles.sql, { tenant: "hub", site: HUB, company: "Sticks", publicKey: publicRaw });
+    await registerTenant(handles.sql, { tenant: "acme", site: ACME, company: "Acme", publicKey: publicRaw });
+    await signIn("hub", HUB, "ray@usesticks.com");
+    sticks.lead = await by("spawnKey", LEAD_SPAWN_KEY);
+    sticks.senior = await by("spawnKey", SENIOR_CHIEF_SPAWN_KEY);
+    await handles.sql(TENDER_ASKS_TABLE_SQL, []);
+  }, 900_000);
+
+  afterAll(async () => {
+    await handles?.stop();
+    await pg?.stop();
+    await rm(secrets, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it("the hub's business has one chief, its lead; the senior chief of staff is nobody's", async () => {
+    expect(sticks.senior!.spaceId).not.toBe(sticks.lead!.spaceId);
+    // Why he saw doubles: there are two teams, so two leads, on the one business's Pulsar.
+    expect((await leadSticks(handles.sql)).map((l) => l.spaceId).sort()).toEqual([sticks.lead!.spaceId, sticks.senior!.spaceId].sort());
+    expect((await businessChiefs(handles.sql)).map((c) => c.id)).toEqual([sticks.lead!.id]);
+  });
+
+  it("the doubles go away by themselves: words, dot and waiting are gone at the senior chief, and stay at the lead", async () => {
+    await oldCard("lead", "road");
+    const double = await oldCard("senior", "road");
+    expect(await onHome("hub", "senior")).toEqual({ words: expect.stringContaining("I found a tender"), dot: true, waiting: true });
+
+    // The release that brings the rule starts the engine anew, and its first look settles what is there. A card that
+    // only the senior chief of staff had goes to the lead as it is.
+    await oldCard("senior", "bridge");
+    await handles.stop();
+    await start();
+    expect(await settleTenderAsks(deps())).toBe(2);
+    expect(await onHome("hub", "senior")).toEqual({ words: "", dot: false, waiting: false });
+    expect(await onHome("hub", "lead")).toEqual({ words: expect.stringContaining("I found a tender"), dot: true, waiting: true });
+    expect(await cards()).toEqual(["lead:bridge:null", "lead:road:null"]);
+    expect((await onHome("hub", "lead")).words).toContain("bridge");
+    // A tap on a phone that still showed the old card does nothing here and is no answer.
+    expect(await answerTenderAsk(deps(), { spaceId: sticks.senior!.spaceId, runId: double.runId, messageId: double.messageId, answeredByUserId: sticks.senior!.userId, answer: "accept" })).toBe(false);
+    expect(answers).toEqual([]);
+  });
+
+  it("a word the senior chief of staff wrote itself keeps its place and its dot", async () => {
+    await deps().postNote(sticks.senior!, "Two businesses signed up yesterday.");
+    await oldCard("senior", "road");
+    expect(await settleTenderAsks(deps())).toBe(1);
+    expect(await onHome("hub", "senior")).toEqual({ words: "Two businesses signed up yesterday.", dot: true, waiting: false });
+  });
+
+  it("the daily round brings what is new to the lead alone, naming the business", async () => {
+    expect(await raiseTenderAsks(deps(), { day: "2026-12-24", hour: 9 })).toBe(2);
+    expect(await cards()).toEqual(["lead:bridge:null", "lead:fence:null", "lead:road:null", "lead:seed-fund:null"]);
+    expect((await onHome("hub", "lead")).words).toMatch(/^I found a (tender|grant) that fits Sticks Platforms: /);
+    expect((await onHome("hub", "senior")).waiting).toBe(false);
+    expect(await raiseTenderAsks(deps(), { day: "2026-12-25", hour: 9 })).toBe(0);
+  });
+
+  it("another business with no chief gets nothing; once it has one, that chief brings its own, and each answers for itself", async () => {
+    const userId = await signIn("acme", ACME, "thabo@acme.co");
+    await raiseTenderAsks(deps(), { day: "2026-12-26", hour: 9 });
+    expect(await cards()).toHaveLength(4);
+
+    const [space] = (await handles.sql(`SELECT space_id AS "spaceId" FROM sticks_tenants WHERE tenant = 'acme'`, [])) as Array<{ spaceId: string }>;
+    const now = new Date();
+    sticks.acme = { id: randomUUID(), spaceId: space!.spaceId, userId };
+    await handles.sql(
+      `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "createdAt", "updatedAt") VALUES ($1,$2,$3,'Zola','Chief of Staff','You are Zola.','#3E63DD',$4,$4)`,
+      [sticks.acme.id, sticks.acme.spaceId, userId, now],
+    );
+    await ensureStickSetup(handles.sql, sticks.acme, now, { SANDBOX_PROVIDER: "fake" });
+    expect(await raiseTenderAsks(deps(), { day: "2026-12-27", hour: 9 })).toBe(3);
+    expect((await onHome("acme", "acme")).words).toMatch(/ that fits Acme: /);
+
+    const road = ((await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND slug = 'road'`, [sticks.lead!.id])) as Array<{ run_id: string; message_id: string }>)[0]!;
+    await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: road.run_id, messageId: road.message_id, answeredByUserId: sticks.lead!.userId, answer: "decline" });
+    expect(answers).toEqual([["hub", "road", "decline"]]);
+    expect((await cards()).filter((c) => c.includes("road")).sort()).toEqual(["acme:road:null", "lead:road:decline"]);
+    expect(started).toEqual([]);
+  });
+
+  it("a new chief takes over what the old one had open", async () => {
+    await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [sticks.acme!.id]);
+    const now = new Date();
+    sticks.next = { ...sticks.acme!, id: randomUUID() };
+    await handles.sql(
+      `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "createdAt", "updatedAt") VALUES ($1,$2,$3,'Sipho','Chief of Staff','You are Sipho.','#3E63DD',$4,$4)`,
+      [sticks.next.id, sticks.next.spaceId, sticks.next.userId, now],
+    );
+    await ensureStickSetup(handles.sql, sticks.next, now, { SANDBOX_PROVIDER: "fake" });
+    expect(await settleTenderAsks(deps())).toBe(3);
+    expect((await cards()).filter((c) => !c.startsWith("lead"))).toEqual(["next:fence:null", "next:road:null", "next:seed-fund:null"]);
+    expect(await onHome("acme", "next")).toEqual({ words: expect.stringMatching(/ that fits Acme: /), dot: true, waiting: true });
+  });
+});

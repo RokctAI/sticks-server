@@ -32,6 +32,7 @@ import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone, type HasGmail } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
+import { businessChiefs } from "./business-chiefs.js";
 import { companyName } from "./company-name.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
@@ -122,7 +123,7 @@ import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
-import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
@@ -130,7 +131,7 @@ import {
 } from "./record-access.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
-import { hubTeamSpaceFor } from "./hub-team.js";
+import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
@@ -153,7 +154,8 @@ import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
-import { KeepGoingStore } from "./keep-going.js";
+import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
+import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
@@ -1516,7 +1518,38 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         sys(() => handles.prisma.ticket.findMany({ where: { assigneeBotId: botId, status: { in: ["todo", "doing", "blocked"] } }, select: { id: true, title: true, status: true }, take: 50 })),
       scratchpad: (botId) =>
         sys(() => handles.prisma.scratchpadItem.findMany({ where: { botId, status: "open" }, select: { id: true, title: true, status: true }, take: 50 })),
+      helperChat: async (threadId) =>
+        (await sys(() => handles.prisma.thread.findUnique({ where: { id: threadId }, select: { helperBotId: true } })))?.helperBotId != null,
     };
+    // The day limit of a Stick that keeps working by itself (day-limit.ts, agent queue item 754): what it spent today
+    // is counted, at the limit it asks its owner on a card, and a run of its own that passes it is told to stop.
+    await ensureDayStops(sql);
+    const limitCards = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+    const dayLimit = new DayLimit({
+      query: sql,
+      limitUsd: DEFAULT_POLICY.maxSpendPerDay,
+      maxRounds: () => settings.get().keepGoing.maxPerDay,
+      wrote: (chat, after) =>
+        sys(() =>
+          handles.prisma.message.findMany({
+            where: { role: "user", authorUserId: chat.userId, createdAt: { gt: after }, OR: [{ threadId: chat.threadId }, { thread: { botId: chat.botId } }] },
+            orderBy: { createdAt: "desc" },
+            take: 10,
+            select: { blocks: true, createdAt: true },
+          }),
+        ).then((rows) => rows.map((m) => ({ text: blocksText(m.blocks), at: m.createdAt }))),
+      postAsk: (chat, words) => sys(() => limitCards.postBlocks({ id: chat.botId, spaceId: chat.spaceId, userId: chat.userId }, limitBlocks(words), LIMIT_TASK)),
+      closeAsk: (a) => sys(() => limitCards.closeAsk(a)),
+      start: async (chat, prompt) => {
+        const e = { runId: "", outcome: "go on", spaceId: chat.spaceId, threadId: chat.threadId, botId: chat.botId };
+        await learnOrg(e.spaceId);
+        if (!(await queueFollowUpDurable(followUps, e, chat.userId, prompt, 0))) throw new Error("Sticks can't start work right now. Try again in a few minutes.");
+      },
+      env,
+    });
+    askAnswerHooks.push((input) => dayLimit.answer(input));
+    sticksTurnSteers.push((run) => dayLimit.steer(run));
+    runFinishedHooks.push(dayLimit.finished);
     // Per-tenant drain (drain {site}): a follow-up for a tenant being moved is not written or started.
     const orgOfSpace = new Map<string, string>();
     const learnOrg = async (spaceId: string) => {
@@ -1617,6 +1650,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           draining: (ev) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
           // Near the credit limit the Stick wraps up and waits for the renewal (credits-wrap-up.ts).
           creditsHold: (ev) => runCredits?.holding(ev.runId) ?? false,
+          standing: (botId, at) => dayLimit.standing(botId, at),
+          atDayLimit: (ev, userId, standing, title, rounds) =>
+            dayLimit.stopped({ botId: ev.botId, threadId: ev.threadId, spaceId: ev.spaceId, userId }, standing, title, rounds),
           queueFollowUp,
         },
         e,
@@ -1632,13 +1668,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Stick's instructions (its trained rates and thresholds).
     runFinishedHooks.push(async (e) => {
       if (e.outcome !== "completed") return;
+      // A helper's result is on its way to the Stick already, so a second try in the helper's chat would reach nobody.
+      if (await read.helperChat(e.threadId)) return;
       const run = await read.run(e.runId);
       if (!run) return;
       const recent = await sys(() =>
-        handles.prisma.message.findMany({ where: { threadId: e.threadId }, orderBy: { seq: "desc" }, take: 30, select: { role: true, blocks: true } }),
+        handles.prisma.message.findMany({ where: { threadId: e.threadId }, orderBy: { seq: "desc" }, take: 30, select: { role: true, blocks: true, runId: true } }),
       );
-      const last = recent[0];
-      if (!last || last.role !== "bot") return;
+      // This run's own reply, not a card that the engine wrote under it in the meantime (day-limit.ts): its figures are ours.
+      const own = recent.findIndex((m) => m.role === "bot" && m.runId === e.runId);
+      const last = recent[Math.max(own, 0)];
+      if (!last || last.role !== "bot" || (own < 0 && last.runId)) return;
       const lastUser = recent.find((m) => m.role === "user");
       // The run's own task prompt: a routine's or follow-up's text (an error report, a log) the reply may quote.
       const task = await sys(() => handles.prisma.run.findUnique({ where: { id: e.runId }, select: { task: { select: { prompt: true } } } }));
@@ -1646,7 +1686,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!shouldGuard(prompt, lastUser ? blocksText(lastUser.blocks) : "")) return;
       const reply = blocksText(last.blocks);
       const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const sources = [instructions, prompt, ...recent.slice(1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
+      const sources = [instructions, prompt, ...recent.slice(Math.max(own, 0) + 1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
       const bad = uncalculatedNumbers(reply, sources);
       if (!bad.length) return;
       await queueFollowUp(e, run.userId, numberGuardPrompt(bad), 0);
@@ -2353,7 +2393,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       });
       // Tender finds with no model (tender-asks.ts, Ray 2026-12-11): an hourly look posts the daily round of the best
-      // matches as each lead Stick's own cards; the Stick starts only when the owner taps Accept.
+      // matches as cards of the chief of the business they fit; the Stick starts only when the owner taps Accept.
       {
         const tenderSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks tender finds", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
@@ -2363,7 +2403,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         );
         const tenderDeps: TenderAskDeps = {
           query: sql,
-          leads: () => leadSticks(sql),
+          chiefs: () => businessChiefs(sql),
+          businessName: (chief) => companyName(sql, chief.org, secret),
           allowed: async (botId) => {
             const site = await pulsarSiteForStick(sql, botId);
             if (!site && (await hasSharedTenants(sql))) return false;
@@ -2389,12 +2430,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           postAsk: (lead, text, detail, tender) => tenderSys(() => store.postAsk(lead, text, detail, tender)),
           postNote: (lead, text) => tenderSys(() => store.postNote(lead, text)),
           closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
+          copyAsk: (a, to) => tenderSys(() => store.copyAsk(a, to)),
+          withdrawAsk: (a) => tenderSys(() => store.withdrawAsk(a)),
           startStick: (lead, prompt) => tenderSys(() => store.startStick(lead, prompt)),
         };
         askAnswerHooks.push((input) => answerTenderAsk(tenderDeps, input));
         const look = () => {
           const local = new Date(Date.now() + offset * 60_000);
-          return raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() })
+          return settleTenderAsks(tenderDeps)
+            .then((n) => n && logger.info("tender finds: took back cards that were not at their business's chief", { cards: n }))
+            .catch((error) => logger.error("settling tender finds failed", error))
+            .then(() => raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() }))
             .catch((error) => logger.error("tender finds failed", error))
             .then(() => openEarlierProjects(tenderDeps))
             .catch((error) => logger.error("opening earlier tender projects failed", error));
@@ -2433,6 +2479,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             startStick: (stick, prompt) => boardSys(() => store.startStick(stick, prompt)),
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
             onboarding,
+            opportunities: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
