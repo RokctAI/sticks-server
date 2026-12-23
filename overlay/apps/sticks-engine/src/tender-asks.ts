@@ -74,7 +74,7 @@ export type TenderDetails = {
   kind: string;
   title: string;
   number: string;
-  /** The business it fits, by its own name (patch 0096); left out when Pulsar can't say. */
+  /** The business it fits, by its own name (patch 0097); left out when Pulsar can't say. */
   business?: string;
   issuer: string;
   closes: string;
