@@ -24,13 +24,18 @@ export type Asked = {
   thread: string;
   run: string;
 };
-/** `action`: the step alone, for a phone's notification, which names nobody. `yes`: whether the card may offer one. */
-export type AskWords = { text: string; action: string; yes: boolean };
+/**
+ * `about`: what the answer was for, on one line, for the card that stays in the chat once the person picked (Ray
+ * 2026-12-23: as an answered opportunity shows). `action`: the step alone, for a phone's notification, which names
+ * nobody. `yes`: whether the card may offer one.
+ */
+export type AskWords = { text: string; about: string; action: string; yes: boolean };
 /** Reads with one of the Stick's own reading tools; undefined when it can't. */
 export type Look = (tool: string, args: Args) => Promise<unknown>;
 
 /** More than this can't be read on a card. What is cut is said, and then there is no yes to a step that sends, pays, deletes or submits. */
 export const MAX_ASK = 6_000;
+const MAX_ABOUT = 240;
 const LOOK_MS = 8_000;
 
 const isMap = (v: unknown): v is Args => !!v && typeof v === "object" && !Array.isArray(v);
@@ -412,19 +417,32 @@ export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
         ...(known.length ? [`\nWhat I do know:\n${known.join("\n").trim()}`] : []),
         ...why,
       ].join("\n")) + (no ? "\n\nTell me in the chat what you want, or do it yourself." : ""),
+      about: aboutOf(said, a.args),
       action: said.action,
       yes: !no,
     };
   }
   const under = [...(said.more ?? []), ...why].join("\n").replace(/^\n+/, "").trimEnd();
   const whole = under ? `${said.ask}\n\n${under}` : said.ask;
-  if (whole.length <= MAX_ASK) return { text: whole, action: said.action, yes: true };
+  if (whole.length <= MAX_ASK) return { text: whole, about: aboutOf(said, a.args), action: said.action, yes: true };
   const cut = whole.length - MAX_ASK;
   return {
     text: `${whole.slice(0, MAX_ASK).trimEnd()}…\n\n${said.risky ? `This is too long to show here: ${cut} more characters. So there is no yes here. Ask me to make it shorter.` : `There are ${cut} more characters that I can't show here.`}`,
+    about: aboutOf(said, a.args),
     action: said.action,
     yes: !said.risky,
   };
+}
+/** "Make sales invoice INV-0142 final: for Sipho Nkosi, R2,450.00". An email or a message brings its own first words along. */
+function aboutOf(said: Said, args: Args): string {
+  const short = (s: string) => (s.length > MAX_ABOUT ? `${s.slice(0, MAX_ABOUT).trimEnd()}…` : s);
+  if (said.unknown) {
+    const which = [kindOf(args), one(args.name)].filter(Boolean).join(" ");
+    return short(`${said.action}${which ? `: ${which}` : ""}`);
+  }
+  const step = said.ask.replace(/^May I do this: /, "").replace(/\?(\s[^?]*)?$/, "");
+  const first = /\bthis\b/.test(step) ? one((said.more ?? []).find((l) => l.trim())?.trim().split("\n")[0]).replace(/^Subject: /, "") : "";
+  return short(first ? `${step}: ${first}` : step);
 }
 const cap = (s: string) => (s.length > MAX_ASK ? `${s.slice(0, MAX_ASK).trimEnd()}…` : s);
 const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);

@@ -49,6 +49,17 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     }
   });
 
+  it("says on one line what the answer was for, for the card that stays in the chat", async () => {
+    const invoice = { area: "accounts", doctype: "Sales Invoice", name: "INV-0142" };
+    expect((await ask("pulsar_submit", invoice, reads({ pulsar_get: { data: INVOICE } }))).about).toBe("Make sales invoice INV-0142 final: for Sipho Nkosi, R2,450.00");
+    expect((await ask("pulsar_submit", invoice)).about).toBe("Make a Pulsar record final: sales invoice INV-0142");
+    expect((await ask("email_send", { to: "zanele@example.com", subject: "Is 12 January good?", body: "Hi" })).about).toBe("Send this email to zanele@example.com: Is 12 January good?");
+    expect((await ask("whatsapp_send_text", { to: "27820000000", text: "We are on our way.\nSee you soon" })).about).toBe("Send this WhatsApp message to +27820000000: We are on our way.");
+    expect((await ask("claim_email_address", { name: "thandi" })).about).toBe("Take the email address thandi as mine");
+    expect((await ask("whatsapp_send_text", { to: "27820000000", text: "a".repeat(900) })).about).toHaveLength(241);
+    expect((await ask("email_send", { to: "zanele@example.com", subject: "Quote", body: "a".repeat(9_000) })).about).toBe("Send this email to zanele@example.com: Quote");
+  });
+
   it("shows what a change changes, from what to what, and sees through a change that makes a record final", async () => {
     const look = reads({ pulsar_get: INVOICE });
     const w = await ask("pulsar_update", { doctype: "Sales Invoice", name: "INV-0142", fields: { due_date: "2026-12-30" } }, look);
@@ -115,7 +126,7 @@ describe("a Stick's question says in plain words what the yes is for", () => {
 
   it("an app we didn't write: every value of the step, and no yes when it sends, pays, deletes or submits something unsaid", async () => {
     const send = await ask("NOTION_DELETE_PAGE", { id: "p1" }, nothing, { text: "Allow Notion delete page?", detail: "ID: p1" });
-    expect(send).toEqual({ text: "May I do this: Notion delete page?\n\nID: p1", action: "Notion delete page", yes: true });
+    expect(send).toEqual({ text: "May I do this: Notion delete page?\n\nID: p1", about: "Notion delete page", action: "Notion delete page", yes: true });
     const blind = await ask("NOTION_DELETE_PAGE", {}, nothing, { text: "Allow Notion delete page?" });
     expect(blind.yes).toBe(false);
     expect(blind.text).toMatch(/^I can't say plainly what this is for, so there is no yes here\.\n\nThe step: notion delete page\./);

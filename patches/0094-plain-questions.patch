@@ -12,15 +12,16 @@ deletes or submits. A notification names the step in plain words too. A
 drafted message and a tender's final Submit keep their own cards (agent queue
 item 759). Built by Claude Duet.
 ---
- .../adapters/src/approvals/approval-ask.ts    | 53 +++++++++++++++++++
+ .../adapters/src/approvals/approval-ask.ts    | 54 +++++++++++++++++++
  .../adapters/src/runs/tools/run-tool-gate.ts  | 43 +++++++++------
- 2 files changed, 81 insertions(+), 15 deletions(-)
+ .../contracts/src/threads/message-blocks.ts   |  2 +
+ 3 files changed, 84 insertions(+), 15 deletions(-)
 
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index d3574fa..fb41233 100644
+index d3574fa..460b602 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
-@@ -101,6 +101,59 @@ export function sticksPrintDoc(toolName: string, args: Record<string, unknown>):
+@@ -101,6 +101,60 @@ export function sticksPrintDoc(toolName: string, args: Record<string, unknown>):
    return name ? { doc_type: docType, name } : { doc_type: docType };
  }
  
@@ -37,7 +38,7 @@ index d3574fa..fb41233 100644
 +  someoneElse: boolean;
 +};
 +export const sticksAskWords: {
-+  write?: (asked: SticksAsked) => Promise<{ text: string; action: string; yes: boolean } | undefined>;
++  write?: (asked: SticksAsked) => Promise<{ text: string; about: string; action: string; yes: boolean } | undefined>;
 +} = {};
 +
 +/**
@@ -68,6 +69,7 @@ index d3574fa..fb41233 100644
 +    block: {
 +      ...rest,
 +      text: plain ? redactSecrets(plain.text, secrets) : [block.text, detail].filter(Boolean).join("\n\n"),
++      ...(plain?.about ? { about: redactSecrets(plain.about, secrets) } : {}),
 +      actions:
 +        plain?.yes === false
 +          ? actions.filter((a) => a.id === "deny").map((a) => ({ ...a, label: "OK, leave it" }))
@@ -155,6 +157,19 @@ index 7a1365b..1b728a7 100644
      botId: bot.id,
      threadId: thread.id,
    });
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index 3044024..00e7daa 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -165,6 +165,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     app: z.string().max(200).optional(),
+     /** Sticks: the ERP document this ask sends, so the app shows and asks for its print template. */
+     print: z.object({ doc_type: z.string().max(140), name: z.string().max(140).optional() }).optional(),
++    /** Sticks (patch 0094): what the answer is for, on one line, for the card an app keeps in the chat once it is picked. */
++    about: z.string().max(400).optional(),
+     /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
+     displayOnly: z.literal(true).optional(),
+     /** Sticks: what a tender or grant find is, so the owner can decide before Accept (Ray 2026-12-12). */
 -- 
 2.43.0
 
