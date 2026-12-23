@@ -41,11 +41,13 @@ Without them the GitHub tools stay hidden from every Stick.
 
 The company's owner or an admin opens the link from `GET /internal/github/install-link` (signed in). GitHub
 asks which repos to give Sticks, then sends them back to `/internal/github/setup`. Before saving it in
-`sticks_github_installs`, the engine runs three checks:
+`sticks_github_installs`, the engine runs four checks:
 
 - the signed state (one hour, tied to the company the admin is signed into);
 - the sign-in code, exchanged for the installer's token, with the installation id having to be in that person's
   own `GET /user/installations` list (ids are sequential, so the id in the URL is never trusted on its own);
+- that the person manages it: it is on their own GitHub account, or they are an admin of every repo it covers. That
+  list also holds accounts where they may only read one repo;
 - that the installation isn't already connected to another company. The engine makes an installation token for each call (cached for up to an
 hour), so nobody pastes a token and no Stick sees one.
 
@@ -62,4 +64,5 @@ ones it needs with `github_attach_repo` (and `github_detach_repo`). Every other 
 `github_list_repos`, `github_get_repo`, `github_read_file` (files come back as text, folders as lists),
 `github_list_issues`, `github_get_issue`, `github_list_pull_requests` and `github_get_pull_request` run free.
 `github_write_file`, `github_create_issue`, `github_comment_on_issue`, `github_create_pull_request` and
-`github_merge_pull_request` ask the owner each time. Stick runs can only reach the repos the company picked.
+`github_merge_pull_request` ask the owner each time. `github_read_file` does not open files that usually hold
+passwords or keys (`.env`, `.pem` and the like; `holdsKeys`); example files are fine. Stick runs can only reach the repos the company picked.
