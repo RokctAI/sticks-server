@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
+import { STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_PLAN_STOPPED_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
 import { BRIEF_NAME } from "./lead-stick.js";
 import { PERSONALIZE_NAME } from "./personalize.js";
 import { SECOND_TRY_DELAY_MS, secondTryAfterFailure } from "./routine-second-try.js";
@@ -63,7 +63,7 @@ describe("a second try for a failed Morning brief or Personalise me run (queue i
   });
 
   it("leaves a real credits refusal alone: a second try would only be refused again", async () => {
-    for (const error of [STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR]) {
+    for (const error of [STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_PLAN_STOPPED_ERROR]) {
       const db = fakeDb(briefRun({ error }));
       expect(await secondTryAfterFailure(db.query, db.retry, failed, now)).toBe(false);
       expect(db.retries).toEqual([]);

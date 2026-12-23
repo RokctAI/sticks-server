@@ -8,10 +8,13 @@ import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { openPulsarSession } from "./pulsar-session.js";
+import { ensureStickSetup } from "./stick-setup.js";
+import { mintTeachLink } from "./teach-link.js";
 import { engineUserId, registerTenant, type Tenant } from "./tenants.js";
 
 // Agent queue item 403 on a real Postgres with the engine's own tables and route: a deleted account takes the app
-// sign-ins the engine keeps for it, and nobody else's. All people are made up.
+// sign-ins the engine keeps for it, and nobody else's. Item 454: somebody who leaves a business is out of its Sticks at
+// once. All people are made up.
 const ORIGIN = "http://127.0.0.1:5173";
 // Fixtures, not credentials.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "0403";
@@ -26,13 +29,19 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
   let prisma: PrismaClient;
   const tenants: Record<string, Tenant> = {};
 
+  const signIn = async (tenant: string, user: string) => {
+    const t = tenants[tenant]!;
+    return (
+      await openPulsarSession(handles.sql, { user, role: "owner", tenant, guest: false }, AUTH_SECRET, new Date(), {
+        orgId: t.orgId, spaceId: t.spaceId, userId: engineUserId(t, user), userPrefix: t.userPrefix, platform: t.platform,
+      })
+    ).bearer;
+  };
   /** A person who signed in and connected an app, started another sign-in and saved a login. */
   const personWithApps = async (tenant: string, user: string) => {
     const t = tenants[tenant]!;
     const userId = engineUserId(t, user);
-    await openPulsarSession(handles.sql, { user, role: "owner", tenant, guest: false }, AUTH_SECRET, new Date(), {
-      orgId: t.orgId, spaceId: t.spaceId, userId, userPrefix: t.userPrefix, platform: t.platform,
-    });
+    await signIn(tenant, user);
     const { spaceId } = t;
     await prisma.connection.create({
       data: { spaceId, userId, connectorId: "composio", provider: "github", displayName: "GitHub", status: "connected", providerRef: `acct_${tenant}_${user}` },
@@ -73,7 +82,7 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
       overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN },
     });
     prisma = asSystem(handles.prisma);
-    for (const tenant of ["acme", "globex"]) {
+    for (const tenant of ["hub", "acme", "globex"]) {
       tenants[tenant] = await registerTenant(handles.sql, { tenant, site: `${tenant}.usesticks.com`, company: tenant, publicKey: PUBLIC_KEY });
     }
   }, 600_000);
@@ -112,5 +121,71 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
 
   it("asked again, nothing is left to do", async () => {
     expect(await deleteAccount("acme.usesticks.com", "ann@acme.co")).toEqual({ deleted: false, emptied: false });
+  });
+
+  // Agent queue item 454: taken off a business, or switched off there.
+  const leave = (site: string, user: string, apps: boolean, secret = ENGINE_SECRET) =>
+    handles.app.request("/internal/users/leave", {
+      method: "POST",
+      headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
+      body: JSON.stringify({ site, user, apps }),
+    });
+  /** The status of a call only a signed-in member of the business gets an answer to. */
+  const asks = async (bearer: string) =>
+    (await handles.app.request("/internal/assignments/mine", { headers: { authorization: `Bearer ${bearer}` } })).status;
+
+  /** One after another: the first call makes the assignments table. */
+  const allAsk = async (bearers: string[]) => {
+    const out: number[] = [];
+    for (const bearer of bearers) out.push(await asks(bearer));
+    return out;
+  };
+
+  it("somebody who leaves a business is out at once, keeps the rest, and their Sticks and chats stay", async () => {
+    const cleo = await personWithApps("acme", "cleo@x.co");
+    const elsewhere = await personWithApps("globex", "cleo@x.co");
+    const [here, second, there, colleague] = [await signIn("acme", "cleo@x.co"), await signIn("acme", "cleo@x.co"), await signIn("globex", "cleo@x.co"), await signIn("acme", "ben@acme.co")];
+    const stick = randomUUID();
+    const { spaceId } = tenants.acme!;
+    await handles.sql(
+      `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "createdAt", "updatedAt") VALUES ($1, $2, $3, 'Musa', 'Works', '', '#A97EFE', now(), now())`,
+      [stick, spaceId, cleo],
+    );
+    await ensureStickSetup(handles.sql, { id: stick, spaceId, userId: cleo });
+    const thread = await prisma.thread.findFirstOrThrow({ where: { botId: stick } });
+    await prisma.message.create({ data: { threadId: thread.id, seq: 1, role: "user", blocks: [{ kind: "text", text: "Hello" }] } });
+    const link = await mintTeachLink(handles.sql, "https://engine.example.com", stick, cleo);
+    const taught = () => handles.app.request(`/teach/${stick}`, { headers: { authorization: `Bearer ${new URL(link.url).searchParams.get("t")}` } });
+    expect((await taught()).status).toBe(200);
+    expect(await allAsk([here, second, there, colleague])).toEqual([200, 200, 200, 200]);
+
+    expect((await leave("acme.usesticks.com", "cleo@x.co", false, "wrong")).status).toBe(401);
+    expect((await leave("nobody.usesticks.com", "cleo@x.co", false)).status).toBe(404);
+    expect((await leave("acme.usesticks.com", "cleo@x.co", false)).status).toBe(200);
+
+    expect(await allAsk([here, second, there, colleague])).toEqual([401, 401, 200, 200]);
+    expect((await taught()).status).toBe(401);
+    expect(await prisma.spaceMember.count({ where: { userId: cleo } })).toBe(0);
+    expect(await prisma.spaceMember.count({ where: { userId: elsewhere } })).toBe(1);
+    expect(await kept(cleo)).toEqual({ user: 1, connections: 1, signIns: 1, secrets: 1 });
+    expect(await prisma.bot.count({ where: { id: stick } })).toBe(1);
+    expect(await prisma.message.count({ where: { threadId: thread.id } })).toBe(1);
+
+    // Let in again, they are the same person with the same chats.
+    expect(await asks(await signIn("acme", "cleo@x.co"))).toBe(200);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: cleo } })).name).toBe("cleo@x.co");
+    expect((await leave("acme.usesticks.com", "cleo@x.co", true)).status).toBe(200);
+    expect(await kept(cleo)).toEqual({ user: 1, connections: 0, signIns: 0, secrets: 0 });
+    expect(await kept(elsewhere)).toEqual({ user: 1, connections: 1, signIns: 1, secrets: 1 });
+  });
+
+  it("the platform's own administrator, Ray, is never put out of Sticks Platforms", async () => {
+    const ray = await personWithApps("hub", "Administrator");
+    const bearer = await signIn("hub", "Administrator");
+    expect(tenants.hub!.platform).toBe(true);
+    expect((await leave("hub.usesticks.com", "Administrator", true)).status).toBe(403);
+    expect((await leave("acme.usesticks.com", "Administrator", true)).status).toBe(200); // that business's own, somebody else
+    expect(await asks(bearer)).toBe(200);
+    expect(await kept(ray)).toEqual({ user: 1, connections: 1, signIns: 1, secrets: 1 });
   });
 });

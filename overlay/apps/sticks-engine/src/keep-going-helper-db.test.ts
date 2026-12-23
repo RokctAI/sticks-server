@@ -1,0 +1,131 @@
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sessionCookieHeader } from "../../../packages/testkit/src/index.ts";
+import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
+import { asSystem } from "../../../packages/db/src/database/row-security.ts";
+import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
+import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
+import type { PrismaClient } from "../../../packages/db/src/index.ts";
+import { type EngineHandles, startEngine } from "./engine.js";
+import { NUMBER_GUARD_MARKER } from "./number-guard.js";
+
+// Agent queue item 794, on the whole engine with a real Postgres: a Stick gives a job to a helper, the helper works in
+// its own chat that no list shows, and brings its result back to the Stick's chat. Only the Stick is asked to carry on
+// with what is still open, in its own chat. Nothing more is started where the helper worked.
+const ORIGIN = "http://127.0.0.1:5173";
+// A fixture, not a credential. Kept apart from the header prefix so the header is built, not written out.
+const ENGINE_SECRET = "engine-secret-for-tests-" + "0794";
+
+describe("a helper that finishes (queue item 794)", () => {
+  let pg: DisposablePostgres;
+  let secrets: string;
+  let dataDir: string;
+  let handles: EngineHandles;
+  let prisma: PrismaClient;
+  let cookie = "";
+
+  const rpc = async <T>(procedure: string, json: unknown): Promise<T> => {
+    const res = await handles.app.request(`/rpc/${procedure}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin: ORIGIN },
+      body: JSON.stringify({ json }),
+    });
+    expect(res.status).toBeLessThan(400);
+    return ((await res.json()) as { json: T }).json;
+  };
+
+  const until = async <T>(what: string, look: () => Promise<T | null | undefined | false>, seconds = 60): Promise<T> => {
+    for (let i = 0; i < seconds * 10; i++) {
+      const got = await look();
+      if (got) return got;
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    throw new Error(`waited too long for ${what}`);
+  };
+
+  /** Every run of a Stick, in order: what started it, whether it was in a helper's own chat, and how it stands. */
+  const runsOf = async (botId: string) =>
+    (
+      await prisma.run.findMany({
+        where: { botId },
+        orderBy: { createdAt: "asc" },
+        select: { trigger: true, status: true, thread: { select: { helperBotId: true } } },
+      })
+    ).map((r) => `${r.trigger} ${r.status}${r.thread.helperBotId ? " (helper's chat)" : ""}`);
+
+  /** A Stick that gave a job to a helper, with work of its own that came in while the helper was busy. */
+  const stickWithHelper = async (name: string): Promise<string> => {
+    const botId = (await rpc<{ id: string }>("bots/create", { name, title: name, description: "", instructions: "" })).id;
+    await rpc("threads/send", { botId, text: "Work for 4 seconds in the background on the price list" });
+    const asked = await until("the Stick's own run to end", () => prisma.run.findFirst({ where: { botId, trigger: "user", status: "completed" } }));
+    await until("the helper to start", () => prisma.run.findFirst({ where: { botId, trigger: "helper", status: { in: ["queued", "leased", "running"] } } }));
+    // The Stick's own run is looked at first, with nothing left to do, so that no push is waiting when the helper ends.
+    await until("the Stick's own run to be looked at", async () =>
+      ((await handles.sql(`SELECT 1 FROM sticks_keep_going WHERE bot_id = $1 AND last_outcome = 'complete'`, [botId])) as unknown[]).length,
+    );
+    await prisma.scratchpadItem.create({ data: { spaceId: asked.spaceId, botId, userId: asked.userId, title: "Send the other quotes" } });
+    await until("the helper's result to be read", () => prisma.run.findFirst({ where: { botId, trigger: "helper_result", status: "completed" } }));
+    return botId;
+  };
+
+  beforeAll(async () => {
+    pg = await startPostgres();
+    const uri = new URL(pg.getConnectionUri());
+    const password = decodeURIComponent(uri.password);
+    uri.password = "";
+    secrets = await mkdtemp(join(tmpdir(), "sticks-helper-secrets-"));
+    await writeFile(join(secrets, "db_password"), password);
+    await writeFile(join(secrets, "content_key"), randomBytes(32).toString("base64"));
+    await writeFile(join(secrets, "engine_secret"), ENGINE_SECRET);
+    dataDir = await mkdtemp(join(tmpdir(), "sticks-helper-data-"));
+    handles = await startEngine({
+      env: { STICKS_DATABASE_URL: uri.toString() },
+      secretsDir: secrets,
+      overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN },
+    });
+    prisma = asSystem(handles.prisma);
+    const signup = await handles.app.request("/api/auth/sign-up/email", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({ email: `helper-${Date.now()}@sticks.test`, password: "test-password-123", name: "Helper tester" }),
+    });
+    expect(signup.status).toBeLessThan(400);
+    cookie = sessionCookieHeader(signup);
+  }, 600_000);
+
+  afterAll(async () => {
+    await handles?.stop();
+    await pg?.stop();
+    await rm(secrets, { recursive: true, force: true });
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  it("the Stick is asked to carry on once, in its own chat, and nothing is started in the helper's", async () => {
+    const botId = await stickWithHelper("Books");
+    // The push itself waits a minute, so it stays queued here.
+    await until("the Stick to be pushed on", () => prisma.run.findFirst({ where: { botId, trigger: "follow_up" } }), 10).catch(() => undefined);
+    expect(await runsOf(botId)).toEqual(["user completed", "helper completed (helper's chat)", "helper_result completed", "follow_up queued"]);
+    // What is new in the helper's chat would show as "follow_up queued (helper's chat)", as it did before.
+  }, 120_000);
+
+  it("figures in a helper's result are not sent back to the helper's chat to be worked out again", async () => {
+    const helper = await prisma.run.findFirstOrThrow({ where: { trigger: "helper", status: "completed" } });
+    const tell = async (threadId: string, botId: string, runId: string) => {
+      await prisma.$transaction((tx) =>
+        createThreadMessageInTransaction(tx as never, { threadId, role: "bot", botId, runId, blocks: [{ kind: "text", text: "The total comes to R18437.22." }] } as never),
+      );
+      for (const hook of runFinishedHooks) {
+        await Promise.resolve(hook({ runId, outcome: "completed", spaceId: helper.spaceId, threadId, botId })).catch(() => undefined);
+      }
+      // Prompts are stored encrypted, so they are read first and compared here.
+      return (await prisma.task.findMany({ where: { threadId }, select: { prompt: true } })).filter((t) => t.prompt.startsWith(NUMBER_GUARD_MARKER)).length;
+    };
+    expect(await tell(helper.threadId, helper.botId, helper.id)).toBe(0);
+    // The same words in the Stick's own chat are checked, as before.
+    const own = await prisma.run.findFirstOrThrow({ where: { botId: helper.botId, trigger: "helper_result" } });
+    expect(await tell(own.threadId, own.botId, own.id)).toBe(1);
+  });
+});

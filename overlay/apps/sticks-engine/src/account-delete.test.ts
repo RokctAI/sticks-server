@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AccountDeleteRefused, deleteEngineAccount } from "./account-delete.js";
+import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
 
 const APPS = [
   { spaceId: "s1", connectorId: "composio", provider: "github", providerRef: "acct_1" },
@@ -62,5 +62,42 @@ describe("delete account in the engine (Ray 2026-12-12)", () => {
     expect(await deleteEngineAccount(db().query, { userPrefix: "hub", legacy: false, platform: false }, "Administrator")).toEqual({ deleted: true, emptied: false });
     await expect(deleteEngineAccount(db().query, { userPrefix: "acme", legacy: false, platform: false }, "a/b")).rejects.toBeInstanceOf(AccountDeleteRefused);
     expect(await deleteEngineAccount(db({ exists: false }).query, { userPrefix: "acme", legacy: false, platform: false }, "x")).toEqual({ deleted: false, emptied: false });
+  });
+});
+
+describe("leaving a business (agent queue item 454)", () => {
+  const acme = { userPrefix: "acme", legacy: false, platform: false };
+
+  it("ends the sessions and the place, and keeps the person's row, chats and connected apps", async () => {
+    const d = db({ apps: APPS });
+    expect(await leaveEngine(d.query, acme, "jo", false)).toBe("acme/jo");
+    expect(d.calls.map((c) => c.sql.split(" WHERE")[0])).toEqual(
+      [
+        ...["session", "member", "space_members", "sticks_guest", "sticks_platform_caller", "sticks_teach_tokens"].map((t) => `DELETE FROM ${t}`),
+        // Nobody plans the day of somebody who left (day-plan.ts).
+        'UPDATE routines SET active = false, "nextRunAt" = NULL',
+        "DELETE FROM sticks_day_plan_owners",
+        "DELETE FROM sticks_day_plans",
+      ],
+    );
+    expect(d.calls.every((c) => c.values[0] === "acme/jo")).toBe(true);
+  });
+
+  it("with apps, what they connected goes too and is ended at the provider", async () => {
+    const d = db({ apps: APPS });
+    const ended: string[] = [];
+    await leaveEngine(d.query, acme, "jo", true, async (job) => ended.push(job.name));
+    const sqls = d.calls.map((c) => c.sql.split(" WHERE")[0]);
+    expect(sqls).toContain("DELETE FROM connections");
+    expect(sqls).toContain("DELETE FROM secrets");
+    expect(sqls.some((s) => s!.includes('"user"'))).toBe(false);
+    expect(ended).toEqual(["connection.cleanup", "connection.cleanup"]);
+  });
+
+  it("never puts the platform's own administrator out, nor somebody of another tenant", async () => {
+    const d = db();
+    await expect(leaveEngine(d.query, { userPrefix: "hub", legacy: true, platform: true }, "Administrator", true)).rejects.toBeInstanceOf(AccountDeleteRefused);
+    await expect(leaveEngine(d.query, acme, "globex/jo", true)).rejects.toBeInstanceOf(AccountDeleteRefused);
+    expect(d.calls).toEqual([]);
   });
 });

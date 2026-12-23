@@ -9,8 +9,9 @@
 // the admin back to the App's Setup URL (/internal/github/setup) with a state this engine signed for that
 // organization and an OAuth code (the App requests user authorization during installation). The installation id in
 // the URL is never trusted alone: ids are sequential, so the engine exchanges the code for the installing user's
-// token and saves the id only if it is in that user's own GET /user/installations list, and only if no other
-// company already has it. Secrets also needed: github_app_client_id, github_app_client_secret.
+// token and saves the id only if it is in that user's own GET /user/installations list, that user manages it
+// (managesInstallation: the list also holds accounts where they may only read one repo), and no other company already
+// has it. Secrets also needed: github_app_client_id, github_app_client_secret.
 import { createHmac, createSign, timingSafeEqual } from "node:crypto";
 
 export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_github_installs (
@@ -112,6 +113,38 @@ export async function userTokenFromCode(fetcher: Fetch, config: GithubAppConfig,
   return body.access_token;
 }
 
+type UserInstallation = { id: number; account?: { login?: string; id?: number; type?: string } };
+
+/** The most pages of repos (100 each) read to see whether someone manages an installation. */
+const MANAGES_MAX_PAGES = 50;
+
+/**
+ * Whether this person may hand the installation to a company: it is on their own GitHub account, or they administer
+ * every repo it covers, so the company's Sticks get nothing this person could not already do themselves. The App has no
+ * permission to read an organization's members, so their admin right on the repos is what tells.
+ */
+async function managesInstallation(fetcher: Fetch, tokens: InstallationTokens, userToken: string, me: number, i: UserInstallation): Promise<boolean> {
+  if (i.account?.type === "User") return i.account.id === me;
+  const read = async (path: string, token: string) => {
+    const res = await fetcher(`${API}${path}`, { headers: { ...ghHeaders(), authorization: `Bearer ${token}` } });
+    if (res.status >= 500) throw new GithubError("GitHub did not answer. Open Connect GitHub again in a minute.", 502);
+    return res.ok ? ((await res.json()) as { total_count?: number; repositories?: { permissions?: { admin?: boolean } }[] }) : undefined;
+  };
+  let administers = 0;
+  for (let page = 1; ; page++) {
+    if (page > MANAGES_MAX_PAGES) return false;
+    const list = (await read(`/user/installations/${i.id}/repositories?per_page=100&page=${page}`, userToken))?.repositories;
+    if (!list || list.some((r) => r.permissions?.admin !== true)) return false;
+    administers += list.length;
+    if (list.length < 100) break;
+  }
+  if (!administers) return false;
+  const all = (await read("/installation/repositories?per_page=1", await tokens.token(String(i.id))))?.total_count;
+  return typeof all === "number" && administers >= all;
+}
+
+const NOT_YOURS = "Only the owner of that GitHub account, or someone who is an admin of every repository Sticks was given there, can connect it. Nothing was saved.";
+
 /** Moves a table made when a company could hold one installation to one row per (company, installation). */
 let installsTableReady = false;
 export async function ensureInstallsTable(query: SqlQuery): Promise<void> {
@@ -136,8 +169,8 @@ export function resetInstallsTableCheck(): void {
 /**
  * Saves what GitHub sent back. One company can hold several GitHub accounts (Ray 2026-12-14: he connected RokctAI,
  * then sticksplatform, and only the second showed). The installing user's own installations of this App are read with
- * their token, so an id is never trusted alone; the one in the URL (if any) and every other installation of theirs
- * that no other company holds are saved. GitHub sends no installation id when the App was already on the account,
+ * their token, so an id is never trusted alone; the one in the URL (if any) and every other installation they manage
+ * (managesInstallation) that no other company holds are saved. GitHub sends no installation id when the App was already on the account,
  * or when the install waits for an org owner's approval: the first case is caught by this sweep, the second is said.
  */
 export async function saveInstallation(
@@ -151,24 +184,36 @@ export async function saveInstallation(
 ): Promise<string[]> {
   if (installationId && !/^\d{1,20}$/.test(installationId)) throw new GithubError("bad installation_id", 400);
   const userToken = await userTokenFromCode(fetcher, config, code);
-  const mine: { id: number; account?: { login?: string } }[] = [];
+  const asUser = { headers: { ...ghHeaders(), authorization: `Bearer ${userToken}` } };
+  const mine: UserInstallation[] = [];
   for (let page = 1; page <= 10; page++) {
-    const res = await fetcher(`${API}/user/installations?per_page=100&page=${page}`, { headers: { ...ghHeaders(), authorization: `Bearer ${userToken}` } });
+    const res = await fetcher(`${API}/user/installations?per_page=100&page=${page}`, asUser);
     if (!res.ok) throw new GithubError("GitHub would not list your installations", 502);
-    const list = ((await res.json()) as { installations?: { id: number; account?: { login?: string } }[] }).installations ?? [];
+    const list = ((await res.json()) as { installations?: UserInstallation[] }).installations ?? [];
     mine.push(...list);
     if (list.length < 100) break;
   }
   if (installationId && !mine.some((i) => String(i.id) === installationId)) {
     throw new GithubError("That GitHub installation is not one you can manage. Nothing was saved.", 403);
   }
+  const who = await fetcher(`${API}/user`, asUser);
+  const me = who.ok ? ((await who.json()) as { id?: number }).id : undefined;
+  if (typeof me !== "number") throw new GithubError("GitHub would not say who you are. Open Connect GitHub again.", 502);
+  const tokens = new InstallationTokens(config, fetcher);
   await ensureInstallsTable(query);
   const saved: string[] = [];
+  let notTheirs = false;
   for (const i of mine) {
     const id = String(i.id);
-    const taken = (await query(`SELECT org_id FROM sticks_github_installs WHERE installation_id = $1 AND org_id <> $2`, [id, org])) as unknown[];
-    if (taken.length) {
+    const holders = ((await query(`SELECT org_id FROM sticks_github_installs WHERE installation_id = $1`, [id])) as { org_id: string }[]).map((r) => r.org_id);
+    if (holders.some((holder) => holder !== org)) {
       if (id === installationId) throw new GithubError("That GitHub installation is already connected to another company. Nothing was saved.", 403);
+      continue;
+    }
+    // One this company already holds was checked when it was saved.
+    if (!holders.length && !(await managesInstallation(fetcher, tokens, userToken, me, i))) {
+      if (id === installationId) throw new GithubError(NOT_YOURS, 403);
+      notTheirs = true;
       continue;
     }
     const account = i.account?.login ?? null;
@@ -183,7 +228,9 @@ export async function saveInstallation(
     throw new GithubError(
       setupAction === "request"
         ? "GitHub sent your request to the organization's owner. Once they approve it, open Connect GitHub again."
-        : "GitHub did not say which account you installed Sticks on. Open Connect GitHub again and pick the account.",
+        : notTheirs
+          ? NOT_YOURS
+          : "GitHub did not say which account you installed Sticks on. Open Connect GitHub again and pick the account.",
       400,
     );
   }
@@ -232,6 +279,22 @@ const BRANCH = /^(?!.*\.\.)[\w./-]{1,200}$/;
 const SHA = /^[0-9a-f]{40}$/;
 export const LIST_FILES_MAX = 3000;
 
+const ENV_FILE = /^(\.env(rc|\..+)?|.+\.env)$/i;
+const KEY_FILE = /^(\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|credentials(\.json)?|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx|ppk|jks|keystore))$/i;
+const SAMPLE_FILE = /\.(example|sample|template|dist)$/i;
+
+/**
+ * Whether a path in a repo is one that usually holds passwords or keys. A Stick does not open it: what a Stick reads
+ * goes to a model and may end up in a chat, and no job needs the live values. Example files are fine.
+ */
+export function holdsKeys(path: string): boolean {
+  const parts = path.split("/").filter((part) => part && part !== ".");
+  const name = parts.pop() ?? "";
+  if (parts.some((part) => ENV_FILE.test(part))) return true;
+  return !SAMPLE_FILE.test(name) && (ENV_FILE.test(name) || KEY_FILE.test(name));
+}
+const KEYS_CLOSED = "That file usually holds passwords or keys, so a Stick does not open it. Nothing was read. An example file, such as .env.example, is fine.";
+
 function need(args: Record<string, unknown>, key: string, re: RegExp): string {
   const v = String(args[key] ?? "").trim();
   if (!re.test(v)) throw new GithubError(`${key} is required`, 400);
@@ -257,6 +320,7 @@ export function githubCall(op: string, args: Record<string, unknown>): Call {
     case "attach_repo":
       return { method: "GET", path: repo };
     case "read_file":
+      if (holdsKeys(String(args.path ?? ""))) throw new GithubError(KEYS_CLOSED, 403);
       return { method: "GET", path: `${repo}/contents/${filePath()}${q({ ref: opt(args, "ref") })}` };
     case "write_file": {
       const content = String(args.content ?? "");
@@ -389,6 +453,9 @@ export async function runGithubTool(
     await deps.query(`INSERT INTO sticks_github_attached (stick_id, repo, name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [stickId, full, name]);
     return { attached: name, note: `Added ${name} to this chat` };
   }
+  // A link in the repo can lead to such a file under another name: GitHub's answer names the file it read.
+  const readPath = op === "read_file" && !Array.isArray(body) ? (body as { path?: unknown })?.path : undefined;
+  if (typeof readPath === "string" && holdsKeys(readPath)) throw new GithubError(KEYS_CLOSED, 403);
   return shapeReply(op, body);
 }
 
