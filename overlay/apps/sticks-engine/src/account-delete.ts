@@ -9,6 +9,10 @@
 // never holds up the delete. Connections a business shares have no user and are not touched. What a person connects
 // through Pulsar (Gmail, Xero and the rest) is kept there and goes with the Pulsar account (core plugin_connections.py).
 // The hub admin is never deleted (Ray 2026-12-12).
+// Leaving a business (agent queue item 454; POST /internal/users/leave {site, user, apps}): Pulsar posts it when somebody
+// is taken off the business, or their account there is switched off or holds a weaker Sticks role. It ends their sessions,
+// open chats, place and teach links there. Their user row stays, and with it the Sticks they made for the business and the
+// chats, so somebody who is let in again finds them. With apps, what they connected goes too, as with a deleted account.
 import { type BackgroundJob, connectionCleanupJob } from "../../../packages/adapter-kit/src/index.ts";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { engineUserId, type Tenant } from "./tenants.js";
@@ -22,28 +26,63 @@ const LINKED_SIGN_INS = ["mcp_servers", "messaging_installations", "vault_creden
 
 type ConnectionRow = { spaceId: string; connectorId: string; provider: string; providerRef: string };
 
-export async function deleteEngineAccount(
-  query: SqlQuery,
-  tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">,
-  pulsarUser: string,
-  enqueue?: (job: BackgroundJob) => Promise<unknown>,
-): Promise<{ deleted: boolean; emptied: boolean }> {
+/** The engine's id for a person who may be put out; refuses the hub admin and another tenant's ids. */
+function leaverId(tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">, pulsarUser: string): string {
   if (!pulsarUser || pulsarUser.includes("/")) throw new AccountDeleteRefused("bad user");
   if (tenant.platform && pulsarUser === "Administrator") throw new AccountDeleteRefused("hub_admin_cannot_delete");
-  const id = engineUserId(tenant, pulsarUser);
-  const found = (await query(`SELECT 1 FROM "user" WHERE id = $1`, [id])) as unknown[];
-  if (found.length === 0) return { deleted: false, emptied: false };
+  return engineUserId(tenant, pulsarUser);
+}
+
+/** Their sessions, place and the links that work without a session. */
+async function endPlace(query: SqlQuery, id: string): Promise<void> {
+  await query(`DELETE FROM session WHERE "userId" = $1`, [id]);
+  await query(`DELETE FROM member WHERE "userId" = $1`, [id]);
+  await query(`DELETE FROM space_members WHERE "userId" = $1`, [id]);
+  await query(`DELETE FROM sticks_guest WHERE user_id = $1`, [id]);
+  await query(`DELETE FROM sticks_platform_caller WHERE user_id = $1`, [id]);
+  await query(`DELETE FROM sticks_teach_tokens WHERE user_id = $1`, [id]);
+}
+
+/** The app sign-ins with no link to the user row go; returns those whose access is still to be ended at the provider. */
+async function dropSignIns(query: SqlQuery, id: string): Promise<ConnectionRow[]> {
   const connected = (await query(
     `SELECT "spaceId", "connectorId", provider, "providerRef" FROM connections
      WHERE "userId" = $1 AND "spaceId" IS NOT NULL AND "providerRef" <> '' AND status IN ('connected', 'pending', 'error')`,
     [id],
   )) as ConnectionRow[];
   for (const table of UNLINKED_SIGN_INS) await query(`DELETE FROM ${table} WHERE "userId" = $1`, [id]);
-  await query(`DELETE FROM session WHERE "userId" = $1`, [id]);
-  await query(`DELETE FROM member WHERE "userId" = $1`, [id]);
-  await query(`DELETE FROM space_members WHERE "userId" = $1`, [id]);
-  await query(`DELETE FROM sticks_guest WHERE user_id = $1`, [id]);
-  await query(`DELETE FROM sticks_platform_caller WHERE user_id = $1`, [id]);
+  return connected;
+}
+
+/** Puts a person out of the tenant's Sticks. Returns the engine's id for them, so what they have open can be closed. */
+export async function leaveEngine(
+  query: SqlQuery,
+  tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">,
+  pulsarUser: string,
+  apps: boolean,
+  enqueue?: (job: BackgroundJob) => Promise<unknown>,
+): Promise<string> {
+  const id = leaverId(tenant, pulsarUser);
+  await endPlace(query, id);
+  if (apps) {
+    const connected = await dropSignIns(query, id);
+    for (const table of LINKED_SIGN_INS) await query(`DELETE FROM ${table} WHERE "userId" = $1`, [id]);
+    if (enqueue) await endAccess(connected, id, enqueue);
+  }
+  return id;
+}
+
+export async function deleteEngineAccount(
+  query: SqlQuery,
+  tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">,
+  pulsarUser: string,
+  enqueue?: (job: BackgroundJob) => Promise<unknown>,
+): Promise<{ deleted: boolean; emptied: boolean }> {
+  const id = leaverId(tenant, pulsarUser);
+  const found = (await query(`SELECT 1 FROM "user" WHERE id = $1`, [id])) as unknown[];
+  if (found.length === 0) return { deleted: false, emptied: false };
+  const connected = await dropSignIns(query, id);
+  await endPlace(query, id);
   await query(`DELETE FROM account WHERE "userId" = $1`, [id]);
   const result = await dropUserRow(query, id);
   if (enqueue) await endAccess(connected, id, enqueue);

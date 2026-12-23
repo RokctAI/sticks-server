@@ -23,6 +23,15 @@ function deps(reserve: { ok: boolean; block_micros?: number; reason?: string } =
 }
 
 describe("voice proxy", () => {
+  it("refuses the token of somebody who left the organization", async () => {
+    const t = deps();
+    const ask = (belongs: boolean) =>
+      forwardVoice({ ...t.d, belongs: async (who) => belongs && who.user === "acme/Thandi" && who.org === "org-a" }, "models", new Request("http://e/x", { headers: auth }));
+    expect((await ask(false)).status).toBe(401);
+    expect(t.sent).toHaveLength(0);
+    expect((await ask(true)).status).toBe(200);
+  });
+
   it("forwards speech with the gateway key and charges credits", async () => {
     const t = deps();
     const r = await forwardVoice(t.d, "audio/speech", new Request("http://e/x", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{}" }));
