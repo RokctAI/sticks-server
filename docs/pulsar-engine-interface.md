@@ -182,6 +182,22 @@ wrap up, never stop at zero and have no assigned share. The hub's Pulsar still m
 
 The app reads `GET /internal/storage` (signed in): `{used_bytes, photos_bytes, files_bytes, quota_bytes, percent, warn_percent, state}` with `state` `ok`, `warn` (at or past `warn_percent`), `full` (100) or `unknown` (Pulsar did not answer: no warning shown). Used bytes are the sum of `artifacts.size` in the person's organization. Photos and files are listed and deleted with upstream's `artifacts.listSpace` and `artifacts.remove`.
 
+## 5b. A person's home on the website (Ray, 2026-12-22; built)
+
+`GET /internal/home` (signed in; a guest gets 401), with `?tz=<time zone>` for the days: `{waiting: {count, first},
+credits: {total, days: [{date, credits}]} | null, tasks: {open, doing}}`. `first` is the question that waited longest:
+`{question, site, answer_by, asked_at, message, stick: {id, name, role, color, pronouns}}`. Only a run of the person's own is
+a question for them. Credits are the last 30 days: the whole business for its owner and admins, their own for anyone else, null
+where runs are not metered. The platform's owner, in the platform's own business, also gets `platform: {credits,
+claude_spent_usd}`: every business's credits, and with `&since=<date>` what Claude models cost since then. Code: `home.ts`.
+
+`GET /internal/waiting` (signed in): `{items: [...]}`, every question that waits for the person, the oldest first. Each has what
+`first` has, and `full` (the whole question), `said` (what the Stick wrote above it), `detail`, `draft` (`{kind, to, subject,
+body, reply_to, files}` for an email, message, post or tender, else null), `options: [{id, label}]`, `typed` (their own words are
+an answer too) and `in_app` (only the app can take the answer: a password, a code, a card or another secret).
+`POST /internal/waiting/answer` with `{message, option}` or `{message, text}` sends one answer as the person: 200 `{answered:
+true}`, 409 `not_waiting`, 400 `not_an_answer`, 502 `not_sent` with a `reason`. Code: `waiting.ts`.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.
