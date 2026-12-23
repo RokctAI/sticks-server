@@ -7,7 +7,7 @@ import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
-import { sticksWholeQuestion } from "../../../packages/adapters/src/runs/turn/run-turn-pause.ts";
+import { resumeActions, sticksChoiceLabel, sticksWholeQuestion } from "../../../packages/adapters/src/runs/turn/run-turn-pause.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import type { NodeEnv } from "./serve.js";
@@ -50,9 +50,14 @@ describe("a list of choices (agent queue item 749)", () => {
   /** The Stick waits in `threadId` with a list of choices, as ask_user leaves it. */
   const asks = async (bot: { id: string; spaceId: string }, userId: string, threadId: string) => {
     const task = await prisma.task.create({ data: { spaceId: bot.spaceId, userId, botId: bot.id, threadId, prompt: "A job.", status: "waiting_input" } });
-    const run = await prisma.run.create({ data: { spaceId: bot.spaceId, userId, botId: bot.id, threadId, taskId: task.id, status: "waiting_input", trigger: "user" } });
+    const offered = [
+      { id: "choice-1", label: "Send it: today", reason: "They asked for it: the price ends on Friday." },
+      { id: "choice-2", label: "Wait until Monday", reason: "Mr Naidoo is back then." },
+    ];
+    const checkpoint = JSON.stringify({ kind: "choice_ask_v1", actions: resumeActions(offered) });
+    const run = await prisma.run.create({ data: { spaceId: bot.spaceId, userId, botId: bot.id, threadId, taskId: task.id, status: "waiting_input", trigger: "user", checkpoint } });
     const seq = await prisma.message.count({ where: { threadId } });
-    const actions = [{ id: "choice-1", label: "Send it today" }, { id: "choice-2", label: "Wait until Monday" }];
+    const actions = offered.map(({ id, label, reason }) => ({ id, label: sticksChoiceLabel(label, reason) }));
     const blocks = [{ kind: "ask", text: sticksWholeQuestion("What about this quote?", "Quote 0042: 12 water tanks."), status: "pending", actions }];
     const message = await prisma.message.create({ data: { threadId, runId: run.id, botId: bot.id, seq: seq + 1, role: "bot", blocks: blocks as never } });
     return { runId: run.id, messageId: message.id };
@@ -102,10 +107,11 @@ describe("a list of choices (agent queue item 749)", () => {
     const groupId = String(team.body.id);
     const teamThread = await prisma.thread.findFirstOrThrow({ where: { groupId } });
 
-    for (const [chat, threadId, answer, kept] of [
-      [{ botId: thandi.id }, own.id, "choice-2", "choice-2"],
+    // The last one is what the Stick reads: its own option, without the reason the card shows under it.
+    for (const [chat, threadId, answer, told] of [
+      [{ botId: thandi.id }, own.id, "choice-2", "Selected choice choice-2: Wait until Monday"],
       [{ botId: thandi.id }, own.id, "Ask Mr Naidoo first", "Ask Mr Naidoo first"],
-      [{ groupId }, teamThread.id, "choice-1", "choice-1"],
+      [{ groupId }, teamThread.id, "choice-1", "Selected choice choice-1: Send it: today"],
       [{ groupId }, teamThread.id, "Ask Mr Naidoo first", "Ask Mr Naidoo first"],
     ] as const) {
       const ask = await asks(thandi, owner, threadId);
@@ -117,13 +123,35 @@ describe("a list of choices (agent queue item 749)", () => {
       if ("groupId" in chat) expect(message?.botId).toBe(thandi.id);
       expect((await rpc("threads/answer", { ...chat, ...ask, answer })).status).toBe(200);
       const block = ((await prisma.message.findUniqueOrThrow({ where: { id: ask.messageId } })).blocks as { status: string; answer: string }[])[0]!;
-      expect(block).toMatchObject({ status: "answered", answer: kept });
-      expect((await prisma.run.findUniqueOrThrow({ where: { id: ask.runId } })).status).not.toBe("waiting_input");
+      expect(block).toMatchObject({ status: "answered", answer });
+      const run = await prisma.run.findUniqueOrThrow({ where: { id: ask.runId }, include: { task: true } });
+      expect(run.status).not.toBe("waiting_input");
+      expect(run.task?.prompt).toBe(told);
     }
   }, 120_000);
 
   it("puts what the choices are about into the question", () => {
     expect(sticksWholeQuestion("Which one?", "\nThe first is cheaper.\n")).toBe("Which one?\n\nThe first is cheaper.");
     expect(sticksWholeQuestion("Which one?", undefined)).toBe("Which one?");
+  });
+
+  // How the Sticks app (1.2.49, inbox_screen.dart `_parts`) splits a choice into its name and the small grey words under it.
+  const drawn = (label: string) => {
+    const parts = /^(.{2,60}?)(?::\s+| [-\u2013\u2014] )(.{12,})$/s.exec(label);
+    return parts ? [parts[1], parts[2]] : [label];
+  };
+
+  it("puts the reason for a choice under it, and never splits the choice itself", () => {
+    expect(drawn(sticksChoiceLabel("Wait until Monday", "Mr Naidoo is back then."))).toEqual(["Wait until Monday", "Mr Naidoo is back then."]);
+    for (const name of ["Reply to: Mr Naidoo at Cape Town Traders", "Full price - no discount at all", "Full price \u2013 no discount at all", "Meet at 10:30 tomorrow"]) {
+      const [title, reason] = drawn(sticksChoiceLabel(name, "It costs R200: half now - half later."));
+      // The kept-together characters are ones nobody sees; the words are the Stick's own.
+      expect([title, reason].map((words) => words?.replace(/\u2060/g, "").replace(/\u00a0/g, " "))).toEqual([name, "It costs R200: half now - half later."]);
+    }
+    expect(drawn(sticksChoiceLabel("Wait:", "Mr Naidoo\n is back then."))).toEqual(["Wait", "Mr Naidoo is back then."]);
+  });
+
+  it("leaves a choice without a reason as the Stick wrote it", () => {
+    for (const none of [undefined, "", "  "]) expect(sticksChoiceLabel("Wait until Monday", none)).toBe("Wait until Monday");
   });
 });

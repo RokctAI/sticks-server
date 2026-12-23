@@ -4,35 +4,98 @@ Date: Wed, 23 Dec 2026 11:24:04 +0000
 Subject: [PATCH] Sticks: a list of choices says what it is about
 
 A Stick asks its person to pick with ask_user: a question, two to four choices,
-and the explanation in `detail`. The Sticks app draws the question and the
+and an explanation in `detail`. The Sticks app draws the question and the
 choices and never the lines under it, so a person picked without reading what
-the choices were about. The explanation now stands in the question itself, for
-every app and for the website (agent queue item 749). A notification still
-carries only the question. Built by Claude Duet.
----
- packages/adapters/src/runs/turn/run-turn-pause.ts | 13 +++++++++----
- 1 file changed, 9 insertions(+), 4 deletions(-)
+the choices were about (agent queue item 749).
 
+Why one would pick an option now has its own place, `reasons`: one short line
+per option. It goes out as "option: reason", which the Sticks app already draws
+as the option with the reason in small grey words under it. The answer still
+goes by the option's id, and the Stick gets its own option back without the
+reason. A colon or a dash inside an option or a reason never splits it. What
+belongs to no single option stays in `detail`, which now stands in the question
+itself. A notification still carries only the question. Built by Claude Duet.
+---
+ packages/adapter-kit/src/agent-runtime.ts     |  3 +-
+ .../adapters/src/runs/turn/run-turn-pause.ts  | 43 ++++++++++++++++---
+ .../src/runs/turn/turn-checkpoint.test.ts     |  4 ++
+ .../src/runtime/pi/pi-runtime-choice.test.ts  | 33 ++++++++++++++
+ .../pi/tools/pi-runtime-tool-parameters.ts    |  2 +
+ .../src/runtime/pi/tools/pi-runtime-tools.ts  | 27 ++++++++++++
+ .../builtin-conversation.tool-definition.ts   |  3 +-
+ 7 files changed, 106 insertions(+), 9 deletions(-)
+
+diff --git a/packages/adapter-kit/src/agent-runtime.ts b/packages/adapter-kit/src/agent-runtime.ts
+index 60d0183..638dfa6 100644
+--- a/packages/adapter-kit/src/agent-runtime.ts
++++ b/packages/adapter-kit/src/agent-runtime.ts
+@@ -434,7 +434,8 @@ export type AgentRuntimeEvent =
+       executionId?: string;
+       text: string;
+       detail?: string;
+-      actions?: Array<{ id: string; label: string }>;
++      /** Sticks (patch 0095): `reason` is shown small under its option, and is never part of the answer. */
++      actions?: Array<{ id: string; label: string; reason?: string }>;
+     }
+   | { type: "takeover"; reason: string; executionId?: string }
+   | ({
 diff --git a/packages/adapters/src/runs/turn/run-turn-pause.ts b/packages/adapters/src/runs/turn/run-turn-pause.ts
-index 02a079e..74081ff 100644
+index 02a079e..7c7e86c 100644
 --- a/packages/adapters/src/runs/turn/run-turn-pause.ts
 +++ b/packages/adapters/src/runs/turn/run-turn-pause.ts
-@@ -27,6 +27,14 @@ export function resumeActions(actions: RuntimeEvent<"ask">["actions"], coordinat
-   return actions?.map(({ id, label }) => ({ id, label: redactSecrets(label, coordinates) }));
- }
+@@ -23,8 +23,37 @@ import type { RuntimeEvent } from "./run-turn.js";
  
+ /** The resume prompt can use ordinary private labels, but a one-time fix expires with the turn. */
+ export function resumeActions(actions: RuntimeEvent<"ask">["actions"], coordinates?: string[]) {
+-  if (!coordinates?.length) return actions;
+-  return actions?.map(({ id, label }) => ({ id, label: redactSecrets(label, coordinates) }));
++  // Sticks (patch 0095): the option as the Stick wrote it, without the reason the card shows under it.
++  return actions?.map(({ id, label }) => ({
++    id,
++    label: coordinates?.length ? redactSecrets(label, coordinates) : label,
++  }));
++}
++
 +/**
 + * Sticks (patch 0095): the words a Stick puts under its question stand in the question itself. The Sticks app draws a
-+ * question with its choices, and never the lines under it, so a person picked without reading what the choices are about.
++ * question with its choices, and never the lines under it, so they were never read. Only what belongs to no single
++ * option goes here; why to pick one stands under it (sticksChoiceLabel).
 + */
 +export function sticksWholeQuestion(text: string, detail: string | undefined): string {
 +  return [text.trim(), detail?.trim()].filter(Boolean).join("\n\n");
 +}
 +
++/**
++ * Sticks (patch 0095): an option with its reason, as the app draws it: "Name: reason" is the name, and the
++ * reason in small grey words under it. The app splits at the first ": " or " - ", so one inside the name or the reason
++ * is kept together with characters nobody sees: a word joiner after the colon, a no-break space before the dash.
++ */
++export function sticksChoiceLabel(label: string, reason: string | undefined): string {
++  const why = reason?.trim();
++  if (!why) return label;
++  const whole = (words: string) =>
++    words
++      .replace(/\s+/g, " ")
++      .trim()
++      .replace(/:(?= )/g, ":\u2060")
++      .replace(/ (?=[-\u2013\u2014] )/g, "\u00a0");
++  return `${whole(label).replace(/:$/, "")}: ${whole(why)}`;
+ }
+ 
  export async function pauseForAnswer(ctx: RunContext, event: RuntimeEvent<"ask">) {
-   const { deps, run, runId, bot, thread, workerId, fence } = ctx;
-   if (!(await renewRunLease(deps, runId, workerId, fence))) return;
-@@ -55,10 +63,7 @@ export async function pauseForAnswer(ctx: RunContext, event: RuntimeEvent<"ask">
+@@ -38,7 +67,10 @@ export async function pauseForAnswer(ctx: RunContext, event: RuntimeEvent<"ask">
+     : event.detail;
+   const safeActions = event.actions?.map((action) => ({
+     id: action.id,
+-    label: redactSecrets(action.label, ctx.secrets),
++    label: sticksChoiceLabel(
++      redactSecrets(action.label, ctx.secrets),
++      action.reason && redactSecrets(action.reason, ctx.secrets),
++    ),
+   }));
+   await ctx.computer.checkpoint.flush();
+   await persistTurnCheckpoint(ctx, event.executionId);
+@@ -55,10 +87,7 @@ export async function pauseForAnswer(ctx: RunContext, event: RuntimeEvent<"ask">
      blocks: [
        {
          kind: "ask",
@@ -44,6 +107,186 @@ index 02a079e..74081ff 100644
          status: "pending",
          actions: (await isFirstBotOpening(ctx))
            ? [...(safeActions ?? []), IMPORT_ACTION]
+diff --git a/packages/adapters/src/runs/turn/turn-checkpoint.test.ts b/packages/adapters/src/runs/turn/turn-checkpoint.test.ts
+index 12ccc49..5839c14 100644
+--- a/packages/adapters/src/runs/turn/turn-checkpoint.test.ts
++++ b/packages/adapters/src/runs/turn/turn-checkpoint.test.ts
+@@ -43,6 +43,10 @@ describe("turn checkpoint", () => {
+       actions[1],
+     ]);
+     expect(resumeActions(actions)).toEqual(actions);
++    // Sticks (patch 0095): the Stick gets its own option back, not the reason under it.
++    expect(resumeActions([{ id: "choice-1", label: "Home", reason: "It is closer." }])).toEqual([
++      { id: "choice-1", label: "Home" },
++    ]);
+   });
+ 
+   it.each(["ask_user", "use_tool"])("keeps a redacted %s waiting for its answer", (name) => {
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime-choice.test.ts b/packages/adapters/src/runtime/pi/pi-runtime-choice.test.ts
+index b628f2c..03b731f 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime-choice.test.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime-choice.test.ts
+@@ -5,6 +5,7 @@ const fakeAgentState = vi.hoisted(() => ({
+   question: "Which city should I use?" as string,
+   options: ["Berlin", "Seoul", "Toronto"],
+   detail: undefined as string | undefined,
++  reasons: undefined as unknown,
+   narration: "",
+   tools: [] as Array<{
+     name: string;
+@@ -46,6 +47,7 @@ vi.mock("@earendil-works/pi-agent-core", () => ({
+         question: fakeAgentState.question,
+         options: fakeAgentState.options,
+         ...(fakeAgentState.detail === undefined ? {} : { detail: fakeAgentState.detail }),
++        ...(fakeAgentState.reasons === undefined ? {} : { reasons: fakeAgentState.reasons }),
+       };
+       const args = askUser.prepareArguments?.(raw) ?? raw;
+       await askUser.execute("call-choice-1", args);
+@@ -117,6 +119,7 @@ describe("Pi choice asks", () => {
+     fakeAgentState.tools = [];
+     fakeAgentState.options = ["Berlin", "Seoul", "Toronto"];
+     fakeAgentState.detail = undefined;
++    fakeAgentState.reasons = undefined;
+     fakeAgentState.narration = "";
+     fakeAgentState.question = "Which city should I use?";
+   });
+@@ -161,6 +164,36 @@ describe("Pi choice asks", () => {
+     });
+   });
+ 
++  // Sticks (patch 0095): the card shows each reason under its option.
++  it("carries a reason per option, without secrets, and leaves out an empty one", async () => {
++    fakeAgentState.reasons = ["Cheapest,\n with sk-test-1", "", "x".repeat(200)];
++    const events: AgentRuntimeEvent[] = [];
++
++    for await (const event of new PiAgentRuntime().run(
++      { ...runRequest, secrets: ["sk-test-1"] },
++      runContext,
++    ))
++      events.push(event);
++
++    expect(events.find((event) => event.type === "ask")).toMatchObject({
++      actions: [
++        { id: "choice-1", label: "Berlin", reason: "Cheapest, with [redacted]" },
++        { id: "choice-2", label: "Seoul" },
++        { id: "choice-3", label: "Toronto", reason: `${"x".repeat(119)}…` },
++      ],
++    });
++  });
++
++  it("rejects reasons that don't match the options one for one", async () => {
++    fakeAgentState.reasons = ["Only one"];
++    const events: AgentRuntimeEvent[] = [];
++
++    await expect(async () => {
++      for await (const event of new PiAgentRuntime().run(runRequest, runContext)) events.push(event);
++    }).rejects.toThrow("one reason per option");
++    expect(events.some((event) => event.type === "ask")).toBe(false);
++  });
++
+   it.each([
+     { question: "Shall I send the letter like this?", detail: undefined },
+     { question: "Should I send this draft?", detail: "  " },
+diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
+index 6399efb..a1ec9b8 100644
+--- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
++++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
+@@ -82,6 +82,8 @@ function builtinParameters(tool: ConnectorTool) {
+         maxItems: 4,
+         uniqueItems: true,
+       }),
++      // Sticks (patch 0095): why one would pick each option, in the same order.
++      reasons: Type.Optional(Type.Array(Type.String({ maxLength: 120 }), { maxItems: 4 })),
+     });
+   }
+   if (tool.name === "shell" || tool.name === "user_computer_shell") {
+diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
+index 74a1dc1..8e1bfb7 100644
+--- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
++++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
+@@ -291,6 +291,10 @@ function toAgentTool(
+           // Keep a missing/invalid options value as-is so schema minItems can reject it;
+           // coercing to [] would look like a valid empty list upstream.
+           options,
++          // Sticks (patch 0095): redacted like the detail, before the arguments are recorded.
++          ...(Array.isArray(raw.reasons) && raw.reasons.some((reason) => String(reason ?? "").trim())
++            ? { reasons: redactedAskUserReasons(raw.reasons, host.request.secrets) }
++            : {}),
+         };
+       }
+       if (tool.name === "request_secret") {
+@@ -464,6 +468,12 @@ function toAgentTool(
+                 ) {
+                   throw new Error("ask_user requires two to four unique, non-empty options");
+                 }
++                const reasons = Array.isArray(args.reasons) ? args.reasons.map(String) : [];
++                if (reasons.length > 0 && reasons.length !== options.length) {
++                  throw new Error(
++                    'ask_user needs one reason per option, in the same order ("" for an option without one), or no reasons.',
++                  );
++                }
+                 if (typeof args.question !== "string" || args.question.trim().length === 0) {
+                   // A blank question is a card nobody can answer, not a way to end quietly.
+                   throw new Error(
+@@ -500,6 +510,7 @@ function toAgentTool(
+                   actions: options.map((label, index) => ({
+                     id: `choice-${index + 1}`,
+                     label,
++                    ...(reasons[index]?.trim() ? { reason: reasons[index].trim() } : {}),
+                   })),
+                 });
+                 return {
+@@ -774,6 +785,19 @@ export function toolCallBudgetExceededMessage(limit: number) {
+  * itself: on the card, in the turn checkpoint and in the recorded session. Redact and cap
+  * it once, at the argument boundary, so every downstream copy holds the safe value.
+  */
++/** Sticks (patch 0095): the reasons under the options, without secrets and short enough to stand there. */
++export function redactedAskUserReasons(
++  reasons: readonly unknown[],
++  secrets: readonly string[] | undefined,
++): string[] {
++  return reasons.map((reason) => {
++    const line = redactSecrets(typeof reason === "string" ? reason : "", secrets ?? [])
++      .replace(/\s+/g, " ")
++      .trim();
++    return line.length <= 120 ? line : `${line.slice(0, 119).replace(/[\ud800-\udbff]$/, "")}…`;
++  });
++}
++
+ export function redactedAskUserDetail(
+   detail: string,
+   secrets: readonly string[] | undefined,
+@@ -835,6 +859,9 @@ export function redactAskUserDetailInMessage(
+       // it); drop it here too, so no kept copy holds the raw value.
+       delete args.detail;
+     }
++    // Sticks (patch 0095): the reasons under the options, the same way.
++    if (Array.isArray(args.reasons)) args.reasons = redactedAskUserReasons(args.reasons, secrets);
++    else if ("reasons" in args) delete args.reasons;
+   }
+ }
+ 
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index 06b69bc..fda7c18 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -148,7 +148,7 @@ export const conversationTools: ConnectorTool[] = [
+   {
+     name: "ask_user",
+     description:
+-      "Ask the user one short multiple-choice question with tappable options; they can still type their own. Put context in `detail`. Never use this to preview or confirm an email, message, or other tool call — call that tool directly so its review card handles approval.",
++      "Ask the user one short multiple-choice question with tappable options; they can still type their own. When you know why someone would pick an option, or what it costs them, say so in `reasons`: one short line per option, in the same order (\"\" for none). It stands small under that option, so don't repeat it in the question, `detail` or your message. Put context that belongs to no single option in `detail`. Never use this to preview or confirm an email, message, or other tool call — call that tool directly so its review card handles approval.",
+     inputSchema: {
+       type: "object",
+       properties: {
+@@ -161,6 +161,7 @@ export const conversationTools: ConnectorTool[] = [
+           maxItems: 4,
+           uniqueItems: true,
+         },
++        reasons: { type: "array", items: { type: "string", maxLength: 120 }, maxItems: 4 },
+       },
+       required: ["question", "options"],
+     },
 -- 
 2.43.0
 
