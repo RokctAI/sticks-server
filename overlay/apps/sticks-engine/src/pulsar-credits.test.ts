@@ -79,6 +79,9 @@ describe("credits from Pulsar (brief task 12)", () => {
     expect(new CreditsRefused("stick_daily_cap").message).toContain("tomorrow");
     expect(new CreditsRefused("service_unavailable").message).toBe("Sticks is not available right now. Your work so far is saved. Please try again a little later.");
     expect(new CreditsRefused("platform balance 0.00 USD").message).not.toContain("USD");
+    // A stopped plan (agent queue item 496): not "out of credits", since buying some would not help.
+    expect(new CreditsRefused("plan_stopped").message).toContain("plan is not paid");
+    expect(new CreditsRefused("plan_stopped").message).not.toContain("credit");
   });
 
   it("resumes Sticks stopped for credits when credits renew, not after an outage", async () => {
@@ -92,8 +95,9 @@ describe("credits from Pulsar (brief task 12)", () => {
     expect(await recordCreditPause(query, "b1", "tenant_credits_exhausted")).toBe(true);
     expect(await recordCreditPause(query, "b2", "stick_daily_cap")).toBe(true);
     expect(await recordCreditPause(query, "b3", "service_unavailable")).toBe(false);
+    expect(await recordCreditPause(query, "b4", "plan_stopped")).toBe(true);
     const woke: string[] = [];
-    expect(await resumeAfterRenewal(query, "cycle", async (b) => void woke.push(b))).toEqual(["b1"]);
+    expect(await resumeAfterRenewal(query, "cycle", async (b) => void woke.push(b))).toEqual(["b1", "b4"]);
     expect(await resumeAfterRenewal(query, "day", async (b) => void woke.push(b))).toEqual(["b2"]);
     expect(paused.size).toBe(0);
   });
@@ -124,6 +128,16 @@ describe("credits state for the app", () => {
     expect(await creditsState(query)).toEqual({ state: "out" });
     await recordRenewal(query, "cycle", at(5));
     expect(await creditsState(query)).toEqual({ state: "back" });
+  });
+
+  it("a stopped plan is not shown as out of credits, and hides no real shortage", async () => {
+    const { paused, query } = memory();
+    paused.push({ reason: "plan_stopped", paused_at: at(0) });
+    expect(await creditsState(query)).toEqual({ state: "ok" });
+    await recordRenewal(query, "cycle", at(5));
+    expect(await creditsState(query)).toEqual({ state: "ok" });
+    paused.push({ reason: "tenant_credits_exhausted", paused_at: at(6) });
+    expect(await creditsState(query)).toEqual({ state: "out" });
   });
 
   it("a day renewal does not bring tenant credits back, a cycle renewal does", async () => {

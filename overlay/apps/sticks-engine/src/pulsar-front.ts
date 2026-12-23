@@ -127,7 +127,8 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
       if (isClosedAuthPath(url.pathname)) return json(404, { error: "not found" });
       // Who is asking goes on this request's access-log line (access-log.ts).
       const presented = sessionTokenFrom(request.headers);
-      if (presented) noteAccessor({ session: sessionFingerprint(presented), ...(await sessionIdentity(deps.query, presented).catch(() => ({}))) });
+      const who: { user?: string; org?: string } = presented ? await sessionIdentity(deps.query, presented).catch(() => ({})) : {};
+      if (presented) noteAccessor({ session: sessionFingerprint(presented), ...who });
       // During a docker move nothing new starts; the app retries after resume (drain.ts).
       if (refusedWhileDraining(drainFlag.draining, request.method, url.pathname)) return json(503, { error: "moving", retry: true });
       // One tenant being moved (drain {site}): only its own writes are refused; other tenants keep working.
@@ -143,7 +144,7 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           if (await isGuestSession(deps.query, raw, now())) return json(403, { error: "guests may only read" });
         }
       }
-      return countStream(await inner.fetch(request, env));
+      return countStream(await inner.fetch(request, env), undefined, who.user);
     },
   };
 }

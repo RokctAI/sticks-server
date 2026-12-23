@@ -33,6 +33,17 @@ describe("use this computer", () => {
     expect(oc.status("s1").in_use).toBe(false);
   });
 
+  it("somebody who leaves takes their own computers back, and nobody else's", async () => {
+    const oc = new OwnerComputer();
+    oc.allow("s1", "org", "u1", "pc-1");
+    oc.allow("s2", "org", "u1", "pc-1");
+    oc.allow("s3", "org", "u2", "pc-2");
+    const asked = oc.act("s1", { action: "screenshot" });
+    oc.endFor("u1");
+    await expect(asked).resolves.toMatchObject({ ok: false });
+    expect(["s1", "s2", "s3"].map((s) => oc.status(s).in_use)).toEqual([false, false, true]);
+  });
+
   it("closing the app (no heartbeat) ends the grant", async () => {
     let now = 0;
     const oc = new OwnerComputer(() => now);

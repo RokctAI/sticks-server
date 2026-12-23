@@ -102,6 +102,19 @@ engine's `sticks_guest` table at sign-in.
   Password, emailed code, passkey, SSO and sign-up are therefore unreachable.
 - The engine needs `STICKS_TENANT` (the tenant id in tokens) and `STICKS_TENANT_SITE` (the sender id).
 
+### Leaving (agent queue items 403, 427 and 454, built)
+
+Both calls need the engine secret or the docker's own caller key, and Pulsar repeats them until the engine answers 200
+(core `pulsar.engine_forget`).
+
+- `POST /internal/users/delete` with `{site, user}`: the account was deleted. The engine erases the person and the apps
+  they connected.
+- `POST /internal/users/leave` with `{site, user, apps}`: the person was taken off the business, or their account there is
+  switched off, or their Sticks role is gone or weaker. The engine ends their sessions, open chats, place in the space,
+  teach links and "Use this computer". The Sticks they made and the chats stay with the business. With `apps: true` what
+  they connected goes too. A later sign-in, with the role Pulsar signs then, lets them in again.
+- Neither touches another business's people, and both refuse `Administrator` of the platform's own tenant (403).
+
 ## 4. Settings from Pulsar (task 11, built)
 
 - Push: `POST /internal/settings` with `Authorization: Bearer <engine secret>` (`/run/secrets/engine_secret`).
@@ -143,7 +156,9 @@ The engine calls Pulsar over the unix socket in `STICKS_PULSAR_SOCKET`. Each cal
 | `/credits/remove_card` | `{card}` | `{ok}`. The app calls it through `POST /internal/credits/remove_card`. |
 
 **Refusal reasons** (`reason`): `tenant_credits_exhausted` (the tenant's wallet is empty), `stick_daily_cap` (the Stick's
-daily cap), `service_unavailable` (our platform balance or a model provider is out; Pulsar must refuse rather than let
+daily cap), `plan_stopped` (the business's plan is not paid, or has ended; its Sticks wait and are woken by
+`/internal/credits/renewed` when it is open again, and `GET /internal/credits` does not call it out of credits),
+`service_unavailable` (our platform balance or a model provider is out; Pulsar must refuse rather than let
 tenants draw on an empty platform account). The engine never shows the reason itself: the person sees a friendly
 message (`friendlyCreditsMessage`) that never mentions our balance. Work done before a refusal is kept, and settle
 charges only what ran.
@@ -174,6 +189,22 @@ wrap up, never stop at zero and have no assigned share. The hub's Pulsar still m
 | `/storage/quota` | `{}` | `{ok: true, quota_gb, warn_percent}`, or `{ok: false, reason: "no_quota"}`, from the hub settings control pushes for the tenant's plan (`storage_quota_gb`, 0.5 on Free up to 50 on Ultra; `quota_warn_percent`, default 80). |
 
 The app reads `GET /internal/storage` (signed in): `{used_bytes, photos_bytes, files_bytes, quota_bytes, percent, warn_percent, state}` with `state` `ok`, `warn` (at or past `warn_percent`), `full` (100) or `unknown` (Pulsar did not answer: no warning shown). Used bytes are the sum of `artifacts.size` in the person's organization. Photos and files are listed and deleted with upstream's `artifacts.listSpace` and `artifacts.remove`.
+
+## 5b. A person's home on the website (Ray, 2026-12-22; built)
+
+`GET /internal/home` (signed in; a guest gets 401), with `?tz=<time zone>` for the days: `{waiting: {count, first},
+credits: {total, days: [{date, credits}]} | null, tasks: {open, doing}}`. `first` is the question that waited longest:
+`{question, site, answer_by, asked_at, message, stick: {id, name, role, color, pronouns}}`. Only a run of the person's own is
+a question for them. Credits are the last 30 days: the whole business for its owner and admins, their own for anyone else, null
+where runs are not metered. The platform's owner, in the platform's own business, also gets `platform: {credits,
+claude_spent_usd}`: every business's credits, and with `&since=<date>` what Claude models cost since then. Code: `home.ts`.
+
+`GET /internal/waiting` (signed in): `{items: [...]}`, every question that waits for the person, the oldest first. Each has what
+`first` has, and `full` (the whole question), `said` (what the Stick wrote above it), `detail`, `draft` (`{kind, to, subject,
+body, reply_to, files}` for an email, message, post or tender, else null), `options: [{id, label}]`, `typed` (their own words are
+an answer too) and `in_app` (only the app can take the answer: a password, a code, a card or another secret).
+`POST /internal/waiting/answer` with `{message, option}` or `{message, text}` sends one answer as the person: 200 `{answered:
+true}`, 409 `not_waiting`, 400 `not_an_answer`, 502 `not_sent` with a `reason`. Code: `waiting.ts`.
 
 ## 6. Later sections (not yet written)
 

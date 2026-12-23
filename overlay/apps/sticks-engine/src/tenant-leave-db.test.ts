@@ -152,6 +152,19 @@ describe("a business that leaves, on a real database (agent queue items 466 and 
     await vi.waitFor(async () => expect(await rowsOf("initech")).toEqual({}), { timeout: 60_000, interval: 250 });
   }, 90_000);
 
+  it("one that was erased and started again is a new business: switched off, it is not erased on the old day", async () => {
+    await vi.waitFor(async () => expect(await (await leave({ site: "initech.usesticks.com", keep_days: 0 })).json()).toEqual({ erase_at: null, erased: true }), { timeout: 60_000, interval: 250 });
+    const old = spaces.initech;
+    await business("initech");
+    expect(spaces.initech).not.toBe(old);
+    expect(await (await leave({ site: "initech.usesticks.com" })).json()).toEqual({ erase_at: null, erased: false });
+    expect(await eraseDueTenants(handles.sql, hooks, new Date(Date.now() + 400 * DAY))).toEqual({ erased: [], failed: [] });
+    expect(await prisma.message.count({ where: { thread: { spaceId: spaces.initech! } } })).toBe(1);
+    await leave({ site: "initech.usesticks.com", keep_days: 1 });
+    expect(await eraseDueTenants(handles.sql, hooks, new Date(Date.now() + 2 * DAY))).toEqual({ erased: ["initech.usesticks.com"], failed: [] });
+    expect(await rowsOf("initech")).toEqual({});
+  }, 90_000);
+
   it("never the platform's own business, an address it does not know, or without the engine secret", async () => {
     const own = await rowsOf("sticks-platforms");
     expect((await leave({ site: "sticks-platforms.usesticks.com", keep_days: 0 })).status).toBe(403);

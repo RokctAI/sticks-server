@@ -91,6 +91,8 @@ export function serveFetch(app: FetchApp, port: number, host: string): Server {
     // Every request gets an access-log line (access-log.ts), written when the response finishes or the client goes.
     const record: AccessRecord = { id: requestId(req.headers["x-request-id"]) };
     const started = performance.now();
+    // The address belongs to the connection, which may be gone by the time the line is written.
+    const ip = req.socket.remoteAddress;
     let bytes = 0;
     const write = res.write.bind(res);
     res.write = ((chunk: unknown, ...rest: unknown[]) => {
@@ -102,7 +104,7 @@ export function serveFetch(app: FetchApp, port: number, host: string): Server {
       writeAccessLine({
         kind: "access", at: new Date().toISOString(), ...record, method: req.method ?? "GET", path: pathOnly(req.url),
         status: res.writableFinished ? res.statusCode : 499, bytes, ms: Math.round(performance.now() - started),
-        ip: req.socket.remoteAddress,
+        ip,
       });
     });
     void accessScope.run(record, async () => {

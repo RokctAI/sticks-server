@@ -53,7 +53,8 @@ export function keepDays(value: unknown): number | undefined {
   return value;
 }
 
-/** Records that the business at `site` has left and stops it. Asked again, it only moves the day of the erase. */
+/** Records that the business at `site` has left and stops it. Asked again, it only moves the day of the erase; one that
+ *  was erased and started again (queue item 815) leaves anew, with no day from the time before. */
 export async function tenantLeaves(query: SqlQuery, site: string, days: number | undefined, hooks: LeaveHooks, now = new Date()): Promise<{ erase_at: string | null; erased: boolean }> {
   const t = await tenantBySite(query, site);
   if (!t) {
@@ -67,8 +68,10 @@ export async function tenantLeaves(query: SqlQuery, site: string, days: number |
     query,
     `INSERT INTO sticks_tenants_leaving (site, tenant, org_id, left_at, erase_at, space_ids)
      VALUES ($1, $2, $3, $4, $5, ARRAY(SELECT id FROM spaces WHERE "organizationId" = $3))
-     ON CONFLICT (site) DO UPDATE SET tenant = $2, org_id = $3, erased_at = NULL, erase_at = COALESCE($5, sticks_tenants_leaving.erase_at),
-       space_ids = CASE WHEN cardinality(EXCLUDED.space_ids) > 0 THEN EXCLUDED.space_ids ELSE sticks_tenants_leaving.space_ids END
+     ON CONFLICT (site) DO UPDATE SET tenant = $2, org_id = $3, erased_at = NULL,
+       left_at = CASE WHEN sticks_tenants_leaving.erased_at IS NULL THEN sticks_tenants_leaving.left_at ELSE $4 END,
+       erase_at = CASE WHEN sticks_tenants_leaving.erased_at IS NULL THEN COALESCE($5, sticks_tenants_leaving.erase_at) ELSE $5 END,
+       space_ids = CASE WHEN cardinality(EXCLUDED.space_ids) > 0 OR sticks_tenants_leaving.erased_at IS NOT NULL THEN EXCLUDED.space_ids ELSE sticks_tenants_leaving.space_ids END
      RETURNING erase_at`,
     [site, t.tenant, t.orgId, now, eraseAt],
   );

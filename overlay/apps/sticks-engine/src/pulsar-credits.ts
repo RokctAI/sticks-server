@@ -8,7 +8,7 @@
 import { request } from "node:http";
 import type { SqlQuery } from "./plugin-draft-store.js";
 // The texts live in upstream's run-error.ts (patch 0018) so the web and mobile apps show them as the summary too.
-import { STICKS_CREDIT_CAP_ERROR, STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
+import { STICKS_CREDIT_CAP_ERROR, STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_PLAN_STOPPED_ERROR, STICKS_UNAVAILABLE_ERROR } from "../../../packages/core/src/runs/run-error.ts";
 
 export const MICROS_PER_CREDIT = 10_000;
 export const EXTEND_BELOW = 0.2;
@@ -28,7 +28,7 @@ export const CREDIT_RUNS_STICK_SQL = `ALTER TABLE sticks_credit_runs ADD COLUMN 
  * Reason codes Pulsar sends with a refusal. The person never sees the code or our own balance: they see a
  * friendly message (friendlyCreditsMessage). Work done before the refusal is kept; settle charges only what ran.
  */
-export type RefusalCode = "tenant_credits_exhausted" | "stick_daily_cap" | "stick_credit_cap" | "service_unavailable";
+export type RefusalCode = "tenant_credits_exhausted" | "stick_daily_cap" | "stick_credit_cap" | "plan_stopped" | "service_unavailable";
 
 export function friendlyCreditsMessage(reason: string): string {
   switch (reason) {
@@ -40,6 +40,9 @@ export function friendlyCreditsMessage(reason: string): string {
     case "stick_credit_cap":
       // An assigned Stick's share of the plan's credits (assigned-credits.ts); the engine refuses it, not Pulsar.
       return STICKS_CREDIT_CAP_ERROR;
+    case "plan_stopped":
+      // The business's plan is not paid, or has ended (agent queue item 496): more credits would not help.
+      return STICKS_PLAN_STOPPED_ERROR;
     default:
       // service_unavailable (our platform balance or a model provider is down), or anything unknown.
       return STICKS_UNAVAILABLE_ERROR;
@@ -252,10 +255,10 @@ const CREDIT_PAUSED_WHERE_SQL = `ALTER TABLE sticks_credit_paused
 
 export type PausedRun = { runId: string; threadId: string; spaceId: string; userId: string };
 
-/** Records that a Stick stopped for credits. Only credit reasons are recorded; an outage is not. */
+/** Records that a Stick stopped for credits or for its business's plan. An outage is not recorded. */
 export async function recordCreditPause(query: SqlQuery, botId: string, reason: string, where?: PausedRun): Promise<boolean> {
   // credits_wrap_up: the Stick wrapped up near the limit (credits-wrap-up.ts) and carries on after the renewal.
-  if (!["tenant_credits_exhausted", "credits exhausted", "stick_daily_cap", "credits_wrap_up"].includes(reason)) return false;
+  if (!["tenant_credits_exhausted", "credits exhausted", "stick_daily_cap", "credits_wrap_up", "plan_stopped"].includes(reason)) return false;
   await query(CREDIT_PAUSED_TABLE_SQL, []);
   await query(CREDIT_PAUSED_WHERE_SQL, []);
   await query(
@@ -397,9 +400,12 @@ export async function creditsState(query: SqlQuery, org?: string): Promise<Credi
   const cycle = Math.max(-Infinity, ...renewed.map((x) => at(x.cycle_at)));
   const day = Math.max(-Infinity, ...renewed.map((x) => at(x.day_at)));
   const waiting = paused.filter((p) => {
+    // A stopped plan is not a matter of credits: the app would offer to buy some. The refused chat says why.
+    if (p.reason === "plan_stopped") return false;
     const renewedAt = p.reason === "stick_daily_cap" ? Math.max(day, cycle) : cycle;
     return renewedAt < new Date(p.paused_at).getTime();
   });
+  if (paused.every((p) => p.reason === "plan_stopped")) return { state: "ok" };
   if (waiting.length === 0) return { state: "back" };
   // Sticks that only wrapped up near the limit (credits-wrap-up.ts) have credits left: the app shows "low", not "out".
   return { state: waiting.every((p) => p.reason === "credits_wrap_up") ? "low" : "out" };

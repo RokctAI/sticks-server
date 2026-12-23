@@ -23,6 +23,7 @@ import {
   STICKS_CREDIT_CAP_ERROR,
   STICKS_CREDITS_OUT_ERROR,
   STICKS_DAILY_CAP_ERROR,
+  STICKS_PLAN_STOPPED_ERROR,
 } from "../../../packages/core/src/runs/run-error.ts";
 import { HARNESS_EVENTS_TABLE_SQL } from "./harness.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -51,7 +52,7 @@ export const OUT_OF_CREDIT_PATTERNS: readonly string[] = [
   "insufficient credits",
 ];
 /** The business's own credits refused the turn (patch 0018, 0048): a stop by design, not a failure. */
-export const CREDITS_REFUSED_ERRORS: readonly string[] = [STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_CREDIT_CAP_ERROR];
+export const CREDITS_REFUSED_ERRORS: readonly string[] = [STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_CREDIT_CAP_ERROR, STICKS_PLAN_STOPPED_ERROR];
 
 /** "model" when the model account ran out of credit, "credits" when the business's credits refused the turn. Pure; tested. */
 export function accountKind(error: string | null | undefined): "model" | "credits" | null {

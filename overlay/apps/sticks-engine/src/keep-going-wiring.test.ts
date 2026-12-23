@@ -22,22 +22,26 @@ function reader(over: Partial<SnapshotReader> = {}): SnapshotReader {
     lastMessage: async () => ({ role: "bot", blocks: [{ kind: "text", text: "Done the first part." }], createdAt: new Date(NOW.getTime() - 120_000) }),
     tickets: async () => [],
     scratchpad: async () => [],
+    helperChat: async () => false,
     ...over,
   };
 }
 
-function deps(query: ReturnType<typeof db>, read: SnapshotReader, onDuty = true) {
+function deps(query: ReturnType<typeof db>, read: SnapshotReader, onDuty = true, spent = 0) {
   const queued: Array<{ prompt: string; delay: number }> = [];
+  const asked: Array<{ user: string; spent: number; title: string; rounds?: number }> = [];
   const d: KeepGoingDeps = {
     store: new KeepGoingStore(query),
     query,
     read,
     settings: () => SETTINGS,
     onDuty: async () => onDuty,
+    standing: async () => ({ today: "2026-11-23", since: new Date("2026-11-22T22:00:00Z"), spent }),
+    atDayLimit: async (_e, user, s, title, rounds) => void asked.push({ user, spent: s.spent, title, ...(rounds === undefined ? {} : { rounds }) }),
     queueFollowUp: async (_e, _u, prompt, delay) => void queued.push({ prompt, delay }),
     now: () => NOW,
   };
-  return { d, queued };
+  return { d, queued, asked };
 }
 
 describe("keep-going after a run (wired through the run-finished hook)", () => {
@@ -58,6 +62,43 @@ describe("keep-going after a run (wired through the run-finished hook)", () => {
     expect(await keepGoingAfterRun(deps(db(), reader({ tickets })).d, E)).toBe("continue");
     const asks = reader({ tickets, lastMessage: async () => ({ role: "bot", blocks: [{ kind: "text", text: "Should I send it now?" }], createdAt: NOW }) });
     expect(await keepGoingAfterRun(deps(db(), asks).d, E)).toBe("blocked");
+  });
+  it("past the day limit it is not pushed on, and its owner is asked, once there is work left (queue item 754)", async () => {
+    const tickets = async () => [{ id: "k1", title: "Send quote", status: "todo" }];
+    const over = deps(db(), reader({ tickets }), true, 5.1);
+    expect(await keepGoingAfterRun(over.d, E)).toBe("day limit");
+    expect(over.queued).toHaveLength(0);
+    expect(over.asked).toEqual([{ user: "u1", spent: 5.1, title: "Send quote" }]);
+    const under = deps(db(), reader({ tickets }), true, 4.9);
+    expect(await keepGoingAfterRun(under.d, E)).toBe("continue");
+    expect(under.asked).toHaveLength(0);
+    const nothingLeft = deps(db(), reader(), true, 50);
+    expect(await keepGoingAfterRun(nothingLeft.d, E)).toBe("complete");
+    expect(nothingLeft.asked).toHaveLength(0);
+  });
+  it("after 20 pushes in a day its owner is asked too, once there is work left (queue item 793)", async () => {
+    // Its work moves on each time, so that the stop after three tries without progress is not what is looked at.
+    let n = 0;
+    const read = reader({ tickets: async () => [{ id: `k${n}`, title: "Send quote", status: "todo" }] });
+    const { d, queued, asked } = deps(db(), read, true, 0.4);
+    const go = () => keepGoingAfterRun({ ...d, now: () => new Date(NOW.getTime() + ++n * 120_000) }, E);
+    for (let i = 0; i < 20; i++) expect(await go()).toBe("continue");
+    expect(asked).toHaveLength(0);
+    expect(await go()).toBe("round limit");
+    expect(queued).toHaveLength(20);
+    expect(asked).toEqual([{ user: "u1", spent: 0.4, title: "Send quote", rounds: 20 }]);
+  });
+  it("a run in a helper's own chat never pushes the Stick on, nor asks its owner (queue item 794)", async () => {
+    const tickets = async () => [{ id: "k1", title: "Send quote", status: "todo" }];
+    const helper = deps(db(), reader({ tickets, helperChat: async (id) => id === "helper-chat" }), true, 50);
+    expect(await keepGoingAfterRun(helper.d, { ...E, threadId: "helper-chat" })).toBe("helper");
+    expect(helper.queued).toHaveLength(0);
+    expect(helper.asked).toHaveLength(0);
+    // Nor is it told to ask for overtime there, where nobody would read it.
+    const late = deps(db(), reader({ tickets, helperChat: async () => true }), false);
+    late.d.overtime = async () => ({ choice: "ask", limit: 120 });
+    expect(await keepGoingAfterRun(late.d, E)).toBe("helper");
+    expect(late.queued).toHaveLength(0);
   });
   it("off duty or outside hours: not pushed on", async () => {
     const { d, queued } = deps(db({ goal: "x", done: false }), reader(), false);

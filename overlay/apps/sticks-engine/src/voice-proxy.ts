@@ -47,6 +47,8 @@ export type VoiceProxyDeps = {
   gatewayKey: string;
   engineSecret: string;
   credits?: CreditsTransport | undefined;
+  /** Whether the person still has a place in that organization: a token outlives the sign-in it was made with. */
+  belongs?: (who: { org: string; user: string }) => Promise<boolean>;
   fetch?: typeof fetch;
 };
 
@@ -56,7 +58,8 @@ export type VoiceProxyDeps = {
  */
 export async function forwardVoice(deps: VoiceProxyDeps, path: string, req: Request): Promise<Response> {
   if (!VOICE_PATHS.has(path)) return Response.json({ error: "not found" }, { status: 404 });
-  if (!voiceTokenWho(req.headers.get("authorization") ?? undefined, deps.engineSecret)) return Response.json({ error: "unauthorized" }, { status: 401 });
+  const who = voiceTokenWho(req.headers.get("authorization") ?? undefined, deps.engineSecret);
+  if (!who || (deps.belongs && !(await deps.belongs(who)))) return Response.json({ error: "unauthorized" }, { status: 401 });
   const charged = path !== "models" && deps.credits;
   const run = `voice:${randomUUID()}`;
   let block = 0;

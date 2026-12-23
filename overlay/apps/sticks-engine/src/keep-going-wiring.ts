@@ -8,6 +8,7 @@
 // The goal: a person (or the Stick) sets a goal on a chat through the built-in "goal" plugin. Until the Stick
 // marks it done, the goal counts as open work, so the Stick keeps going toward it within keep-going's caps.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import type { Standing } from "./day-limit.js";
 import { onRunFinished, type KeepGoingStore, type Item, type Snapshot } from "./keep-going.js";
 import { ASK_FOR_OVERTIME } from "./overtime.js";
 
@@ -66,9 +67,11 @@ export type SnapshotReader = {
   lastMessage(threadId: string): Promise<{ role: string; blocks: unknown; createdAt: Date } | null>;
   tickets(botId: string): Promise<Array<{ id: string; title: string; status: string }>>;
   scratchpad(botId: string): Promise<Array<{ id: string; title: string; status: string }>>;
+  /** Whether this is the chat of a helper that a Stick gave a job to: no list shows it. */
+  helperChat(threadId: string): Promise<boolean>;
 };
 
-export async function snapshotFor(read: SnapshotReader, query: SqlQuery, e: RunFinished): Promise<{ snap: Snapshot; userId: string } | null> {
+export async function snapshotFor(read: SnapshotReader, query: SqlQuery, e: RunFinished, spendToday: number): Promise<{ snap: Snapshot; userId: string } | null> {
   const run = await read.run(e.runId);
   if (!run) return null;
   const [last, tickets, pad, goal] = await Promise.all([read.lastMessage(e.threadId), read.tickets(e.botId), read.scratchpad(e.botId), readGoal(query, e.threadId)]);
@@ -86,7 +89,7 @@ export async function snapshotFor(read: SnapshotReader, query: SqlQuery, e: RunF
       pendingTickets: pending,
       openScratchpad: pad.filter((p) => p.status === "open").map((p) => ({ id: p.id, title: p.title })),
       blockedTickets: tickets.filter((t) => t.status === "blocked").map((t) => ({ id: t.id, title: t.title, status: t.status })),
-      spendToday: 0,
+      spendToday,
     },
   };
 }
@@ -103,6 +106,10 @@ export type KeepGoingDeps = {
   draining?: (e: RunFinished) => boolean;
   /** True when the run ended near the credit limit: the Stick wrapped up and waits for the renewal. */
   creditsHold?: (e: RunFinished) => boolean;
+  /** What the Stick spent today, on its business's clock (day-limit.ts). */
+  standing: (botId: string, at: Date) => Promise<Standing>;
+  /** It stopped at its day limit, or after `rounds` pushes: the owner is asked whether it should go on. */
+  atDayLimit: (e: RunFinished, userId: string, standing: Standing, title: string, rounds?: number) => Promise<unknown>;
   /** Queues one follow-up run for the Stick with this prompt, after the delay. */
   queueFollowUp: (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => Promise<void>;
   now?: () => Date;
@@ -114,6 +121,9 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
   if (e.outcome !== "completed") return "not completed";
   if (deps.draining?.(e)) return "moving";
   if (deps.creditsHold?.(e)) return "credits wrap-up";
+  // A helper's result goes back to the Stick's own chat, as a run there, and that run is the one to push on (agent queue
+  // item 794). A push here would do the Stick's open work a second time, where nobody sees it.
+  if (await deps.read.helperChat(e.threadId)) return "helper";
   let overtime = false;
   if (!(await deps.onDuty(e.botId, now))) {
     const ot = await deps.overtime?.(e, now);
@@ -126,7 +136,8 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
     }
     overtime = true;
   }
-  const got = await snapshotFor(deps.read, deps.query, e);
+  const standing = await deps.standing(e.botId, now);
+  const got = await snapshotFor(deps.read, deps.query, e, standing.spent);
   if (!got) return "no run";
   const decision = await onRunFinished(
     deps.store,
@@ -134,8 +145,11 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
     got.snap,
     deps.settings(),
     (_bot, text, delay) => deps.queueFollowUp(e, got.userId, text, delay),
-    now,
+    { now, today: standing.today, ...(standing.wentOnAt ? { wentOnAt: standing.wentOnAt } : {}) },
   );
+  if (decision.outcome === "day limit" || decision.outcome === "round limit") {
+    await deps.atDayLimit(e, got.userId, standing, got.snap.pendingTickets[0]?.title ?? got.snap.openScratchpad[0]?.title ?? "", decision.rounds);
+  }
   return overtime ? `overtime: ${decision.outcome}` : decision.outcome;
 }
 
