@@ -119,11 +119,11 @@ export type KeepGoingDeps = {
 export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Promise<string> {
   const now = deps.now?.() ?? new Date();
   if (e.outcome !== "completed") return "not completed";
+  if (deps.draining?.(e)) return "moving";
+  if (deps.creditsHold?.(e)) return "credits wrap-up";
   // A helper's result goes back to the Stick's own chat, as a run there, and that run is the one to push on (agent queue
   // item 794). A push here would do the Stick's open work a second time, where nobody sees it.
   if (await deps.read.helperChat(e.threadId)) return "helper";
-  if (deps.draining?.(e)) return "moving";
-  if (deps.creditsHold?.(e)) return "credits wrap-up";
   let overtime = false;
   if (!(await deps.onDuty(e.botId, now))) {
     const ot = await deps.overtime?.(e, now);

@@ -62,6 +62,10 @@ describe("a helper that finishes (queue item 794)", () => {
     await rpc("threads/send", { botId, text: "Work for 4 seconds in the background on the price list" });
     const asked = await until("the Stick's own run to end", () => prisma.run.findFirst({ where: { botId, trigger: "user", status: "completed" } }));
     await until("the helper to start", () => prisma.run.findFirst({ where: { botId, trigger: "helper", status: { in: ["queued", "leased", "running"] } } }));
+    // The Stick's own run is looked at first, with nothing left to do, so that no push is waiting when the helper ends.
+    await until("the Stick's own run to be looked at", async () =>
+      ((await handles.sql(`SELECT 1 FROM sticks_keep_going WHERE bot_id = $1 AND last_outcome = 'complete'`, [botId])) as unknown[]).length,
+    );
     await prisma.scratchpadItem.create({ data: { spaceId: asked.spaceId, botId, userId: asked.userId, title: "Send the other quotes" } });
     await until("the helper's result to be read", () => prisma.run.findFirst({ where: { botId, trigger: "helper_result", status: "completed" } }));
     return botId;
@@ -104,6 +108,7 @@ describe("a helper that finishes (queue item 794)", () => {
     // The push itself waits a minute, so it stays queued here.
     await until("the Stick to be pushed on", () => prisma.run.findFirst({ where: { botId, trigger: "follow_up" } }), 10).catch(() => undefined);
     expect(await runsOf(botId)).toEqual(["user completed", "helper completed (helper's chat)", "helper_result completed", "follow_up queued"]);
+    // What is new in the helper's chat would show as "follow_up queued (helper's chat)", as it did before.
   }, 120_000);
 
   it("figures in a helper's result are not sent back to the helper's chat to be worked out again", async () => {

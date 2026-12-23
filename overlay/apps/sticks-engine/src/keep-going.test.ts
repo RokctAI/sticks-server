@@ -101,9 +101,9 @@ describe("keep-going decide (ported from scripts/keep_going.py)", () => {
   it("after 20 pushes it says how many, so that its owner can be asked; with pushes switched off nobody is (queue item 793)", () => {
     const tired = st({ day: "2026-11-09", continuesToday: 20 });
     expect(decide(snap(), pol, tired, 1e9, "2026-11-09")).toMatchObject({ send: false, outcome: "round limit", rounds: 20 });
-    expect(decide(snap({ spendToday: 9 }), pol, tired, 1e9, "2026-11-09")).toMatchObject({ outcome: "day limit" });
+    expect(decide(snap({ spendToday: 9 }), DEFAULT_POLICY, tired, 1e9, "2026-11-09")).toMatchObject({ outcome: "day limit" });
     expect(decide(snap({ pendingTickets: [], openScratchpad: [] }), pol, tired, 1e9, "2026-11-09").outcome).toBe("complete");
     expect(decide(snap(), { ...pol, maxPerDay: 0 }, st(), 1e9, "2026-11-09").outcome).toBe("capped");
-    expect(decide(snap({ spendToday: 9 }), { ...pol, maxPerDay: 0 }, st(), 1e9, "2026-11-09").outcome).toBe("capped");
+    expect(decide(snap({ spendToday: 9 }), { ...DEFAULT_POLICY, maxPerDay: 0 }, st(), 1e9, "2026-11-09").outcome).toBe("capped");
   });
 });
