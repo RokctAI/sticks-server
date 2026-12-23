@@ -82,6 +82,19 @@ describe("refund ask text", () => {
     expect(detail).toContain("Nothing is refunded until you approve.");
   });
 
+  it("names the plan's payment and the business that paid it", () => {
+    const { text, detail } = refundAskText({
+      ...REFUND,
+      source_name: "pf-1090001",
+      payment: "R199.00 paid on 1 November 2026 for Pro (Monthly), PayFast's number 1090001",
+      business: "Acme Traders",
+    });
+    expect(text).toBe("Approve refund of R250.00 to Acme Traders (Damaged on delivery)?");
+    expect(detail).toBe(
+      "The payment: R199.00 paid on 1 November 2026 for Pro (Monthly), PayFast's number 1090001. Refund RF-0001. Nothing is refunded until you approve.",
+    );
+  });
+
   it("falls back when the payee or reason is missing", () => {
     expect(refundAskText({ ...REFUND, site_name: "", reason: " " }).text).toBe("Approve refund of R250.00 to the paying customer (no reason given)?");
   });
@@ -165,6 +178,32 @@ describe("answering a refund card", () => {
     expect(f.notes.at(-1)).toContain("still waiting");
     expect(f.closed).toEqual([]);
     expect(f.asks[0]!.answer).toBeNull();
+  });
+
+  it("closes the card with the reason when the payment company refused it", async () => {
+    const f = fake({ hub: () => ({ ok: false, state: "Failed", message: "PayFast can give back only R10.00 of this payment." }) });
+    await raiseRefundAsks(f.deps);
+    await answerRefundAsk(f.deps, answer("approve"));
+    expect(f.closed).toEqual(["run1:approve"]);
+    expect(f.notes.at(-1)).toBe("Refund RF-0001 did not go through, and no money went back. PayFast can give back only R10.00 of this payment.");
+    await answerRefundAsk(f.deps, answer("approve"));
+    expect(f.commands).toHaveLength(1);
+  });
+
+  it("closes the card of a refund somebody decided on the hub already", async () => {
+    const f = fake({ hub: () => ({ ok: false, state: "Declined", reason: "not_requested", message: "This refund is already Declined." }) });
+    await raiseRefundAsks(f.deps);
+    await answerRefundAsk(f.deps, answer("approve"));
+    expect(f.closed).toEqual(["run1:approve"]);
+    expect(f.notes.at(-1)).toBe("Refund RF-0001 was settled before this. This refund is already Declined.");
+  });
+
+  it("says so when PayFast has not answered yet, without a promise that the money went", async () => {
+    const f = fake({ hub: () => ({ ok: true, state: "Refund Pending", message: "PayFast did not answer." }) });
+    await raiseRefundAsks(f.deps);
+    await answerRefundAsk(f.deps, answer("approve"));
+    expect(f.notes.at(-1)).toBe("Refund RF-0001 approved: Refund Pending. PayFast did not answer.");
+    expect(f.closed).toEqual(["run1:approve"]);
   });
 
   it("reports an unreachable hub the same way", async () => {
