@@ -111,6 +111,21 @@ describe("a helper that finishes (queue item 794)", () => {
     // What is new in the helper's chat would show as "follow_up queued (helper's chat)", as it did before.
   }, 120_000);
 
+  it("the Stick waits while its helper works, and is asked to carry on once the result is read (queue item 809)", async () => {
+    const botId = (await rpc<{ id: string }>("bots/create", { name: "Quotes", title: "Quotes", description: "", instructions: "" })).id;
+    const bot = await prisma.bot.findUniqueOrThrow({ where: { id: botId } });
+    const owner = await prisma.user.findFirstOrThrow({ where: { email: { startsWith: "helper-" } } });
+    await prisma.scratchpadItem.create({ data: { spaceId: bot.spaceId, botId, userId: owner.id, title: "Send the other quotes" } });
+    await rpc("threads/send", { botId, text: "Work for 8 seconds in the background on the price list" });
+    await until("the Stick's own run to end", () => prisma.run.findFirst({ where: { botId, trigger: "user", status: "completed" } }));
+    await until("the Stick's own run to be looked at", async () => ((await handles.sql(`SELECT 1 FROM sticks_keep_going WHERE bot_id = $1`, [botId])) as unknown[]).length);
+    await new Promise((done) => setTimeout(done, 1_000));
+    expect((await runsOf(botId)).map((r) => r.replace(/queued|leased|running/, "at work"))).toEqual(["user completed", "helper at work (helper's chat)"]);
+    await until("the helper's result to be read", () => prisma.run.findFirst({ where: { botId, trigger: "helper_result", status: "completed" } }));
+    await until("the Stick to be pushed on", () => prisma.run.findFirst({ where: { botId, trigger: "follow_up" } }), 10).catch(() => undefined);
+    expect(await runsOf(botId)).toEqual(["user completed", "helper completed (helper's chat)", "helper_result completed", "follow_up queued"]);
+  }, 120_000);
+
   it("figures in a helper's result are not sent back to the helper's chat to be worked out again", async () => {
     const helper = await prisma.run.findFirstOrThrow({ where: { trigger: "helper", status: "completed" } });
     const tell = async (threadId: string, botId: string, runId: string) => {
