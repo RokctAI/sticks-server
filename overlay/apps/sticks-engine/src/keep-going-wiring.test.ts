@@ -27,11 +27,13 @@ function reader(over: Partial<SnapshotReader> = {}): SnapshotReader {
   };
 }
 
-function deps(query: ReturnType<typeof db>, read: SnapshotReader, onDuty = true, spent = 0) {
+function deps(query: ReturnType<typeof db>, read: SnapshotReader, onDuty = true, spent = 0, helperAtWork = { v: false }) {
   const queued: Array<{ prompt: string; delay: number }> = [];
   const asked: Array<{ user: string; spent: number; title: string; rounds?: number }> = [];
+  const held: string[] = [];
   const d: KeepGoingDeps = {
     store: new KeepGoingStore(query),
+    helper: { atWork: async () => helperAtWork.v, hold: async (e) => void held.push(e.runId), release: async () => void held.splice(0) },
     query,
     read,
     settings: () => SETTINGS,
@@ -41,7 +43,7 @@ function deps(query: ReturnType<typeof db>, read: SnapshotReader, onDuty = true,
     queueFollowUp: async (_e, _u, prompt, delay) => void queued.push({ prompt, delay }),
     now: () => NOW,
   };
-  return { d, queued, asked };
+  return { d, queued, asked, held };
 }
 
 describe("keep-going after a run (wired through the run-finished hook)", () => {
@@ -118,6 +120,21 @@ describe("keep-going after a run (wired through the run-finished hook)", () => {
     resting.d.overtime = async () => ({ choice: "rest", limit: 120 });
     expect(await keepGoingAfterRun(resting.d, E)).toBe("resting");
     expect(resting.queued).toHaveLength(0);
+  });
+  it("while a helper of the chat is at work nothing is pushed or asked, on duty or not; after it all goes on as before (queue item 809)", async () => {
+    const tickets = async () => [{ id: "k1", title: "Send quote", status: "todo" }];
+    for (const onDuty of [true, false]) {
+      const helper = { v: true };
+      const s = deps(db(), reader({ tickets }), onDuty, 50, helper);
+      expect(await keepGoingAfterRun(s.d, E)).toBe("helper at work");
+      expect(s.held).toEqual(["r1"]);
+      expect([s.queued, s.asked]).toEqual([[], []]);
+      helper.v = false;
+      expect(await keepGoingAfterRun(s.d, E)).toBe(onDuty ? "day limit" : "resting");
+      expect(s.held).toEqual([]);
+    }
+    const free = deps(db(), reader({ tickets }));
+    expect(await keepGoingAfterRun(free.d, E)).toBe("continue");
   });
   it("only completed runs count", async () => {
     expect(await keepGoingAfterRun(deps(db({ goal: "x", done: false }), reader()).d, { ...E, outcome: "failed" })).toBe("not completed");
