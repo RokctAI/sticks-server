@@ -225,7 +225,7 @@ describe("the website's home (agent queue item 480)", () => {
     expect({ status: sent.status, body: await sent.json() }).toEqual({ status: 200, body: { answered: true } });
     // A team chat that was put away asks nothing any more.
     await prisma.run.update({ where: { id: teamRun.id }, data: { status: "waiting_input" } });
-    await prisma.message.updateMany({ where: { runId: teamRun.id }, data: { blocks: [{ kind: "ask", text: "Who drives?", status: "pending" }] as never } });
+    await prisma.message.update({ where: { id: seen.asks[1]!.message.id }, data: { blocks: [{ kind: "ask", text: "Who drives?", status: "pending" }] as never } });
     await prisma.chatGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
     expect((await get(owner)).asks.map((a) => a.message.runId)).toEqual([run.id]);
   }, 120_000);
