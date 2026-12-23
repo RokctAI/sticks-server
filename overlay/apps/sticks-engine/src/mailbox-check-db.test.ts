@@ -358,6 +358,28 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     expect(opened).toEqual([]);
   });
 
+  it("Not now is not asked again, by any pass or restart, and nothing is read", async () => {
+    const cards = async () => (await chat("acme")).filter((b) => b.includes("may I check your Gmail")).length;
+    const before = await cards();
+    expect(await answer("acme", "Ann@acme.co", "Ann@acme.co", "not_now")).toBe(true);
+    for (let i = 0; i < 3; i++) expect(await pass()).toEqual([]);
+    expect(await rowOf("acme", "Ann@acme.co")).toMatchObject({ state: "off", run_id: null });
+    expect(await cards()).toBe(before);
+    // The answered card keeps her pick; no card about her mailbox waits any more.
+    const asks = (await chat("acme")).filter((b) => b.includes("Ann@acme.co, may I check your Gmail"));
+    expect(asks.at(-1)).toContain('"answer":"not_now"');
+    expect(asks.filter((b) => b.includes('"status":"pending"'))).toEqual([]);
+    expect(await activeChecks("acme")).toEqual([]);
+    // Gmail disconnected and connected again is no new question either: she said no, and has the switch.
+    connected.delete("acme.usesticks.com gmail ann@acme.co");
+    await pass();
+    connected.add("acme.usesticks.com gmail ann@acme.co");
+    expect(await pass()).toEqual([]);
+    expect(await cards()).toBe(before);
+    expect(opened).toEqual([]);
+    expect((await theSwitch("acme Ann@acme.co")).body).toEqual({ available: true, on: false });
+  });
+
   it("a chief of staff its owner hired reads no mail by itself either, until they say yes", async () => {
     tenants.hiredco = await registerTenant(handles.sql, { tenant: "hiredco", site: "hiredco.usesticks.com", company: "Hiredco", publicKey: PUBLIC_KEY });
     await setTenantPulsar(handles.sql, "hiredco", pulsarUrl);
