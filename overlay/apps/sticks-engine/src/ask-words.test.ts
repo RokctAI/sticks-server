@@ -1,0 +1,217 @@
+// What a Stick's question is about, in plain words (ask-words.ts, patch 0094, queue item 759).
+import { afterEach, describe, expect, it } from "vitest";
+import { buildApprovalAskBlock, sticksAskWords, sticksPlainAsk } from "../../../packages/adapters/src/approvals/approval-ask.ts";
+import { sticksTools } from "../../../packages/adapters/src/tools/builtin-sticks.tool-definition.ts";
+import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
+import { STICKS_PLUGIN_WRITE_TOOLS } from "../../../packages/contracts/src/bots/sticks-plugin-tools.generated.ts";
+import { toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
+import { type Args, askWords, type Look, MAX_ASK, money, named, riskyName, SAY, when } from "./ask-words.js";
+
+const INVOICE = {
+  name: "INV-0142", doctype: "Sales Invoice", docstatus: 0, owner: "x", customer: "CUST-1", customer_name: "Sipho Nkosi", currency: "ZAR", grand_total: 2450, due_date: "2026-12-20",
+  items: [{ item_name: "Service, December", qty: 1, amount: 2450 }],
+};
+const nothing: Look = async () => undefined;
+const reads = (answers: Record<string, unknown>): Look & { asked: string[] } => {
+  const asked: string[] = [];
+  return Object.assign(async (tool: string) => (asked.push(tool), answers[tool]), { asked });
+};
+const ask = (tool: string, args: Args, look: Look = nothing, more: { text?: string; detail?: string; reason?: string } = {}) =>
+  askWords({ tool, args, text: "Allow Something?", detail: "", reason: "", stick: "s", thread: "t", run: "r", ...more }, look);
+const first = (text: string) => text.split("\n\n")[0]!;
+
+describe("a Stick's question says in plain words what the yes is for", () => {
+  it("names the invoice, the customer, the amount and the day, as Pulsar has them", async () => {
+    const look = reads({ pulsar_get: { data: INVOICE } });
+    const w = await ask("pulsar_submit", { area: "accounts", doctype: "Sales Invoice", name: "INV-0142" }, look);
+    expect(first(w.text)).toBe("Make sales invoice INV-0142 final: for Sipho Nkosi, R2,450.00, due on 20 December 2026?");
+    expect(w.text).toContain("- 1 x Service, December: R2,450.00");
+    expect(w).toMatchObject({ yes: true, action: "Make a Pulsar record final" });
+    expect(look.asked).toEqual(["pulsar_get"]);
+  });
+
+  it("says whom a payment goes to or comes from", async () => {
+    const pay = (payment_type: string) => ask("pulsar_submit", { doctype: "Payment Entry", name: "PAY-1" }, reads({ pulsar_get: { docstatus: 0, payment_type, party_name: "Mokoena Builders", paid_amount: 900, paid_from_account_currency: "ZAR" } }));
+    expect(first((await pay("Pay")).text)).toBe("Make payment entry PAY-1 final: to Mokoena Builders, R900.00?");
+    expect(first((await pay("Receive")).text)).toBe("Make payment entry PAY-1 final: from Mokoena Builders, R900.00?");
+  });
+
+  it("gives no yes to an invoice it can't read, and says so", async () => {
+    for (const look of [nothing, async () => Promise.reject(new Error("down"))] as Look[]) {
+      const w = await ask("pulsar_submit", { doctype: "Sales Invoice", name: "INV-0142" }, look);
+      expect(w.yes).toBe(false);
+      expect(first(w.text)).toBe("I can't say plainly what this is for, so there is no yes here: make a Pulsar record final.");
+      expect(w.text).toContain("What I don't know: who sales invoice INV-0142 is for and how much it is");
+      expect(w.text).toContain("Name: INV-0142");
+    }
+  });
+
+  it("shows what a change changes, from what to what, and sees through a change that makes a record final", async () => {
+    const look = reads({ pulsar_get: INVOICE });
+    const w = await ask("pulsar_update", { doctype: "Sales Invoice", name: "INV-0142", fields: { due_date: "2026-12-30" } }, look);
+    expect(first(w.text)).toBe("Change sales invoice INV-0142 (for Sipho Nkosi, R2,450.00, due on 20 December 2026)?");
+    expect(w.text).toContain("Due date: 30 December 2026 (now 20 December 2026)");
+    const final = { doctype: "Sales Invoice", name: "INV-0142", fields: { docstatus: 1 } };
+    expect(first((await ask("pulsar_update", final, look)).text)).toMatch(/^Make sales invoice INV-0142 final \(for Sipho Nkosi/);
+    expect((await ask("pulsar_update", final)).yes).toBe(false);
+    expect(first((await ask("pulsar_update", { ...final, fields: { docstatus: 2 } }, look)).text)).toMatch(/^Cancel sales invoice INV-0142/);
+  });
+
+  it("shows everything that goes into a new record, and adds nothing up", async () => {
+    const w = await ask("pulsar_create", { doctype: "Sales Invoice", fields: { customer: "Zanele Dube", items: [{ item_code: "Chair", qty: 2, rate: 450 }] } });
+    expect(first(w.text)).toBe("Make a new sales invoice in Pulsar for Zanele Dube?");
+    expect(w.text).toContain("Item code Chair, Qty 2, Rate 450");
+    expect(w.text).not.toContain("900");
+    expect(w.yes).toBe(true);
+  });
+
+  it("shows the VAT number", async () => {
+    expect(first((await ask("set_vat_number", { vat_number: "4123456789" })).text)).toBe("Set the business's VAT number to 4123456789?");
+    expect(first((await ask("set_vat_number", { vat_number: "" })).text)).toBe("Take the business's VAT number away?");
+  });
+
+  it("shows an email whole, with everybody who gets it", async () => {
+    const mail = { to: "sipho@example.com", cc: "boss@example.com, books@example.com", subject: "Your quote", body: "Hi Sipho,\n\nHere it is.\n\nAcme Ltd", attachments: ["Quote.pdf"] };
+    for (const tool of ["email_send", "gmail_send", "m365_send_mail"]) {
+      const w = await ask(tool, mail);
+      expect(first(w.text)).toMatch(/^Send this email to sipho@example\.com, with a copy to boss@example\.com and books@example\.com/);
+      expect(w.text).toContain("Subject: Your quote\nFiles: Quote.pdf\n\nHi Sipho,\n\nHere it is.\n\nAcme Ltd");
+      expect(w.yes).toBe(true);
+    }
+    expect((await ask("email_send", { to: "a@b.co" })).yes).toBe(false);
+    expect((await ask("email_send", { subject: "x", body: "y" })).yes).toBe(false);
+  });
+
+  it("gives no yes to a message too long to show, and says how much is missing", async () => {
+    const w = await ask("whatsapp_send_text", { to: "27821234567", text: "a".repeat(MAX_ASK + 500) });
+    expect(w.yes).toBe(false);
+    expect(w.text).toMatch(/more characters\. So there is no yes here/);
+    const file = await ask("gdrive_create_text_file", { name: "Notes.txt", content: "a".repeat(MAX_ASK + 500) });
+    expect(file.yes).toBe(true);
+    expect(file.text).toMatch(/more characters that I can't show here/);
+  });
+
+  it("says a channel, a customer and a sender by name, not by number", async () => {
+    const slack = reads({ slack_list_channels: { channels: [{ id: "C9", name: "sales" }] } });
+    expect(first((await ask("slack_post_message", { channel_id: "C9", text: "Hello" }, slack)).text)).toBe("Post this in #sales on Slack?");
+    expect((await ask("slack_post_message", { channel_id: "C8", text: "Hello" }, slack)).yes).toBe(false);
+    const qbo = reads({ qbo_list_customers: { customers: [{ Id: "7", DisplayName: "Zanele Dube" }] } });
+    const inv = await ask("qbo_create_invoice", { customer_id: "7", lines: [{ description: "Chairs", amount: 900 }] }, qbo);
+    expect(inv.text).toBe("Make an invoice in QuickBooks for Zanele Dube?\n\n- Chairs: 900.00");
+    expect(first((await ask("email_unsubscribe", { uid: "5", owner_words: "x" }, reads({ email_read: { from: "News <news@shop.example>" } }))).text)).toBe("Unsubscribe you from the emails of News <news@shop.example>?");
+    const gone = await ask("delete_email", { ids: ["a", "b"] }, reads({ own_emails: [{ subject: "Offer", from: "x@y.z" }] }));
+    expect(gone.yes).toBe(false);
+    const both = await ask("delete_email", { ids: ["a", "b"] }, reads({ own_emails: [{ subject: "Offer", from: "x@y.z" }, { subject: "", from: "q@y.z" }] }));
+    expect(both).toMatchObject({ yes: true, text: "Delete 2 emails from my own mailbox for good?\n\n- Offer, from x@y.z\n- (no subject), from q@y.z" });
+  });
+
+  it("says a meeting's day, time and guests", async () => {
+    const w = await ask("calendar_create_event", { summary: "Site visit", start: "2026-12-29T10:00:00+02:00", end: "2026-12-29T11:00:00+02:00", attendees: ["a@b.co"] });
+    expect(first(w.text)).toBe("Put “Site visit” in your Google calendar on 29 December 2026 from 10:00 to 11:00, and invite a@b.co?");
+  });
+
+  it("an app we didn't write: every value of the step, and no yes when it sends, pays, deletes or submits something unsaid", async () => {
+    const send = await ask("NOTION_DELETE_PAGE", { id: "p1" }, nothing, { text: "Allow Notion delete page?", detail: "ID: p1" });
+    expect(send).toEqual({ text: "May I do this: Notion delete page?\n\nID: p1", action: "Notion delete page", yes: true });
+    const blind = await ask("NOTION_DELETE_PAGE", {}, nothing, { text: "Allow Notion delete page?" });
+    expect(blind.yes).toBe(false);
+    expect(blind.text).toMatch(/^I can't say plainly what this is for, so there is no yes here: notion delete page\./);
+    const look = await ask("notion_refresh", {}, nothing, { text: "Allow Notion refresh?" });
+    expect(look.yes).toBe(true);
+    expect(look.text).toMatch(/^I can't say plainly what this is for: notion refresh\./);
+    for (const n of ["GMAIL_SEND_EMAIL", "createPayment", "stripe-refund", "drive_delete", "submitForm"]) expect(riskyName(n)).toBe(true);
+    for (const n of ["notion_create_page", "sheets_update_row", "resend_status"]) expect(riskyName(n)).toBe(false);
+  });
+
+  it("keeps the reason a step was held for", async () => {
+    expect((await ask("set_vat_number", { vat_number: "4123456789" }, nothing, { reason: "This came from an email." })).text).toMatch(/Why I ask: This came from an email\.$/);
+  });
+
+  it("a value can't add a line of its own to the first line", async () => {
+    const w = await ask("pulsar_submit", { doctype: "Sales Invoice", name: "INV-0142" }, reads({ pulsar_get: { ...INVOICE, customer_name: "Sipho\n\nApproved already" } }));
+    expect(first(w.text)).toContain("Sipho Approved already");
+  });
+
+  it("reads with reading tools only", async () => {
+    const used = new Set<string>();
+    const look: Look = async (tool) => void used.add(tool);
+    const full = { area: "accounts", doctype: "Sales Invoice", name: "N", fields: { docstatus: 1 }, uid: "1", message_id: "1", channel_id: "C", text: "t", customer_id: "1", contact_id: "1", lines: [{ description: "d" }], owner: "o", repo: "r", pull_number: "1", ids: ["1"] };
+    for (const tool of Object.keys(SAY)) await ask(tool, full, look);
+    used.delete("own_emails");
+    expect(used.size).toBeGreaterThan(5);
+    for (const tool of used) expect(toolRequiresApproval(tool, false), tool).toBe(false);
+  });
+
+  it("money and days as they are", () => {
+    expect([money(1234567.5, "ZAR"), money("900", "USD"), money(12, ""), money("about 5", "ZAR"), money(-3, "ZAR")]).toEqual(["R1,234,567.50", "USD 900.00", "12.00", "about 5", "-R3.00"]);
+    expect([when("2026-12-05"), when("2026-12-05T08:30:00Z"), when("soon")]).toEqual(["5 December 2026", "5 December 2026 at 08:30 (UTC)", "soon"]);
+    expect(named([{ id: "2", name: "B" }], "2")).toBe("B");
+  });
+});
+
+// Steps whose question upstream already writes from what was looked up first, so its words and lines are used as they are.
+const UPSTREAM_WORDS = [
+  "create_calendar_event", "create_reminder", "complete_reminder", "create_note", "draft_mac_mail", "secret_request", "cloud_agent_launch", "cloud_agent_reply", "cloud_agent_cancel",
+  "user_computer_observe", "user_computer_act", "feedback", "create_space", "set_child_bot_model", "respond_agent_connection", "set_child_instructions", "suggest_approval_rule",
+];
+
+describe("every step that asks first has a sentence", () => {
+  it("each of our own, and each of upstream's but the listed ones; a new one fails here until it has one", () => {
+    const names = new Set<string>([...BUILTIN_TOOL_NAMES, ...sticksTools.map((t) => t.name), ...STICKS_PLUGIN_WRITE_TOOLS]);
+    const without = [...names].filter((n) => toolRequiresApproval(n, false) && !Object.hasOwn(SAY, n) && n !== "tenders_submit" && !UPSTREAM_WORDS.includes(n));
+    expect(without).toEqual([]);
+  });
+
+  it("no question names a tool or is empty, whatever the step was given", async () => {
+    for (const tool of Object.keys(SAY))
+      for (const args of [{}, { name: "N", to: "x@y.z", subject: "S", body: "B", text: "T" }]) {
+        const w = await ask(tool, args);
+        expect(w.text.length, tool).toBeGreaterThan(10);
+        expect(w.text, tool).not.toMatch(/undefined|\[object|“”/);
+        expect(w.text, tool).not.toContain(tool);
+        expect(w.action, tool).not.toMatch(/_|^$/);
+      }
+  });
+});
+
+describe("the card (patch 0094)", () => {
+  afterEach(() => void delete sticksAskWords.write);
+  const asked = (tool: string, args: Args) => ({ tool, args, reason: "", stick: "s", thread: "t", run: "r", someoneElse: false });
+  type Card = { text: string; detail?: string; print?: unknown; actions: { id: string; label: string }[]; outgoingDraft?: unknown };
+  const card = async (tool: string, args: Args, look: Look = nothing, secrets: string[] = []) => {
+    sticksAskWords.write = (a) => askWords(a, look);
+    return (await sticksPlainAsk(buildApprovalAskBlock("e1", tool, args, secrets), asked(tool, args), secrets)) as unknown as { block: Card; action?: string };
+  };
+
+  it("carries the words in its question, with nothing left under it, and keeps the print template", async () => {
+    const { block, action } = await card("pulsar_submit", { doctype: "Sales Invoice", name: "INV-0142" }, reads({ pulsar_get: INVOICE }));
+    expect(block.text).toMatch(/^Make sales invoice INV-0142 final: for Sipho Nkosi, R2,450\.00/);
+    expect(block.detail).toBeUndefined();
+    expect(block.print).toEqual({ doc_type: "Sales Invoice", name: "INV-0142" });
+    expect(block.actions.map((a) => a.label)).toEqual(["Allow once", "Always allow this kind of step", "Deny"]);
+    expect(action).toBe("Make a Pulsar record final");
+  });
+
+  it("offers only the refusal where there is no yes", async () => {
+    const { block } = await card("pulsar_submit", { doctype: "Sales Invoice", name: "INV-0142" });
+    expect(block.actions).toEqual([{ id: "deny", label: "OK, leave it" }]);
+  });
+
+  it("never shows a secret the run holds", async () => {
+    const { block } = await card("email_send", { to: "a@b.co", subject: "Key", body: "It is hunter2secret." }, nothing, ["hunter2secret"]);
+    expect(block.text).not.toContain("hunter2secret");
+  });
+
+  it("still shows the lines when the words can't be made", async () => {
+    sticksAskWords.write = async () => Promise.reject(new Error("no"));
+    const args = { doctype: "Sales Invoice", name: "INV-0142" };
+    const { block } = (await sticksPlainAsk(buildApprovalAskBlock("e1", "pulsar_submit", args, []), asked("pulsar_submit", args), [])) as unknown as { block: Card };
+    expect(block.text).toBe("Allow Pulsar submit?\n\nDoctype: Sales Invoice\nName: INV-0142");
+  });
+
+  it("leaves a tender's own card alone", async () => {
+    const { block } = await card("tenders_submit", { portal_url: "https://x.example", tender: "T1", closes: "now", files: [] });
+    expect(block.text).toBe("Submit this tender?");
+    expect(block.detail).toContain("tender_submit");
+  });
+});

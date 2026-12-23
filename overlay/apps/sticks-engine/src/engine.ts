@@ -38,6 +38,7 @@ import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
+import { askWords } from "./ask-words.js";
 import { AUTOMATION_ACTIONS, AUTOMATIONS_PATH, automationsCall, automationsDeps } from "./automations.js";
 import {
   answerLetter, DRAFTS_PATH, handInDraft, LETTER_ACTIONS, LETTER_TASK, readWake, WAKES_PATH, wakeStick, type CardDeps, type WakeDeps,
@@ -74,6 +75,7 @@ import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
+import { sticksAskWords } from "../../../packages/adapters/src/approvals/approval-ask.ts";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
@@ -2851,6 +2853,33 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
 
   // Stick tools (stick-tools.ts, patch 0027): the built-in plugins reach Stick runs as built-in tools. The run sends
   // its own Stick, chat and requester with the engine secret; the call runs on the plugin's own route in-process.
+  // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
+  // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
+  sticksAskWords.write = (asked) =>
+    askWords(asked, async (tool, args) => {
+      if (tool === "own_emails") {
+        const ids = args.ids as string[];
+        return runAsSystem("ask words: a Stick's own emails", async () =>
+          (await handles.prisma.botEmailMessage.findMany({ where: { id: { in: ids }, botId: asked.stick }, select: { subject: true, fromAddress: true } })).map((m) => ({ subject: m.subject, from: m.fromAddress })),
+        );
+      }
+      const secret = engineSecretFrom(dir);
+      if (!secret) return undefined;
+      const r = stickToolRequest(tool, args, { stickId: asked.stick, threadId: asked.thread }, await approvedPlugins(sql));
+      const requestedBy = await askerFor(asked.stick, asked.run, asked.someoneElse);
+      const res = await handles.app.request(r.path, {
+        method: r.method,
+        headers: {
+          authorization: `Bearer ${secret}`,
+          "x-sticks-stick": asked.stick,
+          "x-sticks-thread": asked.thread,
+          ...(requestedBy ? { "x-sticks-requested-by": requestedBy } : {}),
+          ...(r.body ? { "content-type": "application/json" } : {}),
+        },
+        ...(r.body ? { body: JSON.stringify(r.body) } : {}),
+      });
+      return res.ok ? await res.json() : undefined;
+    });
   handles.app.post("/internal/stick-tools/call", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
