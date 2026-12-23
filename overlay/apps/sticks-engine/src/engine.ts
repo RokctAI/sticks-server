@@ -38,7 +38,7 @@ import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
-import { askWords } from "./ask-words.js";
+import { askWords, wordsForRules } from "./ask-words.js";
 import { AUTOMATION_ACTIONS, AUTOMATIONS_PATH, automationsCall, automationsDeps } from "./automations.js";
 import {
   answerLetter, DRAFTS_PATH, handInDraft, LETTER_ACTIONS, LETTER_TASK, readWake, WAKES_PATH, wakeStick, type CardDeps, type WakeDeps,
@@ -1902,6 +1902,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return rows[0];
     };
     // What each board sitting cost, in credits (Ray 2026-12-12), for the Usage page. Owner or member of the space.
+    // The approval rules' plain words for the app's list (queue item 759): {rules: [{kind, value}]} -> {words}, in order.
+    handles.app.post("/internal/approval-rules/words", async (c) => {
+      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { rules?: unknown };
+      return c.json({ words: await wordsForRules(body?.rules) });
+    });
     // Instruction offers (instruction-offers.ts, Ray 2026-12-12): the open card for one Stick, and the owner's answer.
     const offerSpaceOk = async (org: string | undefined, botId: string) => {
       const t = await operatorTenant(org);

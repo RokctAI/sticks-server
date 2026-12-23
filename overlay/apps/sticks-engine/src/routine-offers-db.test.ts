@@ -180,4 +180,12 @@ describe("regular work offered on connect, on a real database (queue item 298)",
     expect(await askOnConnect(deps(), new Date(Date.now() + (REASK_DAYS + 1) * 86_400_000))).toBe(1);
     expect(asked.map((a) => a.stick)).toEqual([care.id, care.id]);
   });
+
+  it("a signed-in person gets their rules in plain words, and somebody signed out gets nothing (queue item 759)", async () => {
+    const rules = [{ kind: "tool", value: "slack_post_message" }, { kind: "site", value: "sars.gov.za" }, { nothing: true }];
+    const told = await asPerson("/internal/approval-rules/words", { rules });
+    expect(await told.json()).toEqual({ words: ["Post a message on Slack", "The website sars.gov.za", ""] });
+    expect(await (await asPerson("/internal/approval-rules/words", {})).json()).toEqual({ words: [] });
+    expect((await asPerson("/internal/approval-rules/words", { rules }, "")).status).toBe(401);
+  });
 });

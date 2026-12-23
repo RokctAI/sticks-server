@@ -5,7 +5,7 @@ import { sticksTools } from "../../../packages/adapters/src/tools/builtin-sticks
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { STICKS_PLUGIN_WRITE_TOOLS } from "../../../packages/contracts/src/bots/sticks-plugin-tools.generated.ts";
 import { toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
-import { type Args, askWords, type Look, MAX_ASK, money, named, riskyName, SAY, when } from "./ask-words.js";
+import { type Args, askWords, type Look, MAX_ASK, money, named, riskyName, ruleWords, SAY, when } from "./ask-words.js";
 
 const INVOICE = {
   name: "INV-0142", doctype: "Sales Invoice", docstatus: 0, owner: "x", customer: "CUST-1", customer_name: "Sipho Nkosi", currency: "ZAR", grand_total: 2450, due_date: "2026-12-20",
@@ -58,6 +58,31 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     expect((await ask("claim_email_address", { name: "thandi" })).about).toBe("Take the email address thandi as mine");
     expect((await ask("whatsapp_send_text", { to: "27820000000", text: "a".repeat(900) })).about).toHaveLength(241);
     expect((await ask("email_send", { to: "zanele@example.com", subject: "Quote", body: "a".repeat(9_000) })).about).toBe("Send this email to zanele@example.com: Quote");
+  });
+
+  it("puts a rule a Stick offers in plain words, with buttons that say what they do", async () => {
+    const offer = (args: Args, detail = "Now: no rule; the approval mode decides\nApplies to: your bots in this Space") => ask("suggest_approval_rule", { names: [], shown: [], target: { scope: "space" }, ...args }, nothing, { detail });
+    expect(await offer({ change: "ask", matchKind: "tool", matchValue: "slack_post_message" })).toEqual({
+      text: "Add this rule? Your Sticks ask you first: post a message on Slack.",
+      about: "Your Sticks ask you first: Post a message on Slack",
+      action: "Add a rule", yes: true,
+      rule: { change: "ask", kind: "tool", value: "slack_post_message" },
+      labels: { allow: "Add rule", deny: "Don't add" },
+    });
+    const drop = await offer({ change: "remove", matchKind: "tool", matchValue: "gmail_send", shown: [{ matchValue: "gmail_send", effect: "deny" }] }, "Now: x\nWhy: You asked for it");
+    expect(drop.text).toBe("Remove this rule? No rule any more, your setting decides: send an email from your Gmail.\n\nYour rule now: they never do this.\nWhy: You asked for it");
+    expect(drop.labels).toEqual({ allow: "Remove rule", deny: "Keep it" });
+    expect((await offer({ change: "allow", matchKind: "site", matchValue: "sars.gov.za" })).about).toBe("Your Sticks go ahead without asking: The website sars.gov.za");
+  });
+
+  it("names every rule in the list without the tool's own spelling, and tells the ways to send an email apart", async () => {
+    const all = await Promise.all(Object.keys(SAY).map((name) => ruleWords("tool", name)));
+    expect(all.filter((w) => /_|\bbot\b/i.test(w))).toEqual([]);
+    expect(await ruleWords("tool", "archive_bot")).toBe("Archive a Stick");
+    expect(await ruleWords("tool", "create_reminder")).not.toContain("_");
+    expect(await ruleWords("site", "sars.gov.za")).toBe("The website sars.gov.za");
+    const sends = ["gmail_send", "m365_send_mail", "email_send", "send_email"];
+    expect(new Set(await Promise.all(sends.map((n) => ruleWords("tool", n)))).size).toBe(4);
   });
 
   it("shows what a change changes, from what to what, and sees through a change that makes a record final", async () => {
@@ -166,13 +191,13 @@ describe("a Stick's question says in plain words what the yes is for", () => {
 // Steps whose question upstream already writes from what was looked up first, so its words and lines are used as they are.
 const UPSTREAM_WORDS = [
   "create_calendar_event", "create_reminder", "complete_reminder", "create_note", "draft_mac_mail", "secret_request", "cloud_agent_launch", "cloud_agent_reply", "cloud_agent_cancel",
-  "user_computer_observe", "user_computer_act", "feedback", "create_space", "set_child_bot_model", "respond_agent_connection", "set_child_instructions", "suggest_approval_rule",
+  "user_computer_observe", "user_computer_act", "feedback", "create_space", "set_child_bot_model", "respond_agent_connection", "set_child_instructions",
 ];
 
 describe("every step that asks first has a sentence", () => {
   it("each of our own, and each of upstream's but the listed ones; a new one fails here until it has one", () => {
     const names = new Set<string>([...BUILTIN_TOOL_NAMES, ...sticksTools.map((t) => t.name), ...STICKS_PLUGIN_WRITE_TOOLS]);
-    const without = [...names].filter((n) => toolRequiresApproval(n, false) && !Object.hasOwn(SAY, n) && n !== "tenders_submit" && !UPSTREAM_WORDS.includes(n));
+    const without = [...names].filter((n) => toolRequiresApproval(n, false) && !Object.hasOwn(SAY, n) && n !== "tenders_submit" && n !== "suggest_approval_rule" && !UPSTREAM_WORDS.includes(n));
     expect(without).toEqual([]);
   });
 
@@ -191,7 +216,7 @@ describe("every step that asks first has a sentence", () => {
 describe("the card (patch 0094)", () => {
   afterEach(() => void delete sticksAskWords.write);
   const asked = (tool: string, args: Args) => ({ tool, args, reason: "", stick: "s", thread: "t", run: "r", someoneElse: false });
-  type Card = { text: string; detail?: string; print?: unknown; actions: { id: string; label: string }[]; outgoingDraft?: unknown };
+  type Card = { text: string; about?: string; rule?: unknown; detail?: string; print?: unknown; actions: { id: string; label: string }[]; outgoingDraft?: unknown };
   const card = async (tool: string, args: Args, look: Look = nothing, secrets: string[] = []) => {
     sticksAskWords.write = (a) => askWords(a, look);
     return (await sticksPlainAsk(buildApprovalAskBlock("e1", tool, args, secrets), asked(tool, args), secrets)) as unknown as { block: Card; action?: string };
@@ -204,6 +229,13 @@ describe("the card (patch 0094)", () => {
     expect(block.print).toEqual({ doc_type: "Sales Invoice", name: "INV-0142" });
     expect(block.actions.map((a) => a.label)).toEqual(["Allow once", "Always allow this kind of step", "Deny"]);
     expect(action).toBe("Make a Pulsar record final");
+  });
+
+  it("carries a rule a Stick offers, with its own buttons", async () => {
+    const { block } = await card("suggest_approval_rule", { change: "ask", matchKind: "tool", matchValue: "slack_post_message", names: ["slack_post_message"], shown: [], target: { scope: "space" } });
+    expect(block.rule).toEqual({ change: "ask", kind: "tool", value: "slack_post_message" });
+    expect(block.about).toBe("Your Sticks ask you first: Post a message on Slack");
+    expect(block.actions.map((a) => [a.id, a.label])).toEqual([["allow", "Add rule"], ["deny", "Don't add"]]);
   });
 
   it("offers only the refusal where there is no yes", async () => {

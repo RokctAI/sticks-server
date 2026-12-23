@@ -11,6 +11,8 @@
 //     added up here (Ray 2026-11-21).
 //   - Where this can't say what the step is for, the question says so, and offers no yes if the step sends, pays,
 //     deletes or submits.
+import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
+
 export type Args = Record<string, unknown>;
 export type Asked = {
   tool: string;
@@ -29,7 +31,9 @@ export type Asked = {
  * 2026-12-23: as an answered opportunity shows). `action`: the step alone, for a phone's notification, which names
  * nobody. `yes`: whether the card may offer one.
  */
-export type AskWords = { text: string; about: string; action: string; yes: boolean };
+export type AskWords = { text: string; about: string; action: string; yes: boolean; rule?: RuleOffer; labels?: { allow: string; deny: string } };
+/** A rule a Stick offers: `change` is ask, allow, block or remove; `kind` and `value` are the approval rule's own. */
+export type RuleOffer = { change: string; kind: string; value: string };
 /** Reads with one of the Stick's own reading tools; undefined when it can't. */
 export type Look = (tool: string, args: Args) => Promise<unknown>;
 
@@ -373,7 +377,67 @@ const RISKY = /(^|[^a-z])(send|sends|reply|forward|post|publish|tweet|message|in
 export const riskyName = (name: string) => RISKY.test(name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase());
 
 /** Upstream's words without "Allow" in front: the app and the step, never the tool's own spelling. */
+const sticks = (text: string) => text.replace(/\bbots?\b/gi, (b) => (b.toLowerCase() === "bot" ? "Stick" : "Sticks"));
 const upstreamStep = (text: string) => text.replace(/^Allow\s+/, "").replace(/\?$/, "").replace(/\s*→\s*/g, " to ").replace(/\bbots?\b/g, (b) => (b === "bot" ? "Stick" : "Sticks")).trim();
+
+// --- Rules ------------------------------------------------------------------------------------------------------------
+
+/** What a rule is about, where the step's own name doesn't say enough or two steps share one. */
+const RULE_WORDS: Record<string, string> = {
+  set_vat_number: "Change the VAT number",
+  gmail_send: "Send an email from your Gmail",
+  m365_send_mail: "Send an email from your Outlook",
+  email_send: "Send an email from your mailbox",
+  send_email: "Send an email from a Stick's own address",
+  gmail_unsubscribe: "Unsubscribe you in your Gmail",
+  calendar_create_event: "Put an event in your Google calendar",
+  m365_create_event: "Put an event in your Outlook calendar",
+  whatsapp_send_template: "Send a ready-made WhatsApp message",
+  shell: "Run a command on a Stick's own computer",
+  forget_memory: "Forget something a Stick remembers",
+};
+/** A rule in plain words, for its card and for the list of rules in the app. Never the tool's own spelling. */
+export async function ruleWords(kind: string, value: string): Promise<string> {
+  if (kind === "site") return `The website ${value}`;
+  if (kind === "tool" && Object.hasOwn(RULE_WORDS, value)) return RULE_WORDS[value]!;
+  if (kind === "tool" && Object.hasOwn(SAY, value)) return (await SAY[value]!({}, async () => undefined)).action;
+  return sticks(approvalRuleLabel({ effect: "deny", matchKind: kind, matchValue: value } as Parameters<typeof approvalRuleLabel>[0]));
+}
+
+/** The words for a list of rules, in its order; "" for one that isn't a rule. */
+export const wordsForRules = (rules: unknown): Promise<string[]> =>
+  Promise.all((Array.isArray(rules) ? rules.slice(0, 500) : []).map(async (r) => (isMap(r) && one(r.kind) && one(r.value) ? ruleWords(one(r.kind), one(r.value)) : "")));
+
+const RULE_KIND: Record<string, string> = {
+  ask: "Your Sticks ask you first",
+  allow: "Your Sticks go ahead without asking",
+  block: "Your Sticks never do this",
+  remove: "No rule any more, your setting decides",
+};
+const RULE_NOW: Record<string, string> = { always_allow: "they go ahead without asking", require_approval: "they ask you first", deny: "they never do this" };
+/** The card that offers a rule (Ray 2026-12-23). An app that knows `rule` draws its own heading over `about`. */
+async function ruleOffer(a: Asked): Promise<AskWords> {
+  const rule = { change: one(a.args.change), kind: one(a.args.matchKind), value: one(a.args.matchValue) };
+  const words = await ruleWords(rule.kind, rule.value);
+  const about = `${RULE_KIND[rule.change] ?? "A rule for your Sticks"}: ${words}`;
+  const drop = rule.change === "remove";
+  const now = (Array.isArray(a.args.shown) ? a.args.shown : []).filter(isMap).map((r) => RULE_NOW[one(r.effect)]).find(Boolean);
+  const why = /^Why: (.+)$/m.exec(a.detail)?.[1];
+  const more = [
+    now ? `Your rule now: ${now}.` : "",
+    rule.kind === "site" ? "This is for reading the website and paying on it, not for pages a Stick opens in its browser." : "",
+    isMap(a.args.target) && a.args.target.scope === "account" ? "It is for your Sticks in every business that follows your own approvals." : "",
+    why ? `Why: ${why}` : "",
+  ].filter(Boolean);
+  return {
+    text: [`${drop ? "Remove" : "Add"} this rule? ${RULE_KIND[rule.change] ?? "A rule for your Sticks"}: ${lower(words)}.`, more.join("\n")].filter(Boolean).join("\n\n"),
+    about,
+    action: `${drop ? "Remove" : "Add"} a rule`,
+    yes: true,
+    rule,
+    labels: drop ? { allow: "Remove rule", deny: "Keep it" } : { allow: "Add rule", deny: "Don't add" },
+  };
+}
 
 function other(a: Asked): Said {
   const allowed = /^Allow\s/.test(a.text);
@@ -387,6 +451,7 @@ function other(a: Asked): Said {
 
 /** The question for one step. Never throws. */
 export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
+  if (a.tool === "suggest_approval_rule" && one(a.args.change) && one(a.args.matchValue)) return ruleOffer(a);
   const until = Date.now() + LOOK_MS;
   const look: Look = async (tool, args) => {
     let timer: ReturnType<typeof setTimeout> | undefined;

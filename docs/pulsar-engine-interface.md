@@ -239,6 +239,10 @@ The ask block also has `about`: what the answer is for, on one line ("Make sales
 R2,450.00"). Once the person picked, the app keeps the pick in the chat with that line on it, as it does for an answered
 tender, and draws it from the block's own `answer` on every device. An app that doesn't know `about` shows the question.
 
+A rule a Stick offers has the block field `rule` too: `{change: ask | allow | block | remove, kind, value}`, with the rule's own
+kind and value, so the app can take it off again. `POST /internal/approval-rules/words` with a person's own sign-in and
+`{rules: [{kind, value}]}` answers `{words: [...]}` in the same order: the rules in plain words, for the app's list.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.
