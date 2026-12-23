@@ -150,7 +150,7 @@ import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { HELPER_LOOK_EVERY_MS, HelperWait } from "./helper-wait.js";
-import { DEFAULT_POLICY, KeepGoingStore, MARKER } from "./keep-going.js";
+import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
 import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
@@ -1517,25 +1517,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       helperChat: async (threadId) =>
         (await sys(() => handles.prisma.thread.findUnique({ where: { id: threadId }, select: { helperBotId: true } })))?.helperBotId != null,
     };
-    // A Stick waits while its helper works (helper-wait.ts, agent queue item 809). A push that was queued before the
-    // helper started has shown nothing yet, so it goes without a trace; one that has started is left alone.
-    const helperWait = new HelperWait({
-      query: sql,
-      dropPushes: (e) =>
-        sys(async () => {
-          const waiting = { threadId: e.threadId, botId: e.botId, trigger: "follow_up", status: "queued", startedAt: null };
-          const pushes = (await handles.prisma.run.findMany({ where: waiting, select: { id: true, taskId: true, task: { select: { prompt: true } } } })).filter((r) => r.task.prompt.startsWith(MARKER));
-          let dropped = 0;
-          for (const p of pushes) {
-            dropped += await handles.prisma.$transaction(async (tx) => {
-              const { count } = await tx.run.deleteMany({ where: { ...waiting, id: p.id } });
-              if (count) await tx.task.deleteMany({ where: { id: p.taskId } });
-              return count;
-            });
-          }
-          return dropped;
-        }),
-    });
+    // A Stick waits while its helper works (helper-wait.ts, agent queue item 809).
+    const helperWait = new HelperWait(sql);
     await helperWait.ensure();
     // The day limit of a Stick that keeps working by itself (day-limit.ts, agent queue item 754): what it spent today
     // is counted, at the limit it asks its owner on a card, and a run of its own that passes it is told to stop.

@@ -10,7 +10,6 @@ import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
-import { MARKER } from "./keep-going.js";
 import { NUMBER_GUARD_MARKER } from "./number-guard.js";
 
 // Agent queue item 794, on the whole engine with a real Postgres: a Stick gives a job to a helper, the helper works in
@@ -139,7 +138,7 @@ describe("a helper that finishes (queue item 794)", () => {
   }, 120_000);
 
   // The helper of each Stick below never ends by itself; the engine looks at the waits every minute.
-  it("a push from before the helper started is taken back; a question, a hanging helper and a stop by a person end the wait", async () => {
+  it("a question, a hanging helper and a stop by a person end the wait; what the owner asks meanwhile is done", async () => {
     const job = "Keep working in the background on the price list";
     const asks = await stickAtWork("Asks", job);
     const hangs = await stickAtWork("Hangs", job);
@@ -147,25 +146,9 @@ describe("a helper that finishes (queue item 794)", () => {
     const works = await stickAtWork("Works", job);
     const helperOf = (s: { botId: string }) => prisma.run.findFirstOrThrow({ where: { botId: s.botId, trigger: "helper" } });
 
-    // A push that is still in its minute when the owner's next message ends beside the helper, and one the owner asked for.
-    const wakeAt = new Date(Date.now() + 3_600_000);
-    const queue = async (prompt: string): Promise<string> => {
-      const { botId, spaceId, userId, threadId } = works;
-      const task = await prisma.task.create({ data: { spaceId, botId, threadId, userId, prompt, status: "queued" } });
-      await prisma.run.create({ data: { spaceId, botId, threadId, userId, taskId: task.id, status: "queued", trigger: "follow_up", wakeAt } });
-      return task.id;
-    };
-    const push = await queue(`${MARKER} 1/3] Continue with your open work.`);
-    const goOn = await queue("The owner said to go on.");
-    await handles.sql(`UPDATE sticks_keep_going SET state = '{"day":"x","continuesToday":2,"triesOnSignature":1,"lastContinueAt":5,"lastSignature":"y"}'::jsonb WHERE bot_id = $1`, [works.botId]);
+    // What its owner asks meanwhile is done at once, and starts no push either.
     await rpc("threads/send", { botId: works.botId, text: "Thanks" });
-    const state = await until("the push to be taken back and not counted", async () => {
-      const rows = (await handles.sql(`SELECT state FROM sticks_keep_going WHERE bot_id = $1`, [works.botId])) as Array<{ state: { continuesToday: number; triesOnSignature: number; lastContinueAt: number } }>;
-      return rows[0]?.state.lastContinueAt === 0 && rows[0].state;
-    });
-    expect([state.continuesToday, state.triesOnSignature]).toEqual([1, 0]);
-    expect(await prisma.task.count({ where: { id: push } })).toBe(0);
-    expect(await prisma.task.count({ where: { id: goOn } })).toBe(1);
+    await until("the owner's second message to be answered", async () => (await prisma.run.count({ where: { botId: works.botId, trigger: "user", status: "completed" } })) === 2);
 
     // It asked its owner something, which can take days.
     await prisma.run.updateMany({ where: { id: (await helperOf(asks)).id }, data: { status: "waiting_input", leaseOwner: null, leaseExpiresAt: null } });
@@ -181,8 +164,8 @@ describe("a helper that finishes (queue item 794)", () => {
     await until("the stopped one to be let go", async () => (await waits(stops)) === 0, 10);
     expect(await pushes(stops)).toBe(0);
     expect([await waits(asks), await waits(hangs)]).toEqual([0, 0]);
-    // This one's helper really works, so it still waits; only what its owner asked for is queued.
-    expect([await waits(works), await pushes(works)]).toEqual([1, 1]);
+    // This one's helper really works, so it still waits.
+    expect([await waits(works), await pushes(works)]).toEqual([1, 0]);
   }, 240_000);
 
   it("figures in a helper's result are not sent back to the helper's chat to be worked out again", async () => {
