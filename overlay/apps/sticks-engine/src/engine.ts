@@ -124,6 +124,9 @@ import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
   ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
+import {
+  askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type RoomDeps,
+} from "./rooms.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { hubTeamSpaceFor } from "./hub-team.js";
@@ -2631,6 +2634,53 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const refundLook = once(() => raiseRefundAsks(refundDeps).catch((error) => logger.error("refund asks failed", error)));
         setTimeout(() => void refundLook(), 90_000).unref();
         setInterval(() => void refundLook(), REFUND_ASK_EVERY_MS).unref();
+      }
+      // Rooms with other businesses (rooms.ts, queue item 299): Pulsar says that another business asked something, the Stick
+      // the owner picked hands in an answer, and the owner sends it in the app.
+      {
+        const roomSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks rooms", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const duties = new DutyStore(sql);
+        const roomDeps: RoomDeps = {
+          query: sql,
+          isOwner: async (org, userId) => (await ownerName(sql, org, userId)) !== undefined,
+          held: (org) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(org),
+          duty: async (stick) => dutyState(await duties.get(stick), new Date()),
+          personName: nameFor,
+          hasAccount: async (stick) => (await stickGateway(stick, undefined)) !== undefined,
+          startStick: (stick, prompt) => roomSys(() => store.startStick(stick, prompt)),
+          postNote: (stick, text) => roomSys(() => store.postNote(stick, text)),
+        };
+        const fromPulsar = async (c: Parameters<Parameters<typeof handles.app.post>[1]>[0]): Promise<{ org: string; body: Record<string, unknown> } | Response> => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+          const site = typeof body.site === "string" ? body.site.trim() : "";
+          const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+          return tenant ? { org: tenant.orgId, body } : c.json({ error: "unknown site" }, 404);
+        };
+        handles.app.post(ROOM_QUESTION_PATH, async (c) => {
+          const from = await fromPulsar(c);
+          if (from instanceof Response) return from;
+          const question = readQuestion(from.body);
+          if (!question) return c.json({ error: "not a question" }, 400);
+          await duties.ensure();
+          return c.json(await askStick(roomDeps, from.org, question));
+        });
+        handles.app.post(ROOM_NOTE_PATH, async (c) => {
+          const from = await fromPulsar(c);
+          if (from instanceof Response) return from;
+          const note = readNote(from.body);
+          return note ? c.json(await tellOwner(roomDeps, from.org, note)) : c.json({ error: "not a note" }, 400);
+        });
+        handles.app.post(ROOM_ANSWER_PATH, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const stick = c.req.header("x-sticks-stick") ?? "";
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+          const site = await pulsarSiteForStick(sql, stick);
+          if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+          const r = await handInAnswer((id) => stickGateway(id, undefined), stick, (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+          return c.json(r.body, r.status);
+        });
       }
       // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
       // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.

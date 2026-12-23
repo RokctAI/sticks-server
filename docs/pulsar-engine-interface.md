@@ -235,3 +235,17 @@ For an owner who said yes to a day plan, `day-plan.ts` asks core `api.my_calenda
 (agent queue item 299). Pulsar answers with from when to when, for which of their businesses, and what clashes; never a
 customer or a record. Where other people of the business can read the planner's chat, the other business is not named.
 A Pulsar that doesn't know the call yet changes nothing.
+
+### Rooms with other businesses
+
+Two businesses with different owners can ask each other for a price, a delivery time or stock (agent queue item 299). Core
+`pulsar/business_rooms.py` holds the rooms; code here: `rooms.ts`. Both calls take the engine secret or the site's caller key.
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /internal/rooms/question` | `{site, question, try, stick, task}` | `{status}`: `woken` (that Stick has a run for it; the same `question` and `try` again starts nothing), `later` (an update, Claude is down, or the Stick is outside its hours), `nobody` (that Stick is gone or isn't an owner's). Pulsar asks again every five minutes. |
+| `POST /internal/rooms/note` | `{site, note, user, text}` | `{status}`: `told` (once, in the chat of that owner's most senior Stick, with no model turn), `later`, `nobody`. |
+
+The Stick hands its answer in with `hand_in_answer` (patch 0095); the engine calls `api.rooms.hand_in {question, text, note}` as
+that Stick, and Pulsar keeps it in that Stick's own business. The owner reads and sends it in the app, straight to Pulsar
+(`api.rooms.answer`). Nothing in the engine can send an answer.
