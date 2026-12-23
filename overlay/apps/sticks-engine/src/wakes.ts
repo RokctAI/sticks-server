@@ -9,9 +9,10 @@
 //      words, adds how to pay and the business's name, picks the address and gives back the whole letter.
 //   3. Plain code, not the Stick, puts that letter on a card in the Stick's chat. It waits until it is answered, unlike an
 //      approval inside a run, which ends after half an hour.
-//   4. The owner's answer goes to Pulsar in their name. Pulsar decides who the owner is, reads the record again and sends.
+//   4. The owner's answer goes to Pulsar in their name, with the letter as they left it on the card. Pulsar decides who the owner is, reads the record again and sends.
 //
 // A Stick never sends the letter: the tool only hands it in, and no tool answers the card.
+import { ClientError } from "../../../packages/core/src/primitives/client-error.ts";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import type { DutyState } from "./duty.js";
 import { effectiveKind } from "./hiring.js";
@@ -19,6 +20,7 @@ import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
 import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
 import { jobTitle, roleForTitle } from "./stick-training.js";
 import { cleanOutgoing } from "./swear-filter.js";
+import type { DraftedEmail } from "./tender-ask-store.js";
 import type { Lead, PostedAsk } from "./tender-asks.js";
 import { WAKE_CARDS_TABLE_SQL, WAKES_TABLE_SQL } from "./wakes-tables.js";
 
@@ -26,8 +28,9 @@ export const WAKES_PATH = "/internal/wakes";
 export const DRAFTS_PLUGIN = "drafts";
 export const DRAFTS_PATH = "/internal/drafts/hand-in";
 export const LETTER_ACTIONS = [
-  { id: "send_letter", label: "Send it" },
-  { id: "no_letter", label: "Don't send" },
+  // The apps' and the website's Email card send the draft back for every answer but "deny" (upstream's own approval ids).
+  { id: "allow", label: "Send" },
+  { id: "deny", label: "Don't send" },
 ] as const;
 export const LETTER_TASK = "Letter to a customer (posted without a model turn)";
 
@@ -135,7 +138,7 @@ export function wakePrompt(w: Wake): string {
     `When the letter is ready, call hand_in_draft once with wake "${w.wake}", the subject and the message. Your owner then ` +
       "reads it on a card and says yes or no, so don't ask them yourself and don't send it any other way. If no letter should " +
       "go, call hand_in_draft with that wake and only no_letter: why, in one sentence.",
-    "Then end with one short line to your owner, without repeating the letter.",
+    "Then end with one short line to your owner, without repeating the letter: it stands on the card.",
   ].join("\n\n");
 }
 
@@ -235,9 +238,9 @@ export type WakeGateway = (stick: string, requestedBy: string | undefined) => Pr
 export type CardDeps = {
   query: SqlQuery;
   gateway: WakeGateway;
-  postAsk: (stick: Lead, text: string, detail: string) => Promise<PostedAsk | undefined>;
+  postAsk: (stick: Lead, question: string, letter: DraftedEmail) => Promise<PostedAsk | undefined>;
   postNote: (stick: Lead, text: string) => Promise<void>;
-  closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
+  closeAsk: (a: { runId: string; messageId: string; answer: string; email?: DraftedEmail }) => Promise<void>;
   /** The name the business's Pulsar knows this person by; undefined when they are not in it. */
   personName: (stick: string, userId: string) => Promise<string | undefined>;
 };
@@ -248,9 +251,21 @@ const saidBy = (answer: unknown): string => {
   return typeof m === "string" && m.trim() ? m.trim() : "The business's system did not answer. Try again in a minute.";
 };
 
-/** The card: the question, and the letter exactly as it will go. Pure; tested. */
-export function letterCard(l: { question: string; to: string; subject: string; message: string }): { text: string; detail: string } {
-  return { text: l.question, detail: `To: ${l.to}\nSubject: ${l.subject}\n\n${l.message}` };
+/**
+ * What a card's answer says: no, yes, or yes to the letter as the person left it on the card (the Email card sends the
+ * whole draft back). Undefined for anything else. Pure; tested.
+ */
+export function readAnswer(answer: string): { yes: boolean; letter?: DraftedEmail } | undefined {
+  if (answer === LETTER_ACTIONS[1].id) return { yes: false };
+  if (answer === LETTER_ACTIONS[0].id) return { yes: true };
+  if (!answer.startsWith("{")) return undefined;
+  try {
+    const v = (JSON.parse(answer) as { outgoingDraft?: Record<string, unknown> }).outgoingDraft;
+    if (v?.kind !== "email" || typeof v.to !== "string" || typeof v.subject !== "string" || typeof v.body !== "string") return undefined;
+    return { yes: true, letter: { to: v.to, subject: v.subject, body: v.body } };
+  } catch {
+    return undefined;
+  }
 }
 
 export type HandInReply = { status: 200 | 400 | 403 | 404 | 503; body: Record<string, unknown> };
@@ -283,10 +298,11 @@ export async function handInDraft(deps: CardDeps, stickId: string, body: Record<
   if (!letter || typeof letter !== "object" || ["question", "to", "subject", "message", "words"].some((k) => !str(letter[k]))) {
     return { status: 400, body: { error: saidBy(letter) } };
   }
-  const { text, detail } = letterCard({ question: str(letter.question), to: str(letter.to), subject: str(letter.subject), message: str(letter.message) });
   // The letter before this one is not the business's draft any more, so its card goes first.
   await closeOlder(deps, stickId, wake);
-  const ask = await deps.postAsk({ id: bot.id, spaceId: bot.spaceId, userId: bot.userId }, text, detail);
+  const ask = await deps.postAsk({ id: bot.id, spaceId: bot.spaceId, userId: bot.userId }, str(letter.question), {
+    to: str(letter.to), subject: str(letter.subject), body: str(letter.message),
+  });
   if (!ask) return { status: 503, body: { error: "The card could not be shown. Hand it in again in a minute." } };
   // The letter itself is only in the chat, where words are kept encrypted; here is the mark that Pulsar knows it by.
   await query(`INSERT INTO sticks_wake_cards (run_id, message_id, bot_id, wake, words) VALUES ($1, $2, $3, $4, $5)`, [ask.runId, ask.messageId, stickId, wake, str(letter.words)]);
@@ -307,7 +323,8 @@ export type LetterAnswer = { spaceId: string; runId: string; messageId: string; 
 
 /**
  * The ask-answer hook: true when the answer was for one of these cards. Pulsar says whether the person is the owner and
- * whether the letter goes. When it cannot be asked, or the person is not the owner, the card stays open.
+ * whether the letter goes. When it cannot be asked, or the person is not the owner, the card stays open. A yes that sent
+ * nothing is refused, because the apps keep an "Email sent" card for every yes that went through.
  */
 export async function answerLetter(deps: CardDeps, input: LetterAnswer): Promise<boolean> {
   const { query } = deps;
@@ -319,33 +336,38 @@ export async function answerLetter(deps: CardDeps, input: LetterAnswer): Promise
   )) as Array<{ bot_id: string; wake: string; words: string; answer: string | null; space_id: string; user_id: string }>)[0];
   if (!card) return false;
   if (card.answer || card.space_id !== input.spaceId) return true;
-  const yes = input.answer === LETTER_ACTIONS[0].id;
-  if (!yes && input.answer !== LETTER_ACTIONS[1].id) return true;
+  const said = readAnswer(input.answer);
+  if (!said) return true;
+  const answer = LETTER_ACTIONS[said.yes ? 0 : 1].id;
   const stick: Lead = { id: card.bot_id, spaceId: card.space_id, userId: card.user_id };
   const person = await deps.personName(card.bot_id, input.answeredByUserId);
   if (!person) {
     await deps.postNote(stick, "Only the owner of the business can answer this. Nothing was sent.");
-    return true;
+    throw new ClientError("FORBIDDEN", "Only the owner of the business can answer this.");
   }
   // Taken once: a second tap finds it answered.
   const taken = (await query(`UPDATE sticks_wake_cards SET answer = $3 WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [
-    input.runId, input.messageId, input.answer,
+    input.runId, input.messageId, answer,
   ])) as unknown[];
   if (!taken.length) return true;
   const call = await deps.gateway(card.bot_id, person);
-  const out = call ? await asked(call, "api.wakes.answer", { wake: card.wake, yes: yes ? 1 : 0, words: card.words }) : undefined;
+  const out = call ? await asked(call, "api.wakes.answer", {
+    wake: card.wake, yes: said.yes ? 1 : 0, words: card.words,
+    ...(said.letter ? { to: said.letter.to, subject: said.letter.subject, message: said.letter.body } : {}),
+  }) : undefined;
   const { sent, why } = (out && typeof out === "object" ? out : {}) as { sent?: unknown; why?: unknown };
   if (typeof sent !== "boolean") {
     await query(`UPDATE sticks_wake_cards SET answer = NULL WHERE run_id = $1 AND message_id = $2`, [input.runId, input.messageId]);
     await deps.postNote(stick, `${saidBy(out)} The question is still open.`);
-    return true;
+    throw new ClientError("SERVICE_UNAVAILABLE", saidBy(out));
   }
-  await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer: input.answer });
+  await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer, ...(sent && said.letter ? { email: said.letter } : {}) });
   await deps.postNote(
     stick,
     sent ? "Thank you. It goes to the customer by email, in the business's name."
-    : yes ? `Nothing was sent. ${str(why)}`.trim()
+    : said.yes ? `Nothing was sent. ${str(why)}`.trim()
     : "Okay, nothing was sent.",
   );
+  if (said.yes && !sent) throw new ClientError("CONFLICT", `Nothing was sent. ${str(why)}`.trim());
   return true;
 }

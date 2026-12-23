@@ -3,7 +3,7 @@ import { outsideRunToolRequiresApproval, toolRequiresApproval, toolResultTaintsR
 import type { DutyState } from "./duty.js";
 import { hiddenStickTools, pluginOn, stickToolRequest } from "./stick-tools.js";
 import {
-  answerLetter, type CardDeps, DRAFTS_PATH, DRAFTS_PLUGIN, handInDraft, letterCard, readWake, sticksForJob, type WakeDeps, wakePrompt, type WakeStick, wakeStick,
+  answerLetter, type CardDeps, DRAFTS_PATH, DRAFTS_PLUGIN, handInDraft, readAnswer, readWake, sticksForJob, type WakeDeps, wakePrompt, type WakeStick, wakeStick,
 } from "./wakes.js";
 
 const stick = (id: string, description: string | null, more: Partial<WakeStick> = {}): WakeStick => ({
@@ -142,7 +142,7 @@ describe("the letter, and the owner's answer", () => {
   function world(answers: Record<string, unknown> = {}) {
     const sent: Array<{ stick: string; who: string | undefined; cmd: string; payload: Record<string, unknown> }> = [];
     const cards: Array<{ run_id: string; message_id: string; bot_id: string; wake: string; words: string; answer: string | null }> = [];
-    const asks: Array<{ text: string; detail: string }> = [];
+    const asks: Array<{ question: string; to: string; subject: string; body: string }> = [];
     const notes: string[] = [];
     const closed: string[] = [];
     const replies: Record<string, unknown> = { "api.wakes.hand_in": LETTER, "api.wakes.leave": { left: true }, "api.wakes.answer": { sent: true, why: null }, ...answers };
@@ -178,15 +178,15 @@ describe("the letter, and the owner's answer", () => {
         if (r instanceof Error) throw r;
         return r;
       },
-      postAsk: async (_s, text, detail) => {
-        asks.push({ text, detail });
+      postAsk: async (_s, question, letter) => {
+        asks.push({ question, ...letter });
         return { runId: `run${asks.length}`, messageId: `msg${asks.length}` };
       },
       postNote: async (_s, text) => {
         notes.push(text);
       },
       closeAsk: async (a) => {
-        closed.push(`${a.runId}:${a.answer}`);
+        closed.push(`${a.runId}:${a.answer}${a.email ? `:${a.email.body}` : ""}`);
       },
       personName: async (_s, userId) => (userId === "stranger" ? undefined : `${userId}@acme.co`),
     };
@@ -210,8 +210,7 @@ describe("the letter, and the owner's answer", () => {
     const r = await handInDraft(w.deps, "books", { ...words, message: "Hi Thandi, damn" });
     expect(r).toMatchObject({ status: 200, body: { handed_in: true } });
     expect(w.sent).toEqual([{ stick: "books", who: undefined, cmd: "api.wakes.hand_in", payload: { ...words, message: "Hi Thandi," } }]);
-    expect(w.asks).toEqual([letterCard(LETTER)]);
-    expect(w.asks[0]!.detail).toBe("To: thandi@example.com\nSubject: Your invoice\n\nHi Thandi\n\nAcme");
+    expect(w.asks).toEqual([{ question: LETTER.question, to: LETTER.to, subject: LETTER.subject, body: "Hi Thandi\n\nAcme" }]);
     // The letter's words are only in the chat.
     expect(JSON.stringify(w.cards)).not.toContain("Thandi");
     await handInDraft(w.deps, "books", words);
@@ -238,47 +237,59 @@ describe("the letter, and the owner's answer", () => {
   it("the yes goes to Pulsar once, in the name of the person who pressed, with the mark of the words", async () => {
     const w = world();
     await handInDraft(w.deps, "books", words);
-    expect(await answerLetter(w.deps, press("send_letter"))).toBe(true);
-    expect(await answerLetter(w.deps, press("send_letter"))).toBe(true);
+    expect(await answerLetter(w.deps, press("allow"))).toBe(true);
+    expect(await answerLetter(w.deps, press("allow"))).toBe(true);
     expect(w.sent.slice(1)).toEqual([{ stick: "books", who: "owner@acme.co", cmd: "api.wakes.answer", payload: { wake: "WAKE-1", yes: 1, words: "mark-1" } }]);
-    expect(w.closed).toEqual(["run1:send_letter"]);
+    expect(w.closed).toEqual(["run1:allow"]);
     expect(w.notes).toEqual(["Thank you. It goes to the customer by email, in the business's name."]);
   });
 
   it("a no sends nothing; a yes that came too late says why", async () => {
     const no = world({ "api.wakes.answer": { sent: false, why: "The owner said no." } });
     await handInDraft(no.deps, "books", words);
-    await answerLetter(no.deps, press("no_letter"));
+    await answerLetter(no.deps, press("deny"));
     expect(no.sent[1]!.payload.yes).toBe(0);
     expect(no.notes).toEqual(["Okay, nothing was sent."]);
     const late = world({ "api.wakes.answer": { sent: false, why: "It is paid." } });
     await handInDraft(late.deps, "books", words);
-    await answerLetter(late.deps, press("send_letter"));
+    // The apps show "Email sent" for a yes that went through, so this one doesn't.
+    await expect(answerLetter(late.deps, press("allow"))).rejects.toThrow("It is paid.");
     expect(late.notes).toEqual(["Nothing was sent. It is paid."]);
-    expect(late.closed).toEqual(["run1:send_letter"]);
+    expect(late.closed).toEqual(["run1:allow"]);
   });
 
   it("stays open when Pulsar refuses the person or does not answer", async () => {
     const w = world({ "api.wakes.answer": { status: "error", message: "Only the owner can say yes to a letter to a customer. Nothing was sent." } });
     await handInDraft(w.deps, "books", words);
-    await answerLetter(w.deps, press("send_letter", "staff"));
-    await answerLetter(w.deps, press("send_letter", "stranger"));
+    await expect(answerLetter(w.deps, press("allow", "staff"))).rejects.toThrow("Only the owner");
+    await expect(answerLetter(w.deps, press("allow", "stranger"))).rejects.toThrow("Only the owner");
     w.replies["api.wakes.answer"] = new Error("down");
-    await answerLetter(w.deps, press("send_letter"));
+    await expect(answerLetter(w.deps, press("allow"))).rejects.toThrow("did not answer");
     expect(w.sent.slice(1).map((s) => s.who)).toEqual(["staff@acme.co", "owner@acme.co"]);
     expect(w.closed).toEqual([]);
     expect(w.notes[0]).toBe("Only the owner can say yes to a letter to a customer. Nothing was sent. The question is still open.");
     w.replies["api.wakes.answer"] = { sent: true, why: null };
-    await answerLetter(w.deps, press("send_letter"));
-    expect(w.closed).toEqual(["run1:send_letter"]);
+    await answerLetter(w.deps, press("allow"));
+    expect(w.closed).toEqual(["run1:allow"]);
+  });
+
+  const draft = (body: string, more = {}) => JSON.stringify({ outgoingDraft: { kind: "email", to: LETTER.to, subject: LETTER.subject, body, ...more } });
+  it("reads what the Email card of the apps and the website sends back", async () => {
+    expect(readAnswer(draft("Own words"))).toEqual({ yes: true, letter: { to: LETTER.to, subject: LETTER.subject, body: "Own words" } });
+    for (const other of ["", "send", "{", "{}", draft("x", { kind: "message" }), draft("x", { to: 1 })]) expect(readAnswer(other), other).toBeUndefined();
+    const w = world();
+    await handInDraft(w.deps, "books", words);
+    await answerLetter(w.deps, press(draft("Own words")));
+    expect(w.sent[1]!.payload).toEqual({ wake: "WAKE-1", yes: 1, words: "mark-1", to: LETTER.to, subject: LETTER.subject, message: "Own words" });
+    expect(w.closed).toEqual(["run1:allow:Own words"]);
   });
 
   it("leaves every other card, space and answer alone", async () => {
     const w = world();
     await handInDraft(w.deps, "books", words);
     expect(await answerLetter(w.deps, press("approve", "owner", 7))).toBe(false);
-    expect(await answerLetter(w.deps, { ...press("send_letter"), spaceId: "s2" })).toBe(true);
-    expect(await answerLetter(w.deps, press("allow"))).toBe(true);
+    expect(await answerLetter(w.deps, { ...press("allow"), spaceId: "s2" })).toBe(true);
+    expect(await answerLetter(w.deps, press("later"))).toBe(true);
     expect(w.sent).toHaveLength(1);
   });
 });

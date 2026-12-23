@@ -2675,7 +2675,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const cardDeps: CardDeps = {
           query: sql,
           gateway: stickGateway,
-          postAsk: (stick, text, detail) => wakeSys(() => store.postAsk(stick, text, detail, undefined, { actions: LETTER_ACTIONS, task: LETTER_TASK })),
+          postAsk: (stick, question, email) => wakeSys(() => store.postAsk(stick, question, "", undefined, { actions: LETTER_ACTIONS, task: LETTER_TASK, email })),
           postNote: (stick, text) => wakeSys(() => store.postNote(stick, text)),
           closeAsk: (a) => wakeSys(() => store.closeAsk(a)),
           personName: nameFor,

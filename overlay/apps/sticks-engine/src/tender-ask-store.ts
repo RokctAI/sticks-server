@@ -20,7 +20,12 @@ type Deps = { prisma: PrismaClient; realtime: RealtimeFanout; enqueue: (runId: s
 /** The run's prompt for a tender card (the card has no model turn). */
 const TENDER_TASK = "Tender find (posted without a model turn)";
 /** What a card offers: its buttons and the run's prompt. json: the detail is JSON the app draws, not words. */
-export type AskCard = { actions: ReadonlyArray<{ id: string; label: string }>; task: string; json?: boolean };
+export type AskCard = { actions: ReadonlyArray<{ id: string; label: string }>; task: string; json?: boolean; email?: DraftedEmail };
+/** An email on a card: the apps draw it whole as their Email card, and the website as its draft (upstream's outgoing draft). */
+export type DraftedEmail = { to: string; subject: string; body: string };
+const emailDraft = (e: DraftedEmail) => ({
+  outgoingDraft: { source: "sticks", values: { kind: "email", ...e }, keys: { to: "to", subject: "subject", body: "message" } },
+});
 
 async function threadOf(prisma: PrismaClient, botId: string): Promise<string | undefined> {
   const t = await prisma.thread.findFirst({ where: { botId }, select: { id: true } });
@@ -74,20 +79,21 @@ export function tenderAskStore(deps: Deps) {
       postMessage(
         lead,
         // A tender card is for the owner only: the Stick never sees it (patch 0066, Ray 2026-12-15). Refund cards stay visible.
-        [{ kind: "ask", text, detail, ...(card?.json ? { detailFormat: "code" } : {}), ...(tender ? { tender, displayOnly: true } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
+        [{ kind: "ask", text, detail, ...(card?.json ? { detailFormat: "code" } : {}), ...(card?.email ? emailDraft(card.email) : {}), ...(tender ? { tender, displayOnly: true } : {}), status: "pending", actions: (card?.actions ?? TENDER_ACTIONS).map((a) => ({ ...a })) }],
         true,
         card?.task ?? TENDER_TASK,
       ),
     postNote: async (lead: Lead, text: string) => {
       await postMessage(lead, [{ kind: "text", text }], false);
     },
-    closeAsk: async (a: { runId: string; messageId: string; answer: string }) => {
+    /** `email`: the words the person sent, where they changed them on the card. */
+    closeAsk: async (a: { runId: string; messageId: string; answer: string; email?: DraftedEmail }) => {
       const message = await prisma.message.findUnique({ where: { id: a.messageId } });
       const run = await prisma.run.findUnique({ where: { id: a.runId }, select: { spaceId: true, botId: true, threadId: true } });
       if (!message || !run) return;
       await keys(run.spaceId);
       const seq = await prisma.$transaction(async (tx) => {
-        const edited = changeMessageBlocks(message as never, (b) => (b.kind === "ask" && b.status !== "answered" ? { ...b, status: "answered", answer: a.answer } : b));
+        const edited = changeMessageBlocks(message as never, (b) => (b.kind === "ask" && b.status !== "answered" ? { ...b, status: "answered", answer: a.answer, ...(a.email ? emailDraft(a.email) : {}) } : b));
         await tx.run.updateMany({ where: { id: a.runId, status: "waiting_input" }, data: { status: "completed", completedAt: new Date() } });
         if (!edited) return undefined;
         await tx.message.update({ where: { id: a.messageId }, data: { blocks: edited.stored } });

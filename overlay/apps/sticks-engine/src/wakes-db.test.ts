@@ -205,7 +205,7 @@ describe("Pulsar wakes a Stick for one letter, on a real database (queue item 49
     const [card] = await cards("bookkeeper");
     expect(card!.block).toMatchObject({
       status: "pending", text: "R500.00 is still unpaid. Send this letter?", actions: LETTER_ACTIONS,
-      detail: "To: thandi@example.com\nSubject: Your invoice\n\nHi Thandi\n\nR500.00 is still open.\n\nAcme",
+      outgoingDraft: { values: { kind: "email", to: "thandi@example.com", subject: "Your invoice", body: "Hi Thandi\n\nR500.00 is still open.\n\nAcme" } },
     });
     // Another Stick can't hand in for it, and no card shows.
     expect((await handIn("chief", { wake: "WAKE-1", ...LETTER })).status).toBe(400);
@@ -222,15 +222,19 @@ describe("Pulsar wakes a Stick for one letter, on a real database (queue item 49
 
   it("only the owner's press goes through, once, with the mark of the words on that card", async () => {
     const before = asked.length;
-    await press("gugu", "bookkeeper", "send_letter").catch(() => undefined);
+    await press("gugu", "bookkeeper", "allow").catch(() => undefined);
     expect(asked.length).toBe(before);
-    await press("pat", "bookkeeper", "send_letter").catch(() => undefined);
+    await press("pat", "bookkeeper", "allow").catch(() => undefined);
     expect((await cards("bookkeeper")).filter((c) => c.block.status === "pending")).toHaveLength(1);
-    await press("thabo", "bookkeeper", "send_letter");
+    // As the apps' Email card answers it, with the owner's own last touch.
+    const own = { kind: "email", to: "thandi@example.com", subject: "About your invoice", body: "Hi Thandi\n\nPlease call me.\n\nAcme" };
+    await press("thabo", "bookkeeper", JSON.stringify({ outgoingDraft: own }));
     expect(asked.at(-1)).toEqual({
-      site: ACME, stick: sticks.bookkeeper, person: "thabo@acme.co", cmd: "api.wakes.answer", payload: { wake: "WAKE-1", yes: 1, words: "mark of About your invoice" },
+      site: ACME, stick: sticks.bookkeeper, person: "thabo@acme.co", cmd: "api.wakes.answer", payload: { wake: "WAKE-1", yes: 1, words: "mark of About your invoice", to: own.to, subject: own.subject, message: own.body },
     });
-    expect((await cards("bookkeeper")).filter((c) => c.block.status === "pending")).toEqual([]);
+    const after = await cards("bookkeeper");
+    expect(after.filter((c) => c.block.status === "pending")).toEqual([]);
+    expect(after.map((c) => (c.block.outgoingDraft as { values: Block }).values.body)).toContain(own.body);
     const said = (await chat("thabo", "bookkeeper")).flatMap((m) => m.blocks).map((b) => b.text);
     expect(said).toContain("Thank you. It goes to the customer by email, in the business's name.");
   }, 60_000);

@@ -220,9 +220,11 @@ asked first, then the chief of staff, else the business's first Stick.
 
 The Stick hands the letter in with `hand_in_draft` (patch 0092), and the engine calls Pulsar as that Stick:
 `api.wakes.hand_in {wake, subject, message}` gives back the whole letter as it will go, `{question, to, subject, message,
-words}`; `api.wakes.leave {wake, why}` when no letter should go. The engine shows the letter on a card in that Stick's chat.
-The owner's answer goes to `api.wakes.answer {wake, yes, words}` in the name of the person who pressed (section 1's signed
-requester): `{sent, why}` closes the card, anything else leaves it open. `words` marks the letter that was on the card, so a
+words}`; `api.wakes.leave {wake, why}` when no letter should go. The engine shows the letter on a card in that Stick's chat,
+as an outgoing email draft, which the apps draw as their Email card and the website as its draft. The owner's answer goes to
+`api.wakes.answer {wake, yes, words, to, subject, message}` in the name of the person who pressed (section 1's signed
+requester), the last three as they left the letter on the card: `{sent, why}` closes the card, anything else leaves it open.
+A yes that sent nothing is refused to the app, so that it never shows the letter as sent. `words` marks the letter that was on the card, so a
 yes never reaches a newer one. The engine keeps the mark, not the letter.
 
 ## 6. Later sections (not yet written)
