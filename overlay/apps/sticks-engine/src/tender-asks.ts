@@ -14,6 +14,7 @@
 // and each business answers for itself. settleTenderAsks() takes back every open card that is not at its business's chief.
 import type { BusinessChief } from "./business-chiefs.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { workTitle } from "./tender-words.js";
 
 export const TENDER_ASK_KINDS = ["tender", "grant"] as const;
 export type TenderAskKind = (typeof TENDER_ASK_KINDS)[number];
@@ -92,14 +93,22 @@ export type TenderDetails = {
 export const TENDER_ACCEPT_CREDITS = "about 20 to 60 credits";
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+/** A grant's field as the feed has it; empty when the feed put "Unspecified" or another field's words there. */
+const said = (v: unknown) => (/^(?:unspecified|n\/a|none|unknown|deadline date\b)/i.test(str(v)) ? "" : str(v));
 const yes = (v: unknown) => /^(yes|true|y)$/i.test(str(v));
 
 export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetails {
-  const number = str(m.tender_number);
-  let title = str(m.title).replace(/^(Tender|Grant) Opportunity:\s*/i, "");
-  // The feed's title is often only the number; then the description says what it is for.
   const about = str(m.description) || str(m.about);
-  if (!title || title === number) title = about ? clip(about.split(/(?<=\.)\s/)[0] ?? about, 90) : number || "Untitled";
+  const issuer = str(m.institution) || str(m.organ_of_state) || str(m.department) || str(m.issuer) || said(m.organization);
+  // The feed's title is mostly only the buyer's reference; then the description says what it is for (tender-words.ts).
+  const { title, number } = workTitle({
+    kind,
+    title: str(m.title).replace(/^(Tender|Grant) Opportunity:\s*/i, ""),
+    reference: str(m.tender_number),
+    about,
+    places: `${str(m.place_required)} ${str(m.province)}`,
+    issuer,
+  });
   const reqs: string[] = [];
   const cond = m.conditions;
   if (Array.isArray(cond)) reqs.push(...cond.map(str).filter(Boolean));
@@ -121,13 +130,13 @@ export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetail
   const days = Number(m.days_left);
   return {
     kind,
-    title,
-    number: number && number !== title ? number : "",
-    issuer: str(m.institution) || str(m.organ_of_state) || str(m.department) || str(m.issuer),
+    title: title || (number ? `${kind === "grant" ? "Grant" : "Tender"} ${number}` : "Untitled"),
+    number: title ? number : "",
+    issuer,
     closes: (str(m.closing_date) || str(m.deadline)).slice(0, 10),
     daysLeft: Number.isFinite(days) && str(m.days_left) !== "" ? days : null,
     summary: clip(about, 280),
-    value: str(m.estimated_value) || str(m.value),
+    value: str(m.estimated_value) || str(m.value) || clip(said(m.funding_amount), 80),
     location: [str(m.place_required), str(m.province)].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(", "),
     category: str(m.category),
     requirements: reqs.slice(0, 6).map((r) => clip(r, 120)),

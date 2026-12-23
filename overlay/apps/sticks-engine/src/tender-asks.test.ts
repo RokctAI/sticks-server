@@ -132,7 +132,7 @@ describe("tender asks (no model until Accept)", () => {
       direct_link: "https://portal.example/x", source_card: "sources/x.md",
       documents: [{ title: "Spec", url: "https://docs.example/spec.pdf" }, { title: "bad", url: "javascript:x" }],
     } as never);
-    expect(tender.title).toBe("Supply and install CCTV at Durban depot.");
+    expect(tender.title).toBe("Supply and install CCTV at Durban depot");
     expect(text).toContain("Supply and install CCTV");
     expect(tender.number).toBe("HOAC HO 47075");
     expect(tender.kind).toBe("tender");
@@ -141,6 +141,31 @@ describe("tender asks (no model until Accept)", () => {
     expect(tender.fit).toEqual(["Matches your work in security"]);
     expect(tender.documents).toEqual([{ title: "Spec", url: "https://docs.example/spec.pdf" }]);
     expect(JSON.stringify(tender)).not.toMatch(/portal\.example|sources/);
+  });
+
+  it("says what the work is when the feed's title is only the buyer's reference (Ray 2026-12-23)", () => {
+    const { text, tender } = tenderAskText("tender", {
+      slug: "ocds-9t57fa-182158", title: "Tender Opportunity: PR00000016361", tender_number: "ocds-9t57fa-182158",
+      institution: "Automotive Industry Development Centre (AIDC)", closing_date: "2027-01-08 11:00", days_left: 16,
+      description: "REQUEST FOR POTENTIAL SERVICE PROVIDERS TO SUBMIT A QUOTATION TO AIDC FOR A SYSTEM TO ALLOW AIDC, TENANTS AND SITES TO MAKE AND RECEIVE EXTERNAL CALLS, AND TO DO REPORTS FOR MONTHLY BILLING.",
+    } as never, "Sticks Platforms");
+    expect(tender.title).toBe("A system to allow AIDC, tenants and sites to make and receive external calls, and to do reports for monthly billing");
+    expect(tender.number).toBe("PR00000016361");
+    expect(tender.summary).toContain("REQUEST FOR POTENTIAL SERVICE PROVIDERS");
+    expect(text).toBe(`I found a tender that fits Sticks Platforms: ${tender.title}, from Automotive Industry Development Centre (AIDC). It closes on 2027-01-08. Shall I take it on?`);
+  });
+
+  it("a listing that never says what the work is goes by its reference, once", () => {
+    const { tender } = tenderAskText("tender", { slug: "x", title: "Tender Opportunity: TD 03/11/2026", tender_number: "ocds-9t57fa-1", description: "TD 03/11/2026" } as never);
+    expect(tender.title).toBe("Tender TD 03/11/2026");
+    expect(tender.number).toBe("");
+  });
+
+  it("a grant says who gives it and how much, when the feed knows", () => {
+    const grant = { slug: "g", title: "Grant Opportunity: Call for Applications: Business Growth Fund", organization: "City of Example", funding_amount: "R50,000", deadline: "2027-02-27" };
+    const { tender } = tenderAskText("grant", grant as never);
+    expect(tender).toMatchObject({ title: "Business Growth Fund", issuer: "City of Example", value: "R50,000", closes: "2027-02-27", number: "" });
+    expect(tenderAskText("grant", { ...grant, organization: "Deadline Date: 1 May", funding_amount: "Unspecified" } as never).tender).toMatchObject({ issuer: "", value: "" });
   });
 
   it("posts the best three once a day, no count line, and never the same tender twice", async () => {
