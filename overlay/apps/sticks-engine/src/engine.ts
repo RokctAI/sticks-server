@@ -149,7 +149,7 @@ import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
-import { DayLimit, ensureDayStops, LIMIT_TASK } from "./day-limit.js";
+import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
@@ -1532,8 +1532,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             select: { blocks: true, createdAt: true },
           }),
         ).then((rows) => rows.map((m) => ({ text: blocksText(m.blocks), at: m.createdAt }))),
-      postAsk: (chat, question, detail, actions) =>
-        sys(() => limitCards.postAsk({ id: chat.botId, spaceId: chat.spaceId, userId: chat.userId }, question, detail, undefined, { actions, task: LIMIT_TASK })),
+      postAsk: (chat, words) => sys(() => limitCards.postBlocks({ id: chat.botId, spaceId: chat.spaceId, userId: chat.userId }, limitBlocks(words), LIMIT_TASK)),
       closeAsk: (a) => sys(() => limitCards.closeAsk(a)),
       start: async (chat, prompt) => {
         const e = { runId: "", outcome: "go on", spaceId: chat.spaceId, threadId: chat.threadId, botId: chat.botId };
@@ -1668,10 +1667,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const run = await read.run(e.runId);
       if (!run) return;
       const recent = await sys(() =>
-        handles.prisma.message.findMany({ where: { threadId: e.threadId }, orderBy: { seq: "desc" }, take: 30, select: { role: true, blocks: true } }),
+        handles.prisma.message.findMany({ where: { threadId: e.threadId }, orderBy: { seq: "desc" }, take: 30, select: { role: true, blocks: true, runId: true } }),
       );
-      const last = recent[0];
-      if (!last || last.role !== "bot") return;
+      // This run's own reply, not a card that the engine wrote under it in the meantime (day-limit.ts): its figures are ours.
+      const own = recent.findIndex((m) => m.role === "bot" && m.runId === e.runId);
+      const last = recent[Math.max(own, 0)];
+      if (!last || last.role !== "bot" || (own < 0 && last.runId)) return;
       const lastUser = recent.find((m) => m.role === "user");
       // The run's own task prompt: a routine's or follow-up's text (an error report, a log) the reply may quote.
       const task = await sys(() => handles.prisma.run.findUnique({ where: { id: e.runId }, select: { task: { select: { prompt: true } } } }));
@@ -1679,7 +1680,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!shouldGuard(prompt, lastUser ? blocksText(lastUser.blocks) : "")) return;
       const reply = blocksText(last.blocks);
       const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const sources = [instructions, prompt, ...recent.slice(1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
+      const sources = [instructions, prompt, ...recent.slice(Math.max(own, 0) + 1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
       const bad = uncalculatedNumbers(reply, sources);
       if (!bad.length) return;
       await queueFollowUp(e, run.userId, numberGuardPrompt(bad), 0);

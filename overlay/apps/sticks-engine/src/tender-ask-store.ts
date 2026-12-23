@@ -69,6 +69,8 @@ export function tenderAskStore(deps: Deps) {
 
   return {
     fixOldTriggers,
+    /** A card of the caller's own blocks, one of them the ask (day-limit.ts). */
+    postBlocks: (lead: Lead, blocks: unknown[], task: string) => postMessage(lead, blocks, true, task),
     /** A card with the tender's Accept/Decline, unless the caller names its own actions and task (refund-asks.ts). */
     postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails, card?: AskCard) =>
       postMessage(

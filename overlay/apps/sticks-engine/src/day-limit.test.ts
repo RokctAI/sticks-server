@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MessageBlock } from "../../../packages/contracts/src/threads/message-blocks.ts";
-import { CHECK_MS, DayLimit, dayIn, GO_ON, LIMIT_NOTE, limitQuestion, REMIND_MS, saysGoOn, STOP_FOR_NOW, workTitle, type DayLimitDeps } from "./day-limit.js";
+import { CHECK_MS, DayLimit, dayIn, LIMIT_NOTE, limitBlocks, limitWords, REMIND_MS, saysGoOn, workTitle, type DayLimitDeps } from "./day-limit.js";
 
 const CHAT = { botId: "b1", threadId: "t1", spaceId: "sp1", userId: "u1" };
 const HOUR = 3_600_000;
@@ -54,9 +54,9 @@ function world() {
       throw new Error(`unexpected query ${sql}`);
     },
     wrote: async (_c, after) => wrote.filter((m) => m.at > after).sort((a, b) => +b.at - +a.at),
-    postAsk: async (chat, question) => {
+    postAsk: async (chat, words) => {
       if (!w.mayPost) throw new Error("no database");
-      posted.push({ bot: chat.botId, question });
+      posted.push({ bot: chat.botId, question: words.ask });
       return { runId: `r${posted.length}`, messageId: `m${posted.length}` };
     },
     closeAsk: async (a) => void closed.push({ messageId: a.messageId, answer: a.answer }),
@@ -107,20 +107,32 @@ describe("the business's own day", () => {
 });
 
 describe("the question the owner reads", () => {
-  it("says what was used, what is left and what a yes may use, in the question itself", () => {
-    expect(limitQuestion(5.1, 5, "Send the quotes.")).toBe("Should I go on? I've used about 510 credits today, so I've stopped. Still to do: Send the quotes. Going on can use about 500 more.");
-    expect(limitQuestion(5, 5, "")).toBe("Should I go on? I've used about 500 credits today, so I've stopped. Going on can use about 500 more.");
-    expect(limitQuestion(5.2, 5, "", true)).toContain("I've used about 520 more credits since you said go on");
+  it("says what was used on the card, and what is left and what a yes may use under it", () => {
+    expect(limitWords(5.1, 5, "Send the quotes.")).toEqual({
+      ask: "I've used about 510 credits today. Should I go on?",
+      more: "I've stopped for now. Still to do: Send the quotes. If you say yes, I can use about 500 more.",
+    });
+    expect(limitWords(5, 5, "").more).toBe("I've stopped for now. If you say yes, I can use about 500 more.");
+    expect(limitWords(5.2, 5, "", true).ask).toBe("I've used about 520 more credits. Should I go on?");
   });
 
   it("after 20 rounds it says so, with what they used and when it asks again (queue item 793)", () => {
-    expect(limitQuestion(0.42, 5, "Send the quotes", false, { had: 20, max: 20 })).toBe(
-      "Should I go on? I've carried on by myself 20 times today, so I've stopped. I used about 40 credits. Still to do: Send the quotes. If you say yes, I ask again after 20 more times or about 500 credits.",
-    );
-    expect(limitQuestion(0.02, 5, "", true, { had: 20, max: 20 })).toBe(
-      "Should I go on? I've carried on by myself 20 more times since you said go on, so I've stopped. I used fewer than 10 credits. If you say yes, I ask again after 20 more times or about 500 credits.",
-    );
-    expect(limitQuestion(0.2, 5, "", false, { had: 1, max: 1 })).toContain("1 time today");
+    expect(limitWords(0.42, 5, "Send the quotes", false, { had: 20, max: 20 })).toEqual({
+      ask: "I've carried on by myself 20 times today. Should I go on?",
+      more: "I've stopped for now, after about 40 credits. Still to do: Send the quotes. If you say yes, I ask again after 20 more times or about 500 credits.",
+    });
+    expect(limitWords(0.02, 5, "", true, { had: 20, max: 20 })).toEqual({
+      ask: "I've carried on by myself 20 more times. Should I go on?",
+      more: "I've stopped for now, after fewer than 10 credits. If you say yes, I ask again after 20 more times or about 500 credits.",
+    });
+    expect(limitWords(0.2, 5, "", false, { had: 1, max: 1 }).ask).toContain("1 time today");
+  });
+
+  it("the question fits whole on the card, also with big figures", () => {
+    for (const again of [false, true]) {
+      expect(limitWords(99.99, 5, "x", again).ask.length).toBeLessThanOrEqual(60);
+      expect(limitWords(1, 5, "x", again, { had: 1000, max: 1000 }).ask.length).toBeLessThanOrEqual(60);
+    }
   });
 
   it("names a goal in the owner's words and cuts a long title", () => {
@@ -129,7 +141,10 @@ describe("the question the owner reads", () => {
   });
 
   it("is a card the engine's message schema takes, with two buttons", () => {
-    expect(() => MessageBlock.parse({ kind: "ask", text: limitQuestion(5, 5, "Work"), detail: "x", status: "pending", actions: [GO_ON, STOP_FOR_NOW] })).not.toThrow();
+    const blocks = limitBlocks(limitWords(5, 5, "Work"));
+    for (const b of blocks) expect(() => MessageBlock.parse(b)).not.toThrow();
+    // Go on comes first: the phone's widget sends the first button as its yes.
+    expect(blocks[0]!.actions!.map((a) => a.id)).toEqual(["go_on", "stop"]);
   });
 
   it("a plain yes is a yes; anything else is not", () => {
@@ -198,7 +213,7 @@ describe("stopping and going on", () => {
     expect(s.spent).toBeCloseTo(5.3);
     expect(s.wentOnAt).toBeDefined();
     expect([await f.stop(), await f.stop()]).toEqual([true, false]);
-    expect(f.posted[1]!.question).toContain("530 more credits since you said go on");
+    expect(f.posted[1]!.question).toContain("530 more credits");
     // Not answered: the whole stretch since the first go-on still counts, so it stays stopped.
     f.later(HOUR);
     expect((await f.limit.standing("b1", f.w.now)).spent).toBeCloseTo(5.3);

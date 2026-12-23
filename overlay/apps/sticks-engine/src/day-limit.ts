@@ -126,27 +126,35 @@ export function workTitle(title: string): string {
 }
 
 /**
- * What the owner reads. The app shows the question and its buttons, so the question says it all. `again`: it stopped
- * once more after a "go on", and the figures are from then on. `rounds`: it was the number of pushes that stopped it, and
- * how many it may have. Pure; tested.
+ * What the owner reads. `ask` stands on the card, in the phone's widget and in its notification, so it is whole by itself and
+ * fits the card's two lines (60 characters at most). `more` stands under it in the chat. `again`: it stopped once more after
+ * a "go on", and the figures are from then on. `rounds`: it was the number of pushes that stopped it, and how many it may
+ * have. Pure; tested.
  */
-export function limitQuestion(spentUsd: number, limitUsd: number, title: string, again = false, rounds?: { had: number; max: number }): string {
+export function limitWords(spentUsd: number, limitUsd: number, title: string, again = false, rounds?: { had: number; max: number }): { ask: string; more: string } {
   const credits = (usd: number) => Math.round((usd * CREDITS_PER_USD) / 10) * 10;
   const times = (n: number, more = "") => `${n} ${more}${n === 1 ? "time" : "times"}`;
   const left = workTitle(title);
+  const todo = left ? [`Still to do: ${left}.`] : [];
+  if (!rounds) {
+    return {
+      ask: `I've used about ${credits(spentUsd)} ${again ? "more credits" : "credits today"}. Should I go on?`,
+      more: ["I've stopped for now.", ...todo, `If you say yes, I can use about ${credits(limitUsd)} more.`].join(" "),
+    };
+  }
   const used = credits(spentUsd) ? `about ${credits(spentUsd)} credits` : "fewer than 10 credits";
-  return [
-    // The question first: the app's card and the phone's widget show only the first lines.
-    rounds
-      ? `Should I go on? I've carried on by myself ${again ? `${times(rounds.had, "more ")} since you said go on` : `${times(rounds.had)} today`}, so I've stopped. I used ${used}.`
-      : `Should I go on? I've used about ${credits(spentUsd)} ${again ? "more credits since you said go on" : "credits today"}, so I've stopped.`,
-    ...(left ? [`Still to do: ${left}.`] : []),
-    rounds
-      ? `If you say yes, I ask again after ${times(rounds.max, "more ")} or about ${credits(limitUsd)} credits.`
-      : `Going on can use about ${credits(limitUsd)} more.`,
-  ].join(" ");
+  return {
+    ask: `I've carried on by myself ${again ? times(rounds.had, "more ") : `${times(rounds.had)} today`}. Should I go on?`,
+    more: [`I've stopped for now, after ${used}.`, ...todo, `If you say yes, I ask again after ${times(rounds.max, "more ")} or about ${credits(limitUsd)} credits.`].join(" "),
+  };
 }
 export const LIMIT_DETAIL = 'You can also write "go on" to me later today. If you ask me for something, I still do it.';
+
+/** The card: the question with its two buttons, and the rest as words under it in the same message. */
+export const limitBlocks = (words: { ask: string; more: string }) => [
+  { kind: "ask", text: words.ask, detail: LIMIT_DETAIL, status: "pending", actions: [{ ...GO_ON }, { ...STOP_FOR_NOW }] },
+  { kind: "text", text: words.more },
+];
 
 /** Where a Stick stands today: the business's date, what it spent that counts, since when, and the last "go on". */
 export type Standing = { today: string; since: Date; spent: number; wentOnAt?: Date };
@@ -165,8 +173,8 @@ export type DayLimitDeps = {
   maxRounds: () => number;
   /** What this person wrote to the Stick after a moment, in that chat or the Stick's own, newest first. */
   wrote: (chat: Chat, after: Date) => Promise<Array<{ text: string; at: Date }>>;
-  /** Posts the card in the Stick's own chat, with no model turn. */
-  postAsk: (chat: Chat, question: string, detail: string, actions: ReadonlyArray<{ id: string; label: string }>) => Promise<Posted | undefined>;
+  /** Posts the card (limitBlocks) in the Stick's own chat, with no model turn. */
+  postAsk: (chat: Chat, words: { ask: string; more: string }) => Promise<Posted | undefined>;
   closeAsk: (a: Posted & { answer: string }) => Promise<void>;
   /** Starts the Stick again in the chat where it stopped; throws when nothing may start now. */
   start: (chat: Chat, prompt: string) => Promise<void>;
@@ -213,9 +221,9 @@ export class DayLimit {
       [chat.botId, s.since.toISOString()],
     )) as Array<{ run_id: string | null; message_id: string | null }>;
     for (const o of old) if (o.run_id && o.message_id) await this.d.closeAsk({ runId: o.run_id, messageId: o.message_id, answer: "Not answered" });
-    const question = limitQuestion(s.spent, this.d.limitUsd, work, s.wentOnAt !== undefined, rounds === undefined ? undefined : { had: rounds, max: this.d.maxRounds() });
+    const words = limitWords(s.spent, this.d.limitUsd, work, s.wentOnAt !== undefined, rounds === undefined ? undefined : { had: rounds, max: this.d.maxRounds() });
     const posted = await this.d
-      .postAsk({ ...chat, threadId: won[0].thread_id }, question, LIMIT_DETAIL, [GO_ON, STOP_FOR_NOW])
+      .postAsk({ ...chat, threadId: won[0].thread_id }, words)
       .catch((error) => {
         console.log(JSON.stringify({ msg: "day limit card not posted", bot: chat.botId, error: String(error) }));
         return undefined;

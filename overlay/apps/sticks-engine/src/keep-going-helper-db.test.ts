@@ -115,7 +115,7 @@ describe("a helper that finishes (queue item 794)", () => {
     const helper = await prisma.run.findFirstOrThrow({ where: { trigger: "helper", status: "completed" } });
     const tell = async (threadId: string, botId: string, runId: string) => {
       await prisma.$transaction((tx) =>
-        createThreadMessageInTransaction(tx as never, { threadId, role: "bot", botId, blocks: [{ kind: "text", text: "The total comes to R18437.22." }] } as never),
+        createThreadMessageInTransaction(tx as never, { threadId, role: "bot", botId, runId, blocks: [{ kind: "text", text: "The total comes to R18437.22." }] } as never),
       );
       for (const hook of runFinishedHooks) {
         await Promise.resolve(hook({ runId, outcome: "completed", spaceId: helper.spaceId, threadId, botId })).catch(() => undefined);

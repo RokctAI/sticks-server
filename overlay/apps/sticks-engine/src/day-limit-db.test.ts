@@ -90,7 +90,8 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
       runs.map(async (run) => {
         const message = await prisma.message.findFirstOrThrow({ where: { runId: run.id, role: "bot" } });
         const block = (message.blocks as Array<{ kind: string; text: string; status?: string; answer?: string }>).find((b) => b.kind === "ask")!;
-        return { runId: run.id, status: run.status, messageId: message.id, threadId: message.threadId, block };
+        const more = (message.blocks as Array<{ kind: string; text: string }>).find((b) => b.kind === "text")?.text;
+        return { runId: run.id, status: run.status, messageId: message.id, threadId: message.threadId, block, more };
       }),
     );
   };
@@ -150,7 +151,8 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
     expect(more).toHaveLength(0);
     expect(card!.status).toBe("waiting_input");
     expect(card!.threadId).toBe(threadId);
-    expect(card!.block.text).toBe("Should I go on? I've used about 510 credits today, so I've stopped. Still to do: Send the other quotes. Going on can use about 500 more.");
+    expect(card!.block.text).toBe("I've used about 510 credits today. Should I go on?");
+    expect(card!.more).toBe("I've stopped for now. Still to do: Send the other quotes. If you say yes, I can use about 500 more.");
   });
 
   it("Go on closes the card and starts it again, and it may use the same amount from then on", async () => {
@@ -177,7 +179,7 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
     await finishRun();
     expect(await outcome()).toBe("day limit");
     const second = (await cards())[1]!;
-    expect(second.block.text).toContain("530 more credits since you said go on");
+    expect(second.block.text).toContain("530 more credits");
     await say("user", "What did we sell today?");
     await finishRun();
     expect(await outcome()).toBe("day limit");
@@ -200,9 +202,8 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
     expect(await pushes()).toHaveLength(0);
     const card = (await cards())[0]!;
     expect(card.status).toBe("waiting_input");
-    expect(card.block.text).toBe(
-      "Should I go on? I've carried on by myself 20 times today, so I've stopped. I used about 40 credits. Still to do: Send the other quotes. If you say yes, I ask again after 20 more times or about 500 credits.",
-    );
+    expect(card.block.text).toBe("I've carried on by myself 20 times today. Should I go on?");
+    expect(card.more).toBe("I've stopped for now, after about 40 credits. Still to do: Send the other quotes. If you say yes, I ask again after 20 more times or about 500 credits.");
     // Now past the other limit too: it stays stopped, and nobody is asked a second time.
     await call(6);
     await finishRun();
