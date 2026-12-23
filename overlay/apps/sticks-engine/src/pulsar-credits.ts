@@ -1,7 +1,9 @@
 // Credits from Pulsar (brief task 12, spec 6 and 5.3 rows 2-3). A run spends from a block that Pulsar reserves:
 // - run start: reserve(run, stick, user). A refusal means the run does not start, with Pulsar's reason;
-// - each model call: the call's maximum cost comes off the block in memory, with no network call;
-// - below 20 percent of the block: extend(run). A refusal is upstream's "credits exhausted" error;
+// - each model call: the call's maximum cost comes off the block in memory, with no network call; once it is over, what it
+//   really cost stands there instead (a call costs a small part of its maximum, so a job would seem out of credits early);
+// - below 20 percent of the block: extend(run). A call goes on while anything is left; with nothing left it is upstream's
+//   "credits exhausted" error. So a step is finished, and what it cost over the block is settled;
 // - run end: settle(run, used_micros, usage), idempotent on the run id;
 // - boot: settle again every run that was not settled (a crash between the last call and settle).
 // Units are micro-dollars; 10,000 make one credit (1 credit = 1 US cent).
@@ -130,16 +132,51 @@ export function socketTransport(socketPath: string, secret: string, timeoutMs = 
 /** Converts a dollar bound to micro-dollars, rounding up. Unknown cost counts as one credit, so a call is never free. */
 export function microsOf(maxCostUsd: number | undefined): number {
   if (maxCostUsd === undefined || !Number.isFinite(maxCostUsd) || maxCostUsd < 0) return MICROS_PER_CREDIT;
-  return Math.ceil(maxCostUsd * 1_000_000);
+  // Added-up costs carry a speck of rounding (0.12000000000000009), which is no micro of its own.
+  return Math.max(0, Math.ceil(maxCostUsd * 1_000_000 - 1e-6));
+}
+
+/**
+ * What a step cost, in dollars; undefined when that can't be told. A step that was cut off (Stop, a dropped line) has no
+ * bill, or one from before the answer was written: Anthropic's first event holds the prompt and a placeholder for the
+ * answer. Then the engine's own low count (`countedTokens`) fills what the bill leaves out, at the model's prices
+ * (`pricingSnapshot`). A step that never left costs nothing.
+ */
+export function stepCostUsd(usage: Usage): number | undefined {
+  const rates = (usage.pricingSnapshot ?? {}) as Record<string, unknown>;
+  const rate = (key: string) => {
+    const v = rates[key];
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v / 1_000_000 : 0;
+  };
+  const tokens = (key: string) => (typeof usage[key] === "number" ? (usage[key] as number) : 0);
+  const counted = (usage.countedTokens ?? {}) as { inputTokens?: number; outputTokens?: number };
+  const unbilled = Math.max(0, (counted.outputTokens ?? 0) - tokens("outputTokens"));
+  if (typeof usage.costUsd === "number") return usage.costUsd + unbilled * rate("output");
+  const cacheRead = tokens("cacheReadTokens");
+  const cacheWrite = tokens("cacheWriteTokens");
+  const guessed = typeof usage.inputTokens === "number" ? 0 : Math.max(0, (counted.inputTokens ?? 0) - cacheRead - cacheWrite);
+  const output = tokens("outputTokens") + unbilled;
+  if (tokens("inputTokens") + guessed + cacheRead + cacheWrite + output === 0) return 0;
+  if (rate("input") + rate("output") === 0) return undefined;
+  // A prompt that nobody billed counts as read from the cache, the cheap way: a guess never costs a customer too much.
+  return (
+    tokens("inputTokens") * rate("input") +
+    guessed * (rate("cacheRead") || rate("input")) +
+    cacheRead * rate("cacheRead") +
+    cacheWrite * rate("cacheWrite") +
+    output * rate("output")
+  );
 }
 
 /** One run's block. Shaped like upstream's ModelCallObserver (beforeCall/afterCall) so it can stand in for it. */
 export class RunCredits {
   private remaining: number;
-  private used = 0;
+  private steps = 0;
   private extending: Promise<void> | undefined;
   private usage: Usage = {};
   private settled = false;
+  /** The maximum taken off the block for each call that is still going. */
+  private readonly going = new Map<string, number>();
 
   private constructor(
     private readonly t: CreditsTransport,
@@ -160,26 +197,42 @@ export class RunCredits {
     return new RunCredits(t, query, run.runId, r.block_micros);
   }
 
-  /** Takes the call's maximum cost off the block. Asks Pulsar for more below 20 percent; a refusal throws. */
+  /** Takes the call's maximum cost off the block. Asks Pulsar for more below 20 percent; throws once nothing is left. */
   async beforeCall(call: { maxCostUsd?: number; callId?: string }): Promise<string> {
     const cost = microsOf(call.maxCostUsd);
-    if (this.remaining - cost < this.block * EXTEND_BELOW) await this.extend();
-    if (this.remaining < cost) throw new CreditsRefused("credits exhausted");
+    if (this.remaining - Math.min(cost, this.block) < this.block * EXTEND_BELOW)
+      await this.extend().catch((error) => {
+        if (this.remaining <= 0) throw error;
+      });
+    if (this.remaining <= 0) throw new CreditsRefused("credits exhausted");
     this.remaining -= cost;
-    this.used += cost;
-    return call.callId ?? `${this.runId}:${this.used}`;
+    this.steps += 1;
+    const id = call.callId ?? `${this.runId}:${this.steps}`;
+    this.going.set(id, cost);
+    return id;
   }
 
-  /** Records what the call really used. The block keeps the maximum; settle reports the real total. */
-  async afterCall(_reservationId: string, usage: Usage | null): Promise<void> {
+  /** Records what the call really used, on the block too. A call that failed (no usage) gives its maximum back. */
+  async afterCall(reservationId: string, usage: Usage | null): Promise<void> {
+    const most = this.going.get(reservationId);
+    this.going.delete(reservationId);
+    let cost = usage ? microsOf(stepCostUsd(usage)) : 0;
+    if (usage && typeof usage.costUsd !== "number") cost = Math.min(cost, most ?? cost); // our own count, never over the most
+    if (most !== undefined) this.remaining += most - cost;
     if (!usage) return;
-    for (const [k, v] of Object.entries(usage)) if (typeof v === "number") this.usage[k] = ((this.usage[k] as number) ?? 0) + v;
+    const counted = { ...usage, costUsd: cost / 1_000_000 };
+    for (const [k, v] of Object.entries(counted)) if (typeof v === "number") this.usage[k] = ((this.usage[k] as number) ?? 0) + v;
     await this.query(`UPDATE sticks_credit_runs SET used_micros = $2, usage = $3::jsonb WHERE run_id = $1`, [this.runId, this.usedMicros(), JSON.stringify(this.usage)]);
   }
 
-  /** Real use when the provider reported a cost, else the maxima taken off the block. */
+  /** What the finished steps cost. */
   usedMicros(): number {
-    return typeof this.usage.costUsd === "number" ? Math.ceil(this.usage.costUsd * 1_000_000) : this.used;
+    return microsOf(this.usage.costUsd ?? 0);
+  }
+
+  /** Whether a step is still going. */
+  get busy(): boolean {
+    return this.going.size > 0;
   }
 
   /**
