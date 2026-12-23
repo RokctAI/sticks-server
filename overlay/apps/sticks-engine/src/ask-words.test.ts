@@ -31,8 +31,9 @@ describe("a Stick's question says in plain words what the yes is for", () => {
   });
 
   it("says whom a payment goes to or comes from", async () => {
-    const pay = (payment_type: string) => ask("pulsar_submit", { doctype: "Payment Entry", name: "PAY-1" }, reads({ pulsar_get: { docstatus: 0, payment_type, party_name: "Mokoena Builders", paid_amount: 900, paid_from_account_currency: "ZAR" } }));
+    const pay = (payment_type: string) => ask("pulsar_submit", { doctype: "Payment Entry", name: "PAY-1" }, reads({ pulsar_get: { docstatus: 0, payment_type, party_name: "Mokoena Builders", paid_amount: 900, mode_of_payment: "EFT", paid_from: "Main account", paid_from_account_currency: "ZAR" } }));
     expect(first((await pay("Pay")).text)).toBe("Make payment entry PAY-1 final: to Mokoena Builders, R900.00?");
+    expect((await pay("Pay")).text).toContain("Mode of payment: EFT\nPaid from: Main account");
     expect(first((await pay("Receive")).text)).toBe("Make payment entry PAY-1 final: from Mokoena Builders, R900.00?");
   });
 

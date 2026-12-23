@@ -39,7 +39,9 @@ const one = (v: unknown): string => (typeof v === "string" || typeof v === "numb
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(one).filter(Boolean) : one(v) ? one(v).split(/\s*[,;]\s*/).filter(Boolean) : []);
 const quoted = (v: unknown) => `“${one(v)}”`;
 const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`;
+const LABELS: Record<string, string> = { doctype: "Kind of record", name: "Name", uid: "Number", uids: "Numbers", ids: "Numbers" };
 const label = (key: string) => {
+  if (Object.hasOwn(LABELS, key)) return LABELS[key]!;
   const s = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[\s_.-]+/g, " ").trim().toLowerCase();
   return s.charAt(0).toUpperCase() + s.slice(1);
 };
@@ -171,6 +173,7 @@ const pulsarSubmit = with_(["doctype", "name"], "Make a Pulsar record final", as
     more: [
       ...(facts ? [] : lines(Object.fromEntries(Object.entries(r).filter(([k, v]) => typeof v !== "object" && !["owner", "creation", "modified", "modified_by", "docstatus", "idx", "name", "doctype"].includes(k) && one(v)).slice(0, 12)))),
       ...items.map((i) => `- ${[one(i.qty) ? `${one(i.qty)} x` : "", one(i.item_name) || one(i.item_code) || one(i.description)].filter(Boolean).join(" ")}${one(i.amount) ? `: ${money(i.amount, r.currency)}` : ""}`),
+      ...lines(Object.fromEntries(["mode_of_payment", "paid_from", "paid_to", "reference_no"].filter((k) => one(r[k])).map((k) => [k, r[k]]))),
       "\nOnce it is final it can't be changed, only cancelled.",
     ],
     risky: true,
@@ -397,7 +400,7 @@ export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
   const why = own && a.reason.trim() ? [`\nWhy I ask: ${a.reason.trim()}`] : [];
   if (said.unknown) {
     const no = !!said.risky || riskyName(a.tool);
-    const known = said.more ?? (own ? lines(a.args) : []);
+    const known = said.more ?? (own ? lines(a.args, ["area"]) : []);
     return {
       text: cap([
         `I can't say plainly what this is for${no ? ", so there is no yes here" : ""}: ${lower(said.action)}.`,
