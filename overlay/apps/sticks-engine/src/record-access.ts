@@ -289,6 +289,13 @@ export const waitsForOwner = async (query: SqlQuery, stick: string): Promise<boo
 /** What the Stick may open now: the owner's yes, as far as its job (or, with no known job, its work) still needs it. */
 const openNow = (r: AccessRow): Access => meet(r.granted, jobAccess(r) ?? join(r.wanted, r.granted));
 
+/** Whether the owner lets this Stick look at this record type now. Only looks: it notes nothing and asks nobody. */
+export async function maySee(query: SqlQuery, stick: string, doctype: string): Promise<boolean> {
+  const group = groupOf(doctype);
+  const row = group ? (await newSticks(query, stick))[0] : undefined;
+  return !row || rank(openNow(row)[group!]) >= RANK.look;
+}
+
 export type Verdict = { ok: true } | { ok: false; message: string };
 
 /** Whether a Stick may use this record type for this operation, before Pulsar is asked. Notes what it still needs. */

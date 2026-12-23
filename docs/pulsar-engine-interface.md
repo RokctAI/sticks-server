@@ -200,6 +200,31 @@ an answer too) and `in_app` (only the app can take the answer: a password, a cod
 `POST /internal/waiting/answer` with `{message, option}` or `{message, text}` sends one answer as the person: 200 `{answered:
 true}`, 409 `not_waiting`, 400 `not_an_answer`, 502 `not_sent` with a `reason`. Code: `waiting.ts`.
 
+## 5c. Pulsar wakes a Stick (agent queue item 492; built)
+
+Pulsar sees that a customer needs one letter (a booking they missed, an invoice still unpaid after its last reminder) and
+asks for a Stick to write it. Code: `wakes.ts`; Pulsar's side: core `pulsar/stick_wakes.py`.
+
+`POST /internal/wakes` with the engine secret or the site's caller key: `{site, wake, try, job, title, task}`. `job` is
+`diary`, `books` or `sales`; `task` is the Stick's whole brief in Pulsar's own words.
+
+| Answer | Meaning |
+|---|---|
+| `{status: "woken", stick}` | That Stick has a run for it. The same `wake` and `try` again starts nothing and names the same Stick. |
+| `{status: "later"}` | Nothing can start now: an update, a move, Claude is down, or the Stick is outside its hours. |
+| `{status: "nobody"}` | No Stick of one of the business's owners can do it. |
+| 400, 401, 404 | Not a wake; not Pulsar; a site this engine doesn't know. |
+
+Anything but `woken` leaves the wake with Pulsar, which asks again every five minutes. The Stick whose job title fits is
+asked first, then the chief of staff, else the business's first Stick.
+
+The Stick hands the letter in with `hand_in_draft` (patch 0092), and the engine calls Pulsar as that Stick:
+`api.wakes.hand_in {wake, subject, message}` gives back the whole letter as it will go, `{question, to, subject, message,
+words}`; `api.wakes.leave {wake, why}` when no letter should go. The engine shows the letter on a card in that Stick's chat.
+The owner's answer goes to `api.wakes.answer {wake, yes, words}` in the name of the person who pressed (section 1's signed
+requester): `{sent, why}` closes the card, anything else leaves it open. `words` marks the letter that was on the card, so a
+yes never reaches a newer one. The engine keeps the mark, not the letter.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.

@@ -39,6 +39,9 @@ import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-sti
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { AUTOMATION_ACTIONS, AUTOMATIONS_PATH, automationsCall, automationsDeps } from "./automations.js";
+import {
+  answerLetter, DRAFTS_PATH, handInDraft, LETTER_ACTIONS, LETTER_TASK, readWake, WAKES_PATH, wakeStick, type CardDeps, type WakeDeps,
+} from "./wakes.js";
 import { isChiefOfStaff, setVatNumber, VAT_NUMBER_PATH } from "./company-vat.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { secondTryAfterFailure } from "./routine-second-try.js";
@@ -121,7 +124,7 @@ import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, TENDER_ASK_EVERY
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
-  ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
+  maySee,  ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
@@ -2651,6 +2654,51 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
           const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
           const r = await automationsCall(automationsDeps(sql, stickGateway), action, stick, c.req.header("x-sticks-requested-by"), body);
+          return c.json(r.body, r.status);
+        });
+      }
+      // Pulsar wakes a Stick for one letter to a customer (wakes.ts, queue item 492): the Stick hands it in, the owner
+      // reads it on a card and answers there, and Pulsar sends it.
+      {
+        const wakeSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks wakes", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const duties = new DutyStore(sql);
+        const wakeDeps: WakeDeps = {
+          query: sql,
+          isOwner: async (org, userId) => (await ownerName(sql, org, userId)) !== undefined,
+          held: (org) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(org),
+          duty: async (stick) => dutyState(await duties.get(stick), new Date()),
+          hasAccount: async (stick) => (await stickGateway(stick, undefined)) !== undefined,
+          ...(accessApproval ? { maySee: (stick: string, doctype: string) => maySee(sql, stick, doctype) } : {}),
+          startStick: (stick, prompt) => wakeSys(() => store.startStick(stick, prompt)),
+        };
+        const cardDeps: CardDeps = {
+          query: sql,
+          gateway: stickGateway,
+          postAsk: (stick, text, detail) => wakeSys(() => store.postAsk(stick, text, detail, undefined, { actions: LETTER_ACTIONS, task: LETTER_TASK })),
+          postNote: (stick, text) => wakeSys(() => store.postNote(stick, text)),
+          closeAsk: (a) => wakeSys(() => store.closeAsk(a)),
+          personName: nameFor,
+        };
+        askAnswerHooks.push((input) => answerLetter(cardDeps, input));
+        handles.app.post(WAKES_PATH, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+          const site = typeof body.site === "string" ? body.site.trim() : "";
+          const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+          if (!tenant) return c.json({ error: "unknown site" }, 404);
+          const wake = readWake(body);
+          if (!wake) return c.json({ error: "not a wake" }, 400);
+          await duties.ensure();
+          return c.json(await wakeStick(wakeDeps, tenant.orgId, wake));
+        });
+        handles.app.post(DRAFTS_PATH, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const stick = c.req.header("x-sticks-stick") ?? "";
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+          const site = await pulsarSiteForStick(sql, stick);
+          if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+          const r = await handInDraft(cardDeps, stick, (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
           return c.json(r.body, r.status);
         });
       }
