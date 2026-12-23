@@ -182,8 +182,12 @@ describe("the website's home (agent queue item 480)", () => {
     const block = { kind: "ask", text: "Send it?", status: "pending", about: "Send it: to Zanele", actions: [{ id: "allow", label: "Allow once" }] };
     const [thandi, sipho, gone] = [await stick(gamma.space_id, mine, "Thandi", "Sales"), await stick(gamma.space_id, mine, "Sipho", "Stock"), await stick(gamma.space_id, mine, "Gone", "Sales")];
     const run = await asks(thandi, mine, [{ kind: "text", text: "Two customers asked." }, block]);
-    const group = await prisma.chatGroup.create({ data: { spaceId: gamma.space_id, userId: mine, name: "Deliveries" } });
-    const teamThread = await prisma.thread.create({ data: { spaceId: gamma.space_id, groupId: group.id, userId: mine } });
+    const made = await handles.app.request("/rpc/groups/create", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${owner}` }, body: JSON.stringify({ json: { name: "Deliveries", botIds: [thandi.id, sipho.id] } }),
+    });
+    expect(made.status).toBe(200);
+    const teamThread = await prisma.thread.findFirstOrThrow({ where: { groupId: { not: null }, spaceId: gamma.space_id } });
+    const group = { id: teamThread.groupId! };
     const task = await prisma.task.create({ data: { spaceId: gamma.space_id, userId: mine, botId: sipho.id, threadId: teamThread.id, prompt: "A job.", status: "waiting_input" } });
     const teamRun = await prisma.run.create({ data: { spaceId: gamma.space_id, userId: mine, botId: sipho.id, threadId: teamThread.id, taskId: task.id, status: "waiting_input", trigger: "user" } });
     await prisma.message.create({ data: { threadId: teamThread.id, runId: teamRun.id, botId: sipho.id, seq: 1, role: "bot", blocks: [{ kind: "ask", text: "Who drives?", status: "pending" }] as never } });
