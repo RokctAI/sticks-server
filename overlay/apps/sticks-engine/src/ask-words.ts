@@ -139,24 +139,27 @@ export function named(v: unknown, id: string, depth = 0): string {
 const WHO = ["customer_name", "customer", "supplier_name", "supplier", "party_name", "party", "employee_name", "employee", "lead_name", "student_name", "applicant_name", "applicant"];
 const AMOUNT = ["grand_total", "paid_amount", "net_pay", "total_debit", "total_sanctioned_amount", "total_claimed_amount", "loan_amount", "amount", "total"];
 const DUE = ["due_date", "valid_till", "delivery_date", "schedule_date"];
-const DUE_WORD: Record<string, string> = { due_date: "due on", valid_till: "valid until", delivery_date: "for delivery on", schedule_date: "needed by" };
+const DUE_WORD: Record<string, string> = { due_date: "Due on", valid_till: "Valid until", delivery_date: "For delivery on", schedule_date: "Needed by" };
 const pick = (r: Args, keys: string[]) => keys.find((k) => one(r[k]) !== "");
 const kindOf = (args: Args) => one(args.doctype).toLowerCase();
 
-/** "for Sipho Nkosi, R2,450.00, due on 20 December 2026", from what the record says. */
+/** "for Sipho Nkosi, R2,450.00", from what the record says: short, because a card shows two lines of a question. */
 function about(r: Args): string {
   const who = pick(r, WHO);
   const amount = pick(r, AMOUNT);
-  const due = pick(r, DUE);
   const pays = one(r.payment_type) === "Pay" ? "to " : one(r.payment_type) === "Receive" ? "from " : "for ";
   return [
     who ? `${pays}${one(r[who])}` : "",
     amount ? money(r[amount], r.currency ?? r.paid_from_account_currency ?? r.company_currency) : "",
-    due ? `${DUE_WORD[due]} ${when(r[due])}` : "",
   ]
     .filter(Boolean)
     .join(", ");
 }
+
+const dueLine = (r: Args): string[] => {
+  const due = pick(r, DUE);
+  return due ? [`${DUE_WORD[due]} ${when(r[due])}`] : [];
+};
 
 async function record(args: Args, look: Look): Promise<Args | undefined> {
   return holding(await look("pulsar_get", { area: args.area, doctype: args.doctype, name: args.name }), ["docstatus", "owner", "creation", ...WHO, ...AMOUNT]);
@@ -172,6 +175,7 @@ const pulsarSubmit = with_(["doctype", "name"], "Make a Pulsar record final", as
     ask: `Make ${what} final${facts ? `: ${facts}` : ""}?`,
     more: [
       ...(facts ? [] : lines(Object.fromEntries(Object.entries(r).filter(([k, v]) => typeof v !== "object" && !["owner", "creation", "modified", "modified_by", "docstatus", "idx", "name", "doctype"].includes(k) && one(v)).slice(0, 12)))),
+      ...dueLine(r),
       ...items.map((i) => `- ${[one(i.qty) ? `${one(i.qty)} x` : "", one(i.item_name) || one(i.item_code) || one(i.description)].filter(Boolean).join(" ")}${one(i.amount) ? `: ${money(i.amount, r.currency)}` : ""}`),
       ...lines(Object.fromEntries(["mode_of_payment", "paid_from", "paid_to", "reference_no"].filter((k) => one(r[k])).map((k) => [k, r[k]]))),
       "\nOnce it is final it can't be changed, only cancelled.",
@@ -403,8 +407,8 @@ export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
     const known = said.more ?? (own ? lines(a.args, ["area"]) : []);
     return {
       text: cap([
-        `I can't say plainly what this is for${no ? ", so there is no yes here" : ""}: ${lower(said.action)}.`,
-        `\nWhat I don't know: ${said.unknown}.`,
+        `I can't say plainly what this is for${no ? ", so there is no yes here" : ""}.`,
+        `\nThe step: ${lower(said.action)}.\nWhat I don't know: ${said.unknown}.`,
         ...(known.length ? [`\nWhat I do know:\n${known.join("\n").trim()}`] : []),
         ...why,
       ].join("\n")) + (no ? "\n\nTell me in the chat what you want, or do it yourself." : ""),

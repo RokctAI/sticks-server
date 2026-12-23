@@ -24,7 +24,8 @@ describe("a Stick's question says in plain words what the yes is for", () => {
   it("names the invoice, the customer, the amount and the day, as Pulsar has them", async () => {
     const look = reads({ pulsar_get: { data: INVOICE } });
     const w = await ask("pulsar_submit", { area: "accounts", doctype: "Sales Invoice", name: "INV-0142" }, look);
-    expect(first(w.text)).toBe("Make sales invoice INV-0142 final: for Sipho Nkosi, R2,450.00, due on 20 December 2026?");
+    expect(first(w.text)).toBe("Make sales invoice INV-0142 final: for Sipho Nkosi, R2,450.00?");
+    expect(w.text).toContain("Due on 20 December 2026\n- 1 x");
     expect(w.text).toContain("- 1 x Service, December: R2,450.00");
     expect(w).toMatchObject({ yes: true, action: "Make a Pulsar record final" });
     expect(look.asked).toEqual(["pulsar_get"]);
@@ -41,7 +42,8 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     for (const look of [nothing, async () => Promise.reject(new Error("down"))] as Look[]) {
       const w = await ask("pulsar_submit", { doctype: "Sales Invoice", name: "INV-0142" }, look);
       expect(w.yes).toBe(false);
-      expect(first(w.text)).toBe("I can't say plainly what this is for, so there is no yes here: make a Pulsar record final.");
+      expect(first(w.text)).toBe("I can't say plainly what this is for, so there is no yes here.");
+      expect(w.text).toContain("The step: make a Pulsar record final.");
       expect(w.text).toContain("What I don't know: who sales invoice INV-0142 is for and how much it is");
       expect(w.text).toContain("Name: INV-0142");
     }
@@ -50,7 +52,7 @@ describe("a Stick's question says in plain words what the yes is for", () => {
   it("shows what a change changes, from what to what, and sees through a change that makes a record final", async () => {
     const look = reads({ pulsar_get: INVOICE });
     const w = await ask("pulsar_update", { doctype: "Sales Invoice", name: "INV-0142", fields: { due_date: "2026-12-30" } }, look);
-    expect(first(w.text)).toBe("Change sales invoice INV-0142 (for Sipho Nkosi, R2,450.00, due on 20 December 2026)?");
+    expect(first(w.text)).toBe("Change sales invoice INV-0142 (for Sipho Nkosi, R2,450.00)?");
     expect(w.text).toContain("Due date: 30 December 2026 (now 20 December 2026)");
     const final = { doctype: "Sales Invoice", name: "INV-0142", fields: { docstatus: 1 } };
     expect(first((await ask("pulsar_update", final, look)).text)).toMatch(/^Make sales invoice INV-0142 final \(for Sipho Nkosi/);
@@ -116,10 +118,10 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     expect(send).toEqual({ text: "May I do this: Notion delete page?\n\nID: p1", action: "Notion delete page", yes: true });
     const blind = await ask("NOTION_DELETE_PAGE", {}, nothing, { text: "Allow Notion delete page?" });
     expect(blind.yes).toBe(false);
-    expect(blind.text).toMatch(/^I can't say plainly what this is for, so there is no yes here: notion delete page\./);
+    expect(blind.text).toMatch(/^I can't say plainly what this is for, so there is no yes here\.\n\nThe step: notion delete page\./);
     const look = await ask("notion_refresh", {}, nothing, { text: "Allow Notion refresh?" });
     expect(look.yes).toBe(true);
-    expect(look.text).toMatch(/^I can't say plainly what this is for: notion refresh\./);
+    expect(look.text).toMatch(/^I can't say plainly what this is for\.\n\nThe step: notion refresh\./);
     for (const n of ["GMAIL_SEND_EMAIL", "createPayment", "stripe-refund", "drive_delete", "submitForm"]) expect(riskyName(n)).toBe(true);
     for (const n of ["notion_create_page", "sheets_update_row", "resend_status"]) expect(riskyName(n)).toBe(false);
   });
