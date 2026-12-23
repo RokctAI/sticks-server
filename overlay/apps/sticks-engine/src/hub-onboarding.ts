@@ -45,11 +45,12 @@ export function onboardingEnabled(env: Record<string, string | undefined>): { hu
 }
 
 /**
- * Whether a caller's organization may hand over the onboarding token. The token is one value per engine, so on a shared
- * engine (tenants registered through POST /internal/tenants) only the hub's own organization may set it; a one-tenant
- * engine has no other organization to exclude.
+ * Whether a caller's organization may hand over the engine's onboarding token, and read, answer or finish the
+ * onboarding it stands for. The token is one value per engine, so on a shared engine (tenants registered through POST
+ * /internal/tenants) only the hub's own organization may; a one-tenant engine has no other organization to exclude.
+ * Every other business's onboarding has a token of its own (onboarding-sessions.ts).
  */
-export async function maySetOnboardingToken(query: SqlQuery, callerOrg: string | undefined): Promise<boolean> {
+export async function mayUseOnboardingToken(query: SqlQuery, callerOrg: string | undefined): Promise<boolean> {
   const shared = (await query(`SELECT 1 FROM sticks_tenants WHERE NOT legacy LIMIT 1`, [])) as unknown[];
   if (!shared.length) return true;
   if (!callerOrg) return false;
