@@ -52,6 +52,17 @@ function draftOf(b: Block): Draft | null {
   }
 }
 
+/** Facts for the app's own card (mailbox-check.ts, record-access.ts), whose question says it all in words already. */
+function factsOnly(b: Block): boolean {
+  if (b.detailFormat !== "code") return false;
+  try {
+    const d: unknown = JSON.parse(words(b.detail));
+    return isMap(d) && (isMap(d.mailbox_check) || isMap(d.record_access));
+  } catch {
+    return false;
+  }
+}
+
 const optionsOf = (b: Block) =>
   ((b.actions as unknown[] | undefined) ?? [])
     .filter(isMap)
@@ -71,7 +82,7 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
     ...row.waiting,
     full: clip(words(b.text)),
     said: clip(above.filter((x) => x.kind === "text").map((x) => words(x.text)).filter(Boolean).join("\n\n")),
-    detail: draft ? "" : clip(words(b.detail)),
+    detail: draft || factsOnly(b) ? "" : clip(words(b.detail)),
     draft,
     options,
     typed,

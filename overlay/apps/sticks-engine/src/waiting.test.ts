@@ -18,6 +18,15 @@ describe("answerCard", () => {
     expect(card).toMatchObject({ full: "Send the quote?\n\nIt is for 120 rolls.", said: "They want it by noon.", detail: "R2,150", draft: null, options: actions, typed: false, in_app: false });
   });
 
+  it("shows the mailbox and access questions in words, without the facts meant for the app (agent queue item 402)", () => {
+    const text = "Ann, may I check your Gmail by myself?\nI read nothing until you say yes.";
+    for (const facts of [{ mailbox_check: { owner: "Ann", app: "Gmail" } }, { record_access: { name: "Thandi", access: [] } }]) {
+      expect(answerCard(row({ kind: "ask", text, actions, detailFormat: "code", detail: JSON.stringify(facts) }))).toMatchObject({ full: text, detail: "", draft: null, options: actions });
+    }
+    // Any other code stays as it is.
+    expect(answerCard(row({ kind: "ask", text, actions, detailFormat: "code", detail: "SELECT 1" })).detail).toBe("SELECT 1");
+  });
+
   it("shows a drafted email and a tender as drafts", () => {
     expect(answerCard(row({ kind: "ask", text: "Send?", actions, outgoingDraft: { values: { kind: "email", to: "a@example.com", subject: "Quote", body: "Hi" } } })).draft).toEqual({ kind: "email", to: "a@example.com", subject: "Quote", body: "Hi", reply_to: "", files: [] });
     const detail = JSON.stringify({ tender_submit: { tender: "Bread for schools", portal_url: "https://portal.example.com/x", summary: "R90,000", files: ["bid.pdf"] } });
