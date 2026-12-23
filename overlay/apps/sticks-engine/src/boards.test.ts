@@ -14,7 +14,7 @@ const TZ = "Africa/Johannesburg";
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 type Row = Record<string, unknown>;
 
-function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState } = {}) {
+function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean } = {}) {
   const notes: Record<string, { content: string; at: Date }> = {};
   const setNote = (k: string, content: string, at = new Date("2026-01-01T00:00:00Z")) => { notes[k] = { content, at }; };
   for (const [k, v] of Object.entries(opts.notes ?? {})) setNote(k, v);
@@ -28,6 +28,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
   const memberDeletes: string[] = [];
   const waitNoted = new Set<string>();
   let onboarding: OnboardingState = opts.onboarding ?? "done";
+  const opportunities = opts.opportunities ?? true;
   const query = async (text: string, v: unknown[] = []) => {
     if (text.startsWith("SELECT space_id FROM sticks_onboarding_wait")) return waitNoted.has(String(v[0])) ? [{ space_id: v[0] }] : [];
     if (text.startsWith("INSERT INTO sticks_onboarding_wait")) { waitNoted.add(String(v[0])); return []; }
@@ -53,6 +54,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     startStick: async (s, prompt) => { started.push({ id: s.id, prompt }); },
     postNote: async (_s, text) => { posted.push(text); },
     onboarding: async () => onboarding,
+    opportunities: async () => opportunities,
     timezone: TZ,
   };
   return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes, setOnboarding: (x: OnboardingState) => { onboarding = x; } };
@@ -91,6 +93,8 @@ describe("two boards (Ray 2026-12-11)", () => {
 
   it("agendas: open actions, what called it, standing items; special sittings stay short", () => {
     expect(buildAgenda("advisory", true, [], "m")).toEqual(["Open actions from the last minutes", "The market since the last sitting", "Customers and sales", "Funding, grants and tenders worth going for", "How companies in this sector are doing it better"]);
+    // The hub team's own board looks for no money to win: a business's chief brings what fits it (Ray 2026-12-23).
+    expect(buildAgenda("advisory", true, [], undefined, false)).toEqual(["The market since the last sitting", "Customers and sales", "How companies in this sector are doing it better"]);
     expect(buildAgenda("directors", false, ["buy a truck"])).toEqual(["Decision: buy a truck", "Risks and cost of the decision", "Approve, push back or block"]);
   });
 
@@ -113,6 +117,16 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(chair).toContain("1. Open actions from the last minutes");
     expect(chair).toContain("Agreed: cut costs.");
     expect(chair).toContain("item by item");
+  });
+
+  it("the hub team's advisory board sits without its Funding seat (Ray 2026-12-23: the senior chief shows no opportunities)", async () => {
+    for (const opportunities of [true, false]) {
+      const f = fakeDeps({ opportunities, notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+      await boardsPass(f.deps, WED);
+      await boardsPass(f.deps, later(3_700_000));
+      expect(f.bots.some((b) => b.name === "Funding")).toBe(opportunities);
+      expect(f.bots.some((b) => b.name === "Sector expert")).toBe(true);
+    }
   });
 
   it("a sitting that wrote no minutes closes after its time without posting an empty note", async () => {
