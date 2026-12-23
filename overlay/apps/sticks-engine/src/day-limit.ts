@@ -9,6 +9,8 @@
 //      the same stretch, also when two of its runs end together.
 //   3. "Go on" (the button, or those words typed in the chat) gives it the same amount again from that moment. Without a
 //      yes it does only what a person asks it, until the next day.
+//      The other limit, the number of pushes a day (keep-going.ts maxPerDay, 20), asks on the same card, and "Go on"
+//      starts both counts again (agent queue item 793). On the cheapest model it is the one that is reached first.
 //   4. One long run by itself is not cut off: it gets a note after its tools to finish its step and stop (patch 0071).
 // It holds for every Stick, the hub's own and businesses on a free plan too: they have no limit on credits, but a
 // runaway of theirs spends the same balance. Each Stick has its own limit; there is none for a business as a whole.
@@ -125,16 +127,23 @@ export function workTitle(title: string): string {
 
 /**
  * What the owner reads. The app shows the question and its buttons, so the question says it all. `again`: it stopped
- * once more after a "go on", and the figure is what it used since then. Pure; tested.
+ * once more after a "go on", and the figures are from then on. `rounds`: it was the number of pushes that stopped it, and
+ * how many it may have. Pure; tested.
  */
-export function limitQuestion(spentUsd: number, limitUsd: number, title: string, again = false): string {
+export function limitQuestion(spentUsd: number, limitUsd: number, title: string, again = false, rounds?: { had: number; max: number }): string {
   const credits = (usd: number) => Math.round((usd * CREDITS_PER_USD) / 10) * 10;
+  const times = (n: number, more = "") => `${n} ${more}${n === 1 ? "time" : "times"}`;
   const left = workTitle(title);
+  const used = credits(spentUsd) ? `about ${credits(spentUsd)} credits` : "fewer than 10 credits";
   return [
     // The question first: the app's card and the phone's widget show only the first lines.
-    `Should I go on? I've used about ${credits(spentUsd)} ${again ? "more credits since you said go on" : "credits today"}, so I've stopped.`,
+    rounds
+      ? `Should I go on? I've carried on by myself ${again ? `${times(rounds.had, "more ")} since you said go on` : `${times(rounds.had)} today`}, so I've stopped. I used ${used}.`
+      : `Should I go on? I've used about ${credits(spentUsd)} ${again ? "more credits since you said go on" : "credits today"}, so I've stopped.`,
     ...(left ? [`Still to do: ${left}.`] : []),
-    `Going on can use about ${credits(limitUsd)} more.`,
+    rounds
+      ? `If you say yes, I ask again after ${times(rounds.max, "more ")} or about ${credits(limitUsd)} credits.`
+      : `Going on can use about ${credits(limitUsd)} more.`,
   ].join(" ");
 }
 export const LIMIT_DETAIL = 'You can also write "go on" to me later today. If you ask me for something, I still do it.';
@@ -152,6 +161,8 @@ export type DayLimitDeps = {
   query: SqlQuery;
   /** Dollars a day for each Stick (keep-going.ts DEFAULT_POLICY.maxSpendPerDay). */
   limitUsd: number;
+  /** Pushes a day for each Stick, as the settings have it now. */
+  maxRounds: () => number;
   /** What this person wrote to the Stick after a moment, in that chat or the Stick's own, newest first. */
   wrote: (chat: Chat, after: Date) => Promise<Array<{ text: string; at: Date }>>;
   /** Posts the card in the Stick's own chat, with no model turn. */
@@ -181,8 +192,11 @@ export class DayLimit {
     return { today, since, spent: await spentSince(this.d.query, botId, since), ...(again ? { wentOnAt: again } : {}) };
   }
 
-  /** The Stick stopped at its limit: asks the owner once whether it should go on. Returns whether a card went out. */
-  async stopped(chat: Chat, s: Standing, title: string): Promise<boolean> {
+  /**
+   * The Stick stopped at a limit (`rounds`: at the number of pushes): asks the owner once whether it should go on.
+   * Returns whether a card went out. One row for a stretch, whichever limit came first, so the other never asks again.
+   */
+  async stopped(chat: Chat, s: Standing, title: string, rounds?: number): Promise<boolean> {
     const { query } = this.d;
     const work = workTitle(title);
     // The row is the claim: two runs that end together make one card.
@@ -199,8 +213,9 @@ export class DayLimit {
       [chat.botId, s.since.toISOString()],
     )) as Array<{ run_id: string | null; message_id: string | null }>;
     for (const o of old) if (o.run_id && o.message_id) await this.d.closeAsk({ runId: o.run_id, messageId: o.message_id, answer: "Not answered" });
+    const question = limitQuestion(s.spent, this.d.limitUsd, work, s.wentOnAt !== undefined, rounds === undefined ? undefined : { had: rounds, max: this.d.maxRounds() });
     const posted = await this.d
-      .postAsk({ ...chat, threadId: won[0].thread_id }, limitQuestion(s.spent, this.d.limitUsd, work, s.wentOnAt !== undefined), LIMIT_DETAIL, [GO_ON, STOP_FOR_NOW])
+      .postAsk({ ...chat, threadId: won[0].thread_id }, question, LIMIT_DETAIL, [GO_ON, STOP_FOR_NOW])
       .catch((error) => {
         console.log(JSON.stringify({ msg: "day limit card not posted", bot: chat.botId, error: String(error) }));
         return undefined;

@@ -1512,6 +1512,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         sys(() => handles.prisma.ticket.findMany({ where: { assigneeBotId: botId, status: { in: ["todo", "doing", "blocked"] } }, select: { id: true, title: true, status: true }, take: 50 })),
       scratchpad: (botId) =>
         sys(() => handles.prisma.scratchpadItem.findMany({ where: { botId, status: "open" }, select: { id: true, title: true, status: true }, take: 50 })),
+      helperChat: async (threadId) =>
+        (await sys(() => handles.prisma.thread.findUnique({ where: { id: threadId }, select: { helperBotId: true } })))?.helperBotId != null,
     };
     // The day limit of a Stick that keeps working by itself (day-limit.ts, agent queue item 754): what it spent today
     // is counted, at the limit it asks its owner on a card, and a run of its own that passes it is told to stop.
@@ -1520,6 +1522,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const dayLimit = new DayLimit({
       query: sql,
       limitUsd: DEFAULT_POLICY.maxSpendPerDay,
+      maxRounds: () => settings.get().keepGoing.maxPerDay,
       wrote: (chat, after) =>
         sys(() =>
           handles.prisma.message.findMany({
@@ -1643,8 +1646,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           // Near the credit limit the Stick wraps up and waits for the renewal (credits-wrap-up.ts).
           creditsHold: (ev) => runCredits?.holding(ev.runId) ?? false,
           standing: (botId, at) => dayLimit.standing(botId, at),
-          atDayLimit: (ev, userId, standing, title) =>
-            dayLimit.stopped({ botId: ev.botId, threadId: ev.threadId, spaceId: ev.spaceId, userId }, standing, title),
+          atDayLimit: (ev, userId, standing, title, rounds) =>
+            dayLimit.stopped({ botId: ev.botId, threadId: ev.threadId, spaceId: ev.spaceId, userId }, standing, title, rounds),
           queueFollowUp,
         },
         e,
@@ -1660,6 +1663,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Stick's instructions (its trained rates and thresholds).
     runFinishedHooks.push(async (e) => {
       if (e.outcome !== "completed") return;
+      // A helper's result is on its way to the Stick already, so a second try in the helper's chat would reach nobody.
+      if (await read.helperChat(e.threadId)) return;
       const run = await read.run(e.runId);
       if (!run) return;
       const recent = await sys(() =>

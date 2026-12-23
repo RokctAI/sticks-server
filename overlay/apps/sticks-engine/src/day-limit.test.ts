@@ -20,6 +20,7 @@ function world() {
   const same = (r: Row, bot: unknown, since: unknown) => r.bot_id === bot && (r.since as Date).getTime() === new Date(String(since)).getTime();
   const deps: DayLimitDeps = {
     limitUsd: 5,
+    maxRounds: () => 20,
     env: {},
     query: async (sql, p = []) => {
       if (sql.includes("AS company")) return [{ company: w.tz, own: null }];
@@ -66,7 +67,7 @@ function world() {
   };
   const limit = new DayLimit(deps);
   const spend = (usd: number, at: Date = w.now, bot = "b1") => void calls.push({ bot, at, usd });
-  const stop = async (chat = CHAT, title = "Send the quotes") => limit.stopped(chat, await limit.standing(chat.botId, w.now), title);
+  const stop = async (chat = CHAT, title = "Send the quotes", rounds?: number) => limit.stopped(chat, await limit.standing(chat.botId, w.now), title, rounds);
   const later = (ms: number) => (w.now = new Date(w.now.getTime() + ms));
   const press = (answer: string, n = 1, by = "u1", spaceId = "sp1") => limit.answer({ spaceId, runId: `r${n}`, messageId: `m${n}`, answeredByUserId: by, answer }, w.now);
   return { w, limit, spend, stop, later, press, wrote, stops, posted, closed, started, runs };
@@ -112,6 +113,16 @@ describe("the question the owner reads", () => {
     expect(limitQuestion(5.2, 5, "", true)).toContain("I've used about 520 more credits since you said go on");
   });
 
+  it("after 20 rounds it says so, with what they used and when it asks again (queue item 793)", () => {
+    expect(limitQuestion(0.42, 5, "Send the quotes", false, { had: 20, max: 20 })).toBe(
+      "Should I go on? I've carried on by myself 20 times today, so I've stopped. I used about 40 credits. Still to do: Send the quotes. If you say yes, I ask again after 20 more times or about 500 credits.",
+    );
+    expect(limitQuestion(0.02, 5, "", true, { had: 20, max: 20 })).toBe(
+      "Should I go on? I've carried on by myself 20 more times since you said go on, so I've stopped. I used fewer than 10 credits. If you say yes, I ask again after 20 more times or about 500 credits.",
+    );
+    expect(limitQuestion(0.2, 5, "", false, { had: 1, max: 1 })).toContain("1 time today");
+  });
+
   it("names a goal in the owner's words and cuts a long title", () => {
     expect(workTitle("Goal: Invoice every open job (when it is done, mark it done with the goal plugin)")).toBe("Invoice every open job");
     expect(workTitle("x".repeat(200))).toHaveLength(80);
@@ -134,6 +145,26 @@ describe("stopping and going on", () => {
     expect(await Promise.all([f.stop(), f.stop()])).toEqual([true, false]);
     expect(await f.stop()).toBe(false);
     expect(f.posted).toHaveLength(1);
+  });
+
+  it("the two limits never ask twice for the same stretch, whichever comes first (queue item 793)", async () => {
+    const f = world();
+    f.spend(0.4);
+    expect(await f.stop(CHAT, "Send the quotes", 20)).toBe(true);
+    f.spend(6);
+    expect(await f.stop()).toBe(false);
+    await f.press("stop");
+    expect(await f.stop()).toBe(false);
+    expect(await f.stop(CHAT, "Send the quotes", 20)).toBe(false);
+    expect(f.posted).toHaveLength(1);
+    // A yes starts both counts again, so either may ask once more, and then only one does.
+    f.later(HOUR);
+    f.wrote.push({ text: "go on", at: f.w.now });
+    f.later(HOUR);
+    f.spend(5.1);
+    expect(await f.stop()).toBe(true);
+    expect(await f.stop(CHAT, "Send the quotes", 20)).toBe(false);
+    expect(f.posted).toHaveLength(2);
   });
 
   it("several Sticks at once: each has its own limit and its own question", async () => {

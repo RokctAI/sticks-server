@@ -6,8 +6,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
+import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
+import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { NUMBER_GUARD_MARKER } from "./number-guard.js";
 
 // Agent queue item 794, on the whole engine with a real Postgres: a Stick gives a job to a helper, the helper works in
 // its own chat that no list shows, and brings its result back to the Stick's chat. Only the Stick is asked to carry on
@@ -103,16 +106,21 @@ describe("a helper that finishes (queue item 794)", () => {
     expect(await runsOf(botId)).toEqual(["user completed", "helper completed (helper's chat)", "helper_result completed", "follow_up queued"]);
   }, 120_000);
 
-  it("PROOF ONLY: what follows a helper when the pause is 10 seconds", async () => {
-    const set = await handles.app.request("/internal/settings", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${ENGINE_SECRET}` },
-      body: JSON.stringify({ settings: { keep_going: { gap_seconds: 10 } } }),
-    });
-    expect(set.status).toBe(200);
-    const botId = await stickWithHelper("Sales");
-    await new Promise((done) => setTimeout(done, 60_000));
-    const calls = await prisma.usageRecord.count({ where: { botId } });
-    expect({ calls, runs: await runsOf(botId) }).toEqual("proof");
-  }, 200_000);
+  it("figures in a helper's result are not sent back to the helper's chat to be worked out again", async () => {
+    const helper = await prisma.run.findFirstOrThrow({ where: { trigger: "helper", status: "completed" } });
+    const tell = async (threadId: string, botId: string, runId: string) => {
+      await prisma.$transaction((tx) =>
+        createThreadMessageInTransaction(tx as never, { threadId, role: "bot", botId, blocks: [{ kind: "text", text: "The total comes to R18437.22." }] } as never),
+      );
+      for (const hook of runFinishedHooks) {
+        await Promise.resolve(hook({ runId, outcome: "completed", spaceId: helper.spaceId, threadId, botId })).catch(() => undefined);
+      }
+      // Prompts are stored encrypted, so they are read first and compared here.
+      return (await prisma.task.findMany({ where: { threadId }, select: { prompt: true } })).filter((t) => t.prompt.startsWith(NUMBER_GUARD_MARKER)).length;
+    };
+    expect(await tell(helper.threadId, helper.botId, helper.id)).toBe(0);
+    // The same words in the Stick's own chat are checked, as before.
+    const own = await prisma.run.findFirstOrThrow({ where: { botId: helper.botId, trigger: "helper_result" } });
+    expect(await tell(own.threadId, own.botId, own.id)).toBe(1);
+  });
 });

@@ -15,7 +15,7 @@ import { type EngineHandles, startEngine } from "./engine.js";
 
 // Agent queue item 754, the part the unit tests could not check: on a real Postgres, with the engine's own tables and
 // hooks, a Stick with open work that has used up its day is not pushed on, its owner gets one card in its chat, and
-// "Go on", pressed or typed, starts it again.
+// "Go on", pressed or typed, starts it again. Item 793: after 20 pushes in a day the same card asks, once for both limits.
 const ORIGIN = "http://127.0.0.1:5173";
 // A fixture, not a credential. Kept apart from the header prefix so the header is built, not written out.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "0754";
@@ -30,6 +30,20 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
   let userId = "";
   let botId = "";
   let threadId = "";
+  let cookie = "";
+
+  /** Makes a Stick with work left; the helpers below then look at that one. */
+  const newStick = async (name: string) => {
+    const made = await handles.app.request("/rpc/bots/create", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie, origin: ORIGIN },
+      body: JSON.stringify({ json: { name, title: name, description: "", instructions: "" } }),
+    });
+    botId = ((await made.json()) as { json: { id: string } }).json.id;
+    const thread = await prisma.thread.findFirstOrThrow({ where: { botId }, orderBy: { createdAt: "asc" } });
+    [threadId, userId, spaceId] = [thread.id, thread.userId, thread.spaceId];
+    await prisma.scratchpadItem.create({ data: { spaceId, botId, userId, title: "Send the other quotes" } });
+  };
 
   const say = (role: "user" | "bot", text: string) =>
     prisma.$transaction((tx) =>
@@ -103,15 +117,8 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
       body: JSON.stringify({ email: `limit-${Date.now()}@sticks.test`, password: "test-password-123", name: "Limit tester" }),
     });
     expect(signup.status).toBeLessThan(400);
-    const made = await handles.app.request("/rpc/bots/create", {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie: sessionCookieHeader(signup), origin: ORIGIN },
-      body: JSON.stringify({ json: { name: "Books", title: "Books", description: "", instructions: "" } }),
-    });
-    botId = ((await made.json()) as { json: { id: string } }).json.id;
-    const thread = await prisma.thread.findFirstOrThrow({ where: { botId }, orderBy: { createdAt: "asc" } });
-    [threadId, userId, spaceId] = [thread.id, thread.userId, thread.spaceId];
-    await prisma.scratchpadItem.create({ data: { spaceId, botId, userId, title: "Send the other quotes" } });
+    cookie = sessionCookieHeader(signup);
+    await newStick("Books");
   }, 600_000);
 
   afterAll(async () => {
@@ -178,5 +185,34 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
     await finishRun();
     expect(await outcome()).toBe("continue");
     expect(await cards()).toHaveLength(2);
+  });
+
+  it("after 20 pushes in a day it asks on the same card, once for both limits, and Go on starts both counts again", async () => {
+    await newStick("Sales");
+    const { today } = dayIn("Africa/Johannesburg", new Date());
+    await handles.sql(`INSERT INTO sticks_keep_going (bot_id, state) VALUES ($1, $2::jsonb)`, [
+      botId,
+      JSON.stringify({ day: today, continuesToday: 20, lastContinueAt: 0, lastSignature: "", triesOnSignature: 0 }),
+    ]);
+    await call(0.4);
+    await finishRun();
+    expect(await outcome()).toBe("round limit");
+    expect(await pushes()).toHaveLength(0);
+    const card = (await cards())[0]!;
+    expect(card.status).toBe("waiting_input");
+    expect(card.block.text).toBe(
+      "Should I go on? I've carried on by myself 20 times today, so I've stopped. I used about 40 credits. Still to do: Send the other quotes. If you say yes, I ask again after 20 more times or about 500 credits.",
+    );
+    // Now past the other limit too: it stays stopped, and nobody is asked a second time.
+    await call(6);
+    await finishRun();
+    expect(await outcome()).toBe("day limit");
+    expect(await cards()).toHaveLength(1);
+    expect(await answerRunInput(handles.prisma, { spaceId, threadId, runId: card.runId, messageId: card.messageId, answeredByUserId: userId, answer: "go_on" })).toBe(true);
+    await quiet();
+    await finishRun();
+    expect(["continue", "waiting"]).toContain(await outcome());
+    expect((await pushes()).some((p) => p.startsWith("[auto-continue"))).toBe(true);
+    expect(await cards()).toHaveLength(1);
   });
 });

@@ -93,8 +93,17 @@ describe("keep-going decide (ported from scripts/keep_going.py)", () => {
     const store = new KeepGoingStore(async (sql: string) => (sql.startsWith("SELECT") ? [{ enabled: true, state: spentOut }] : []));
     const wake = async () => undefined;
     expect((await onRunFinished(store, "b1", snap({ spendToday: 5.01 }), settings, wake, { now, today: "2026-11-09" })).outcome).toBe("day limit");
-    expect((await onRunFinished(store, "b1", snap({ spendToday: 4.99 }), settings, wake, { now, today: "2026-11-09" })).outcome).toBe("capped");
+    expect((await onRunFinished(store, "b1", snap({ spendToday: 4.99 }), settings, wake, { now, today: "2026-11-09" })).outcome).toBe("round limit");
     const wentOnAt = new Date(now.getTime() - 60_000);
     expect((await onRunFinished(store, "b1", snap({ spendToday: 0.2 }), settings, wake, { now, today: "2026-11-09", wentOnAt })).outcome).toBe("continue");
+  });
+
+  it("after 20 pushes it says how many, so that its owner can be asked; with pushes switched off nobody is (queue item 793)", () => {
+    const tired = st({ day: "2026-11-09", continuesToday: 20 });
+    expect(decide(snap(), pol, tired, 1e9, "2026-11-09")).toMatchObject({ send: false, outcome: "round limit", rounds: 20 });
+    expect(decide(snap({ spendToday: 9 }), pol, tired, 1e9, "2026-11-09")).toMatchObject({ outcome: "day limit" });
+    expect(decide(snap({ pendingTickets: [], openScratchpad: [] }), pol, tired, 1e9, "2026-11-09").outcome).toBe("complete");
+    expect(decide(snap(), { ...pol, maxPerDay: 0 }, st(), 1e9, "2026-11-09").outcome).toBe("capped");
+    expect(decide(snap({ spendToday: 9 }), { ...pol, maxPerDay: 0 }, st(), 1e9, "2026-11-09").outcome).toBe("capped");
   });
 });

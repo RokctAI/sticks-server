@@ -18,6 +18,7 @@ const BLOCKER_PHRASES = [
 export type Policy = {
   enabled: boolean;
   maxTriesWithoutProgress: number;
+  /** At this many pushes the owner is asked too, unless it is 0: then it is never pushed on, and a yes would change nothing. */
   maxPerDay: number;
   minGapSeconds: number;
   /** US dollars per Stick per day; 0 = no spend allowed. At the limit the owner is asked whether to go on (day-limit.ts). */
@@ -42,8 +43,15 @@ export type Snapshot = {
   /** US dollars, on the business's own day, or since the owner last said to go on (day-limit.ts). */
   spendToday: number;
 };
-export type Outcome = "continue" | "complete" | "blocked" | "waiting" | "working" | "capped" | "off" | "day limit";
-export type Decision = { send: boolean; reason: string; signature: string; outcome: Outcome };
+export type Outcome = "continue" | "complete" | "blocked" | "waiting" | "working" | "capped" | "off" | "day limit" | "round limit";
+export type Decision = {
+  send: boolean;
+  reason: string;
+  signature: string;
+  outcome: Outcome;
+  /** With "round limit": how often it was pushed on today, or since its owner last said to go on. */
+  rounds?: number;
+};
 
 const d = (send: boolean, reason: string, outcome: Outcome, signature = ""): Decision => ({ send, reason, signature, outcome });
 
@@ -87,9 +95,10 @@ export function decide(snap: Snapshot, policy: Policy, state: StickState, now: n
   }
   const sig = signatureOf(snap, policy);
   const countToday = state.day === today ? state.continuesToday : 0;
-  // Asked first, so that a Stick past both limits tells its owner instead of stopping without a word.
+  if (policy.maxPerDay === 0) return d(false, "daily cap reached (0)", "capped", sig);
+  // Both limits ask the owner (day-limit.ts), on one card for the same stretch.
   if (snap.spendToday >= policy.maxSpendPerDay) return d(false, "spend limit reached for today", "day limit", sig);
-  if (countToday >= policy.maxPerDay) return d(false, `daily cap reached (${policy.maxPerDay})`, "capped", sig);
+  if (countToday >= policy.maxPerDay) return { ...d(false, `daily cap reached (${policy.maxPerDay})`, "round limit", sig), rounds: countToday };
   if (now - state.lastContinueAt < policy.minGapSeconds) return d(false, "too soon after the last continue", "waiting", sig);
   const tries = state.lastSignature === sig ? state.triesOnSignature : 0;
   if (tries >= policy.maxTriesWithoutProgress) return d(false, `stalled: ${tries} continues without the open work changing`, "capped", sig);

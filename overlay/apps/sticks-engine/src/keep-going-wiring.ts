@@ -67,6 +67,8 @@ export type SnapshotReader = {
   lastMessage(threadId: string): Promise<{ role: string; blocks: unknown; createdAt: Date } | null>;
   tickets(botId: string): Promise<Array<{ id: string; title: string; status: string }>>;
   scratchpad(botId: string): Promise<Array<{ id: string; title: string; status: string }>>;
+  /** Whether this is the chat of a helper that a Stick gave a job to: no list shows it. */
+  helperChat(threadId: string): Promise<boolean>;
 };
 
 export async function snapshotFor(read: SnapshotReader, query: SqlQuery, e: RunFinished, spendToday: number): Promise<{ snap: Snapshot; userId: string } | null> {
@@ -106,8 +108,8 @@ export type KeepGoingDeps = {
   creditsHold?: (e: RunFinished) => boolean;
   /** What the Stick spent today, on its business's clock (day-limit.ts). */
   standing: (botId: string, at: Date) => Promise<Standing>;
-  /** It stopped at its day limit: the owner is asked whether it should go on. */
-  atDayLimit: (e: RunFinished, userId: string, standing: Standing, title: string) => Promise<unknown>;
+  /** It stopped at its day limit, or after `rounds` pushes: the owner is asked whether it should go on. */
+  atDayLimit: (e: RunFinished, userId: string, standing: Standing, title: string, rounds?: number) => Promise<unknown>;
   /** Queues one follow-up run for the Stick with this prompt, after the delay. */
   queueFollowUp: (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => Promise<void>;
   now?: () => Date;
@@ -117,6 +119,9 @@ export type KeepGoingDeps = {
 export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Promise<string> {
   const now = deps.now?.() ?? new Date();
   if (e.outcome !== "completed") return "not completed";
+  // A helper's result goes back to the Stick's own chat, as a run there, and that run is the one to push on (agent queue
+  // item 794). A push here would do the Stick's open work a second time, where nobody sees it.
+  if (await deps.read.helperChat(e.threadId)) return "helper";
   if (deps.draining?.(e)) return "moving";
   if (deps.creditsHold?.(e)) return "credits wrap-up";
   let overtime = false;
@@ -142,8 +147,8 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
     (_bot, text, delay) => deps.queueFollowUp(e, got.userId, text, delay),
     { now, today: standing.today, ...(standing.wentOnAt ? { wentOnAt: standing.wentOnAt } : {}) },
   );
-  if (decision.outcome === "day limit") {
-    await deps.atDayLimit(e, got.userId, standing, got.snap.pendingTickets[0]?.title ?? got.snap.openScratchpad[0]?.title ?? "");
+  if (decision.outcome === "day limit" || decision.outcome === "round limit") {
+    await deps.atDayLimit(e, got.userId, standing, got.snap.pendingTickets[0]?.title ?? got.snap.openScratchpad[0]?.title ?? "", decision.rounds);
   }
   return overtime ? `overtime: ${decision.outcome}` : decision.outcome;
 }
