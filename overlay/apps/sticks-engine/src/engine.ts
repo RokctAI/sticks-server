@@ -56,7 +56,7 @@ import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { ADOPT_EVERY_MS, adoptOurPhoneLines } from "./phone-host.js";
 import { PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
-import { callHub, maySetOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
+import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
@@ -938,7 +938,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!(await signedIn(c.req.raw.headers))) return c.json({ error: "sign in first" }, 401);
       const raw = sessionTokenFrom(c.req.raw.headers);
       const person = raw ? await signedPersonOf(sql, raw) : undefined;
-      if (!(await maySetOnboardingToken(sql, person?.org))) return c.json({ error: "only the hub may set the onboarding token" }, 403);
+      if (!(await mayUseOnboardingToken(sql, person?.org))) return c.json({ error: "only the hub may set the onboarding token" }, 403);
       try {
         const body = (await c.req.json()) as { onboarding_token?: unknown };
         await saveOnboardingToken(sql, body?.onboarding_token);
@@ -1007,7 +1007,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       handles.app.post(`/internal/onboarding/${tool}`, async (c) => {
         const secret = engineSecretFrom(dir);
         const bySecret = secret !== undefined && bearerMatches(c.req.header("authorization"), secret);
-        if (!bySecret && !(await signedIn(c.req.raw.headers))) return c.json({ error: "unauthorized" }, 401);
+        if (!bySecret) {
+          if (!(await signedIn(c.req.raw.headers))) return c.json({ error: "unauthorized" }, 401);
+          const raw = sessionTokenFrom(c.req.raw.headers);
+          const person = raw ? await signedPersonOf(sql, raw) : undefined;
+          if (!(await mayUseOnboardingToken(sql, person?.org))) return c.json({ error: "this onboarding is another business's" }, 403);
+        }
         const token = await readOnboardingToken(sql);
         if (!token) return c.json({ error: "onboarding has not started: no onboarding token yet" }, 409);
         try {
