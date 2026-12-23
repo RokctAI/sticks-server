@@ -5,7 +5,7 @@
 //   1. POST /internal/rooms/question {site, question, try, stick, task}. Another business asked something. The Stick the
 //      owner picked for that room gets one run with that task: {status: "woken"}. The same question and try again starts
 //      nothing. {status: "later"} when it can't start now, {status: "nobody"} when that Stick is gone; Pulsar asks again.
-//   2. The Stick calls hand_in_answer (patch 0095). Pulsar takes it only from the Stick that was picked, checks the words and
+//   2. The Stick calls hand_in_answer (patch 0098). Pulsar takes it only from the Stick that was picked, checks the words and
 //      keeps it in its own business. The owner reads it in the app, on that Stick's page or in the room, and their yes
 //      there goes straight to Pulsar. Nothing here can send it.
 //   3. POST /internal/rooms/note {site, note, user, text}. Something happened in a room (an invitation, an answer). The

@@ -66,7 +66,7 @@ index a1e59d3..fc46d9b 100644
    // Sticks (patch 0027): the engine's own state and the owner's answers, nothing from outside.
    "calculate",
    "set_duty",
-+  // Sticks (patch 0095): hands an answer in; the owner sends it from the app, and nothing goes out here.
++  // Sticks (patch 0098): hands an answer in; the owner sends it from the app, and nothing goes out here.
 +  "hand_in_answer",
    // Sticks (patch 0088): the business's own switches and the words its owner approved.
    "list_automations",

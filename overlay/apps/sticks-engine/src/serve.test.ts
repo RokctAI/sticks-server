@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { request as httpRequest, type Server } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClientIpResolver } from "../../api/src/http/client-ip.js";
 import { EventEmitter } from "node:events";
 import type { ServerResponse } from "node:http";
@@ -125,5 +125,39 @@ describe("client address reaches upstream's per-IP limits", () => {
     const resolve = createClientIpResolver({ trustedProxies: ["10.0.0.1"], header: "x-forwarded-for" });
     expect(await resolve({ peer: "127.0.0.1", forwarded: "203.0.113.9" })).toBe("127.0.0.1");
     expect(await resolve({ peer: "10.0.0.1", forwarded: "203.0.113.9" })).toBe("203.0.113.9");
+  });
+});
+
+describe("the access line of a request whose body the app did not read to the end", () => {
+  it("names the address, and the next request is answered", async () => {
+    const lines: string[] = [];
+    const print = vi.spyOn(process.stdout, "write").mockImplementation(((text: string) => {
+      lines.push(String(text));
+      return true;
+    }) as typeof process.stdout.write);
+    try {
+      const port = await listen(async (request) => {
+        const reader = request.body?.getReader();
+        await reader?.read();
+        await reader?.cancel();
+        return new Response("not signed in", { status: 401 });
+      });
+      const post = () =>
+        new Promise<number>((resolve, reject) => {
+          const req = httpRequest({ host: "127.0.0.1", port, path: "/rpc/bots/list", method: "POST", agent: false }, (res) => {
+            res.resume();
+            res.on("end", () => resolve(res.statusCode ?? 0));
+          });
+          req.on("error", reject);
+          req.end("{}");
+        });
+      expect(await post()).toBe(401);
+      await waitFor(() => lines.some((l) => l.includes('"kind":"access"')), 2_000);
+      expect(await post()).toBe(401);
+      const line = JSON.parse(lines.find((l) => l.includes('"kind":"access"'))!);
+      expect(line).toMatchObject({ path: "/rpc/bots/list", status: 401, ip: "127.0.0.1" });
+    } finally {
+      print.mockRestore();
+    }
   });
 });
