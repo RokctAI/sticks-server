@@ -15,6 +15,17 @@ Keep-going (`keep-going.ts`, from #72) decided whether a Stick should continue, 
 - Built-in plugin **goal**: `set_goal {thread_id, goal}` when the owner gives the Stick something to finish, and `complete_goal {thread_id, note}` only when it is really done, with what shows it.
 - `GET /internal/goal?thread=ID` → `{goal: {goal, done, note} | null}` for the app. `POST /internal/goal` and `/internal/goal/done` as above.
 - Engine secret, or a session of a member of the chat's organization.
-- An unfinished goal counts as open work, so the Stick keeps going toward it, within the same caps (per day, per Stick spend through Pulsar, no-progress stop).
+- An unfinished goal counts as open work, so the Stick keeps going toward it, within the same caps (pushes a day, the day limit below, no-progress stop).
 
 Settings: `keep_going` in `POST /internal/settings` (enabled, max_no_progress, max_per_day, gap_seconds).
+
+## The day limit (agent queue item 754)
+
+A Stick that keeps working by itself may use 5 US dollars of AI (500 credits) a day. `day-limit.ts`.
+
+- Until engine v1.24.0 this never counted: `spendToday` was always 0, and `policyFrom` set the limit to endless because it leaned on a daily cap in Pulsar that Ray took out on 2026-12-01 ("unlimited Sticks share one plate"). This is not that cap: nothing a person asks for is refused, only the Stick's own keep-going stops.
+- What counts: every model call of the Stick and its helpers in `usage_records` since midnight on the business's clock (its working hours' time zone, else the Stick's own hours, else Pulsar's, else `STICKS_TIMEZONE`, else South Africa's). Calls are counted by their own time, so a job that crosses midnight is split. A call without a price counts as one credit. The count of pushes a day (`max_per_day`) now follows the same clock.
+- At the limit, with work left: one card in the Stick's own chat, with no model turn: "I've used about 510 credits today, so I've stopped. Still to do: ... Should I go on? That can use about 500 more." Buttons: Go on, Stop for now. `sticks_day_stops` keeps one row for each time.
+- Go on (the button, or a short yes such as "go on" typed later that day) gives the same amount again from that moment, and starts the count of pushes again. Without it the Stick does what people ask and is not pushed on until the next day. Nothing wakes it the next day by itself: the next run in its chat does.
+- A run of its own (trigger `follow_up`) that passes the limit half-way is told after its tools to finish its step and stop, and told again every 5 minutes. It is not cut off. The figure is looked up at most once a minute, so it can go a little over.
+- For every Stick, the hub's own too. There is no limit for a business as a whole.

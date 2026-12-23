@@ -20,7 +20,7 @@ export type Policy = {
   maxTriesWithoutProgress: number;
   maxPerDay: number;
   minGapSeconds: number;
-  /** US dollars per Stick per day; 0 = no spend allowed. In the engine, Pulsar's Stick daily cap also applies. */
+  /** US dollars per Stick per day; 0 = no spend allowed. At the limit the owner is asked whether to go on (day-limit.ts). */
   maxSpendPerDay: number;
   includeScratchpad: boolean;
 };
@@ -39,9 +39,10 @@ export type Snapshot = {
   pendingTickets: Item[];
   openScratchpad: Item[];
   blockedTickets: Item[];
+  /** US dollars, on the business's own day, or since the owner last said to go on (day-limit.ts). */
   spendToday: number;
 };
-export type Outcome = "continue" | "complete" | "blocked" | "waiting" | "working" | "capped" | "off";
+export type Outcome = "continue" | "complete" | "blocked" | "waiting" | "working" | "capped" | "off" | "day limit";
 export type Decision = { send: boolean; reason: string; signature: string; outcome: Outcome };
 
 const d = (send: boolean, reason: string, outcome: Outcome, signature = ""): Decision => ({ send, reason, signature, outcome });
@@ -86,9 +87,10 @@ export function decide(snap: Snapshot, policy: Policy, state: StickState, now: n
   }
   const sig = signatureOf(snap, policy);
   const countToday = state.day === today ? state.continuesToday : 0;
+  // Asked first, so that a Stick past both limits tells its owner instead of stopping without a word.
+  if (snap.spendToday >= policy.maxSpendPerDay) return d(false, "spend limit reached for today", "day limit", sig);
   if (countToday >= policy.maxPerDay) return d(false, `daily cap reached (${policy.maxPerDay})`, "capped", sig);
   if (now - state.lastContinueAt < policy.minGapSeconds) return d(false, "too soon after the last continue", "waiting", sig);
-  if (snap.spendToday >= policy.maxSpendPerDay) return d(false, "spend cap reached for today", "capped", sig);
   const tries = state.lastSignature === sig ? state.triesOnSignature : 0;
   if (tries >= policy.maxTriesWithoutProgress) return d(false, `stalled: ${tries} continues without the open work changing`, "capped", sig);
   return d(true, "open work and not blocked", "continue", sig);
@@ -163,8 +165,6 @@ export function policyFrom(settings: { enabled: boolean; maxNoProgress: number; 
     maxTriesWithoutProgress: settings.maxNoProgress,
     maxPerDay: settings.maxPerDay,
     minGapSeconds: settings.gapSeconds,
-    // The engine's spend cap is Pulsar's Stick daily cap (a refused reserve gives "capped"), so no dollar cap here.
-    maxSpendPerDay: Number.POSITIVE_INFINITY,
   };
 }
 
@@ -178,12 +178,15 @@ export async function onRunFinished(
   snap: Snapshot,
   settings: { enabled: boolean; maxNoProgress: number; maxPerDay: number; gapSeconds: number },
   wake: (botId: string, text: string, delaySeconds: number) => Promise<void>,
-  now: Date = new Date(),
+  at: { now: Date; today: string; wentOnAt?: Date },
 ): Promise<Decision> {
-  const { enabled, state } = await store.get(botId);
+  const { enabled, state: saved } = await store.get(botId);
   const policy = policyFrom(settings, enabled);
-  const today = now.toISOString().slice(0, 10);
+  const { now, today } = at;
   const seconds = now.getTime() / 1000;
+  // The owner said to go on after the last push: the counts start again, or it would stop once more without a word.
+  const fresh = at.wentOnAt !== undefined && at.wentOnAt.getTime() / 1000 > saved.lastContinueAt;
+  const state = fresh ? { ...saved, continuesToday: 0, triesOnSignature: 0 } : saved;
   const decision = decide(snap, policy, state, seconds, today);
   if (!decision.send) {
     await store.save(botId, state, decision.outcome);

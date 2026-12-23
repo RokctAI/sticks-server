@@ -26,18 +26,21 @@ function reader(over: Partial<SnapshotReader> = {}): SnapshotReader {
   };
 }
 
-function deps(query: ReturnType<typeof db>, read: SnapshotReader, onDuty = true) {
+function deps(query: ReturnType<typeof db>, read: SnapshotReader, onDuty = true, spent = 0) {
   const queued: Array<{ prompt: string; delay: number }> = [];
+  const asked: Array<{ user: string; spent: number; title: string }> = [];
   const d: KeepGoingDeps = {
     store: new KeepGoingStore(query),
     query,
     read,
     settings: () => SETTINGS,
     onDuty: async () => onDuty,
+    standing: async () => ({ today: "2026-11-23", since: new Date("2026-11-22T22:00:00Z"), spent }),
+    atDayLimit: async (_e, user, s, title) => void asked.push({ user, spent: s.spent, title }),
     queueFollowUp: async (_e, _u, prompt, delay) => void queued.push({ prompt, delay }),
     now: () => NOW,
   };
-  return { d, queued };
+  return { d, queued, asked };
 }
 
 describe("keep-going after a run (wired through the run-finished hook)", () => {
@@ -58,6 +61,19 @@ describe("keep-going after a run (wired through the run-finished hook)", () => {
     expect(await keepGoingAfterRun(deps(db(), reader({ tickets })).d, E)).toBe("continue");
     const asks = reader({ tickets, lastMessage: async () => ({ role: "bot", blocks: [{ kind: "text", text: "Should I send it now?" }], createdAt: NOW }) });
     expect(await keepGoingAfterRun(deps(db(), asks).d, E)).toBe("blocked");
+  });
+  it("past the day limit it is not pushed on, and its owner is asked, once there is work left (queue item 754)", async () => {
+    const tickets = async () => [{ id: "k1", title: "Send quote", status: "todo" }];
+    const over = deps(db(), reader({ tickets }), true, 5.1);
+    expect(await keepGoingAfterRun(over.d, E)).toBe("day limit");
+    expect(over.queued).toHaveLength(0);
+    expect(over.asked).toEqual([{ user: "u1", spent: 5.1, title: "Send quote" }]);
+    const under = deps(db(), reader({ tickets }), true, 4.9);
+    expect(await keepGoingAfterRun(under.d, E)).toBe("continue");
+    expect(under.asked).toHaveLength(0);
+    const nothingLeft = deps(db(), reader(), true, 50);
+    expect(await keepGoingAfterRun(nothingLeft.d, E)).toBe("complete");
+    expect(nothingLeft.asked).toHaveLength(0);
   });
   it("off duty or outside hours: not pushed on", async () => {
     const { d, queued } = deps(db({ goal: "x", done: false }), reader(), false);
