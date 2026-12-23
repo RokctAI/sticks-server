@@ -1,14 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { acceptedPrompt, answerTenderAsk, openEarlierProjects, raiseTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import type { BusinessChief } from "./business-chiefs.js";
+import { acceptedPrompt, answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 
-const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner" };
+const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner", org: "org1" };
+/** The hub's senior chief of staff: same business in Pulsar, another space, never a business's chief. */
+const SENIOR = { id: "senior", spaceId: "hub-team", userId: "owner", org: "org1" };
 
-function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed = true, projectName: string | null = null) {
+function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed = true, projectName: string | null = null, chiefs: BusinessChief[] = [LEAD]) {
+  const team = [LEAD, SENIOR, ...chiefs];
+  const of = (id: string) => team.find((b) => b.id === id)!;
   const asks: Array<{ bot_id: string; kind: string; slug: string; run_id: string; message_id: string; answer: string | null }> = [];
   const rounds = new Map<string, { round_day: string | null; urgent_day: string | null }>();
   const posted: string[] = [];
   const notes: string[] = [];
   const closed: string[] = [];
+  const withdrawn: string[] = [];
+  const copied: string[] = [];
   const started: string[] = [];
   const pulsarCalls: Array<[string, Record<string, unknown>]> = [];
   const opened: string[][] = [];
@@ -23,7 +30,12 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
       rounds.set(v[0] as string, { ...row, [col]: v[1] as string });
       return [];
     }
-    if (text.startsWith("SELECT 1 FROM sticks_tender_asks")) return asks.filter((a) => a.bot_id === v[0] && a.kind === v[1] && a.slug === v[2]);
+    if (text.startsWith("SELECT a.bot_id, a.run_id, a.message_id, a.answer")) return asks.filter((a) => of(a.bot_id).org === v[0] && a.kind === v[1] && a.slug === v[2]);
+    if (text.includes("WHERE a.answer IS NULL ORDER BY")) return asks.filter((a) => a.answer === null).map((a) => ({ ...a, org: of(a.bot_id).org }));
+    if (text.startsWith("DELETE FROM sticks_tender_asks")) {
+      const i = asks.findIndex((x) => x.run_id === v[0] && x.message_id === v[1] && x.answer === null);
+      return i < 0 ? [] : asks.splice(i, 1);
+    }
     if (text.startsWith("INSERT INTO sticks_tender_asks")) {
       asks.push({ bot_id: v[0] as string, kind: v[1] as string, slug: v[2] as string, run_id: v[3] as string, message_id: v[4] as string, answer: null });
       return [];
@@ -31,12 +43,12 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
     if (text.includes("LEFT JOIN sticks_tender_opened")) {
       return asks
         .filter((a) => a.answer === "accept" && !opened.some((o) => o[0] === a.bot_id && o[1] === a.kind && o[2] === a.slug))
-        .map((a) => ({ ...a, space_id: LEAD.spaceId, user_id: LEAD.userId }));
+        .map((a) => ({ ...a, space_id: of(a.bot_id).spaceId, user_id: of(a.bot_id).userId, org: of(a.bot_id).org }));
     }
     if (text.includes("FROM sticks_tender_asks a JOIN bots")) {
       return asks
         .filter((a) => a.run_id === v[0] && a.message_id === v[1])
-        .map((a) => ({ ...a, space_id: LEAD.spaceId, user_id: LEAD.userId }));
+        .map((a) => ({ ...a, space_id: of(a.bot_id).spaceId, user_id: of(a.bot_id).userId, org: of(a.bot_id).org }));
     }
     if (text.startsWith("INSERT INTO sticks_tender_opened")) {
       if (!opened.some((o) => o.join() === [v[0], v[1], v[2]].join())) opened.push([v[0] as string, v[1] as string, v[2] as string, v[3] as string]);
@@ -52,7 +64,8 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
   };
   const deps: TenderAskDeps = {
     query,
-    leads: async () => [LEAD],
+    chiefs: async () => chiefs,
+    businessName: async (c) => (c.org === "org1" ? "" : c.org),
     allowed: async () => allowed,
     pulsar: async (_bot, cmd, payload) => {
       pulsarCalls.push([cmd, payload]);
@@ -75,11 +88,22 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
     closeAsk: async (a) => {
       closed.push(`${a.runId}:${a.answer}`);
     },
+    copyAsk: async (a, to) => {
+      copied.push(`${a.runId}>${to.id}`);
+      n++;
+      return { runId: `run${n}`, messageId: `msg${n}` };
+    },
+    withdrawAsk: async (a) => {
+      withdrawn.push(a.runId);
+    },
     startStick: async (_lead, prompt) => {
       started.push(prompt);
     },
   };
-  return { deps, posted, notes, closed, started, pulsarCalls, asks, opened, openAnswers };
+  /** A card that is already open at this Stick, from before the rule or from an earlier chief. */
+  const card = (bot: { id: string }, slug: string, runId: string, answer: string | null = null, kind = "tender") =>
+    asks.push({ bot_id: bot.id, kind, slug, run_id: runId, message_id: `m-${runId}`, answer });
+  return { deps, posted, notes, closed, started, pulsarCalls, asks, opened, openAnswers, withdrawn, copied, card };
 }
 
 const T = (slug: string, extra: Record<string, unknown> = {}) => ({ slug, title: `Tender Opportunity: ${slug}`, institution: "City", closing_date: "2026-12-30", ...extra });
@@ -238,5 +262,114 @@ describe("tender asks (no model until Accept)", () => {
     expect(await answerTenderAsk(f.deps, { spaceId: "sp1", runId: "other", messageId: "m", answeredByUserId: "owner", answer: "allow" })).toBe(false);
     expect(await answerTenderAsk(f.deps, { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "someone", answer: "accept" })).toBe(true);
     expect(f.closed).toEqual([]);
+  });
+});
+
+describe("one find, one card: at the chief of the business it fits (Ray 2026-12-23)", () => {
+  const round = { day: "2026-12-23", hour: 9 };
+  const where = (f: ReturnType<typeof fake>) => f.asks.map((a) => `${a.bot_id}:${a.kind}:${a.slug}:${a.answer}`).sort();
+
+  it("names the business in the words, and says you when its name is not known", () => {
+    expect(tenderAskText("tender", T("Road repairs"), "Sticks Platforms").text).toBe(
+      "I found a tender that fits Sticks Platforms: Road repairs, from City. It closes on 2026-12-30. Shall I take it on?",
+    );
+    expect(tenderAskText("grant", T("Seed fund"), " ").text).toContain("I found a grant that fits you: Seed fund");
+  });
+
+  it("takes back the doubles that show today: the chief keeps its card, the senior chief of staff has none", async () => {
+    const f = fake({ tender: [T("a"), T("b")], grant: [T("g")] });
+    for (const [i, slug] of ["a", "b"].entries()) {
+      f.card(LEAD, slug, `lead${i}`);
+      f.card(SENIOR, slug, `senior${i}`);
+    }
+    f.card(LEAD, "g", "lead-g", null, "grant");
+    f.card(SENIOR, "g", "senior-g", null, "grant");
+    expect(await settleTenderAsks(f.deps)).toBe(3);
+    expect(f.withdrawn.sort()).toEqual(["senior-g", "senior0", "senior1"]);
+    expect(f.copied).toEqual([]);
+    expect(where(f)).toEqual(["bot1:grant:g:null", "bot1:tender:a:null", "bot1:tender:b:null"]);
+    // Nothing comes back on the next looks, today or tomorrow.
+    expect(await settleTenderAsks(f.deps)).toBe(0);
+    expect(await raiseTenderAsks(f.deps, round)).toBe(0);
+    expect(await raiseTenderAsks(f.deps, { ...round, day: "2026-12-24" })).toBe(0);
+  });
+
+  it("a card only the senior chief of staff or an earlier chief holds goes to the chief as it is", async () => {
+    const f = fake({});
+    f.card(SENIOR, "a", "old");
+    expect(await settleTenderAsks(f.deps)).toBe(1);
+    expect(f.copied).toEqual(["old>bot1"]);
+    expect(f.withdrawn).toEqual(["old"]);
+    expect(where(f)).toEqual(["bot1:tender:a:null"]);
+  });
+
+  it("a business with no chief shows nothing, and gets the find once it has one", async () => {
+    const chiefs: BusinessChief[] = [];
+    const f = fake({ tender: [T("a")] }, true, null, chiefs);
+    f.card(SENIOR, "a", "old");
+    expect(await settleTenderAsks(f.deps)).toBe(1);
+    expect(await raiseTenderAsks(f.deps, round)).toBe(0);
+    expect([f.asks, f.copied]).toEqual([[], []]);
+    chiefs.push(LEAD);
+    expect(await raiseTenderAsks(f.deps, round)).toBe(1);
+    expect(where(f)).toEqual(["bot1:tender:a:null"]);
+  });
+
+  it("an answer settles it for the whole business: the other card closes with it, and only one Stick starts", async () => {
+    const f = fake({});
+    f.card(LEAD, "a", "lead");
+    f.card(SENIOR, "a", "senior");
+    const say = (spaceId: string, runId: string, answer: string) => answerTenderAsk(f.deps, { spaceId, runId, messageId: `m-${runId}`, answeredByUserId: "owner", answer });
+    expect(await say("sp1", "lead", "accept")).toBe(true);
+    expect(f.closed).toEqual(["lead:accept", "senior:accept"]);
+    expect(await say("hub-team", "senior", "decline")).toBe(true);
+    expect(f.pulsarCalls.filter(([c]) => c === "api.sticks.tenders.answer")).toHaveLength(1);
+    expect(f.started).toHaveLength(1);
+  });
+
+  it("a find answered at one Stick before the rule closes at the other with the same answer", async () => {
+    const f = fake({});
+    f.card(SENIOR, "a", "senior", "decline");
+    f.card(LEAD, "a", "lead");
+    f.card(SENIOR, "b", "senior-b", "accept");
+    f.card(LEAD, "b", "lead-b");
+    expect(await settleTenderAsks(f.deps)).toBe(0);
+    expect(f.closed).toEqual(["lead:decline", "lead-b:accept"]);
+    // Tapped before the look came by: the first answer stands, Pulsar isn't asked again and no second Stick starts.
+    f.card(SENIOR, "c", "senior-c", "accept");
+    f.card(LEAD, "c", "lead-c");
+    expect(await answerTenderAsk(f.deps, { spaceId: "sp1", runId: "lead-c", messageId: "m-lead-c", answeredByUserId: "owner", answer: "decline" })).toBe(true);
+    expect(f.closed.at(-1)).toBe("lead-c:accept");
+    expect([f.pulsarCalls, f.started]).toEqual([[], []]);
+  });
+
+  it("a tender that fits two businesses is one card at each chief, each with its own business's name and answer", async () => {
+    const other = { id: "bot2", spaceId: "sp2", userId: "owner2", org: "Southriver" };
+    const f = fake({ tender: [T("a")] }, true, null, [LEAD, other]);
+    expect(await raiseTenderAsks(f.deps, round)).toBe(2);
+    expect(f.posted.map((t) => t.slice(0, 45))).toEqual(["I found a tender that fits you: a, from City.", "I found a tender that fits Southriver: a, fro"]);
+    await answerTenderAsk(f.deps, { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "owner", answer: "decline" });
+    expect(where(f)).toEqual(["bot1:tender:a:decline", "bot2:tender:a:null"]);
+    expect(await settleTenderAsks(f.deps)).toBe(0);
+  });
+
+  it("a card that can't be settled doesn't keep the others from it", async () => {
+    const f = fake({});
+    f.card(SENIOR, "a", "one");
+    f.card(SENIOR, "b", "two");
+    const take = f.deps.withdrawAsk;
+    f.deps.withdrawAsk = async (a) => {
+      if (a.runId === "one") throw new Error("database busy");
+      return take(a);
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await settleTenderAsks(f.deps)).toBe(1);
+    expect(f.withdrawn).toEqual(["two"]);
+    // The next look tries it again, without a second card at the chief.
+    f.deps.withdrawAsk = take;
+    expect(await settleTenderAsks(f.deps)).toBe(1);
+    expect(f.copied).toEqual(["one>bot1", "two>bot1"]);
+    expect(where(f)).toEqual(["bot1:tender:a:null", "bot1:tender:b:null"]);
+    errors.mockRestore();
   });
 });

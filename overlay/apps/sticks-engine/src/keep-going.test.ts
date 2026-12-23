@@ -1,7 +1,7 @@
 // Every case from tests/test_sync.py KeepGoingTests, ported unchanged.
 import { describe, expect, it } from "vitest";
 import {
-  continueText, decide, DEFAULT_POLICY, KeepGoingStore, NEW_STATE, onRunFinished, signatureOf,
+  continueText, decide, DEFAULT_POLICY, KeepGoingStore, NEW_STATE, onRunFinished, policyFrom, signatureOf,
   type Policy, type Snapshot, type StickState,
 } from "./keep-going.js";
 
@@ -78,9 +78,32 @@ describe("keep-going decide (ported from scripts/keep_going.py)", () => {
     const wake = async (_b: string, text: string) => void woke.push(text);
     const settings = { enabled: true, maxNoProgress: 3, maxPerDay: 20, gapSeconds: 60 };
     const t0 = new Date("2026-11-09T10:00:00Z");
-    expect((await onRunFinished(store, "b1", snap(), settings, wake, t0)).send).toBe(true);
+    expect((await onRunFinished(store, "b1", snap(), settings, wake, { now: t0, today: "2026-11-09" })).send).toBe(true);
     expect(woke[0]).toContain("auto-continue 1/3");
-    expect((await onRunFinished(store, "b1", snap(), settings, wake, new Date(t0.getTime() + 10_000))).outcome).toBe("waiting");
+    expect((await onRunFinished(store, "b1", snap(), settings, wake, { now: new Date(t0.getTime() + 10_000), today: "2026-11-09" })).outcome).toBe("waiting");
     expect(woke).toHaveLength(1);
+  });
+
+  it("the engine really has the 5 dollar limit, and a go-on starts the day's counts again (queue item 754)", async () => {
+    const settings = { enabled: true, maxNoProgress: 3, maxPerDay: 20, gapSeconds: 60 };
+    expect(policyFrom(settings, true).maxSpendPerDay).toBe(5);
+    const now = new Date("2026-11-09T10:00:00Z");
+    const sig = signatureOf(snap(), policyFrom(settings, true));
+    const spentOut = st({ day: "2026-11-09", continuesToday: 20, lastContinueAt: now.getTime() / 1000 - 600, lastSignature: sig, triesOnSignature: 3 });
+    const store = new KeepGoingStore(async (sql: string) => (sql.startsWith("SELECT") ? [{ enabled: true, state: spentOut }] : []));
+    const wake = async () => undefined;
+    expect((await onRunFinished(store, "b1", snap({ spendToday: 5.01 }), settings, wake, { now, today: "2026-11-09" })).outcome).toBe("day limit");
+    expect((await onRunFinished(store, "b1", snap({ spendToday: 4.99 }), settings, wake, { now, today: "2026-11-09" })).outcome).toBe("round limit");
+    const wentOnAt = new Date(now.getTime() - 60_000);
+    expect((await onRunFinished(store, "b1", snap({ spendToday: 0.2 }), settings, wake, { now, today: "2026-11-09", wentOnAt })).outcome).toBe("continue");
+  });
+
+  it("after 20 pushes it says how many, so that its owner can be asked; with pushes switched off nobody is (queue item 793)", () => {
+    const tired = st({ day: "2026-11-09", continuesToday: 20 });
+    expect(decide(snap(), pol, tired, 1e9, "2026-11-09")).toMatchObject({ send: false, outcome: "round limit", rounds: 20 });
+    expect(decide(snap({ spendToday: 9 }), DEFAULT_POLICY, tired, 1e9, "2026-11-09")).toMatchObject({ outcome: "day limit" });
+    expect(decide(snap({ pendingTickets: [], openScratchpad: [] }), pol, tired, 1e9, "2026-11-09").outcome).toBe("complete");
+    expect(decide(snap(), { ...pol, maxPerDay: 0 }, st(), 1e9, "2026-11-09").outcome).toBe("capped");
+    expect(decide(snap({ spendToday: 9 }), { ...DEFAULT_POLICY, maxPerDay: 0 }, st(), 1e9, "2026-11-09").outcome).toBe("capped");
   });
 });
