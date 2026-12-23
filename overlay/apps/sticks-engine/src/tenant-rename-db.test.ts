@@ -13,7 +13,7 @@ import { deleteEngineAccount, AccountDeleteRefused } from "./account-delete.js";
 import { isHubOrg } from "./credits-wrap-up.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
-import { maySetOnboardingToken } from "./hub-onboarding.js";
+import { mayUseOnboardingToken } from "./hub-onboarding.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import type { NodeEnv } from "./serve.js";
@@ -179,7 +179,7 @@ describe("renaming the hub tenant to Sticks Platforms on a real database (queue 
     expect((await prisma.thread.findUniqueOrThrow({ where: { id: thread.id } })).userId).toBe("hub/Administrator");
     expect(await isHubOrg(handles.sql, hubOrg.orgId, {})).toBe(true);
     expect(await isHubOrg(handles.sql, acme.orgId, {})).toBe(false);
-    expect(await maySetOnboardingToken(handles.sql, hubOrg.orgId)).toBe(true);
+    expect(await mayUseOnboardingToken(handles.sql, hubOrg.orgId)).toBe(true);
     await expect(deleteEngineAccount(handles.sql, knownTenant("sp.usesticks.com")!, "Administrator")).rejects.toBeInstanceOf(AccountDeleteRefused);
 
     // The old address signs no one in, and neither old nor new name can be registered as a second, empty space.

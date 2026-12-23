@@ -52,21 +52,50 @@ export class ActivityCounter {
 export const openStreams = new ActivityCounter();
 export const liveScripts = new ActivityCounter();
 
+/** What each signed-in person has open right now, so it can be closed when they leave (account-delete.ts). */
+const closers = new Map<string, Set<() => void>>();
+
+/** Closes everything this engine user has open. A stream checks who is asking only when it opens. */
+export function closeStreamsOf(user: string): void {
+  for (const close of [...(closers.get(user) ?? [])]) close();
+}
+
 /** Counts a streaming response until its body is done or cancelled. Other responses pass through unchanged. */
-export function countStream(response: Response, counter: ActivityCounter = openStreams): Response {
+export function countStream(response: Response, counter: ActivityCounter = openStreams, user?: string): Response {
   const type = response.headers.get("content-type") ?? "";
   if (!response.body || !type.includes("text/event-stream")) return response;
-  const end = counter.begin();
+  const ended = counter.begin();
   const reader = response.body.getReader();
+  let closed = false;
+  let close = () => {};
+  const end = () => {
+    ended();
+    if (user === undefined) return;
+    const mine = closers.get(user);
+    mine?.delete(close);
+    if (mine?.size === 0) closers.delete(user);
+  };
   const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (user === undefined) return;
+      close = () => {
+        closed = true;
+        end();
+        controller.close();
+        void reader.cancel().catch(() => {});
+      };
+      closers.set(user, (closers.get(user) ?? new Set()).add(close));
+    },
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
+        if (closed) return;
         if (done) {
           end();
           controller.close();
         } else controller.enqueue(value);
       } catch (error) {
+        if (closed) return;
         end();
         controller.error(error);
       }

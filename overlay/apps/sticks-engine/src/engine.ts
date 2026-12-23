@@ -38,6 +38,7 @@ import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
+import { AUTOMATION_ACTIONS, AUTOMATIONS_PATH, automationsCall, automationsDeps } from "./automations.js";
 import { isChiefOfStaff, setVatNumber, VAT_NUMBER_PATH } from "./company-vat.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { secondTryAfterFailure } from "./routine-second-try.js";
@@ -49,12 +50,13 @@ import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./aske
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
-import { AccountDeleteRefused, deleteEngineAccount } from "./account-delete.js";
-import { type Tenant, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
+import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
+import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
+import { ADOPT_EVERY_MS, adoptOurPhoneLines } from "./phone-host.js";
 import { PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
-import { callHub, maySetOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
+import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
@@ -101,6 +103,7 @@ import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restor
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
@@ -110,7 +113,7 @@ import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
-import { liveScripts, openStreams } from "./activity.js";
+import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
@@ -128,6 +131,7 @@ import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError } from "./reactions.js";
+import { answerWaiting, waitingCards } from "./waiting.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
@@ -533,6 +537,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   waitsTimer.unref();
   setTimeout(() => void waitsCheck(), 2 * 60_000).unref();
 
+  // A phone login that older apps saved with our own phone server's name gets our mark instead, so the name is kept on
+  // the hub alone and nobody sees it (phone-host.ts, agent queue item 482).
+  const ownPhoneLines = async () => {
+    const secret = engineSecretFrom(dir);
+    if (!secret) return;
+    const marked = await adoptOurPhoneLines({ query: sql, secret, ...(pulsarSocket ? { socketPath: pulsarSocket } : {}) });
+    if (marked > 0) logger.info("phone lines now follow the hub's setting", { lines: marked } as never);
+  };
+  const phoneLines = () => void ownPhoneLines().catch((error) => logger.error("phone lines check failed", error));
+  setTimeout(phoneLines, 60_000).unref();
+  setInterval(phoneLines, ADOPT_EVERY_MS).unref();
+
   // Settings from Pulsar (brief task 11): stored settings first, then a pull from STICKS_SETTINGS_URL when set.
   // A failed pull keeps the stored settings. Pulsar also pushes changes to POST /internal/settings.
   const settings = new SettingsStore(sql);
@@ -781,11 +797,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   let wakePaused: ((botId: string, where: PausedRun, reason?: string) => Promise<void>) | undefined;
 
   // Delete account (account-delete.ts): the person's Pulsar posts {site, user} after deleting the Pulsar account.
-  handles.app.post("/internal/users/delete", async (c) => {
+  // Leave: it posts {site, user, apps} when they are taken off the business or their account there is switched off.
+  // What they have open closes at once. endComputerOf is set below ("Use this computer").
+  let endComputerOf: (userId: string) => void = () => {};
+  handles.app.post("/internal/users/:how{delete|leave}", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
     if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; user?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; user?: unknown; apps?: unknown };
     if (typeof body.user !== "string" || !body.user) return c.json({ error: "user required" }, 400);
     // No site: the one-tenant engine, plain user ids; it is the platform's own when STICKS_TENANT is the hub's.
     const oneTenant = (env.STICKS_TENANT ?? "").trim();
@@ -795,8 +814,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!found) return c.json({ error: "unknown site" }, 404);
       t = found;
     }
+    const enqueue = (job: Parameters<typeof handles.jobs.enqueue>[0]) => handles.jobs.enqueue(job);
+    const closeAll = (userId: string) => {
+      closeStreamsOf(userId);
+      endComputerOf(userId);
+    };
     try {
-      return c.json(await deleteEngineAccount(sql, t, body.user, (job) => handles.jobs.enqueue(job)));
+      if (c.req.param("how") === "leave") {
+        closeAll(await leaveEngine(sql, t, body.user, body.apps === true, enqueue));
+        return c.json({ left: true });
+      }
+      const result = await deleteEngineAccount(sql, t, body.user, enqueue);
+      closeAll(engineUserId(t, body.user));
+      return c.json(result);
     } catch (e) {
       if (e instanceof AccountDeleteRefused) return c.json({ error: e.message }, 403);
       throw e;
@@ -865,7 +895,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!(await signedIn(c.req.raw.headers))) return c.json({ error: "sign in first" }, 401);
       const raw = sessionTokenFrom(c.req.raw.headers);
       const person = raw ? await signedPersonOf(sql, raw) : undefined;
-      if (!(await maySetOnboardingToken(sql, person?.org))) return c.json({ error: "only the hub may set the onboarding token" }, 403);
+      if (!(await mayUseOnboardingToken(sql, person?.org))) return c.json({ error: "only the hub may set the onboarding token" }, 403);
       try {
         const body = (await c.req.json()) as { onboarding_token?: unknown };
         await saveOnboardingToken(sql, body?.onboarding_token);
@@ -934,7 +964,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       handles.app.post(`/internal/onboarding/${tool}`, async (c) => {
         const secret = engineSecretFrom(dir);
         const bySecret = secret !== undefined && bearerMatches(c.req.header("authorization"), secret);
-        if (!bySecret && !(await signedIn(c.req.raw.headers))) return c.json({ error: "unauthorized" }, 401);
+        if (!bySecret) {
+          if (!(await signedIn(c.req.raw.headers))) return c.json({ error: "unauthorized" }, 401);
+          const raw = sessionTokenFrom(c.req.raw.headers);
+          const person = raw ? await signedPersonOf(sql, raw) : undefined;
+          if (!(await mayUseOnboardingToken(sql, person?.org))) return c.json({ error: "this onboarding is another business's" }, 403);
+        }
         const token = await readOnboardingToken(sql);
         if (!token) return c.json({ error: "onboarding has not started: no onboarding token yet" }, 409);
         try {
@@ -1382,6 +1417,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // the Stick acts through the built-in plugin with the engine secret.
     {
       const oc = new OwnerComputer();
+      endComputerOf = (userId) => oc.endFor(userId);
       if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.thisComputer, ownerComputerPluginDocument(dutyUrl));
       const personOf = async (c: { req: { raw: Request } }) => {
         const raw = sessionTokenFrom(c.req.raw.headers);
@@ -1786,6 +1822,48 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json({ cleared: await acknowledgeCreditsBack(sql, org) });
     });
+    // The website's home (Ray 2026-12-22): GET /internal/home[?tz=Africa/Johannesburg&since=2026-12-18] -> the questions
+    // that wait for the signed-in person, credits per day and open tasks. `since` is for the platform's owner. See home.ts.
+    handles.app.get("/internal/home", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const rows = (await sql(
+        `SELECT m."organizationId" AS org, m.role, COALESCE(t.platform, false) AS platform FROM member m
+           LEFT JOIN sticks_tenants t ON t.org_id = m."organizationId" WHERE m."userId" = $1 ORDER BY m."createdAt" ASC LIMIT 1`,
+        [user],
+      )) as Array<{ org: string; role: string | null; platform: boolean }>;
+      if (!rows[0]) return c.json({ error: "unauthorized" }, 401);
+      return c.json(
+        await homeView(
+          { prisma: handles.prisma, query: sql, metered: meterRuns, asSystem: (fn) => runAsSystem("sticks home", fn) },
+          { userId: user, ...rows[0] },
+          { zone: c.req.query("tz"), since: c.req.query("since") },
+        ),
+      );
+    });
+    // The page where they answer (waiting.ts): GET /internal/waiting -> every open question in full, and
+    // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer, as the person.
+    handles.app.get("/internal/waiting", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json(await runAsSystem("sticks waiting", () => waitingCards(handles.prisma, user)));
+    });
+    handles.app.post("/internal/waiting/answer", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+      const rows = await runAsSystem("sticks waiting", () => waitingRows(handles.prisma, user));
+      const out = await answerWaiting(rows, given, async (space, input) => {
+        // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
+        const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
+        for (const name of ["authorization", "cookie", "origin"]) {
+          const value = c.req.header(name);
+          if (value) headers.set(name, value);
+        }
+        return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
+      });
+      return c.json(out.body, out.status);
+    });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
     handles.app.get("/internal/storage", async (c) => {
@@ -2131,7 +2209,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       handles.app.all("/internal/voice/v1/*", async (c) => {
         const path = new URL(c.req.url).pathname.replace(/^\/internal\/voice\/v1\//, "");
         return forwardVoice(
-          { gatewayUrl, gatewayKey: readGatewayKey(dir, env), engineSecret: secret, credits: pulsarSocket ? socketTransport(pulsarSocket, secret) : undefined },
+          {
+            gatewayUrl,
+            gatewayKey: readGatewayKey(dir, env),
+            engineSecret: secret,
+            credits: pulsarSocket ? socketTransport(pulsarSocket, secret) : undefined,
+            belongs: async (who) => ((await sql(`SELECT 1 FROM member WHERE "userId" = $1 AND "organizationId" = $2`, [who.user, who.org])) as unknown[]).length > 0,
+          },
           path,
           c.req.raw,
         );
@@ -2557,6 +2641,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const r = await setVatNumber({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
+      // The messages a business sends its customers by itself (automations.ts): the chief of staff only, for the owner.
+      for (const action of AUTOMATION_ACTIONS) {
+        handles.app.post(`${AUTOMATIONS_PATH}/${action}`, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const stick = c.req.header("x-sticks-stick") ?? "";
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+          const site = await pulsarSiteForStick(sql, stick);
+          if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+          const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+          const r = await automationsCall(automationsDeps(sql, stickGateway), action, stick, c.req.header("x-sticks-requested-by"), body);
+          return c.json(r.body, r.status);
+        });
+      }
       handles.app.post("/internal/plugin-tools/:tool", async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         const stick = c.req.header("x-sticks-stick") ?? "";

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { draftFromOpenApi } from "./plugin-builder.js";
-import { callHub, HUB_METHOD_PATH, maySetOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken } from "./hub-onboarding.js";
+import { callHub, HUB_METHOD_PATH, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken } from "./hub-onboarding.js";
 
 const reply = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status });
 
@@ -59,18 +59,18 @@ describe("the onboarding token is set by the hub only (shared engine)", () => {
   const shared = [{ tenant: "hub", org_id: "org-hub", legacy: false, platform: true }, { tenant: "acme", org_id: "org-acme", legacy: false }];
 
   it("a one-tenant engine lets its signed-in people set it", async () => {
-    expect(await maySetOnboardingToken(db(null), "org-only")).toBe(true);
+    expect(await mayUseOnboardingToken(db(null), "org-only")).toBe(true);
   });
 
   it("on a shared engine only the hub's organization may set it", async () => {
-    expect(await maySetOnboardingToken(db(shared), "org-hub")).toBe(true);
-    expect(await maySetOnboardingToken(db(shared), "org-acme")).toBe(false);
-    expect(await maySetOnboardingToken(db(shared), undefined)).toBe(false);
+    expect(await mayUseOnboardingToken(db(shared), "org-hub")).toBe(true);
+    expect(await mayUseOnboardingToken(db(shared), "org-acme")).toBe(false);
+    expect(await mayUseOnboardingToken(db(shared), undefined)).toBe(false);
   });
 
   it("goes by the platform flag, so the hub keeps it after it is renamed to Sticks Platforms", async () => {
     const renamed = [{ tenant: "sticks-platforms", org_id: "org-hub", legacy: false, platform: true }, { tenant: "hub", org_id: "org-x", legacy: false }];
-    expect(await maySetOnboardingToken(db(renamed), "org-hub")).toBe(true);
-    expect(await maySetOnboardingToken(db(renamed), "org-x")).toBe(false);
+    expect(await mayUseOnboardingToken(db(renamed), "org-hub")).toBe(true);
+    expect(await mayUseOnboardingToken(db(renamed), "org-x")).toBe(false);
   });
 });
