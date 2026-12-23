@@ -8,7 +8,10 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { asSystem, runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
+import type { Asks } from "./asks.js";
 import { homeView } from "./home.js";
+import { openOffers } from "./instruction-offers.js";
+import { openRoutineOffers } from "./routine-offers.js";
 import { CREDIT_RUNS_STICK_SQL, CREDIT_RUNS_TABLE_SQL } from "./pulsar-credits.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import type { NodeEnv } from "./serve.js";
@@ -166,7 +169,65 @@ describe("the website's home (agent queue item 480)", () => {
     expect((await answer(owner, { message: card!.message, option: "yes" })).status).toBe(409);
   }, 120_000);
 
+  // Agent queue item 290: the app's Asks page.
+  it("gives the app every question with its team chat, and the offers to the owner only", async () => {
+    await registerTenant(handles.sql, { tenant: "gamma", site: "gamma.usesticks.com", company: "Gamma", publicKey: publicRaw });
+    const owner = await signIn("gamma", "gamma.usesticks.com", "owner@example.com", "Sticks Owner");
+    const admin = await signIn("gamma", "gamma.usesticks.com", "admin@example.com", "Sticks Admin");
+    const gamma = await org("gamma");
+    const mine = "gamma/owner@example.com";
+    const get = async (bearer: string) => (await (await handles.app.request("/internal/asks", { headers: { authorization: `Bearer ${bearer}` } })).json()) as Asks;
+    expect(await get(owner)).toEqual({ asks: [], instructions: [], routines: [] });
+
+    const block = { kind: "ask", text: "Send it?", status: "pending", about: "Send it: to Zanele", actions: [{ id: "allow", label: "Allow once" }] };
+    const [thandi, sipho, gone] = [await stick(gamma.space_id, mine, "Thandi", "Sales"), await stick(gamma.space_id, mine, "Sipho", "Stock"), await stick(gamma.space_id, mine, "Gone", "Sales")];
+    const run = await asks(thandi, mine, [{ kind: "text", text: "Two customers asked." }, block]);
+    const group = await prisma.chatGroup.create({ data: { spaceId: gamma.space_id, userId: mine, name: "Deliveries" } });
+    const teamThread = await prisma.thread.create({ data: { spaceId: gamma.space_id, groupId: group.id, userId: mine } });
+    const task = await prisma.task.create({ data: { spaceId: gamma.space_id, userId: mine, botId: sipho.id, threadId: teamThread.id, prompt: "A job.", status: "waiting_input" } });
+    const teamRun = await prisma.run.create({ data: { spaceId: gamma.space_id, userId: mine, botId: sipho.id, threadId: teamThread.id, taskId: task.id, status: "waiting_input", trigger: "user" } });
+    await prisma.message.create({ data: { threadId: teamThread.id, runId: teamRun.id, botId: sipho.id, seq: 1, role: "bot", blocks: [{ kind: "ask", text: "Who drives?", status: "pending" }] as never } });
+    await openOffers(handles.sql, gamma.space_id);
+    await openRoutineOffers(handles.sql, gamma.space_id, () => "Gmail");
+    const offer = (id: string, bot: string, proposed: string, at: string) =>
+      handles.sql(`INSERT INTO sticks_instruction_offers (id, bot_id, proposed, created_at) VALUES ($1, $2, $3, $4)`, [id, bot, proposed, at]);
+    await offer("i-old", thandi.id, "Old words", "2026-12-20T08:00:00Z");
+    await offer("i-new", thandi.id, "New words", "2026-12-21T08:00:00Z");
+    await offer("i-gone", gone.id, "Not shown", "2026-12-21T08:00:00Z");
+    await prisma.bot.update({ where: { id: gone.id }, data: { archivedAt: new Date() } });
+    await handles.sql(
+      `INSERT INTO sticks_routine_offers (id, bot_id, app, jobs, timezone) VALUES ('r1', $1, 'gmail', $2::jsonb, 'Africa/Johannesburg')`,
+      [sipho.id, JSON.stringify([{ name: "Recap", days: ["fri"], time: "15:00", what: "I list who still waits." }])],
+    );
+
+    const seen = await get(owner);
+    expect(seen.asks).toMatchObject([
+      { space: gamma.space_id, team: null, message: { runId: run.id, botId: thandi.id, blocks: [block] } },
+      { space: gamma.space_id, team: { id: group.id, name: "Deliveries" }, message: { runId: teamRun.id, botId: sipho.id, blocks: [{ text: "Who drives?" }] } },
+    ]);
+    // Only the block that asks goes along, not what stands beside it.
+    expect(seen.asks[0]!.message.blocks).toHaveLength(1);
+    expect(seen.instructions).toMatchObject([{ id: "i-new", botId: thandi.id, proposed: "New words" }]);
+    expect(seen.routines).toMatchObject([{ id: "r1", botId: sipho.id, label: "Gmail" }]);
+    // An admin of the same business has no questions here and may answer no offer; another business sees nothing of it.
+    expect(await get(admin)).toEqual({ asks: [], instructions: [], routines: [] });
+    await registerTenant(handles.sql, { tenant: "delta", site: "delta.usesticks.com", company: "Delta", publicKey: publicRaw });
+    expect(await get(await signIn("delta", "delta.usesticks.com", "owner@example.com", "Sticks Owner"))).toEqual({ asks: [], instructions: [], routines: [] });
+
+    // The website's answer to a team chat's question goes to that team chat.
+    const sent = await handles.app.request("/internal/waiting/answer", {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${owner}` }, body: JSON.stringify({ message: seen.asks[1]!.message.id, text: "Lerato" }),
+    });
+    expect({ status: sent.status, body: await sent.json() }).toEqual({ status: 200, body: { answered: true } });
+    // A team chat that was put away asks nothing any more.
+    await prisma.run.update({ where: { id: teamRun.id }, data: { status: "waiting_input" } });
+    await prisma.message.updateMany({ where: { runId: teamRun.id }, data: { blocks: [{ kind: "ask", text: "Who drives?", status: "pending" }] as never } });
+    await prisma.chatGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
+    expect((await get(owner)).asks.map((a) => a.message.runId)).toEqual([run.id]);
+  }, 120_000);
+
   it("refuses anyone who is not signed in", async () => {
+    expect((await handles.app.request("/internal/asks")).status).toBe(401);
     expect((await handles.app.request("/internal/home")).status).toBe(401);
     expect((await handles.app.request("/internal/waiting")).status).toBe(401);
     expect((await handles.app.request("/internal/waiting/answer", { method: "POST", body: "{}" })).status).toBe(401);

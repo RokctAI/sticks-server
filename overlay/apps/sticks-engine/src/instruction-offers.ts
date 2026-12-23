@@ -52,15 +52,28 @@ export async function collectOffers(query: SqlQuery, now: Date = new Date()): Pr
   return made;
 }
 
+type OfferRow = { id: string; bot_id: string; proposed: string; created_at: Date | string };
+const offerOf = (r: OfferRow): InstructionOffer => ({ id: r.id, botId: r.bot_id, proposed: r.proposed, decision: null, at: new Date(r.created_at).toISOString() });
+
 /** The open offer for one Stick, if any. */
 export async function openOffer(query: SqlQuery, botId: string): Promise<InstructionOffer | null> {
   await query(INSTRUCTION_OFFERS_TABLE_SQL, []);
   const rows = (await query(
-    `SELECT id, bot_id, proposed, decision, created_at FROM sticks_instruction_offers WHERE bot_id = $1 AND decision IS NULL ORDER BY created_at DESC LIMIT 1`,
+    `SELECT id, bot_id, proposed, created_at FROM sticks_instruction_offers WHERE bot_id = $1 AND decision IS NULL ORDER BY created_at DESC LIMIT 1`,
     [botId],
-  )) as Array<{ id: string; bot_id: string; proposed: string; decision: null; created_at: Date | string }>;
-  const r = rows[0];
-  return r ? { id: r.id, botId: r.bot_id, proposed: r.proposed, decision: null, at: new Date(r.created_at).toISOString() } : null;
+  )) as OfferRow[];
+  return rows[0] ? offerOf(rows[0]) : null;
+}
+
+/** The open offer of each Stick in a space, as `openOffer` gives it, the oldest first. */
+export async function openOffers(query: SqlQuery, spaceId: string): Promise<InstructionOffer[]> {
+  await query(INSTRUCTION_OFFERS_TABLE_SQL, []);
+  const rows = (await query(
+    `SELECT DISTINCT ON (o.bot_id) o.id, o.bot_id, o.proposed, o.created_at FROM sticks_instruction_offers o JOIN bots b ON b.id = o.bot_id
+      WHERE b."spaceId" = $1 AND b."archivedAt" IS NULL AND o.decision IS NULL ORDER BY o.bot_id, o.created_at DESC`,
+    [spaceId],
+  )) as OfferRow[];
+  return rows.map(offerOf).sort((a, b) => a.at.localeCompare(b.at));
 }
 
 /** The owner's answer. Update saves the instructions; Not now only closes the card. A repeat answer is a no-op. */
