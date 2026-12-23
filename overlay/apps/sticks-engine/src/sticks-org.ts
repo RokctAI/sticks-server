@@ -25,19 +25,24 @@ import { ensureTenantsTable, TENANTS_TABLE_SQL } from "./tenants.js";
 import { renameTenant } from "./tenant-rename.js";
 import { STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
 import { ACCESS_TABLE_SQL } from "./record-access-tables.js";
+import { DAY_PLAN_OWNERS_TABLE_SQL, DAY_PLANS_TABLE_SQL } from "./day-plan-tables.js";
 import { KEEP_GOING_TABLE_SQL } from "./keep-going.js";
 import { CREDIT_PAUSED_TABLE_SQL } from "./pulsar-credits.js";
 import { RECORD_REQUESTS_TABLE_SQL } from "./record-requests.js";
+import { ROOM_CALLS_TABLE_SQL } from "./rooms-tables.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 
 const ENGINE_TABLES: Record<string, string> = {
   sticks_tenants: TENANTS_TABLE_SQL,
   sticks_pulsar_tokens: STICK_TOKENS_TABLE_SQL,
   sticks_record_access: ACCESS_TABLE_SQL,
+  sticks_day_plan_owners: DAY_PLAN_OWNERS_TABLE_SQL,
+  sticks_day_plans: DAY_PLANS_TABLE_SQL,
   sticks_keep_going: KEEP_GOING_TABLE_SQL,
   sticks_credit_paused: CREDIT_PAUSED_TABLE_SQL,
   sticks_record_requests: RECORD_REQUESTS_TABLE_SQL,
   sticks_guest: GUEST_TABLE_SQL,
+  sticks_room_calls: ROOM_CALLS_TABLE_SQL,
 };
 
 /** Takes `--move-key <file>` out of the arguments. */
