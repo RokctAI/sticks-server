@@ -397,6 +397,8 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     }
     const brief = await makeRun(chief.hiredco, zola, { trigger: "routine", routineId: old[BRIEF_NAME] });
     expect(await offered(chief.hiredco, brief)).toEqual(["xero_list_invoices"]);
+    // Nor does it set up a routine of its own, which would run as something she asked for, with her mail.
+    expect(await hiddenFrom(chief.hiredco, brief)).toContain("schedule_create");
     expect(await call(chief.hiredco, brief, "gmail_search")).not.toContain("opened");
     expect(await call(chief.hiredco, await makeRun(chief.hiredco, zola, { trigger: "routine", routineId: old[INBOX_WATCH_NAME] }), "gmail_search")).not.toContain("opened");
     expect(opened).toEqual([]);

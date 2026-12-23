@@ -115,7 +115,7 @@ export type Caller = { userId: string; covers: (tool: string) => boolean };
 /**
  * Who a run's calls are for. A person who asked: all their apps. One of the two checks: the owner who said yes, for
  * reading Gmail only, and only by the Stick they said yes to. A routine the engine gave the chief of staff: its person,
- * without their mail unless they said yes.
+ * without their mail unless they said yes, and with nothing set up for later.
  */
 export async function callerFor(query: SqlQuery, stick: string, asked: Asked | undefined): Promise<Caller | undefined> {
   if (!asked) return undefined;
@@ -128,7 +128,8 @@ export async function callerFor(query: SqlQuery, stick: string, asked: Asked | u
   const [routine] = (await query(`SELECT "botId", name FROM routines WHERE id = $1`, [asked.routineId])) as Array<{ botId: string; name: string }>;
   if (!routine || !OWN_ROUTINES.has(routine.name) || !(await isChiefOfStaff(query, routine.botId))) return { userId: asked.userId, covers: () => true };
   const mail = routine.botId === stick && (await saidYes(query, stick, asked.userId));
-  return { userId: asked.userId, covers: (tool) => !opensMail(tool) || (mail && CHECK_TOOLS.has(tool)) };
+  // What such a routine set up for later would run as that person's own wish, with their mail, also after a no or off.
+  return { userId: asked.userId, covers: (tool) => tool !== NEW_WORK_TOOL && (!opensMail(tool) || (mail && CHECK_TOOLS.has(tool))) };
 }
 
 /** Whether this owner's yes stands now: switched on, and still an owner of the Stick's business. */
