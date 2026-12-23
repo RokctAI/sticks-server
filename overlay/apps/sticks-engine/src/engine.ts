@@ -1543,7 +1543,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const e = { runId: where.runId, outcome: "credits_renewed", spaceId: where.spaceId, threadId: where.threadId, botId };
       await learnOrg(e.spaceId);
       // A Stick that wrapped up near the limit carries on from the note it left (credits-wrap-up.ts).
-      const prompt = reason === "credits_wrap_up" ? WRAP_UP_RESUME : "Credits have renewed. Carry on where you stopped.";
+      const prompt = reason === "credits_wrap_up" ? WRAP_UP_RESUME
+        : reason === "plan_stopped" ? "The business's plan is open again. Carry on where you stopped."
+        : "Credits have renewed. Carry on where you stopped.";
       const queued = await queueFollowUpDurable(followUps, e, where.userId, prompt, 0);
       if (!queued) throw new Error("tenant is draining; the pause stays for the next renewal");
     };

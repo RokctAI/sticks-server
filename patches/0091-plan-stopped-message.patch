@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Tue, 22 Dec 2026 21:10:00 +0000
+Subject: [PATCH] Sticks: Message for a business whose plan is not paid
+
+Sticks (agent queue item 496): Pulsar refuses a run while the business's plan is stopped (not paid, or ended). The
+person reads that, not that they are out of credits, because buying credits would not help.
+---
+ packages/core/src/runs/run-error.ts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/packages/core/src/runs/run-error.ts b/packages/core/src/runs/run-error.ts
+--- a/packages/core/src/runs/run-error.ts
++++ b/packages/core/src/runs/run-error.ts
+@@ -165,9 +165,13 @@ export const STICKS_UNAVAILABLE_ERROR =
+ /** Sticks: an assigned Stick reached the share of the plan's credits its owner allowed it (Ray 2026-12-06). */
+ export const STICKS_CREDIT_CAP_ERROR =
+   "This Stick has used the share of your credits it is allowed for now. Your work so far is saved, and it carries on when your credits renew or the owner raises its limit.";
++/** Sticks: the business's plan is stopped, because it was not paid or has ended (agent queue item 496). */
++export const STICKS_PLAN_STOPPED_ERROR =
++  "Your Sticks are waiting because your plan is not paid up. Your work so far is saved, and they carry on by themselves once it is.";
+ export const sticksRunErrors: ReadonlySet<string> = new Set([
+   STICKS_CREDITS_OUT_ERROR,
+   STICKS_CREDIT_CAP_ERROR,
++  STICKS_PLAN_STOPPED_ERROR,
+   STICKS_DAILY_CAP_ERROR,
+   STICKS_UNAVAILABLE_ERROR,
+ ]);
+-- 
+2.43.0
+

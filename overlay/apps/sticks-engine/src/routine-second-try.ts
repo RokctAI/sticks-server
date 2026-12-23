@@ -7,7 +7,7 @@
 // routine is still on, still the same owner's, and that no later run has come, and it never retries a retry).
 // Not retried: a real credits refusal (out of credits, a daily cap, the Stick's share used up), which a second try
 // would only repeat, and a run that already posted a reply, so the owner never gets the same brief twice.
-import { STICKS_CREDIT_CAP_ERROR, STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR } from "../../../packages/core/src/runs/run-error.ts";
+import { STICKS_CREDIT_CAP_ERROR, STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_PLAN_STOPPED_ERROR } from "../../../packages/core/src/runs/run-error.ts";
 import { BRIEF_NAME } from "./lead-stick.js";
 import { PERSONALIZE_NAME } from "./personalize.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -15,7 +15,7 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 export const SECOND_TRY_ROUTINES: readonly string[] = [BRIEF_NAME, PERSONALIZE_NAME];
 /** Upstream's own routine retry delay (run-routines.ts), so both kinds of retry come at the same time. */
 export const SECOND_TRY_DELAY_MS = 12 * 60_000;
-const FINAL_ERRORS: readonly string[] = [STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_CREDIT_CAP_ERROR];
+const FINAL_ERRORS: readonly string[] = [STICKS_CREDITS_OUT_ERROR, STICKS_DAILY_CAP_ERROR, STICKS_CREDIT_CAP_ERROR, STICKS_PLAN_STOPPED_ERROR];
 
 type FailedRun = { trigger: string; routineId: string | null; retryOfRunId: string | null; error: string | null; name: string | null };
 
