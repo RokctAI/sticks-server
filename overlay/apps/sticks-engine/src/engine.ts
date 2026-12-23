@@ -149,7 +149,8 @@ import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
-import { KeepGoingStore } from "./keep-going.js";
+import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
+import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
@@ -1512,7 +1513,38 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         sys(() => handles.prisma.ticket.findMany({ where: { assigneeBotId: botId, status: { in: ["todo", "doing", "blocked"] } }, select: { id: true, title: true, status: true }, take: 50 })),
       scratchpad: (botId) =>
         sys(() => handles.prisma.scratchpadItem.findMany({ where: { botId, status: "open" }, select: { id: true, title: true, status: true }, take: 50 })),
+      helperChat: async (threadId) =>
+        (await sys(() => handles.prisma.thread.findUnique({ where: { id: threadId }, select: { helperBotId: true } })))?.helperBotId != null,
     };
+    // The day limit of a Stick that keeps working by itself (day-limit.ts, agent queue item 754): what it spent today
+    // is counted, at the limit it asks its owner on a card, and a run of its own that passes it is told to stop.
+    await ensureDayStops(sql);
+    const limitCards = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+    const dayLimit = new DayLimit({
+      query: sql,
+      limitUsd: DEFAULT_POLICY.maxSpendPerDay,
+      maxRounds: () => settings.get().keepGoing.maxPerDay,
+      wrote: (chat, after) =>
+        sys(() =>
+          handles.prisma.message.findMany({
+            where: { role: "user", authorUserId: chat.userId, createdAt: { gt: after }, OR: [{ threadId: chat.threadId }, { thread: { botId: chat.botId } }] },
+            orderBy: { createdAt: "desc" },
+            take: 10,
+            select: { blocks: true, createdAt: true },
+          }),
+        ).then((rows) => rows.map((m) => ({ text: blocksText(m.blocks), at: m.createdAt }))),
+      postAsk: (chat, words) => sys(() => limitCards.postBlocks({ id: chat.botId, spaceId: chat.spaceId, userId: chat.userId }, limitBlocks(words), LIMIT_TASK)),
+      closeAsk: (a) => sys(() => limitCards.closeAsk(a)),
+      start: async (chat, prompt) => {
+        const e = { runId: "", outcome: "go on", spaceId: chat.spaceId, threadId: chat.threadId, botId: chat.botId };
+        await learnOrg(e.spaceId);
+        if (!(await queueFollowUpDurable(followUps, e, chat.userId, prompt, 0))) throw new Error("Sticks can't start work right now. Try again in a few minutes.");
+      },
+      env,
+    });
+    askAnswerHooks.push((input) => dayLimit.answer(input));
+    sticksTurnSteers.push((run) => dayLimit.steer(run));
+    runFinishedHooks.push(dayLimit.finished);
     // Per-tenant drain (drain {site}): a follow-up for a tenant being moved is not written or started.
     const orgOfSpace = new Map<string, string>();
     const learnOrg = async (spaceId: string) => {
@@ -1613,6 +1645,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           draining: (ev) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
           // Near the credit limit the Stick wraps up and waits for the renewal (credits-wrap-up.ts).
           creditsHold: (ev) => runCredits?.holding(ev.runId) ?? false,
+          standing: (botId, at) => dayLimit.standing(botId, at),
+          atDayLimit: (ev, userId, standing, title, rounds) =>
+            dayLimit.stopped({ botId: ev.botId, threadId: ev.threadId, spaceId: ev.spaceId, userId }, standing, title, rounds),
           queueFollowUp,
         },
         e,
@@ -1628,13 +1663,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Stick's instructions (its trained rates and thresholds).
     runFinishedHooks.push(async (e) => {
       if (e.outcome !== "completed") return;
+      // A helper's result is on its way to the Stick already, so a second try in the helper's chat would reach nobody.
+      if (await read.helperChat(e.threadId)) return;
       const run = await read.run(e.runId);
       if (!run) return;
       const recent = await sys(() =>
-        handles.prisma.message.findMany({ where: { threadId: e.threadId }, orderBy: { seq: "desc" }, take: 30, select: { role: true, blocks: true } }),
+        handles.prisma.message.findMany({ where: { threadId: e.threadId }, orderBy: { seq: "desc" }, take: 30, select: { role: true, blocks: true, runId: true } }),
       );
-      const last = recent[0];
-      if (!last || last.role !== "bot") return;
+      // This run's own reply, not a card that the engine wrote under it in the meantime (day-limit.ts): its figures are ours.
+      const own = recent.findIndex((m) => m.role === "bot" && m.runId === e.runId);
+      const last = recent[Math.max(own, 0)];
+      if (!last || last.role !== "bot" || (own < 0 && last.runId)) return;
       const lastUser = recent.find((m) => m.role === "user");
       // The run's own task prompt: a routine's or follow-up's text (an error report, a log) the reply may quote.
       const task = await sys(() => handles.prisma.run.findUnique({ where: { id: e.runId }, select: { task: { select: { prompt: true } } } }));
@@ -1642,7 +1681,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!shouldGuard(prompt, lastUser ? blocksText(lastUser.blocks) : "")) return;
       const reply = blocksText(last.blocks);
       const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const sources = [instructions, prompt, ...recent.slice(1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
+      const sources = [instructions, prompt, ...recent.slice(Math.max(own, 0) + 1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
       const bad = uncalculatedNumbers(reply, sources);
       if (!bad.length) return;
       await queueFollowUp(e, run.userId, numberGuardPrompt(bad), 0);
