@@ -156,7 +156,9 @@ The engine calls Pulsar over the unix socket in `STICKS_PULSAR_SOCKET`. Each cal
 | `/credits/remove_card` | `{card}` | `{ok}`. The app calls it through `POST /internal/credits/remove_card`. |
 
 **Refusal reasons** (`reason`): `tenant_credits_exhausted` (the tenant's wallet is empty), `stick_daily_cap` (the Stick's
-daily cap), `service_unavailable` (our platform balance or a model provider is out; Pulsar must refuse rather than let
+daily cap), `plan_stopped` (the business's plan is not paid, or has ended; its Sticks wait and are woken by
+`/internal/credits/renewed` when it is open again, and `GET /internal/credits` does not call it out of credits),
+`service_unavailable` (our platform balance or a model provider is out; Pulsar must refuse rather than let
 tenants draw on an empty platform account). The engine never shows the reason itself: the person sees a friendly
 message (`friendlyCreditsMessage`) that never mentions our balance. Work done before a refusal is kept, and settle
 charges only what ran.
