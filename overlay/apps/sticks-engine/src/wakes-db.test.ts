@@ -128,7 +128,7 @@ describe("Pulsar wakes a Stick for one letter, on a real database (queue item 49
         if (req.url === "/sticks/account") out = { ok: true, user: `${body.stick}@sticks.local`, token: `stk_${body.stick}` };
         else if (body.cmd?.startsWith("api.wakes.")) {
           const stick = String(req.headers.authorization).replace("token stk_", "");
-          const person = req.headers["x-sticks-requested-by"] as string | undefined;
+          const person = req.headers["x-requested-by"] as string | undefined;
           const payload = body.payload ?? {};
           asked.push({ site, stick, person, cmd: body.cmd, payload });
           if (stick !== sticks.bookkeeper) [status, out] = [403, { message: "This task is not yours." }];
