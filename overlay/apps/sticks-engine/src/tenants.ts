@@ -114,6 +114,11 @@ export async function loadTenants(query: SqlQuery): Promise<number> {
   return bySite.size;
 }
 
+/** Takes a tenant that was erased (tenant-leave.ts) out of memory. */
+export function forgetTenant(tenant: string): void {
+  for (const [site, known] of bySite) if (known.tenant === tenant) bySite.delete(site);
+}
+
 /** The tenant whose Pulsar site signed a token, from memory only. */
 export function knownTenant(site: string): Tenant | undefined {
   return bySite.get(site);

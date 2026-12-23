@@ -49,6 +49,7 @@ import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./asker.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
+import { eraseDueTenants, keepDays, LEAVING_TABLE_SQL, type LeaveHooks, LeaveRefused, LeaveUnknownSite, tenantLeaves } from "./tenant-leave.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
@@ -147,6 +148,7 @@ import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { cancelPausedSpaceRuns, setSpacePaused } from "../../../packages/db/src/spaces/space-pause.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
@@ -831,6 +833,48 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json(result);
     } catch (e) {
       if (e instanceof AccountDeleteRefused) return c.json({ error: e.message }, 403);
+      throw e;
+    }
+  });
+
+  // A business that leaves (tenant-leave.ts): its Pulsar posts {site} when it is switched off and {site, keep_days} once
+  // its rows are gone; what the engine holds for it is erased after those days.
+  await ownerSql(LEAVING_TABLE_SQL);
+  const leaveHooks: LeaveHooks = {
+    pause: (spaceId) =>
+      runAsSystem("sticks business left", async () => {
+        await setSpacePaused(handles.prisma, spaceId, true);
+        // Nobody of the business is signed in any more, so there is no open chat to tell.
+        await cancelPausedSpaceRuns(handles.prisma, { notify: async () => {} }, spaceId);
+      }),
+    deleteOrganization: handles.deleteOrganization,
+  };
+  let erasing: Promise<unknown> | undefined; // one at a time
+  const eraseLeavers = () =>
+    (erasing ??= eraseDueTenants(sql, leaveHooks)
+      .then((done) => {
+        if (done.erased.length) console.log(JSON.stringify({ msg: "businesses that left were erased", sites: done.erased }));
+      })
+      .catch((error) => logger.error("erasing a business that left failed", error))
+      .finally(() => {
+        erasing = undefined;
+      }));
+  const leaversTimer = setInterval(() => void eraseLeavers(), 60 * 60_000);
+  leaversTimer.unref();
+  handles.app.post("/internal/tenants/leave", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
+    if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; keep_days?: unknown };
+    if (typeof body.site !== "string" || !body.site) return c.json({ error: "site required" }, 400);
+    try {
+      const days = keepDays(body.keep_days);
+      const out = await tenantLeaves(sql, body.site, days, leaveHooks);
+      if (days === 0) void eraseLeavers();
+      return c.json(out);
+    } catch (e) {
+      if (e instanceof LeaveUnknownSite) return c.json({ error: e.message }, 404);
+      if (e instanceof LeaveRefused) return c.json({ error: e.message }, 403);
       throw e;
     }
   });
@@ -3087,6 +3131,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       clearInterval(defaultsTimer);
       clearInterval(briefTimer);
       clearInterval(waitsTimer);
+      clearInterval(leaversTimer);
       clearInterval(pruneJobsTimer);
       clearTimeout(routineCheckFirst);
       clearInterval(routineCheckTimer);
