@@ -136,6 +136,7 @@ describe("tender asks (no model until Accept)", () => {
     expect(text).toContain("Supply and install CCTV");
     expect(tender.number).toBe("HOAC HO 47075");
     expect(tender.kind).toBe("tender");
+    expect("business" in tender).toBe(false);
     expect(tender.location).toBe("Durban, KwaZulu-Natal");
     expect(tender.requirements).toEqual(["CIDB 3SQ", "B-BBEE level 1-4", "Compulsory briefing on 2026-12-14 10:00"]);
     expect(tender.fit).toEqual(["Matches your work in security"]);
@@ -151,6 +152,7 @@ describe("tender asks (no model until Accept)", () => {
     } as never, "Sticks Platforms");
     expect(tender.title).toBe("A system to allow AIDC, tenants and sites to make and receive external calls, and to do reports for monthly billing");
     expect(tender.number).toBe("PR00000016361");
+    expect(tender.business).toBe("Sticks Platforms");
     expect(tender.summary).toContain("REQUEST FOR POTENTIAL SERVICE PROVIDERS");
     expect(text).toBe(`I found a tender that fits Sticks Platforms: ${tender.title}, from Automotive Industry Development Centre (AIDC). It closes on 2027-01-08. Shall I take it on?`);
   });

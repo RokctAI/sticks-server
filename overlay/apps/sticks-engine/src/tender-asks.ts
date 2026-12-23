@@ -74,6 +74,8 @@ export type TenderDetails = {
   kind: string;
   title: string;
   number: string;
+  /** The business it fits, by its own name (patch 0096); left out when Pulsar can't say. */
+  business?: string;
   issuer: string;
   closes: string;
   daysLeft: number | null;
@@ -182,7 +184,7 @@ export function tenderAskText(kind: TenderAskKind, m: TenderMatch, business = ""
   const { title, issuer: who, closes } = tenderDetails(kind, m);
   // Worded as the Stick's own find (Ray 2026-12-11: the Stick gets the credit), from a template, no model.
   const text = `I found a ${kind} that fits ${business.trim() || "you"}: ${title}${who ? `, from ${who}` : ""}${closes ? `. It closes on ${closes}` : ""}. Shall I take it on?`;
-  const tender = tenderDetails(kind, m);
+  const tender = { ...tenderDetails(kind, m), ...(business.trim() ? { business: clip(business.trim(), 200) } : {}) };
   const gaps = Array.isArray(m.compliance_gaps) ? m.compliance_gaps.map(str).filter(Boolean) : [];
   // The card carries what the owner needs to decide, not just the title (Ray 2026-12-15: "thin before I tap accept").
   const lines = [
