@@ -159,7 +159,8 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
     expect((await pushes()).some((p) => p.startsWith("Your owner said you may go on."))).toBe(true);
     await quiet();
     await finishRun();
-    expect(await outcome()).toBe("continue");
+    // The run that "Go on" started may have ended and pushed the Stick on itself a moment before: then this one waits.
+    expect(["continue", "waiting"]).toContain(await outcome());
     expect((await pushes()).filter((p) => p.startsWith("[auto-continue")).length).toBeGreaterThanOrEqual(2);
     expect(await cards()).toHaveLength(1);
   });
