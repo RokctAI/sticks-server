@@ -108,6 +108,7 @@ async function teamOf(query: SqlQuery, org: string, only?: string): Promise<Team
   )) as TeamStick[];
 }
 
+const kindOf = (s: TeamStick) => effectiveKind(s, s.parentBotId ? { spawnKey: s.parentKey, description: s.parentDescription } : undefined);
 const lead = ({ id, spaceId, userId }: TeamStick): Lead => ({ id, spaceId, userId });
 
 export type QuestionAnswer = { status: "woken" | "later" | "nobody" };
@@ -135,11 +136,11 @@ export async function tellOwner(deps: RoomDeps, org: string, n: RoomNote): Promi
   const mine: TeamStick[] = [];
   const names = new Map<string, boolean>();
   for (const s of await teamOf(query, org)) {
-    if ((s.spawnKey ?? "").startsWith("sticks-") && effectiveKind(s) !== "chief") continue; // the platform's own Sticks
+    if ((s.spawnKey ?? "").startsWith("sticks-") && kindOf(s) !== "chief") continue; // the platform's own Sticks
     if (!names.has(s.userId)) names.set(s.userId, (await deps.personName(s.id, s.userId))?.trim().toLowerCase() === n.user);
     if (names.get(s.userId)) mine.push(s);
   }
-  const chief = mine.find((s) => effectiveKind(s, s.parentBotId ? { spawnKey: s.parentKey, description: s.parentDescription } : undefined) === "chief");
+  const chief = mine.find((s) => kindOf(s) === "chief");
   const stick = chief ?? mine[0];
   if (!stick) return { status: "nobody" };
   await once(query, org, `note ${n.note}`, stick.id, () => deps.postNote(lead(stick), n.text));

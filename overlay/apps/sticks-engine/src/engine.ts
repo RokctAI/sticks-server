@@ -2651,26 +2651,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           startStick: (stick, prompt) => roomSys(() => store.startStick(stick, prompt)),
           postNote: (stick, text) => roomSys(() => store.postNote(stick, text)),
         };
-        const fromPulsar = async (c: Parameters<Parameters<typeof handles.app.post>[1]>[0]): Promise<{ org: string; body: Record<string, unknown> } | Response> => {
-          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-          const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-          const site = typeof body.site === "string" ? body.site.trim() : "";
-          const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
-          return tenant ? { org: tenant.orgId, body } : c.json({ error: "unknown site" }, 404);
-        };
-        handles.app.post(ROOM_QUESTION_PATH, async (c) => {
-          const from = await fromPulsar(c);
-          if (from instanceof Response) return from;
-          const question = readQuestion(from.body);
-          if (!question) return c.json({ error: "not a question" }, 400);
+        const fromPulsar = (path: string, answer: (org: string, body: Record<string, unknown>) => Promise<{ status: string } | undefined>) =>
+          handles.app.post(path, async (c) => {
+            if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+            const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+            const site = typeof body.site === "string" ? body.site.trim() : "";
+            const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+            if (!tenant) return c.json({ error: "unknown site" }, 404);
+            const said = await answer(tenant.orgId, body);
+            return said ? c.json(said) : c.json({ error: "not a call this can read" }, 400);
+          });
+        fromPulsar(ROOM_QUESTION_PATH, async (org, body) => {
+          const question = readQuestion(body);
+          if (!question) return undefined;
           await duties.ensure();
-          return c.json(await askStick(roomDeps, from.org, question));
+          return askStick(roomDeps, org, question);
         });
-        handles.app.post(ROOM_NOTE_PATH, async (c) => {
-          const from = await fromPulsar(c);
-          if (from instanceof Response) return from;
-          const note = readNote(from.body);
-          return note ? c.json(await tellOwner(roomDeps, from.org, note)) : c.json({ error: "not a note" }, 400);
+        fromPulsar(ROOM_NOTE_PATH, async (org, body) => {
+          const note = readNote(body);
+          return note ? tellOwner(roomDeps, org, note) : undefined;
         });
         handles.app.post(ROOM_ANSWER_PATH, async (c) => {
           if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
