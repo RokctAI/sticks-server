@@ -12,15 +12,15 @@ deletes or submits. A notification names the step in plain words too. A
 drafted message and a tender's final Submit keep their own cards (agent queue
 item 759). Built by Claude Duet.
 ---
- .../adapters/src/approvals/approval-ask.ts    | 52 +++++++++++++++++++
+ .../adapters/src/approvals/approval-ask.ts    | 53 +++++++++++++++++++
  .../adapters/src/runs/tools/run-tool-gate.ts  | 43 +++++++++------
- 2 files changed, 80 insertions(+), 15 deletions(-)
+ 2 files changed, 81 insertions(+), 15 deletions(-)
 
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index d3574fa..e3472e9 100644
+index d3574fa..fb41233 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
-@@ -101,6 +101,58 @@ export function sticksPrintDoc(toolName: string, args: Record<string, unknown>):
+@@ -101,6 +101,59 @@ export function sticksPrintDoc(toolName: string, args: Record<string, unknown>):
    return name ? { doc_type: docType, name } : { doc_type: docType };
  }
  
@@ -50,10 +50,11 @@ index d3574fa..e3472e9 100644
 +  asked: Omit<SticksAsked, "text" | "detail">,
 +  secrets: string[],
 +): Promise<{ block: MessageBlock; action?: string }> {
-+  if (block.kind !== "ask" || block.outgoingDraft || asked.tool === "tenders_submit") return { block };
++  // Without the engine (upstream's own tests) a card stays as upstream writes it.
++  if (!sticksAskWords.write || block.kind !== "ask" || block.outgoingDraft || asked.tool === "tenders_submit") return { block };
 +  const detail = block.detail ?? "";
 +  const plain = await sticksAskWords
-+    .write?.({
++    .write({
 +      ...asked,
 +      args: redactLeaves(asked.args, secrets) as Record<string, unknown>,
 +      reason: redactSecrets(asked.reason, secrets),

@@ -227,6 +227,14 @@ requester), the last three as they left the letter on the card: `{sent, why}` cl
 A yes that sent nothing is refused to the app, so that it never shows the letter as sent. `words` marks the letter that was on the card, so a
 yes never reaches a newer one. The engine keeps the mark, not the letter.
 
+## 5d. What a Stick's question is for (agent queue item 759; built)
+
+A step that asks first is put in plain words by the engine (`ask-words.ts`, patch 0094), and the whole of it stands in the
+question's text, because the apps draw nothing under a question. For a record in Pulsar the engine reads it first, with the
+Stick's own reading call for its area, as the person who asked: `customer`, `supplier` or `party`, the total with `currency`, and
+the due date are shown as Pulsar has them; nothing is added up. When Pulsar doesn't answer within eight seconds the question
+says so, and making a record final has no yes then. A new tool that asks first needs a sentence there; the test fails without.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.
