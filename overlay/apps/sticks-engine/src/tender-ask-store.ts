@@ -24,7 +24,7 @@ export type AskCard = { actions: ReadonlyArray<{ id: string; label: string }>; t
 /** An email on a card: the apps draw it whole as their Email card, and the website as its draft (upstream's outgoing draft). */
 export type DraftedEmail = { to: string; subject: string; body: string };
 const emailDraft = (e: DraftedEmail) => ({
-  outgoingDraft: { source: "sticks", values: { kind: "email", ...e }, keys: { to: "to", subject: "subject", body: "message" } },
+  outgoingDraft: { source: "sticks", values: { kind: "email" as const, ...e }, keys: { to: "to", subject: "subject", body: "message" } },
 });
 
 async function threadOf(prisma: PrismaClient, botId: string): Promise<string | undefined> {
