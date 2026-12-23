@@ -1853,10 +1853,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Credits calls for the signed-in person's tenant (its own Pulsar on a shared engine, else the bundled socket).
     const creditsTransport = (org: string | undefined): CreditsTransport | undefined =>
       meterRuns ? (orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket)) : undefined;
+    // `owner`: only the owner may buy credits, so the app offers a top-up to nobody else.
     handles.app.get("/internal/credits", async (c) => {
-      const org = await orgOfSession(c);
+      const { org, owner } = await ownerOrgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await creditsView(sql, creditsTransport(org), org));
+      return c.json({ ...(await creditsView(sql, creditsTransport(org), org)), owner });
     });
     handles.app.post("/internal/credits/ack", async (c) => {
       const org = await orgOfSession(c);
