@@ -107,8 +107,8 @@ describe("the business's own day", () => {
 
 describe("the question the owner reads", () => {
   it("says what was used, what is left and what a yes may use, in the question itself", () => {
-    expect(limitQuestion(5.1, 5, "Send the quotes.")).toBe("I've used about 510 credits today, so I've stopped. Still to do: Send the quotes. Should I go on? That can use about 500 more.");
-    expect(limitQuestion(5, 5, "")).toBe("I've used about 500 credits today, so I've stopped. Should I go on? That can use about 500 more.");
+    expect(limitQuestion(5.1, 5, "Send the quotes.")).toBe("Should I go on? I've used about 510 credits today, so I've stopped. Still to do: Send the quotes. Going on can use about 500 more.");
+    expect(limitQuestion(5, 5, "")).toBe("Should I go on? I've used about 500 credits today, so I've stopped. Going on can use about 500 more.");
     expect(limitQuestion(5.2, 5, "", true)).toContain("I've used about 520 more credits since you said go on");
   });
 

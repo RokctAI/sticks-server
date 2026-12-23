@@ -131,9 +131,10 @@ export function limitQuestion(spentUsd: number, limitUsd: number, title: string,
   const credits = (usd: number) => Math.round((usd * CREDITS_PER_USD) / 10) * 10;
   const left = workTitle(title);
   return [
-    `I've used about ${credits(spentUsd)} ${again ? "more credits since you said go on" : "credits today"}, so I've stopped.`,
+    // The question first: the app's card and the phone's widget show only the first lines.
+    `Should I go on? I've used about ${credits(spentUsd)} ${again ? "more credits since you said go on" : "credits today"}, so I've stopped.`,
     ...(left ? [`Still to do: ${left}.`] : []),
-    `Should I go on? That can use about ${credits(limitUsd)} more.`,
+    `Going on can use about ${credits(limitUsd)} more.`,
   ].join(" ");
 }
 export const LIMIT_DETAIL = 'You can also write "go on" to me later today. If you ask me for something, I still do it.';

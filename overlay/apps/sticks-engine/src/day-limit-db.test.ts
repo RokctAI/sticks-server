@@ -70,7 +70,8 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
     (await prisma.task.findMany({ where: { botId, runs: { some: { trigger: "follow_up" } } }, orderBy: { createdAt: "asc" }, select: { prompt: true } })).map((t) => t.prompt);
   const outcome = async () => ((await handles.sql(`SELECT last_outcome FROM sticks_keep_going WHERE bot_id = $1`, [botId])) as Array<{ last_outcome: string }>)[0]?.last_outcome;
   const cards = async () => {
-    const runs = await prisma.run.findMany({ where: { botId, task: { prompt: { startsWith: "You stopped because you reached today's limit" } } }, orderBy: { createdAt: "asc" } });
+    const stops = (await handles.sql(`SELECT run_id FROM sticks_day_stops WHERE bot_id = $1 ORDER BY created_at`, [botId])) as Array<{ run_id: string }>;
+    const runs = await Promise.all(stops.map((s) => prisma.run.findUniqueOrThrow({ where: { id: s.run_id } })));
     return Promise.all(
       runs.map(async (run) => {
         const message = await prisma.message.findFirstOrThrow({ where: { runId: run.id, role: "bot" } });
@@ -142,7 +143,7 @@ describe("a Stick's day limit on a real database (queue item 754)", () => {
     expect(more).toHaveLength(0);
     expect(card!.status).toBe("waiting_input");
     expect(card!.threadId).toBe(threadId);
-    expect(card!.block.text).toBe("I've used about 510 credits today, so I've stopped. Still to do: Send the other quotes. Should I go on? That can use about 500 more.");
+    expect(card!.block.text).toBe("Should I go on? I've used about 510 credits today, so I've stopped. Still to do: Send the other quotes. Going on can use about 500 more.");
   });
 
   it("Go on closes the card and starts it again, and it may use the same amount from then on", async () => {
