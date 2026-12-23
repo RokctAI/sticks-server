@@ -381,6 +381,7 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
         `from the grant's own page, naming each document the owner must still get; 3) the application text and budget;`,
         `4) the final application, ready to send. Submit only by email from the owner's own connected mailbox, or on the`,
         `funder's portal after the owner approves the Submit card. Never from your own address or any platform email.`,
+        `Right after it went in, record it with tenders_submitted (how=email for one sent by email).`,
       ]
     : [
         `work the bid in this order: 1) bid or no-bid, with your reason; 2) a compliance checklist from the brief`,
@@ -388,6 +389,7 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
         `must still get; 3) the returnable forms (SBD/MBD) filled from what you know; 4) the pricing schedule; 5) the`,
         `final pack, ready to send. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
         `owner approves the Submit card. Never from your own address or any platform email.`,
+        `Right after it went in, record it with tenders_submitted (how=email for one sent by email).`,
       ];
   return [...project, ...work].join(" ");
 }

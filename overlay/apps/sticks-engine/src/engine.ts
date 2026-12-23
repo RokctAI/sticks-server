@@ -3,7 +3,7 @@
 import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
 import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
-import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
+import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
@@ -128,6 +128,7 @@ import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, 
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
+import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
@@ -2437,6 +2438,46 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const lookOnce = once(look);
         setTimeout(() => void lookOnce(), 60_000).unref();
         setInterval(() => void lookOnce(), TENDER_ASK_EVERY_MS).unref();
+      }
+      // Projects whose date has passed (project-offers.ts, Ray 2026-12-23): the chief of staff of each business asks on
+      // a card whether to delete, keep or archive one. Plain code, no model; Pulsar checks that the tap was the owner's.
+      {
+        const offerSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks project offers", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+        const offerDeps: ProjectOfferDeps = {
+          query: sql,
+          chiefs: () => businessChiefs(sql),
+          pulsar: async (org, path, body) => {
+            const target = await targetForOrg(sql, org);
+            if (!target) return { ok: false, reason: "no_pulsar" };
+            return pulsarCall(target, path, secret, body);
+          },
+          bidSent: async (botId, kind, slug) => {
+            const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
+            const res = await fetchForSite(await pulsarSiteForStick(sql, botId))(`${pulsarUrl}${GATEWAY_PATH}`, {
+              method: "POST",
+              headers: { authorization: `token ${token}`, "content-type": "application/json" },
+              body: JSON.stringify({ cmd: "api.sticks.tenders.submitted", payload: { kind, slug, how: "owner" } }),
+            });
+            if (!res.ok) throw new Error(`Pulsar answered ${res.status}`);
+          },
+          ownerName: (org, userId) => ownerName(sql, org, userId),
+          postCard: (lead, blocks, task) => offerSys(() => store.postBlocks(lead, blocks, task)),
+          postNote: (lead, words) => offerSys(() => store.postNote(lead, words)),
+          closeAsk: (a) => offerSys(() => store.closeAsk(a)),
+          withdrawAsk: (a) => offerSys(() => store.withdrawAsk(a)),
+          log: (msg, f) => logger.warn(msg, f),
+        };
+        const localNow = () => new Date(Date.now() + offset * 60_000);
+        askAnswerHooks.push((input) => answerProjectOffer(offerDeps, input, localNow().toISOString().slice(0, 10)));
+        const lookOnce = once(() => {
+          const local = localNow();
+          return raiseProjectOffers(offerDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() })
+            .then((n) => n && logger.info("project offers: posted", { cards: n }))
+            .catch((error) => logger.error("project offers failed", error));
+        });
+        setTimeout(() => void lookOnce(), 90_000).unref();
+        setInterval(() => void lookOnce(), PROJECT_OFFERS_EVERY_MS).unref();
       }
       // The two boards (boards.ts, Ray 2026-12-11): plain code decides when each board sits, seats fresh members from
       // their role cards, closes the sitting when the minutes are written, and archives the members. Model turns run
