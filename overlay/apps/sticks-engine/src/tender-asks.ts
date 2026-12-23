@@ -1,11 +1,18 @@
 // Tender and grant asks with no model (Ray 2026-12-11: "card show me tender i accept or decline"; a Stick works on a
-// tender only after the owner accepts). A timer finds each lead Stick's matches (Pulsar tenders plugin, plain code)
-// and posts one Accept/Decline card per match in the lead Stick's chat. Nothing here calls a model:
+// tender only after the owner accepts). A timer finds each business's matches (Pulsar tenders plugin, plain code)
+// and posts one Accept/Decline card per match in the chat of that business's chief of staff. Nothing here calls a model:
 // - Decline: Pulsar records it (the match is never raised again) and the card closes. No turn, no credits.
 // - Accept: Pulsar records it and makes the project; only then is the Stick started, with the project brief.
 // The card's answer is taken by the ask-answer hook (patch 0052) before the run machinery sees it.
 // The card is posted as the Stick (its chat, name and avatar), so the owner sees the Stick doing the work. The
 // morning brief does not report the cards: the platform posts them itself. Sources are never shown: the card names what it is, who issued it, the closing date and missing documents.
+//
+// One find, one card (Ray 2026-12-23: tenders showed "in duplicates as every chief is showing. Let a chief of that
+// business show its own while senior chief shows none"). A find belongs to the business whose picks it fits, so its chief
+// of staff brings it and nobody else does (business-chiefs.ts), and whether it was shown or answered is kept per
+// business, not per Stick. The same tender may fit two businesses: each chief then brings it, naming its own business,
+// and each business answers for itself. settleTenderAsks() takes back every open card that is not at its business's chief.
+import type { BusinessChief } from "./business-chiefs.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 export const TENDER_ASK_KINDS = ["tender", "grant"] as const;
@@ -137,8 +144,10 @@ export type PostedAsk = { runId: string; messageId: string };
 
 export type TenderAskDeps = {
   query: SqlQuery;
-  /** The lead Stick of each space (lead-stick.ts). */
-  leads: () => Promise<Lead[]>;
+  /** The chief of staff of each business (business-chiefs.ts); never the hub's senior chief of staff. */
+  chiefs: () => Promise<BusinessChief[]>;
+  /** The business's own name, for the card's words; "" when Pulsar has none or cannot say. */
+  businessName: (chief: BusinessChief) => Promise<string>;
   /** False when the tenant's plan has no tenders plugin, or the plugin is not switched on. */
   allowed: (botId: string) => Promise<boolean>;
   /** One Pulsar call as the Stick's own account; returns the gateway's `message`. */
@@ -149,17 +158,21 @@ export type TenderAskDeps = {
   postNote: (lead: Lead, text: string) => Promise<void>;
   /** Marks the card answered and ends its waiting run. */
   closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
+  /** Posts an open card again, as it is, in another Stick's chat. Undefined when it can't be read or posted. */
+  copyAsk: (a: PostedAsk, to: Lead) => Promise<PostedAsk | undefined>;
+  /** Takes an open card out of its chat, unanswered, and ends its waiting run. */
+  withdrawAsk: (a: PostedAsk) => Promise<void>;
   /** Starts the Stick (a normal queued run) with this prompt. */
   startStick: (lead: Lead, prompt: string) => Promise<void>;
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
-/** The card's one line: what it is, who issued it and the closing date, then any missing documents. */
-export function tenderAskText(kind: TenderAskKind, m: TenderMatch): { text: string; detail: string; tender: TenderDetails } {
+/** The card's one line: what it is, whose business it fits, who issued it and the closing date, then any missing documents. */
+export function tenderAskText(kind: TenderAskKind, m: TenderMatch, business = ""): { text: string; detail: string; tender: TenderDetails } {
   const { title, issuer: who, closes } = tenderDetails(kind, m);
   // Worded as the Stick's own find (Ray 2026-12-11: the Stick gets the credit), from a template, no model.
-  const text = `I found a ${kind} that fits you: ${title}${who ? `, from ${who}` : ""}${closes ? `. It closes on ${closes}` : ""}. Shall I take it on?`;
+  const text = `I found a ${kind} that fits ${business.trim() || "you"}: ${title}${who ? `, from ${who}` : ""}${closes ? `. It closes on ${closes}` : ""}. Shall I take it on?`;
   const tender = tenderDetails(kind, m);
   const gaps = Array.isArray(m.compliance_gaps) ? m.compliance_gaps.map(str).filter(Boolean) : [];
   // The card carries what the owner needs to decide, not just the title (Ray 2026-12-15: "thin before I tap accept").
@@ -181,17 +194,103 @@ export function bestFirst(found: Array<{ kind: TenderAskKind; m: TenderMatch & {
     .map(({ kind, m }) => ({ kind, m }));
 }
 
+type Find = { org: string; kind: string; slug: string };
+type FindCard = { bot_id: string; run_id: string; message_id: string; answer: string | null };
+
+/** Every card of one find in one business, whoever holds it. */
+async function cardsOf(query: SqlQuery, f: Find): Promise<FindCard[]> {
+  return (await query(
+    `SELECT a.bot_id, a.run_id, a.message_id, a.answer
+       FROM sticks_tender_asks a JOIN bots b ON b.id = a.bot_id JOIN spaces s ON s.id = b."spaceId"
+      WHERE s."organizationId" = $1 AND a.kind = $2 AND a.slug = $3`,
+    [f.org, f.kind, f.slug],
+  )) as FindCard[];
+}
+
+/** Gives an open card the answer that its business already gave; no second word to Pulsar, no work started. */
+async function closeAsAnswered(deps: TenderAskDeps, card: FindCard, answer: string): Promise<void> {
+  const mine = (await deps.query(`UPDATE sticks_tender_asks SET answer = $3 WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [
+    card.run_id,
+    card.message_id,
+    answer,
+  ])) as unknown[];
+  if (mine.length) await deps.closeAsk({ runId: card.run_id, messageId: card.message_id, answer });
+}
+
 /**
- * One look for every lead Stick (Ray 2026-12-11: never flood the owner). The daily round, once a day from
+ * Leaves each open find at one Stick: the chief of the business it fits. A card anywhere else (the senior chief of
+ * staff's, or an earlier chief's) is taken back. The chief gets it when it has no card of it yet; without a chief the
+ * find is forgotten here, so that Pulsar offers it again once there is one. A card whose business has already answered
+ * the same find gets that answer. Runs before every look, so it also clears the cards posted before this rule.
+ * Returns how many cards were taken back.
+ */
+export async function settleTenderAsks(deps: TenderAskDeps): Promise<number> {
+  await deps.query(TENDER_ASKS_TABLE_SQL, []);
+  const open = (await deps.query(
+    `SELECT a.bot_id, a.kind, a.slug, a.run_id, a.message_id, s."organizationId" AS org
+       FROM sticks_tender_asks a JOIN bots b ON b.id = a.bot_id JOIN spaces s ON s.id = b."spaceId"
+      WHERE a.answer IS NULL ORDER BY a.created_at, a.bot_id`,
+    [],
+  )) as Array<Find & { bot_id: string; run_id: string; message_id: string }>;
+  if (!open.length) return 0;
+  const chiefs = await deps.chiefs();
+  let taken = 0;
+  for (const card of open) {
+    try {
+      const others = (await cardsOf(deps.query, card)).filter((c) => c.bot_id !== card.bot_id);
+      const answer = others.find((c) => c.answer)?.answer;
+      if (chiefs.some((c) => c.id === card.bot_id)) {
+        if (answer) await closeAsAnswered(deps, { ...card, answer: null }, answer);
+        continue;
+      }
+      const old: PostedAsk = { runId: card.run_id, messageId: card.message_id };
+      // Claimed first: an answer given at this moment wins, and the card is then no longer open.
+      const claimed = (await deps.query(`DELETE FROM sticks_tender_asks WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [
+        old.runId,
+        old.messageId,
+      ])) as unknown[];
+      if (!claimed.length) continue;
+      try {
+        const chief = chiefs.find((c) => c.org === card.org);
+        if (chief && !answer && !others.some((c) => c.bot_id === chief.id)) {
+          const moved = await deps.copyAsk(old, chief);
+          if (moved) await keepAsk(deps.query, chief.id, card.kind, card.slug, moved);
+        }
+        await deps.withdrawAsk(old);
+        taken++;
+      } catch (error) {
+        // Still open in its chat: kept, so that the next look tries again.
+        await keepAsk(deps.query, card.bot_id, card.kind, card.slug, old);
+        throw error;
+      }
+    } catch (error) {
+      console.error("tender finds: a card could not be settled", { bot: card.bot_id, kind: card.kind, error: String(error) });
+    }
+  }
+  return taken;
+}
+
+async function keepAsk(query: SqlQuery, botId: string, kind: string, slug: string, ask: PostedAsk): Promise<void> {
+  await query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
+    botId,
+    kind,
+    slug,
+    ask.runId,
+    ask.messageId,
+  ]);
+}
+
+/**
+ * One look for the chief of every business (Ray 2026-12-11: never flood the owner). The daily round, once a day from
  * TENDER_ROUND_HOUR local time, posts the best TENDER_ASKS_PER_ROUND new matches as cards, one by one; the rest come on later
  * days (Ray 2026-12-15: no count line). Between rounds only an urgent match (closing within a week) may come, at most one a day.
- * A tender is never raised twice. Returns how many cards were posted.
+ * A find is never raised twice in one business, whoever was its chief then. Returns how many cards were posted.
  */
 export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: string; hour: number }): Promise<number> {
   await deps.query(TENDER_ASKS_TABLE_SQL, []);
   await deps.query(TENDER_ROUNDS_TABLE_SQL, []);
   let posted = 0;
-  for (const lead of await deps.leads()) {
+  for (const lead of await deps.chiefs()) {
     if (!(await deps.allowed(lead.id).catch(() => false))) continue;
     const done = (await deps.query(`SELECT round_day, urgent_day FROM sticks_tender_rounds WHERE bot_id = $1`, [lead.id])) as Array<{
       round_day: string | null;
@@ -208,7 +307,7 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
       for (const m of got?.matches ?? []) {
         const slug = str(m.slug);
         if (!slug) continue;
-        const seen = (await deps.query(`SELECT 1 FROM sticks_tender_asks WHERE bot_id = $1 AND kind = $2 AND slug = $3`, [lead.id, kind, slug])) as unknown[];
+        const seen = await cardsOf(deps.query, { org: lead.org, kind, slug });
         if (!seen.length) found.push({ kind, m });
       }
     }
@@ -218,17 +317,12 @@ export async function raiseTenderAsks(deps: TenderAskDeps, localNow: { day: stri
       if (roundDue) await markRound(deps, lead.id, localNow.day, "round_day");
       continue;
     }
+    const business = await deps.businessName(lead).catch(() => "");
     for (const { kind, m } of pick) {
-      const { text, detail, tender } = tenderAskText(kind, m);
+      const { text, detail, tender } = tenderAskText(kind, m, business);
       const ask = await deps.postAsk(lead, text, detail, tender);
       if (!ask) continue;
-      await deps.query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
-        lead.id,
-        kind,
-        str(m.slug),
-        ask.runId,
-        ask.messageId,
-      ]);
+      await keepAsk(deps.query, lead.id, kind, str(m.slug), ask);
       posted++;
     }
     if (roundDue) {
@@ -302,20 +396,27 @@ export type AnswerInput = { spaceId: string; runId: string; messageId: string; a
 
 /**
  * The ask-answer hook: true when the answer was a tender card's (taken here), false for any other card. Only the
- * Stick's owner answers; any other answer, or an unknown action, is refused without touching the card.
+ * Stick's owner answers; any other answer, or an unknown action, is refused without touching the card. One answer
+ * settles the find for the whole business: any other card of it there closes with the same answer.
  */
 export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): Promise<boolean> {
   await deps.query(TENDER_ASKS_TABLE_SQL, []);
   const rows = (await deps.query(
-    `SELECT a.bot_id, a.kind, a.slug, a.answer, b."spaceId" AS space_id, b."userId" AS user_id
-       FROM sticks_tender_asks a JOIN bots b ON b.id = a.bot_id WHERE a.run_id = $1 AND a.message_id = $2`,
+    `SELECT a.bot_id, a.kind, a.slug, a.answer, b."spaceId" AS space_id, b."userId" AS user_id, s."organizationId" AS org
+       FROM sticks_tender_asks a JOIN bots b ON b.id = a.bot_id JOIN spaces s ON s.id = b."spaceId" WHERE a.run_id = $1 AND a.message_id = $2`,
     [input.runId, input.messageId],
-  )) as Array<{ bot_id: string; kind: TenderAskKind; slug: string; answer: string | null; space_id: string; user_id: string }>;
+  )) as Array<{ bot_id: string; kind: TenderAskKind; slug: string; answer: string | null; space_id: string; user_id: string; org: string }>;
   const ask = rows[0];
   if (!ask) return false;
   const answer = input.answer.trim().toLowerCase();
   if (ask.answer || ask.space_id !== input.spaceId || ask.user_id !== input.answeredByUserId) return true;
   if (answer !== "accept" && answer !== "decline") return true;
+  const others = (await cardsOf(deps.query, ask)).filter((c) => c.run_id !== input.runId);
+  const given = others.find((c) => c.answer)?.answer;
+  if (given) {
+    await closeAsAnswered(deps, { bot_id: ask.bot_id, run_id: input.runId, message_id: input.messageId, answer: null }, given);
+    return true;
+  }
   const claimed = (await deps.query(`UPDATE sticks_tender_asks SET answer = $3 WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [
     input.runId,
     input.messageId,
@@ -324,6 +425,7 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
   if (!claimed.length) return true;
   const got = (await deps.pulsar(ask.bot_id, "api.sticks.tenders.answer", { kind: ask.kind, slug: ask.slug, answer })) as { project?: unknown } | undefined;
   await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer });
+  for (const c of others) await closeAsAnswered(deps, c, answer).catch((error) => console.error("tender finds: a second card stayed open", { bot: c.bot_id, error: String(error) }));
   const opened = (got?.project as { name?: unknown } | undefined)?.name;
   if (answer === "accept" && str(opened)) await markOpened(deps, ask.bot_id, ask.kind, ask.slug, "opened");
   // The ask is answered and claimed above. Starting the Stick's work afterwards must not turn that into a failed answer,

@@ -32,6 +32,7 @@ import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone, type HasGmail } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
+import { businessChiefs } from "./business-chiefs.js";
 import { companyName } from "./company-name.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
@@ -117,7 +118,7 @@ import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
-import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
@@ -125,7 +126,7 @@ import {
 } from "./record-access.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
-import { hubTeamSpaceFor } from "./hub-team.js";
+import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
@@ -2342,7 +2343,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       });
       // Tender finds with no model (tender-asks.ts, Ray 2026-12-11): an hourly look posts the daily round of the best
-      // matches as each lead Stick's own cards; the Stick starts only when the owner taps Accept.
+      // matches as cards of the chief of the business they fit; the Stick starts only when the owner taps Accept.
       {
         const tenderSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks tender finds", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
@@ -2352,7 +2353,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         );
         const tenderDeps: TenderAskDeps = {
           query: sql,
-          leads: () => leadSticks(sql),
+          chiefs: () => businessChiefs(sql),
+          businessName: (chief) => companyName(sql, chief.org, secret),
           allowed: async (botId) => {
             const site = await pulsarSiteForStick(sql, botId);
             if (!site && (await hasSharedTenants(sql))) return false;
@@ -2378,12 +2380,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           postAsk: (lead, text, detail, tender) => tenderSys(() => store.postAsk(lead, text, detail, tender)),
           postNote: (lead, text) => tenderSys(() => store.postNote(lead, text)),
           closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
+          copyAsk: (a, to) => tenderSys(() => store.copyAsk(a, to)),
+          withdrawAsk: (a) => tenderSys(() => store.withdrawAsk(a)),
           startStick: (lead, prompt) => tenderSys(() => store.startStick(lead, prompt)),
         };
         askAnswerHooks.push((input) => answerTenderAsk(tenderDeps, input));
         const look = () => {
           const local = new Date(Date.now() + offset * 60_000);
-          return raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() })
+          return settleTenderAsks(tenderDeps)
+            .then((n) => n && logger.info("tender finds: took back cards that were not at their business's chief", { cards: n }))
+            .catch((error) => logger.error("settling tender finds failed", error))
+            .then(() => raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() }))
             .catch((error) => logger.error("tender finds failed", error))
             .then(() => openEarlierProjects(tenderDeps))
             .catch((error) => logger.error("opening earlier tender projects failed", error));
@@ -2422,6 +2429,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             startStick: (stick, prompt) => boardSys(() => store.startStick(stick, prompt)),
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
             onboarding,
+            opportunities: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.

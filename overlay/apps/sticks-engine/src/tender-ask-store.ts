@@ -6,7 +6,7 @@ import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
 import { notifyRealtime } from "../../../packages/db/src/threads/event-stream.ts";
 import { appendEventInTransaction } from "../../../packages/db/src/threads/events.ts";
-import { changeMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
+import { changeMessageBlocks, storedMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
 import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
 import { TENDER_ACTIONS, type Lead, type PostedAsk, type TenderDetails } from "./tender-asks.js";
 
@@ -67,6 +67,18 @@ export function tenderAskStore(deps: Deps) {
     return { runId: done.runId, messageId: done.messageId };
   }
 
+  /** The unread dot goes when everything not read yet in this chat was a card taken back. */
+  async function clearDot(threadId: string): Promise<void> {
+    for (const read of await prisma.threadRead.findMany({ where: { threadId, unread: true } })) {
+      const newer = await prisma.message.findMany({ where: { threadId, seq: { gt: read.lastReadSeq }, role: "bot" }, orderBy: { seq: "desc" }, take: 50 });
+      const gone = (m: (typeof newer)[number]) => storedMessageBlocks(m as never).every((b) => b.kind === "text" && !b.text);
+      if (newer.length === 50 || !newer.every(gone)) continue;
+      // Only while nothing newer came in: a message that lands now keeps its dot.
+      const upTo = (newer[0]?.seq ?? read.lastReadSeq) + 1;
+      await prisma.threadRead.updateMany({ where: { threadId, userId: read.userId, lastReadSeq: read.lastReadSeq, thread: { nextMessageSeq: { lte: upTo } } }, data: { unread: false } });
+    }
+  }
+
   return {
     fixOldTriggers,
     /** A card with the tender's Accept/Decline, unless the caller names its own actions and task (refund-asks.ts). */
@@ -115,6 +127,41 @@ export function tenderAskStore(deps: Deps) {
         return run.id;
       });
       await deps.enqueue(runId);
+    },
+    /** The same open card in another Stick's chat (a find belongs to its business's chief, tender-asks.ts). */
+    copyAsk: async (a: PostedAsk, to: Lead): Promise<PostedAsk | undefined> => {
+      const run = await prisma.run.findUnique({ where: { id: a.runId }, select: { spaceId: true } });
+      if (!run) return undefined;
+      // Before the message: just after a start the space's keys are not in memory yet.
+      await keys(run.spaceId);
+      const message = await prisma.message.findUnique({ where: { id: a.messageId } });
+      const ask = message && storedMessageBlocks(message as never).find((b) => b.kind === "ask" && b.status !== "answered");
+      return ask ? postMessage(to, [ask], true) : undefined;
+    },
+    /** Takes an unanswered card back: no words of it stay in the chat or on the team list, and its dot goes with it. */
+    withdrawAsk: async (a: PostedAsk): Promise<void> => {
+      const run = await prisma.run.findUnique({ where: { id: a.runId }, select: { spaceId: true, botId: true, threadId: true } });
+      if (!run) return;
+      await keys(run.spaceId);
+      const message = await prisma.message.findUnique({ where: { id: a.messageId } });
+      if (!message) return;
+      const seq = await prisma.$transaction(async (tx) => {
+        const edited = changeMessageBlocks(message as never, (b) => (b.kind === "ask" ? { kind: "text", text: "", displayOnly: true } : b));
+        await tx.run.updateMany({ where: { id: a.runId, status: "waiting_input" }, data: { status: "completed", completedAt: new Date() } });
+        if (!edited) return undefined;
+        await tx.message.update({ where: { id: a.messageId }, data: { blocks: edited.stored } });
+        const ev = await appendEventInTransaction(tx, {
+          spaceId: run.spaceId,
+          threadId: run.threadId,
+          botId: run.botId,
+          type: "thread.message.updated",
+          runId: a.runId,
+          payload: { messageId: a.messageId, role: "bot", blocks: edited.blocks },
+        } as never);
+        return ev.seq;
+      });
+      if (seq !== undefined) await notifyRealtime(realtime, run.threadId, seq);
+      await clearDot(run.threadId);
     },
   };
 }
