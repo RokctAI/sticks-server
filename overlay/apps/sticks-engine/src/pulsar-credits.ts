@@ -132,7 +132,8 @@ export function socketTransport(socketPath: string, secret: string, timeoutMs = 
 /** Converts a dollar bound to micro-dollars, rounding up. Unknown cost counts as one credit, so a call is never free. */
 export function microsOf(maxCostUsd: number | undefined): number {
   if (maxCostUsd === undefined || !Number.isFinite(maxCostUsd) || maxCostUsd < 0) return MICROS_PER_CREDIT;
-  return Math.ceil(maxCostUsd * 1_000_000);
+  // Added-up costs carry a speck of rounding (0.12000000000000009), which is no micro of its own.
+  return Math.max(0, Math.ceil(maxCostUsd * 1_000_000 - 1e-6));
 }
 
 /** One run's block. Shaped like upstream's ModelCallObserver (beforeCall/afterCall) so it can stand in for it. */

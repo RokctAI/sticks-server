@@ -98,6 +98,7 @@ describe("credits from Pulsar (brief task 12)", () => {
   it("counts an unknown cost as one credit", () => {
     expect(microsOf(undefined)).toBe(10_000);
     expect(microsOf(0.0000011)).toBe(2);
+    expect(microsOf(0)).toBe(0);
   });
 
   it("shows friendly words, never the raw reason or our balance", () => {
