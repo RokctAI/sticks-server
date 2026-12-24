@@ -35,6 +35,8 @@ describe("role training on a real database (queue item 328)", () => {
   const given: Record<string, string[]> = {};
   const countries: Record<string, string> = { "acme.usesticks.com": "South Africa", "globex.usesticks.com": "Kenya" };
 
+  const companies: Record<string, string> = { "acme.usesticks.com": "Acme Platforms", "globex.usesticks.com": "Globex Kenya" };
+
   const start = async (env: Record<string, string> = {}) => {
     handles = await startEngine({
       env: { STICKS_DATABASE_URL: databaseUrl, ...env },
@@ -75,7 +77,9 @@ describe("role training on a real database (queue item 328)", () => {
             ? { ok: true, user: `${body.stick}@sticks.local`, token: `stk_${body.stick}` }
             : req.url === "/sticks/training"
               ? { ok: true, roles: Object.fromEntries((body.sticks ?? []).map((s) => [s, given[s] ?? []])), company: { country: countries[site], currency: null, time_zone: null } }
-              : { ok: false, reason: "not_found" };
+              : req.url === "/company" && companies[site]
+                ? { ok: true, name: companies[site] }
+                : { ok: false, reason: "not_found" };
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify(answer));
       });
@@ -132,6 +136,10 @@ describe("role training on a real database (queue item 328)", () => {
     await registerLegacyTenant(handles.sql, "globex", "globex.usesticks.com", space!.org, space!.id, PUBLIC_KEY);
     await setTenantPulsar(handles.sql, "globex", pulsarUrl);
 
+    // A chief of staff from before names carried their pronouns, and a space that its owner renamed.
+    await handles.sql(`UPDATE bots SET name = 'Ethan', description = 'Onboarding' WHERE id = $1`, [sticks.chief]);
+    await handles.sql(`UPDATE spaces SET name = 'My shop' WHERE id = $1`, [space!.id]);
+
     await restart();
   }, 900_000);
 
@@ -146,6 +154,19 @@ describe("role training on a real database (queue item 328)", () => {
   it("every Stick has its Pulsar account, so the pass reached it", async () => {
     const rows = (await handles.sql(`SELECT stick_id FROM sticks_pulsar_tokens`)) as Array<{ stick_id: string }>;
     expect(rows.map((r) => r.stick_id)).toEqual(expect.arrayContaining(Object.values(sticks)));
+  });
+
+  it("a chief of staff we named Ethan is drawn as a man, and names the owner gave get no guess (Ray 2026-12-24)", async () => {
+    const rows = (await handles.sql(`SELECT id, name, description FROM bots WHERE id = ANY($1)`, [[sticks.chief, sticks.appCashier]])) as Array<{ id: string; name: string; description: string }>;
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    expect(byId.get(sticks.chief!)).toMatchObject({ name: "Ethan", description: "Onboarding (He/him)" });
+    expect(byId.get(sticks.appCashier!)?.description).toBe("Cashier");
+  });
+
+  it("a space goes by its company's name, unless its owner named it (Ray 2026-12-24)", async () => {
+    const names = async () =>
+      ((await handles.sql(`SELECT t.tenant, s.name FROM sticks_tenants t JOIN spaces s ON s.id = t.space_id ORDER BY t.tenant`)) as Array<{ tenant: string; name: string }>).map((r) => r.name);
+    expect(await names()).toEqual(["Acme Platforms", "My shop"]);
   });
 
   it("the chief of staff kept from onboarding is trained", async () => {

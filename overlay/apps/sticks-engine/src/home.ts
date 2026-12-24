@@ -10,6 +10,7 @@ import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { QUESTION_SCAN } from "./unanswerable-waits.js";
+import { genderIn } from "./stick-names.js";
 
 /** 10,000 micro-dollars make one credit (docs/pulsar-engine-interface.md, section 5). */
 export const MICROS_PER_CREDIT = 10_000;
@@ -60,11 +61,13 @@ export function openBlock(blocks: unknown): { open: OpenQuestion; block: Block }
   return undefined;
 }
 
-/** The pronouns a Stick's own text gives, which the app and the website draw it by; null when it names none. */
-export function pronounsOf(text: string): "he" | "she" | null {
-  const he = /\bhe\s*\/\s*him\b/i.test(text);
-  const she = /\bshe\s*\/\s*her\b/i.test(text);
-  return he === she ? null : he ? "he" : "she";
+/**
+ * The pronouns the website draws a Stick by: its description's, as in the app's team list, else its instructions'; null
+ * when neither names one. The engine's own blocks don't count: a hirer's names both, for the Sticks it hires.
+ */
+export function pronounsOf(description: string, instructions = ""): "he" | "she" | null {
+  const gender = genderIn(description) ?? genderIn(instructions.replace(/<!-- (sticks-[a-z-]+):start -->[\s\S]*?<!-- \1:end -->/g, ""));
+  return gender ? (gender === "man" ? "he" : "she") : null;
 }
 
 export type Waiting = OpenQuestion & {
@@ -111,7 +114,7 @@ export async function waitingRows(prisma: PrismaClient, userId: string): Promise
           name: bot.name,
           role: words(bot.description).split("\n")[0]!.trim(),
           color: words(bot.color) || null,
-          pronouns: pronounsOf(`${bot.description ?? ""} ${bot.instructions ?? ""}`),
+          pronouns: pronounsOf(bot.description ?? "", bot.instructions ?? ""),
         },
         message: m.id,
         asked_at: m.createdAt.toISOString(),
