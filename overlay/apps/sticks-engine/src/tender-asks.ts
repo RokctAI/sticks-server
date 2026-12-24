@@ -163,6 +163,10 @@ export type TenderAskDeps = {
   allowed: (botId: string) => Promise<boolean>;
   /** One Pulsar call as the Stick's own account; returns the gateway's `message`. */
   pulsar: (botId: string, cmd: string, payload: Record<string, unknown>) => Promise<unknown>;
+  /** The same call, signed as made for the Stick's owner. For what becomes the owner's own (a tender's briefing). */
+  pulsarForOwner: (lead: Lead, cmd: string, payload: Record<string, unknown>) => Promise<unknown>;
+  /** The business's own time now, as "yyyy-mm-ddThh:mm". */
+  localNow: () => string;
   /** Posts a pending card (a waiting run with no model turn) in the Stick's chat. */
   postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails) => Promise<PostedAsk | undefined>;
   /** Posts one plain line from the Stick (no card, no run). */
@@ -373,8 +377,9 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
     : [
         `First read the ${kind} and its documents, then call tenders_plan once with the rest of the tasks: forms,`,
         `pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
-        `counting back from the closing date and the tasks it waits for. The project already has the briefing and a`,
-        `"Get ... ready" task for each document still missing, so don't add those again. Then`,
+        `counting back from the closing date and the tasks it waits for. The project already has the briefing (it is in`,
+        `the owner's own tasks, because a person must be there) and a "Get ... ready" task for each document still`,
+        `missing, so don't add those again. Then`,
       ];
   const project =
     typeof name === "string" && name
@@ -447,6 +452,12 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
     } catch (error) {
       console.error("tender accept: the Stick did not start after the answer was saved", { bot: ask.bot_id, kind: ask.kind, error: String(error) });
     }
+    // Not waited for: the owner's tap is done. The hourly look gives the briefing when this one fails.
+    if (ask.kind === "tender") {
+      void giveBriefings(deps, [{ id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id }]).catch((error) =>
+        console.error("tender accept: the briefing was not given to the owner yet", { bot: ask.bot_id, error: String(error) }),
+      );
+    }
   }
   return true;
 }
@@ -496,4 +507,65 @@ export async function openEarlierProjects(deps: TenderAskDeps): Promise<number> 
     );
   }
   return opened;
+}
+
+type Briefing = { state?: unknown; title?: unknown; when?: unknown; where?: unknown; link?: unknown; online?: unknown; must?: unknown };
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "Thu 14 Jan at 10:00" from "2027-01-14 10:00"; the listing's own time, so no time zone comes into it. */
+function briefingDay(when: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}:\d{2}))?/.exec(when);
+  if (!m) return "";
+  const day = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return `${DAYS[day.getUTCDay()]} ${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}${m[4] ? ` at ${m[4]}` : ""}`;
+}
+
+/** The chief's one line about a briefing that comes up or that the listing has changed; "" when there is nothing to say. */
+export function briefingNote(b: Briefing): string {
+  const day = briefingDay(str(b.when));
+  if (!day || (b.state !== "reminder" && b.state !== "changed")) return "";
+  const what = `the ${b.must === true ? "compulsory" : "optional"} briefing for ${str(b.title) || "your tender"}`;
+  const where = [b.online === true ? "It's online" : "", str(b.where)].filter(Boolean).join(": ");
+  const place = `${where ? ` ${where.replace(/\.$/, "")}.` : ""}${str(b.link) ? ` Join at ${str(b.link)}` : ""}`;
+  return b.state === "changed" ? `The listing has changed ${what}. It's on ${day}.${place}` : `Reminder: ${what} is on ${day}.${place}`;
+}
+
+let briefingsTurn: Promise<unknown> = Promise.resolve();
+
+/**
+ * A tender's briefing goes under the owner's own tasks, because a person has to be there (Ray 2026-12-24: "If tender has
+ * briefing can't that task go to mine?"). Pulsar does it (the tenders plugin's tender_briefings): right after an accept,
+ * and at every hourly look for the tenders accepted before. The same call says when a listing moved a briefing and when a
+ * reminder is due, each once, and the chief says that in its chat as a plain line (no model turn, no credits). One look
+ * at a time, so that a briefing is never given twice. Returns how many lines were posted.
+ */
+export function giveBriefings(deps: TenderAskDeps, chiefs?: Lead[]): Promise<number> {
+  const turn = briefingsTurn.then(async () => {
+    await deps.query(TENDER_ASKS_TABLE_SQL, []);
+    let said = 0;
+    for (const chief of chiefs ?? (await deps.chiefs())) {
+      try {
+        const accepted = (await deps.query(
+          `SELECT 1 FROM sticks_tender_asks a JOIN bots b ON b.id = a.bot_id JOIN spaces s ON s.id = b."spaceId"
+            WHERE a.kind = 'tender' AND a.answer = 'accept' AND s."organizationId" = (SELECT "organizationId" FROM spaces WHERE id = $1) LIMIT 1`,
+          [chief.spaceId],
+        )) as unknown[];
+        if (!accepted.length || !(await deps.allowed(chief.id).catch(() => false))) continue;
+        const got = (await deps.pulsarForOwner(chief, "api.sticks.tenders.briefings", { now: deps.localNow() })) as { briefings?: Briefing[] } | undefined;
+        for (const b of got?.briefings ?? []) {
+          const note = briefingNote(b);
+          if (!note) continue;
+          await deps.postNote(chief, note);
+          said++;
+        }
+      } catch (error) {
+        console.error("tender briefings: a business's look failed", { bot: chief.id, error: String(error) });
+      }
+    }
+    return said;
+  });
+  briefingsTurn = turn.catch(() => undefined);
+  return turn;
 }
