@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Thu, 24 Dec 2026 06:50:00 +0000
+Subject: [PATCH] Sticks: several finds say how many, never which kind
+
+The team list's line is the newest message's words, and the Sticks app shows
+that line on the home, on the Stick's own page, in the list of chats and in a
+notification. A Stick that found a tender and then a grant said "I found a
+grant", and the person who opened it got the tender first.
+
+With several open finds the line says how many there are ("3 opportunities for
+you") and no kind. With one left it is that one's own words, also when a newer
+card is answered already. It counts only while a find is the newest thing in the
+chat, so whatever the Stick says after it keeps its place. The cards themselves
+still say what each one is. Built by Claude Duet.
+---
+ packages/db/src/bots/bot-previews.ts         |  4 +++
+ packages/db/src/bots/opportunity-previews.ts | 47 ++++++++++++++++++++++++++++
+ 2 files changed, 51 insertions(+)
+
+diff --git a/packages/db/src/bots/bot-previews.ts b/packages/db/src/bots/bot-previews.ts
+index e25b82a..f75baa7 100644
+--- a/packages/db/src/bots/bot-previews.ts
++++ b/packages/db/src/bots/bot-previews.ts
+@@ -5,6 +5,7 @@ import { Prisma } from "../database/client.js";
+ import { contentEncryptionOf } from "../encryption/content-encryption.js";
+ import { storedMessageBlocks } from "../threads/message-blocks.js";
+ import { previewFromBlocks } from "../threads/thread-listing.js";
++import { sayHowManyFinds, showsFind } from "./opportunity-previews.js";
+ 
+ /** Messages scanned per page; enough to skip a short peer-run tail. */
+ const BOT_PREVIEW_WINDOW = 16;
+@@ -123,6 +124,7 @@ export async function botThreadPreviews(prisma: PrismaClient, threadIds: string[
+     ),
+   );
+   const previews = new Map<string, string>();
++  const findThreads: string[] = [];
+   for (let page = 1; pages.size > 0; page++) {
+     await classifyRunIds(
+       [...pages.values()].flat().flatMap((message) => (message.runId ? [message.runId] : [])),
+@@ -154,6 +156,7 @@ export async function botThreadPreviews(prisma: PrismaClient, threadIds: string[
+           const preview = previewFromBlocks(message.blocks);
+           if (preview) {
+             previews.set(threadId, preview);
++            if (showsFind(message.blocks)) findThreads.push(threadId);
+             break;
+           }
+         }
+@@ -182,5 +185,6 @@ export async function botThreadPreviews(prisma: PrismaClient, threadIds: string[
+       }),
+     );
+   }
++  await sayHowManyFinds(prisma, findThreads, previews);
+   return { previews, newestAt };
+ }
+diff --git a/packages/db/src/bots/opportunity-previews.ts b/packages/db/src/bots/opportunity-previews.ts
+new file mode 100644
+index 0000000..8b7db47
+--- /dev/null
++++ b/packages/db/src/bots/opportunity-previews.ts
+@@ -0,0 +1,47 @@
++// Sticks: the team list's line for a Stick that brought several finds (Ray 2026-12-24: "When system found many
++// opportunities it should not say which in notification or home or sticks profile. It gets confusing when you see grant
++// then go in and get tenders after the other"). Each find is a card of its own in the Stick's chat, and the line used to
++// be the newest card's, whatever else waited. The cards themselves keep saying what each one is. Built by Claude Duet.
++import type { PrismaClient } from "../database/client.js";
++import { storedMessageBlocks } from "../threads/message-blocks.js";
++import { previewFromBlocks } from "../threads/thread-listing.js";
++
++type AskBlock = { kind?: string; status?: string; tender?: unknown };
++
++const isFind = (block: unknown): block is AskBlock =>
++  (block as AskBlock)?.kind === "ask" && Boolean((block as AskBlock).tender);
++
++/** A tender's or a grant's card, answered or not. */
++export const showsFind = (blocks: readonly unknown[]): boolean => blocks.some(isFind);
++
++const showsOpenFind = (blocks: readonly unknown[]): boolean =>
++  blocks.some((block) => isFind(block) && block.status !== "answered");
++
++/**
++ * For chats whose newest message is a find: with several open ones the line says how many, never a kind; with one left
++ * it is that one's own, not the newest card's, which may be answered already. Other chats keep their line.
++ */
++export async function sayHowManyFinds(
++  prisma: PrismaClient,
++  threadIds: string[],
++  previews: Map<string, string>,
++): Promise<void> {
++  if (threadIds.length === 0) return;
++  const runs = await prisma.run.findMany({
++    where: { threadId: { in: threadIds }, status: "waiting_input" },
++    select: { id: true },
++  });
++  if (runs.length === 0) return;
++  const messages = await prisma.message.findMany({
++    where: { threadId: { in: threadIds }, runId: { in: runs.map((run) => run.id) }, role: "bot" },
++    select: { id: true, threadId: true, blocks: true },
++  });
++  const open = new Map<string, string[]>();
++  for (const message of messages) {
++    const blocks = storedMessageBlocks(message);
++    if (!showsOpenFind(blocks)) continue;
++    open.set(message.threadId, [...(open.get(message.threadId) ?? []), previewFromBlocks(blocks)]);
++  }
++  for (const [threadId, lines] of open)
++    previews.set(threadId, lines.length > 1 ? `${lines.length} opportunities for you` : lines[0]!);
++}
+-- 
+2.43.0
