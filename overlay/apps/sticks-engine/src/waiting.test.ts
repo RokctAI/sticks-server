@@ -7,6 +7,7 @@ const row = (block: Block, above: Block[] = []): WaitingRow => ({
   waiting: { question: "Q", site: null, answer_by: null, message: "m1", asked_at: "2026-12-22T07:40:00.000Z", stick: { id: "s1", name: "Sipho", role: "Sales", color: null, pronouns: "he" } },
   space: "sp1",
   run: "r1",
+  team: null,
   block,
   blocks: [...above, block],
 });

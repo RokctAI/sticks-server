@@ -1,0 +1,27 @@
+From 2ad1c5768f7b30a73736cf5833c35dbc03be3e7c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 14:31:51 +0000
+Subject: [PATCH] Sticks: a tender or grant find names the business it fits
+
+Ray 2026-12-23, on Launcher's card for an opportunity: he runs several businesses. The Sticks app hands the name on
+to Launcher; the engine already has it (business-chiefs.ts) and puts it in the card's words.
+---
+ packages/contracts/src/threads/message-blocks.ts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index 3044024..2ae0420 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -173,6 +173,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+         kind: z.enum(["tender", "grant", "equity"]).optional(),
+         title: z.string().max(300),
+         number: z.string().max(140),
++        /** Sticks: the business the find fits, by its own name (Ray 2026-12-23). */
++        business: z.string().max(200).optional(),
+         issuer: z.string().max(300),
+         closes: z.string().max(40),
+         daysLeft: z.number().nullable(),
+-- 
+2.43.0
+

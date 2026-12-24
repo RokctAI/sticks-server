@@ -33,7 +33,7 @@ import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js"
 import { ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { businessChiefs } from "./business-chiefs.js";
-import { companyName } from "./company-name.js";
+import { companyName, ensureSpaceNames } from "./company-name.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
@@ -105,6 +105,7 @@ import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restor
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
@@ -136,6 +137,7 @@ import { addReaction, listReactions, ReactionError } from "./reactions.js";
 import { answerWaiting, waitingCards } from "./waiting.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
+import { ensureStickGenders } from "./stick-genders.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale } from "./company-locale.js";
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
@@ -151,6 +153,7 @@ import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
+import { HELPER_LOOK_EVERY_MS, HelperWait } from "./helper-wait.js";
 import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
 import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
@@ -480,6 +483,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     await ensureStickAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never), accessApproval ? (stick) => waitsForOwner(sql, stick) : undefined);
   });
   let untrainedEarlier = 0;
+  let gendersSeen = "";
   const ensureBrief = () =>
     Promise.all([
       ensureMorningBrief(sql, briefZone, wakeRoutine)
@@ -497,9 +501,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         await ensureAccounts();
         // Its organization's people may direct it, or Pulsar refuses every ask they make.
         await syncStickDirectors(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
-      })().catch((error) => logger.error("stick accounts failed", error)),
+      })()
+        .catch((error) => logger.error("stick accounts failed", error))
+        // Each business's space goes by its company's name, unless its owner named it (company-name.ts). After the
+        // accounts, not beside them: on a new engine both would make the table of caller keys at the same moment.
+        .then(async () => {
+          const secret = engineSecretFrom(dir);
+          const spaces = secret ? await ensureSpaceNames(sql, secret) : 0;
+          if (spaces) logger.info("spaces took their company's name", { spaces } as never);
+        })
+        .catch((error) => logger.error("space names failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
+      // Every Stick we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
+      ensureStickGenders(sql)
+        .then(({ mended, differ, chance }) => {
+          const seen = JSON.stringify([differ, chance]);
+          if (mended.length || seen !== gendersSeen) logger.info("stick names and drawings", { mended, differ, chance } as never);
+          gendersSeen = seen;
+        })
+        .catch((error) => logger.error("stick genders failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
       // One after the other: both rewrite a Stick's instructions.
       ensurePersonalizeOffer(sql, briefZone, wakeRoutine)
@@ -1512,6 +1533,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       helperChat: async (threadId) =>
         (await sys(() => handles.prisma.thread.findUnique({ where: { id: threadId }, select: { helperBotId: true } })))?.helperBotId != null,
     };
+    // A Stick waits while its helper works (helper-wait.ts, agent queue item 809).
+    const helperWait = new HelperWait(sql);
+    await helperWait.ensure();
     // The day limit of a Stick that keeps working by itself (day-limit.ts, agent queue item 754): what it spent today
     // is counted, at the limit it asks its owner on a card, and a run of its own that passes it is told to stop.
     await ensureDayStops(sql);
@@ -1630,7 +1654,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       });
     }
-    runFinishedHooks.push(async (e) => {
+    const keepGoing = async (e: RunFinished) => {
       await learnOrg(e.spaceId);
       return keepGoingAfterRun(
         {
@@ -1643,6 +1667,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           draining: (ev) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
           // Near the credit limit the Stick wraps up and waits for the renewal (credits-wrap-up.ts).
           creditsHold: (ev) => runCredits?.holding(ev.runId) ?? false,
+          helper: helperWait,
           standing: (botId, at) => dayLimit.standing(botId, at),
           atDayLimit: (ev, userId, standing, title, rounds) =>
             dayLimit.stopped({ botId: ev.botId, threadId: ev.threadId, spaceId: ev.spaceId, userId }, standing, title, rounds),
@@ -1650,7 +1675,28 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         },
         e,
       ).then((outcome) => console.log(JSON.stringify({ msg: "keep-going", bot: e.botId, run: e.runId, outcome })));
-    });
+    };
+    runFinishedHooks.push(keepGoing);
+    // A helper that waits for an answer, or died, brings no result: its Stick is looked at from here.
+    let lookingAtHelpers = false;
+    const helpersLook = async () => {
+      if (lookingAtHelpers) return;
+      lookingAtHelpers = true;
+      try {
+        await helperWait.look({
+          paused: async (w) => {
+            await learnOrg(w.spaceId);
+            return followUps.draining({ ...w, outcome: "completed" });
+          },
+          go: (w) => keepGoing({ ...w, outcome: "completed" }),
+        });
+      } catch (error) {
+        logger.error("helper waits look failed", error);
+      } finally {
+        lookingAtHelpers = false;
+      }
+    };
+    setInterval(() => void helpersLook(), HELPER_LOOK_EVERY_MS).unref();
     // A failed Morning brief or Personalise me run gets one more try, 12 minutes later (routine-second-try.ts).
     runFinishedHooks.push(async (e) => {
       const queued = await secondTryAfterFailure(sql, (runId, at) => handles.jobs.enqueue(routineRetryJob(runId, at)), e);
@@ -1934,6 +1980,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const rows = (await sql(`SELECT site, space_id FROM sticks_tenants WHERE org_id = $1`, [org]).catch(() => [])) as Array<{ site: string; space_id: string }>;
       return rows[0];
     };
+    // GET /internal/asks: every question and offer that waits for the signed-in person, for the app's Asks page (asks.ts).
+    handles.app.get("/internal/asks", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      const offersOf = owner ? (await operatorTenant(org))?.space_id : undefined;
+      return c.json(await openAsks({ prisma: handles.prisma, query: sql, label: pluginLabel, asSystem: (fn) => runAsSystem("sticks asks", fn) }, { userId: user, offersOf }));
+    });
     // What each board sitting cost, in credits (Ray 2026-12-12), for the Usage page. Owner or member of the space.
     // Instruction offers (instruction-offers.ts, Ray 2026-12-12): the open card for one Stick, and the owner's answer.
     const offerSpaceOk = async (org: string | undefined, botId: string) => {
