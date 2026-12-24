@@ -24,7 +24,7 @@ index 60a96b9fd..54ec8be76 100644
 +  run: (
 +    tool: string,
 +    args: Record<string, unknown>,
-+    routine: { spaceId: string; userId: string; botId: string },
++    routine: { id: string; spaceId: string; userId: string; botId: string },
 +    signal: AbortSignal,
 +  ) => Promise<unknown>;
 +};

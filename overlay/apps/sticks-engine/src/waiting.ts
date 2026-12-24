@@ -52,6 +52,17 @@ function draftOf(b: Block): Draft | null {
   }
 }
 
+/** Facts for the app's own card (mailbox-check.ts, record-access.ts), whose question says it all in words already. */
+function factsOnly(b: Block): boolean {
+  if (b.detailFormat !== "code") return false;
+  try {
+    const d: unknown = JSON.parse(words(b.detail));
+    return isMap(d) && (isMap(d.mailbox_check) || isMap(d.record_access));
+  } catch {
+    return false;
+  }
+}
+
 const optionsOf = (b: Block) =>
   ((b.actions as unknown[] | undefined) ?? [])
     .filter(isMap)
@@ -71,7 +82,7 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
     ...row.waiting,
     full: clip(words(b.text)),
     said: clip(above.filter((x) => x.kind === "text").map((x) => words(x.text)).filter(Boolean).join("\n\n")),
-    detail: draft ? "" : clip(words(b.detail)),
+    detail: draft || factsOnly(b) ? "" : clip(words(b.detail)),
     draft,
     options,
     typed,
@@ -111,13 +122,14 @@ export type Answered = { status: 200; body: { answered: true } } | { status: 400
 export async function answerWaiting(
   rows: WaitingRow[],
   given: { message?: unknown; option?: unknown; text?: unknown },
-  send: (space: string, input: { botId: string; runId: string; messageId: string; answer: string }) => Promise<Response>,
+  send: (space: string, input: ({ botId: string } | { groupId: string }) & { runId: string; messageId: string; answer: string }) => Promise<Response>,
 ): Promise<Answered> {
   const row = rows.find((r) => r.waiting.message === words(given.message));
   if (!row) return { status: 409, body: { error: "not_waiting" } };
   const answer = answerValue(row, given);
   if (answer === undefined) return { status: 400, body: { error: "not_an_answer" } };
-  const res = await send(row.space, { botId: row.waiting.stick.id, runId: row.run, messageId: row.waiting.message, answer });
+  const chat = row.team ? { groupId: row.team.id } : { botId: row.waiting.stick.id };
+  const res = await send(row.space, { ...chat, runId: row.run, messageId: row.waiting.message, answer });
   if (res.ok) return { status: 200, body: { answered: true } };
   // Answered or stopped a moment ago, in the app for instance.
   if (res.status === 409) return { status: 409, body: { error: "not_waiting", reason: (await res.text().catch(() => "")).slice(0, 300) } };
