@@ -125,7 +125,7 @@ export async function ensureMorningBrief(
   return added;
 }
 
-/** The inbox watch's name; found again by name, like the brief. */
+/** The inbox watch's name. It is made once the owner says yes to it (mailbox-check.ts). */
 export const INBOX_WATCH_NAME = "Inbox watch";
 /**
  * Checked every 15 minutes by upstream's watch checker, without a model: the Stick only runs when a new unread
@@ -141,23 +141,20 @@ export const INBOX_WATCH = {
   loud: false,
 } as const;
 export const INBOX_WATCH_PROMPT = [
-  "New email arrived in the owner's inbox. First apply the owner's email rules: plain-English rules the owner gave",
-  "you (such as 'invoices get the Invoices label' or 'archive mail from the gym'), kept in your memory under 'Email",
-  "rules'. When the owner tells you a new rule, or corrects how you sorted something, save it there. Sort with",
-  "gmail_sort (label, archive, mark read; nothing is deleted). Sorting never unsubscribes:",
-  "unsubscribe only when the owner's own words ask for it, one sender at a time. Cold email: a first-time sender selling something the",
-  "owner never asked for (sales pitches, agencies, lead lists, SEO offers) gets the 'Cold email' label and is",
-  "archived; never reply to it, and count it in the morning brief so the owner can say 'not cold' (then save that",
-  "sender as a rule). Customers, suppliers, staff, banks, tax and tenders are never cold. Then for each message decide",
-  "one of four, and stay silent unless it is",
-  "the last two: ignore (newsletters, receipts, anything that needs nothing); keep for the morning brief; tell the",
-  "owner now (one short message, only when it cannot wait for the brief, such as something due today or a clash);",
-  "or offer to do it (draft the reply, form or booking, then raise an ask so the owner only taps yes). Hand work that",
-  "belongs to a teammate to that Stick. Never send, pay, sign or delete without the owner's yes.",
+  "New email arrived in the owner's inbox. In this check you only read: you cannot sort, archive or send from here, so do",
+  "not try. Go by the owner's email rules: plain-English rules the owner gave you (such as 'invoices get the Invoices",
+  "label' or 'archive mail from the gym'), kept in your memory under 'Email rules'. When the owner tells you a new rule,",
+  "or corrects you, save it there. Cold email is a first-time sender selling something the owner never asked for (sales",
+  "pitches, agencies, lead lists, SEO offers): never reply to it, and count it in the morning brief so the owner can say",
+  "'not cold' (then save that sender as a rule). Customers, suppliers, staff, banks, tax and tenders are never cold. Then",
+  "for each message decide one of four, and stay silent unless it is the last two: ignore (newsletters, receipts,",
+  "anything that needs nothing); keep for the morning brief; tell the owner now (one short message, only when it cannot",
+  "wait for the brief, such as something due today or a clash); or offer to do it (put the draft reply, form or booking in",
+  "your message and ask the owner to say yes here in the chat). When the owner says yes here, that is a new turn: then",
+  "send it, or sort with gmail_sort (a rule's label, or the 'Cold email' label and archive; nothing is deleted). Offer to",
+  "sort at most once a day, in one line. Unsubscribe only when the owner's own words ask for it, one sender at a time.",
+  "Hand work that belongs to a teammate to that Stick. Never send, pay, sign or delete without the owner's yes.",
 ].join(" ");
-
-/** Whether the lead's owner has connected Gmail (Pulsar's shared connection, api.connectors.gmail.connection). */
-export type HasGmail = (lead: { id: string; spaceId: string; userId: string }) => Promise<boolean>;
 
 /**
  * Inbox watches made before the Gmail plugin called the old app tool; they move to gmail_search (no alias kept).
@@ -169,36 +166,4 @@ export async function moveInboxWatches(query: SqlQuery): Promise<number> {
     [JSON.stringify(INBOX_WATCH), INBOX_WATCH_NAME],
   )) as unknown[];
   return rows.length;
-}
-
-/**
- * Gives each space's lead Stick its inbox watch once the owner (the Stick's user) has connected Gmail there.
- * Returns how many were added. The tenant's zone is engine-wide for now (STICKS_TIMEZONE), shared by all tenants.
- * Like the brief, a routine of that name that already exists (even paused) is left alone.
- */
-export async function ensureInboxWatch(
-  query: SqlQuery,
-  timezone: string,
-  wake: (routineId: string, at: Date) => Promise<unknown>,
-  hasGmail: HasGmail,
-  now: Date = new Date(),
-): Promise<number> {
-  let added = 0;
-  for (const lead of await leadSticks(query)) {
-    // Connections are per user: the watch's tool call runs for the routine's user, so that user must hold Gmail.
-    if (!(await hasGmail(lead).catch(() => false))) continue;
-    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, INBOX_WATCH_NAME])) as unknown[];
-    if (existing.length) continue;
-    const id = randomUUID();
-    // Upstream's first watch check comes right away; that reading is the baseline, so old mail does not wake it.
-    const first = new Date(now.getTime() + 2_000);
-    await query(
-      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, watch, "nextRunAt", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, false, $9::jsonb, $10, $11, $11)`,
-      [id, lead.spaceId, lead.id, lead.userId, INBOX_WATCH_NAME, INBOX_WATCH_PROMPT, [], timezone, JSON.stringify(INBOX_WATCH), first, now],
-    );
-    await wake(id, first);
-    added++;
-  }
-  return added;
 }
