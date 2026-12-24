@@ -15,6 +15,8 @@ import { NUMBER_GUARD_MARKER } from "./number-guard.js";
 // Agent queue item 794, on the whole engine with a real Postgres: a Stick gives a job to a helper, the helper works in
 // its own chat that no list shows, and brings its result back to the Stick's chat. Only the Stick is asked to carry on
 // with what is still open, in its own chat. Nothing more is started where the helper worked.
+// Item 809: the Stick isn't asked while its helper still works, and doesn't wait for one that asks something, hangs or
+// was stopped.
 const ORIGIN = "http://127.0.0.1:5173";
 // A fixture, not a credential. Kept apart from the header prefix so the header is built, not written out.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "0794";
@@ -56,16 +58,27 @@ describe("a helper that finishes (queue item 794)", () => {
       })
     ).map((r) => `${r.trigger} ${r.status}${r.thread.helperBotId ? " (helper's chat)" : ""}`);
 
+  const outcomeOf = async (botId: string) =>
+    ((await handles.sql(`SELECT last_outcome FROM sticks_keep_going WHERE bot_id = $1`, [botId])) as Array<{ last_outcome: string }>)[0]?.last_outcome;
+
+  /** A Stick with open work that hands this job to a helper, up to the point where its own turn has ended. */
+  const stickAtWork = async (name: string, job: string): Promise<{ botId: string; spaceId: string; userId: string; threadId: string }> => {
+    const botId = (await rpc<{ id: string }>("bots/create", { name, title: name, description: "", instructions: "" })).id;
+    const bot = await prisma.bot.findUniqueOrThrow({ where: { id: botId } });
+    await prisma.scratchpadItem.create({ data: { spaceId: bot.spaceId, botId, userId: bot.userId, title: "Send the other quotes" } });
+    await rpc("threads/send", { botId, text: job });
+    const own = await until("the Stick's own run to end", () => prisma.run.findFirst({ where: { botId, trigger: "user", status: "completed" } }));
+    await until("the Stick's own run to be looked at", () => outcomeOf(botId));
+    return { botId, spaceId: bot.spaceId, userId: bot.userId, threadId: own.threadId };
+  };
+
   /** A Stick that gave a job to a helper, with work of its own that came in while the helper was busy. */
   const stickWithHelper = async (name: string): Promise<string> => {
     const botId = (await rpc<{ id: string }>("bots/create", { name, title: name, description: "", instructions: "" })).id;
     await rpc("threads/send", { botId, text: "Work for 4 seconds in the background on the price list" });
     const asked = await until("the Stick's own run to end", () => prisma.run.findFirst({ where: { botId, trigger: "user", status: "completed" } }));
     await until("the helper to start", () => prisma.run.findFirst({ where: { botId, trigger: "helper", status: { in: ["queued", "leased", "running"] } } }));
-    // The Stick's own run is looked at first, with nothing left to do, so that no push is waiting when the helper ends.
-    await until("the Stick's own run to be looked at", async () =>
-      ((await handles.sql(`SELECT 1 FROM sticks_keep_going WHERE bot_id = $1 AND last_outcome = 'complete'`, [botId])) as unknown[]).length,
-    );
+    await until("the Stick to wait for its helper", async () => (await outcomeOf(botId)) === "helper at work");
     await prisma.scratchpadItem.create({ data: { spaceId: asked.spaceId, botId, userId: asked.userId, title: "Send the other quotes" } });
     await until("the helper's result to be read", () => prisma.run.findFirst({ where: { botId, trigger: "helper_result", status: "completed" } }));
     return botId;
@@ -110,6 +123,50 @@ describe("a helper that finishes (queue item 794)", () => {
     expect(await runsOf(botId)).toEqual(["user completed", "helper completed (helper's chat)", "helper_result completed", "follow_up queued"]);
     // What is new in the helper's chat would show as "follow_up queued (helper's chat)", as it did before.
   }, 120_000);
+
+  it("the Stick waits while its helper works, and is asked to carry on once the result is read (queue item 809)", async () => {
+    const { botId } = await stickAtWork("Quotes", "Work for 8 seconds in the background on the price list");
+    await new Promise((done) => setTimeout(done, 1_000));
+    expect((await runsOf(botId)).map((r) => r.replace(/queued|leased|running/, "at work"))).toEqual(["user completed", "helper at work (helper's chat)"]);
+    await until("the helper's result to be read", () => prisma.run.findFirst({ where: { botId, trigger: "helper_result", status: "completed" } }));
+    await until("the Stick to be pushed on", () => prisma.run.findFirst({ where: { botId, trigger: "follow_up" } }), 10).catch(() => undefined);
+    expect(await runsOf(botId)).toEqual(["user completed", "helper completed (helper's chat)", "helper_result completed", "follow_up queued"]);
+    // All its tries are left for the work itself: this was the first.
+    const look = async () => ((await handles.sql(`SELECT state, helper_waits FROM sticks_keep_going WHERE bot_id = $1`, [botId])) as Array<{ state: { triesOnSignature?: number }; helper_waits: object }>)[0];
+    const row = await until("the push to be counted", async () => ((await look())?.state.triesOnSignature ? look() : undefined), 10);
+    expect([row.state.triesOnSignature, row.helper_waits]).toEqual([1, {}]);
+  }, 120_000);
+
+  // The helper of each Stick below never ends by itself; the engine looks at the waits every minute.
+  it("a question, a hanging helper and a stop by a person end the wait; what the owner asks meanwhile is done", async () => {
+    const job = "Keep working in the background on the price list";
+    const asks = await stickAtWork("Asks", job);
+    const hangs = await stickAtWork("Hangs", job);
+    const stops = await stickAtWork("Stops", job);
+    const works = await stickAtWork("Works", job);
+    const helperOf = (s: { botId: string }) => prisma.run.findFirstOrThrow({ where: { botId: s.botId, trigger: "helper" } });
+
+    // What its owner asks meanwhile is done at once, and starts no push either.
+    await rpc("threads/send", { botId: works.botId, text: "Thanks" });
+    await until("the owner's second message to be answered", async () => (await prisma.run.count({ where: { botId: works.botId, trigger: "user", status: "completed" } })) === 2);
+
+    // It asked its owner something, which can take days.
+    await prisma.run.updateMany({ where: { id: (await helperOf(asks)).id }, data: { status: "waiting_input", leaseOwner: null, leaseExpiresAt: null } });
+    // It has been at it for longer than a helper may hold its Stick up.
+    await handles.sql(`UPDATE runs SET "createdAt" = "createdAt" - interval '3 hours' WHERE id = $1`, [(await helperOf(hangs)).id]);
+    // Its owner pressed Stop.
+    await rpc("threads/stop", { botId: stops.botId });
+    expect((await helperOf(stops)).status).toBe("cancelled");
+
+    const pushes = (s: { botId: string }) => prisma.run.count({ where: { botId: s.botId, trigger: "follow_up" } });
+    const waits = async (s: { botId: string }) => ((await handles.sql(`SELECT 1 FROM sticks_keep_going WHERE bot_id = $1 AND helper_waits <> '{}'::jsonb`, [s.botId])) as unknown[]).length;
+    await until("both Sticks to be pushed on", async () => (await pushes(asks)) === 1 && (await pushes(hangs)) === 1, 90);
+    await until("the stopped one to be let go", async () => (await waits(stops)) === 0, 10);
+    expect(await pushes(stops)).toBe(0);
+    expect([await waits(asks), await waits(hangs)]).toEqual([0, 0]);
+    // This one's helper really works, so it still waits.
+    expect([await waits(works), await pushes(works)]).toEqual([1, 0]);
+  }, 240_000);
 
   it("figures in a helper's result are not sent back to the helper's chat to be worked out again", async () => {
     const helper = await prisma.run.findFirstOrThrow({ where: { trigger: "helper", status: "completed" } });
