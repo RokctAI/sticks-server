@@ -111,13 +111,14 @@ export type Answered = { status: 200; body: { answered: true } } | { status: 400
 export async function answerWaiting(
   rows: WaitingRow[],
   given: { message?: unknown; option?: unknown; text?: unknown },
-  send: (space: string, input: { botId: string; runId: string; messageId: string; answer: string }) => Promise<Response>,
+  send: (space: string, input: ({ botId: string } | { groupId: string }) & { runId: string; messageId: string; answer: string }) => Promise<Response>,
 ): Promise<Answered> {
   const row = rows.find((r) => r.waiting.message === words(given.message));
   if (!row) return { status: 409, body: { error: "not_waiting" } };
   const answer = answerValue(row, given);
   if (answer === undefined) return { status: 400, body: { error: "not_an_answer" } };
-  const res = await send(row.space, { botId: row.waiting.stick.id, runId: row.run, messageId: row.waiting.message, answer });
+  const chat = row.team ? { groupId: row.team.id } : { botId: row.waiting.stick.id };
+  const res = await send(row.space, { ...chat, runId: row.run, messageId: row.waiting.message, answer });
   if (res.ok) return { status: 200, body: { answered: true } };
   // Answered or stopped a moment ago, in the app for instance.
   if (res.status === 409) return { status: 409, body: { error: "not_waiting", reason: (await res.text().catch(() => "")).slice(0, 300) } };
