@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fillDays, openQuestion, pronounsOf, shortQuestion, zoneOr } from "./home.js";
+import { withHiring } from "./hiring.js";
 
 const ask = (extra: Record<string, unknown>) => ({ kind: "ask", text: "Send it?", status: "pending", actions: [{ id: "yes", label: "Send" }], ...extra });
 
@@ -52,5 +53,11 @@ describe("zoneOr and pronounsOf", () => {
     expect(pronounsOf("she / her")).toBe("she");
     expect(pronounsOf("Sales")).toBeNull();
     expect(pronounsOf("he/him or she/her")).toBeNull();
+  });
+  it("draws a chief of staff by its own pronouns, not by the pair in its hiring rule", () => {
+    const rule = withHiring("You lead the hub. (He/him)", "chief");
+    expect(pronounsOf("Senior chief of staff\nRuns the hub", rule)).toBe("he");
+    expect(pronounsOf("HR (She/her)", withHiring("", "hr"))).toBe("she");
+    expect(pronounsOf("Senior chief of staff", withHiring("You lead the hub.", "chief"))).toBeNull();
   });
 });

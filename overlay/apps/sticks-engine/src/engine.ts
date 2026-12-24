@@ -33,7 +33,7 @@ import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js"
 import { ensureInboxWatch, ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone, type HasGmail } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { businessChiefs } from "./business-chiefs.js";
-import { companyName } from "./company-name.js";
+import { companyName, ensureSpaceNames } from "./company-name.js";
 import { ensureFollowUpWatch } from "./follow-up-watch.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
@@ -135,6 +135,7 @@ import { addReaction, listReactions, ReactionError } from "./reactions.js";
 import { answerWaiting, waitingCards } from "./waiting.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
+import { ensureStickGenders } from "./stick-genders.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale } from "./company-locale.js";
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
@@ -480,6 +481,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   });
   // The inbox watch follows once the owner connects Gmail; the 15-minute pass picks that up.
   let untrainedEarlier = 0;
+  let gendersSeen = "";
   const ensureBrief = () =>
     Promise.all([
       ensureMorningBrief(sql, briefZone, wakeRoutine)
@@ -501,9 +503,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         await ensureAccounts();
         // Its organization's people may direct it, or Pulsar refuses every ask they make.
         await syncStickDirectors(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
-      })().catch((error) => logger.error("stick accounts failed", error)),
+      })()
+        .catch((error) => logger.error("stick accounts failed", error))
+        // Each business's space goes by its company's name, unless its owner named it (company-name.ts). After the
+        // accounts, not beside them: on a new engine both would make the table of caller keys at the same moment.
+        .then(async () => {
+          const secret = engineSecretFrom(dir);
+          const spaces = secret ? await ensureSpaceNames(sql, secret) : 0;
+          if (spaces) logger.info("spaces took their company's name", { spaces } as never);
+        })
+        .catch((error) => logger.error("space names failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
+      // Every Stick we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
+      ensureStickGenders(sql)
+        .then(({ mended, differ, chance }) => {
+          const seen = JSON.stringify([differ, chance]);
+          if (mended.length || seen !== gendersSeen) logger.info("stick names and drawings", { mended, differ, chance } as never);
+          gendersSeen = seen;
+        })
+        .catch((error) => logger.error("stick genders failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
       // One after the other: both rewrite a Stick's instructions.
       ensurePersonalizeOffer(sql, briefZone, wakeRoutine)
