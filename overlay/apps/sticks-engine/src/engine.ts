@@ -503,13 +503,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         await ensureAccounts();
         // Its organization's people may direct it, or Pulsar refuses every ask they make.
         await syncStickDirectors(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
-      })().catch((error) => logger.error("stick accounts failed", error)),
-      // Each business's space goes by its company's name, unless its owner named it (company-name.ts).
-      (async () => {
-        const secret = engineSecretFrom(dir);
-        const spaces = secret ? await ensureSpaceNames(sql, secret) : 0;
-        if (spaces) logger.info("spaces took their company's name", { spaces } as never);
-      })().catch((error) => logger.error("space names failed", error)),
+      })()
+        .catch((error) => logger.error("stick accounts failed", error))
+        // Each business's space goes by its company's name, unless its owner named it (company-name.ts). After the
+        // accounts, not beside them: on a new engine both would make the table of caller keys at the same moment.
+        .then(async () => {
+          const secret = engineSecretFrom(dir);
+          const spaces = secret ? await ensureSpaceNames(sql, secret) : 0;
+          if (spaces) logger.info("spaces took their company's name", { spaces } as never);
+        })
+        .catch((error) => logger.error("space names failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // Every Stick we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.

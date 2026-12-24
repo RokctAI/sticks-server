@@ -28,6 +28,7 @@ describe("the company name comes from Pulsar, never the engine's own copy", () =
     const db: SqlQuery = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
       if (sql.includes("JOIN sticks_tenant_pulsar")) return [{ url: "http://hub-app:8001", site: "sp.usesticks.com" }];
       if (sql.startsWith("SELECT t.org_id")) return [{ org: "o1", space: "s1", name: "Sticks" }];
+      if (!sql.startsWith("WITH named")) return [];
       writes.push(p);
       return [{ id: p[0] }];
     };
