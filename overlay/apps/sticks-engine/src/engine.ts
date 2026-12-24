@@ -151,6 +151,7 @@ import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
+import { HELPER_LOOK_EVERY_MS, HelperWait } from "./helper-wait.js";
 import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
 import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
@@ -1536,6 +1537,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       helperChat: async (threadId) =>
         (await sys(() => handles.prisma.thread.findUnique({ where: { id: threadId }, select: { helperBotId: true } })))?.helperBotId != null,
     };
+    // A Stick waits while its helper works (helper-wait.ts, agent queue item 809).
+    const helperWait = new HelperWait(sql);
+    await helperWait.ensure();
     // The day limit of a Stick that keeps working by itself (day-limit.ts, agent queue item 754): what it spent today
     // is counted, at the limit it asks its owner on a card, and a run of its own that passes it is told to stop.
     await ensureDayStops(sql);
@@ -1652,7 +1656,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       });
     }
-    runFinishedHooks.push(async (e) => {
+    const keepGoing = async (e: RunFinished) => {
       await learnOrg(e.spaceId);
       return keepGoingAfterRun(
         {
@@ -1665,6 +1669,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           draining: (ev) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(orgOfSpace.get(ev.spaceId) ?? ""),
           // Near the credit limit the Stick wraps up and waits for the renewal (credits-wrap-up.ts).
           creditsHold: (ev) => runCredits?.holding(ev.runId) ?? false,
+          helper: helperWait,
           standing: (botId, at) => dayLimit.standing(botId, at),
           atDayLimit: (ev, userId, standing, title, rounds) =>
             dayLimit.stopped({ botId: ev.botId, threadId: ev.threadId, spaceId: ev.spaceId, userId }, standing, title, rounds),
@@ -1672,7 +1677,28 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         },
         e,
       ).then((outcome) => console.log(JSON.stringify({ msg: "keep-going", bot: e.botId, run: e.runId, outcome })));
-    });
+    };
+    runFinishedHooks.push(keepGoing);
+    // A helper that waits for an answer, or died, brings no result: its Stick is looked at from here.
+    let lookingAtHelpers = false;
+    const helpersLook = async () => {
+      if (lookingAtHelpers) return;
+      lookingAtHelpers = true;
+      try {
+        await helperWait.look({
+          paused: async (w) => {
+            await learnOrg(w.spaceId);
+            return followUps.draining({ ...w, outcome: "completed" });
+          },
+          go: (w) => keepGoing({ ...w, outcome: "completed" }),
+        });
+      } catch (error) {
+        logger.error("helper waits look failed", error);
+      } finally {
+        lookingAtHelpers = false;
+      }
+    };
+    setInterval(() => void helpersLook(), HELPER_LOOK_EVERY_MS).unref();
     // A failed Morning brief or Personalise me run gets one more try, 12 minutes later (routine-second-try.ts).
     runFinishedHooks.push(async (e) => {
       const queued = await secondTryAfterFailure(sql, (runId, at) => handles.jobs.enqueue(routineRetryJob(runId, at)), e);
