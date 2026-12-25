@@ -100,7 +100,8 @@ describe("a Stick looks up the credits", () => {
       const a = await answer(w, 5_000);
       expect(a).toMatchObject({ credit_limit: "none", work: { fits: "yes" } });
       expect(a.credits_left).toBeUndefined();
-      expect(a.facts).toBe("This business has no limit on its credits.");
+      // Its own day still holds, so a person who asks gets that.
+      expect(a.facts).toContain("This business has no limit on its credits. For work you carry on by yourself you may use 500 credits a day");
     }
     const hub = world({ hub: true });
     await hub.look.answer("b1", "t1", undefined, true);

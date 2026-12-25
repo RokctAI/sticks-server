@@ -129,25 +129,32 @@ export function stepsOf(raw: unknown): number | undefined {
   return Number.isFinite(n) && n >= 1 ? Math.min(Math.ceil(n), MOST_STEPS) : undefined;
 }
 
+/** The Stick's own day in a sentence. It holds in a business without a limit on credits too. */
+function dayInFigures(day: NonNullable<Look["day"]>): string {
+  const rounds = day.rounds ? `; you have carried on ${day.rounds.had} of ${day.rounds.max} times` : "";
+  return (
+    `For work you carry on by yourself you may use ${day.limit} credits a day, and ${day.used} are used today${rounds}. ` +
+    "After that you ask your owner whether to go on. What a person asks you for is never held back by it."
+  );
+}
+
 /** The figures in plain sentences, for the Stick to pass on. Pure; tested. */
 export function factsInWords(look: Look): string {
-  if (look.limit === "none") return "This business has no limit on its credits.";
-  if (look.limit === "unknown") return "The credits can't be read right now.";
-  const said = [
-    look.owed > 0
-      ? `No credits left: ${look.owed} more than the plan holds are used already, and they come off the next ones.`
-      : `${look.left} credits left${look.usedPercent === undefined ? "" : ` (${look.usedPercent}% used)`}.`,
-    look.renewsOn
-      ? `They renew on ${dayInWords(look.renewsOn)}${look.renewsInDays === undefined ? "" : look.renewsInDays <= 0 ? ", today" : look.renewsInDays === 1 ? ", tomorrow" : `, in ${look.renewsInDays} days`}.`
-      : "No renewal date is known: new credits come with the next payment.",
-  ];
-  if (look.share) said.push(`Your own share is ${look.share.percent}% of them: ${look.share.left} left.`);
-  if (look.day) {
+  const said: string[] = [];
+  if (look.limit === "none") said.push("This business has no limit on its credits.");
+  else if (look.limit === "unknown") said.push("The credits can't be read right now.");
+  else {
     said.push(
-      `For work you carry on by yourself you may use ${look.day.limit} credits a day, and ${look.day.used} are used today` +
-        `${look.day.rounds ? `; you have carried on ${look.day.rounds.had} of ${look.day.rounds.max} times` : ""}. After that you ask your owner whether to go on. What a person asks you for is never held back by it.`,
+      look.owed > 0
+        ? `No credits left: ${look.owed} more than the plan holds are used already, and they come off the next ones.`
+        : `${look.left} credits left${look.usedPercent === undefined ? "" : ` (${look.usedPercent}% used)`}.`,
+      look.renewsOn
+        ? `They renew on ${dayInWords(look.renewsOn)}${look.renewsInDays === undefined ? "" : look.renewsInDays <= 0 ? ", today" : look.renewsInDays === 1 ? ", tomorrow" : `, in ${look.renewsInDays} days`}.`
+        : "No renewal date is known: new credits come with the next payment.",
     );
   }
+  if (look.share) said.push(`Your own share is ${look.share.percent}% of them: ${look.share.left} left.`);
+  if (look.day) said.push(dayInFigures(look.day));
   return said.join(" ");
 }
 
