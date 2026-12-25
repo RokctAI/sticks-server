@@ -1,0 +1,69 @@
+// The chief of staff of a business that never had the onboarding chat (Ray 2026-12-25, on Supacharge, Cortex Agency and
+// Polaris: "Yes, set them up"). A business that signs up gets its chief from that chat (onboarding-sessions.ts). His own
+// businesses are made by the hub without it (RokctAI/control own_businesses.py), so they stood on his home with no Stick,
+// and the app opens another business only by a tap on one of its Sticks.
+//
+// Made at the platform owner's sign-in to that business, which his home does by itself for every business on his list, and
+// owned by him: he works in all of them from that one sign-in (Ray 2026-12-19), so its asks and briefs have to reach him
+// there. Never for anybody else, never where a Stick stands or ever stood (an archived one counts), and never while the
+// business is in its onboarding chat, whose Stick becomes the chief.
+import { createHash } from "node:crypto";
+import { ONBOARDING_WAIT_SQL } from "./onboarding-gate.js";
+import {
+  CHIEF_OF_STAFF_SPAWN_KEY,
+  ensureOnboardingTable,
+  giveCompanyTemplates,
+  giveDefaultHours,
+  NEW_BUSINESS_CHIEF_INSTRUCTIONS,
+} from "./onboarding-sessions.js";
+import type { SqlQuery } from "./plugin-draft-store.js";
+import { namedStick } from "./stick-names.js";
+import { ensureStickSetup } from "./stick-setup.js";
+import type { Tenant } from "./tenants.js";
+
+/** The role (description), as the app words it for a chief hired there. */
+export const CHIEF_ROLE = "Chief of staff";
+export const CHIEF_PURPOSE = "Keeps the team and the work on track with you";
+export const CHIEF_COLOR = "#2F8FBF";
+
+/** Whether this Pulsar user is the platform's own administrator (HUB_ADMIN_EMAIL, as in pulsar-session.ts). */
+export function isPlatformOwner(user: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const owner = (env.HUB_ADMIN_EMAIL ?? "").trim().toLowerCase();
+  return owner.includes("@") && user.trim().toLowerCase() === owner;
+}
+
+/** One chief for each space, so two sign-ins at the same moment make the same one. */
+export function newBusinessChiefId(spaceId: string): string {
+  const h = createHash("sha256").update(`sticks-new-business-chief:${spaceId}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** Makes the business's chief of staff when it has none coming; answers its id, or undefined when nothing was made. */
+export async function ensureNewBusinessChief(
+  query: SqlQuery,
+  business: Pick<Tenant, "tenant" | "orgId" | "spaceId">,
+  ownerUserId: string,
+  now: Date = new Date(),
+): Promise<string | undefined> {
+  const any = (await query(`SELECT 1 FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE s."organizationId" = $1 LIMIT 1`, [business.orgId])) as unknown[];
+  if (any.length) return undefined;
+  await ensureOnboardingTable(query);
+  const chatting = (await query(`SELECT 1 FROM sticks_onboarding_sessions WHERE org_id = $1 OR tenant = $2 LIMIT 1`, [business.orgId, business.tenant])) as unknown[];
+  if (chatting.length) return undefined;
+  const stick = { id: newBusinessChiefId(business.spaceId), spaceId: business.spaceId, userId: ownerUserId };
+  const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, NEW_BUSINESS_CHIEF_INSTRUCTIONS);
+  const made = (await query(
+    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT (id) DO NOTHING RETURNING id`,
+    [stick.id, stick.spaceId, stick.userId, named.name, named.description, named.instructions, CHIEF_COLOR, `${CHIEF_OF_STAFF_SPAWN_KEY}:${stick.id}`, now],
+  )) as unknown[];
+  // Its chat and computer come first: a Stick without them breaks the whole team list.
+  await ensureStickSetup(query, stick, now);
+  if (!made.length) return undefined;
+  await giveCompanyTemplates(query, stick, now);
+  await giveDefaultHours(query, stick.id);
+  // Meetings wait for onboarding, and the note that says so names an onboarding chat, which this business hasn't got.
+  await query(ONBOARDING_WAIT_SQL, []);
+  await query(`INSERT INTO sticks_onboarding_wait (space_id) VALUES ($1) ON CONFLICT DO NOTHING`, [stick.spaceId]);
+  return stick.id;
+}
