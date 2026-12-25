@@ -1,0 +1,93 @@
+{
+  "country": "ZA",
+  "recognition": {"1": 135, "2": 125, "4": 100, "5": 80},
+  "levels": {
+    "general": [[100, 1], [51, 2], [0, 4]],
+    "construction": [[100, 1], [51, 2], [30, 4], [0, 5]],
+    "nonprofit": [[75, 1], [51, 2], [0, 4]]
+  },
+  "middle_minimum": 51,
+  "tender_needs_scorecard_from": 10000000,
+  "sectors": {
+    "general": {
+      "label": "General (no sector code of its own)", "levels": "general",
+      "small": {"up_to": 10000000, "including": true, "form": "https://www.thedtic.gov.za/wp-content/uploads/BEE_Affidavit-EME-Gen.pdf"},
+      "middle": {"up_to": 50000000, "form": "https://www.thedtic.gov.za/wp-content/uploads/BEE_Affidavit-QSE-Gen.pdf"}
+    },
+    "nonprofit": {
+      "label": "Non-profit organisation or public benefit organisation", "levels": "nonprofit",
+      "small": {"up_to": 10000000, "including": true, "form": "https://www.thedtic.gov.za/wp-content/uploads/BEE_Affidavit-EME-Spec.pdf"},
+      "middle": {"up_to": 50000000, "form": "https://www.thedtic.gov.za/wp-content/uploads/BEE_Affidavit-QSE-Spec.pdf"}
+    },
+    "agriculture": {
+      "label": "Agriculture (AgriBEE)", "levels": "general",
+      "small": {"up_to": 10000000, "including": true, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Agri-EME-Affidavit-Template.pdf"},
+      "middle": {"up_to": 50000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Agri-QSE-Affidavit-Template.pdf"}
+    },
+    "construction_contractor": {
+      "label": "Construction: contractor", "levels": "construction",
+      "small": {"up_to": 3000000, "including": false, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Construction-EME-Affidavit-Template.pdf"}
+    },
+    "construction_supplier": {
+      "label": "Construction: supplier", "levels": "construction",
+      "small": {"up_to": 3000000, "including": false, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Construction-EME-Affidavit-Template.pdf"}
+    },
+    "construction_professional": {
+      "label": "Construction: built environment professional (architect, engineer, quantity surveyor)", "levels": "construction",
+      "small": {"up_to": 1800000, "including": false, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Construction-EME-Affidavit-Template.pdf"}
+    },
+    "defence": {
+      "label": "Defence", "levels": "general",
+      "small": {"up_to": 5000000, "including": true, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Defence-Affidavit-EME.pdf"}
+    },
+    "financial": {
+      "label": "Financial services", "levels": "general",
+      "small": {"up_to": 10000000, "including": true, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/FSC-EME-Affidavit-Template.pdf"},
+      "middle": {"up_to": 50000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/FSC-QSE-Affidavit-Template.pdf"}
+    },
+    "forestry": {
+      "label": "Forestry", "levels": "general",
+      "small": {"up_to": 10000000, "including": true, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Forestry-Affidavit-EME.pdf"},
+      "middle": {"up_to": 50000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Forestry-Affidavit-QSE.pdf"},
+      "note": "The forest sector's form also asks whether the business is an enterprise development beneficiary: ask the owner."
+    },
+    "ict": {
+      "label": "Information and communication technology", "levels": "general", "prints_more_than_51": true,
+      "small": {"up_to": 10000000, "including": true, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/ICT-EME-Affidavit-Template.pdf"},
+      "middle": {"up_to": 50000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/ICT-QSE-Affidavit-Template.pdf"}
+    },
+    "marketing": {
+      "label": "Marketing, advertising and communication", "levels": "general", "prints_more_than_51": true,
+      "small": {"up_to": 10000000, "including": true, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/MAC-EME-Affidavit-Template.pdf"},
+      "middle": {"up_to": 50000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/MAC-QSE-Affidavit-Template.pdf"}
+    },
+    "property_owner": {
+      "label": "Property: owns property (measured by net assets, not turnover)", "levels": "general", "measure": "net_assets",
+      "small": {"up_to": 80000000, "including": false, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Property-EME-Affidavit-Template.pdf"},
+      "middle": {"up_to": 400000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Property-QSE-Affidavit-Template.pdf"}
+    },
+    "property_services": {
+      "label": "Property: services", "levels": "general",
+      "small": {"up_to": 10000000, "including": false, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Property-EME-Affidavit-Template.pdf"},
+      "middle": {"up_to": 50000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Property-QSE-Affidavit-Template.pdf"}
+    },
+    "property_agency": {
+      "label": "Property: estate agency, broker or valuer", "levels": "general",
+      "small": {"up_to": 2500000, "including": false, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Property-EME-Affidavit-Template.pdf"},
+      "middle": {"up_to": 35000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Property-QSE-Affidavit-Template.pdf"}
+    },
+    "tourism": {
+      "label": "Tourism (accommodation, restaurants, travel, tours)", "levels": "general", "prints_more_than_51": true,
+      "small": {"up_to": 5000000, "including": true, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Tourism-EME-Affidavit-Template.pdf"},
+      "middle": {"up_to": 45000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Tourism-QSE-Affidavit-Template.pdf"}
+    },
+    "transport": {
+      "label": "Transport", "levels": "general",
+      "no_affidavit": "The transport sector has no affidavit of its own on the B-BBEE Commission's page. The Commission's guide lets a small transport business choose between a letter from its accounting officer and a verification agency."
+    },
+    "legal": {
+      "label": "Law firm or advocate", "levels": "general",
+      "no_affidavit": "The High Court set the Legal Sector Code aside (reported 8 October 2026), so which form a law firm uses is not settled. The B-BBEE Commission can say what it accepts today."
+    }
+  }
+}

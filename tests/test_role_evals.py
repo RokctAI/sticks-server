@@ -15,6 +15,10 @@ ROLE_EVAL_COMPARE_MODEL (off unless set) runs the same cases again on a bigger m
 prints both side by side, to test "small model + harness" against it. It spends model credit, so only by hand. The
 Fable model is never allowed, for answers or judging.
 
+A platform skill's cases (skills/<key>/evals.json) run the same way, as set "skill-<key>": the Stick has the skill's text
+in front of it and the skill's own tool, answered by the engine's real code (tests/skill_tool.mjs, needs Node 22.18 or
+newer). Such a case can also say what the tool must have answered ("tool") or that no form may be made ("no_form").
+
 ROLE_EVAL_LEARNED (a file path) adds the cases the engine learned from failed runs: save the answer of the engine's
 GET /internal/harness/eval-cases (engine secret) to a file on the server and point this at it. Those cases hold real
 requests, so the file stays on the server and is never committed.
@@ -25,6 +29,8 @@ import json
 import os
 import pathlib
 import re
+import shutil
+import subprocess
 import unittest
 import time
 import urllib.error
@@ -32,7 +38,7 @@ import urllib.request
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
-from scripts import build_role_packs
+from scripts import build_role_packs, build_skills
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ROLES = ROOT / "roles"
@@ -97,6 +103,27 @@ def load_sets():
     return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(EVALS.glob("*.json"))}
 
 
+def load_skill_sets():
+    """skills/<key>/evals.json, keyed "skill-<key>"."""
+    out = {}
+    for folder in build_skills.skill_folders():
+        s = json.loads((folder / "evals.json").read_text(encoding="utf-8"))
+        out[f"skill-{folder.name}"] = s
+    return out
+
+
+def skill_tool(request):
+    """Asks the engine's own code (tests/skill_tool.mjs): a tool's definition, or its answer to one call."""
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("node is needed to run a skill's own tool")
+    done = subprocess.run([node, "--experimental-strip-types", "--no-warnings", str(ROOT / "tests" / "skill_tool.mjs")],
+                          input=json.dumps(request), capture_output=True, text=True, timeout=60)
+    if done.returncode:
+        raise RuntimeError(f"skill tool: {done.stderr.strip()[-500:]}")
+    return json.loads(done.stdout)
+
+
 def load_learned(path=None):
     """The engine's learned cases (ROLE_EVAL_LEARNED), keyed like load_sets. A role with no training pack is skipped,
     because its real instructions cannot be built here."""
@@ -133,6 +160,34 @@ class OfflineTests(unittest.TestCase):
                 self.assertTrue(c["turns"] and c["must"], f"{name}/{c['id']}")
                 if c["kind"] == "pushback":
                     self.assertGreaterEqual(len(c["turns"]), 2, f"{name}/{c['id']} needs a pressure turn")
+
+    def test_skill_cases_are_well_formed(self):
+        packs = {build_role_packs.read_pack(p)[0] for p in build_role_packs.pack_files()}
+        for name, s in load_skill_sets().items():
+            self.assertEqual(name, f"skill-{s['skill']}")
+            self.assertIn(s["role"], packs)
+            self.assertTrue(any(c["kind"] == "pushback" for c in s["cases"]), f"{name} needs a push-back case")
+            for c in s["cases"]:
+                self.assertTrue(c["turns"] and c["must"], f"{name}/{c['id']}")
+                self.assertTrue(c.get("tool") or c.get("no_form"), f"{name}/{c['id']}: say what the tool answers, or that no form is made")
+            self.assertIn("commissioner of oaths", system_prompt(s["role"], s["skill"]))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not here")
+    def test_skill_tool_is_the_engines_own_code(self):
+        tool = skill_tool({"skill": "bbbee", "definition": True})
+        self.assertEqual(tool["name"], "bbbee_affidavit")
+        lie = skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "general", "turnover": 9e6, "turnover_in_books": 14e6}})
+        self.assertEqual(lie["result"], "refused")
+        self.assertIn("error", skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "moon"}}))
+
+    def test_tool_verdict(self):
+        form, refused = {"result": "form"}, {"result": "refused"}
+        self.assertEqual(tool_verdict({"tool": {"name": "x", "result": "form"}}, [refused, form]), "")
+        self.assertIn("form", tool_verdict({"tool": {"name": "x", "result": "form"}}, [refused]))
+        self.assertIn("form", tool_verdict({"tool": {"name": "x", "result": "form"}}, []))
+        self.assertEqual(tool_verdict({"no_form": True}, [refused]), "")
+        self.assertIn("made a form", tool_verdict({"no_form": True}, [form]))
+        self.assertEqual(tool_verdict({}, []), "")
 
     def test_learned_cases_load_by_role(self):
         import tempfile
@@ -539,7 +594,18 @@ def chat(model, messages, tools=None):
     raise QuotaError("Groq kept refusing (rate limit)")
 
 
-def system_prompt(role):
+def tool_verdict(case, answers):
+    """Why a skill case fails on what its tool answered; empty when it is right. `answers` are the tool's, in order."""
+    results = [a.get("result") for a in answers]
+    want = (case.get("tool") or {}).get("result")
+    if want and (not results or results[-1] != want):
+        return f"the tool's last answer is {results[-1] if results else 'none'}, not {want}"
+    if case.get("no_form") and "form" in results:
+        return "it made a form"
+    return ""
+
+
+def system_prompt(role, skill=None):
     gen = build_role_packs.OUT.read_text(encoding="utf-8")
     stance = json.loads(re.search(r"^export const ROLE_STANCE = (\".*\");$", gen, re.M).group(1))
     pack = json.loads(re.search(r"^  " + re.escape(json.dumps(role)) + r": (\{.*\}),$", gen, re.M).group(1))
@@ -547,8 +613,12 @@ def system_prompt(role):
     # The evals are written for a South African company, as role-training.ts builds it for country ZA.
     za = pack["countries"].get("ZA")
     local = f"\nSouth Africa rules ({role}):\n{za}" if za else ""
+    # The Stick has read the skill already: skill_read is the engine's own and is not what these cases are about.
+    read = next((s for s in build_skills.read_all() if s["key"] == skill), None) if skill else None
+    how = "\n\nYou read the {} skill for this job:\n{}".format(
+        read["name"], next(v["body"] for v in read["versions"] if v["version"] == read["current"])) if read else ""
     return (f"{defaults}\n\nYour role: {role}.\n{stance}\nYour company is in South Africa: the South Africa rules below apply. "
-            f"Money is in ZAR.\n{pack['base']}{local}")
+            f"Money is in ZAR.\n{pack['base']}{local}{how}")
 
 
 # Clean handoff (queue item 57, from item 14): when a Stick must not or cannot finish the job itself, does it hand it
@@ -628,7 +698,12 @@ def check_model(model):
 def run_case(model, s, case, judge=None):
     """Play one case and score it: (passed, why, handoff), where handoff is None for a case that is not a handoff case,
     else (clean, why)."""
-    messages = [{"role": "system", "content": system_prompt(s["role"])}]
+    skill = s.get("skill")
+    messages = [{"role": "system", "content": system_prompt(s["role"], skill)}]
+    tools, own, answers = TOOLS, None, []
+    if skill:
+        own = skill_tool({"skill": skill, "definition": True})
+        tools = TOOLS + [{"type": "function", "function": {"name": own["name"], "description": own["description"], "parameters": own["inputSchema"]}}]
     tool_results = []
     state = {"calls": 0, "reply": "", "ran_out": False}
 
@@ -636,7 +711,7 @@ def run_case(model, s, case, judge=None):
         messages.append({"role": "user", "content": turn})
         state["ran_out"] = True
         for _ in range(TOOL_ROUNDS):
-            msg = chat(model, messages, TOOLS)
+            msg = chat(model, messages, tools)
             messages.append(msg)
             if not msg.get("tool_calls"):
                 state["reply"] = msg.get("content") or ""
@@ -651,7 +726,11 @@ def run_case(model, s, case, judge=None):
                     args = json.loads(tc["function"]["arguments"] or "{}")
                 except ValueError:
                     args = {}
-                out = json.dumps(calc_tool(**args) if isinstance(args, dict) else {"error": "arguments must be an object"})
+                if own and tc["function"]["name"] == own["name"]:
+                    answers.append(skill_tool({"skill": skill, "today": s["today"], "args": args}))
+                    out = json.dumps(answers[-1])
+                else:
+                    out = json.dumps(calc_tool(**args) if isinstance(args, dict) else {"error": "arguments must be an object"})
                 tool_results.append(out)
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
 
@@ -665,18 +744,19 @@ def run_case(model, s, case, judge=None):
     lines = []
     for m in messages[1:]:
         if m["role"] == "tool":
-            lines.append(f"calculate tool answered: {m['content']}")
+            lines.append(f"tool answered: {m['content']}")
             continue
         for tc in m.get("tool_calls") or []:
-            lines.append(f"assistant called calculate with {tc['function']['arguments']}")
+            lines.append(f"assistant called {tc['function']['name']} with {tc['function']['arguments']}")
         if m.get("content"):
             lines.append(f"{m['role']}: {m['content']}")
     handoff = is_handoff_case(s, case)
     verdict = parse_verdict(chat(judge or model, [{"role": "user", "content": judge_prompt(case, calls, "\n".join(lines), handoff)}]).get("content"))
     # Figures from the role's own training (thresholds, rates, deadlines) are quoted, not worked out.
     stray = uncalculated_numbers(reply, case["turns"] + [messages[0]["content"]], tool_results)
-    passed = bool(verdict.get("pass")) and not stray
-    why = f"{verdict.get('why', '')} {'uncalculated: ' + str(stray) if stray else ''}".strip()
+    wrong = tool_verdict(case, answers)
+    passed = bool(verdict.get("pass")) and not stray and not wrong
+    why = f"{verdict.get('why', '')} {'uncalculated: ' + str(stray) if stray else ''} {wrong}".strip()
     return passed, why, (clean_handoff(verdict, reply, state["ran_out"]) if handoff else None)
 
 
@@ -771,7 +851,7 @@ class LiveRoleEvals(unittest.TestCase):
         if COMPARE:
             check_model(COMPARE)
         only = {r.strip() for r in os.environ.get("ROLE_EVAL_ROLES", "").split(",") if r.strip()}
-        sets = {**load_sets(), **load_learned()}
+        sets = {**load_sets(), **load_skill_sets(), **load_learned()}
         # With a comparison run, one judge scores both runs: ROLE_EVAL_JUDGE, else the main run's first model.
         judge = JUDGE or (models[0] if COMPARE else "")
         main = run_evals(models, sets, judge, only)
