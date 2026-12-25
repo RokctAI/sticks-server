@@ -46,23 +46,51 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24.24"
-      - name: TEMPORARY which test models answer now
+      - name: TEMPORARY the board seats before and after, on a test model that answers now
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
+          PYTHONUNBUFFERED: "1"
         run: |
-          python - <<'E'
-          import json, urllib.request, urllib.error
+          cat > /tmp/compare.py <<'E'
+          import json, os, re, subprocess, sys, urllib.request, urllib.error
+          sys.path.insert(0, os.getcwd())
           from tests.test_role_evals import BASE, HEADERS
-          ms = json.loads(urllib.request.urlopen(urllib.request.Request(f"{BASE}/models", headers=HEADERS), timeout=30).read())["data"]
-          for m in sorted(x["id"] for x in ms if x.get("active", True)):
-              if any(w in m for w in ("whisper", "guard", "tts", "orpheus", "safeguard")): continue
-              body = {"model": m, "messages": [{"role": "user", "content": "Say yes."}], "max_tokens": 200}
+          def ask(path, body=None):
+              data = json.dumps(body).encode() if body else None
+              return urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, headers=HEADERS), timeout=60)
+          tool = [{"type": "function", "function": {"name": "calculate", "description": "Sum", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}]
+          answers = []
+          for m in sorted(x["id"] for x in json.loads(ask("/models").read())["data"]):
+              if any(w in m for w in ("whisper", "guard", "tts", "orpheus", "allam", "compound")): continue
               try:
-                  r = urllib.request.urlopen(urllib.request.Request(f"{BASE}/chat/completions", data=json.dumps(body).encode(), headers=HEADERS), timeout=60)
-                  print("SERVES", m, {k: v for k, v in r.headers.items() if k.lower().startswith("x-ratelimit")})
+                  r = ask("/chat/completions", {"model": m, "messages": [{"role": "user", "content": "Say yes."}], "tools": tool, "max_tokens": 300})
+                  print("SERVES", m, {k: v for k, v in r.headers.items() if k.lower().startswith("x-ratelimit")}, flush=True)
+                  answers.append(m)
               except urllib.error.HTTPError as e:
-                  print("NO", m, e.code, e.read().decode(errors="replace")[:300])
+                  print("NO", m, e.code, e.read().decode(errors="replace")[:300], flush=True)
+          order = ("gpt-oss-120b", "kimi", "llama-4", "qwen", "70b", "gpt-oss-20b", "")
+          answers.sort(key=lambda m: next(i for i, w in enumerate(order) if w in m))
+          path = "skills/board-knowledge/evals.json"
+          whole = json.load(open(path))
+          def play(m, how, cases):
+              json.dump({**whole, "cases": cases}, open(path, "w"))
+              print(f"=== {how} [{m}]", flush=True)
+              env = {**os.environ, "ROLE_EVAL_MODEL": m, "ROLE_EVAL_JUDGE": m, "ROLE_EVAL_ROLES": "skill-board-knowledge", "ROLE_EVAL_BOARD": "before" if how == "BEFORE" else ""}
+              p = subprocess.Popen([sys.executable, "-m", "unittest", "tests.test_role_evals.LiveRoleEvals", "-v"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              ended = False
+              for line in p.stdout:
+                  print(line, end="", flush=True)
+                  if line.startswith("SUMMARY"): ended = "stopped early" not in line
+              p.wait()
+              return ended
+          seats = [c for c in whole["cases"] if c.get("seat")]
+          law = [c for c in whole["cases"] if not c.get("seat")]
+          for m in answers:
+              if play(m, "AFTER", seats) and play(m, "BEFORE", seats):
+                  play(m, "LAW", law)
+                  break
           E
+          python /tmp/compare.py
       - name: Run the role evals
         if: ${{ inputs.roles != 'none' }}
         env:
