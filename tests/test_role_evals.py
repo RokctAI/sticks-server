@@ -585,6 +585,8 @@ def chat(model, messages, tools=None):
                 raise QuotaError(f"Groq does not serve {model}") from e
             if e.code == 400 and attempt < 5:  # Groq answers 400 when the model writes a broken tool call; try again
                 continue
+            if e.code == 400:  # Says what was wrong, with the call the model wrote: the cases hold made-up businesses only
+                raise RuntimeError(f"Groq answered 400: {e.read().decode(errors='replace')[:1500]}") from e
             if e.code != 429 and e.code < 500:
                 raise
             wait = float(e.headers.get("retry-after") or 2 ** attempt)

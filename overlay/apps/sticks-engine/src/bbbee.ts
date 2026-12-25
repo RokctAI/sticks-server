@@ -111,8 +111,8 @@ export const BBBEE_TOOL = {
           name: str(),
           share: { type: "number", description: "Percent, as the owner says" },
           share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement you saw" },
-          black: { type: "number", description: "100 or 0 for a person, by the owner's own answer; for a company or trust the percent on its own B-BBEE paper. Leave out when nobody answered" },
-          black_women: { type: "number", description: "The part of black that is women, same scale" },
+          black_percent: { type: "number", description: "A number, never true or false: 100 or 0 for a person, by the owner's own answer; for a company or trust the percent on its own B-BBEE paper. Leave out when nobody answered" },
+          black_women_percent: { type: "number", description: "The part of black_percent that is women, same scale" },
           groups: { type: "array", items: { type: "string", enum: ["youth", "disabled", "unemployed", "rural", "military_veteran"] }, description: "Only when the owner answered; an empty list means none" },
           company: { type: "boolean", description: "True when this owner is a company or trust" },
         },
@@ -182,9 +182,9 @@ export function readFacts(raw: unknown, rules: BbbeeRules): BbbeeFacts {
     const name = text(o.name) ?? `owner ${i + 1}`;
     const share = amount(o.share, `${name}'s share`, 100);
     if (share === undefined) throw new BbbeeError(`${name} needs a share, in percent.`);
-    const black = typeof o.black === "boolean" ? (o.black ? 100 : 0) : amount(o.black, `${name}'s black`, 100);
-    const women = typeof o.black_women === "boolean" ? (o.black_women ? 100 : 0) : amount(o.black_women, `${name}'s black_women`, 100);
-    if (black !== undefined && women !== undefined && women > black) throw new BbbeeError(`${name}: black_women can't be more than black.`);
+    const black = typeof o.black_percent === "boolean" ? (o.black_percent ? 100 : 0) : amount(o.black_percent, `${name}'s black_percent`, 100);
+    const women = typeof o.black_women_percent === "boolean" ? (o.black_women_percent ? 100 : 0) : amount(o.black_women_percent, `${name}'s black_women_percent`, 100);
+    if (black !== undefined && women !== undefined && women > black) throw new BbbeeError(`${name}: black_women_percent can't be more than black_percent.`);
     return {
       name,
       share,

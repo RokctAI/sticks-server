@@ -1,4 +1,4 @@
-From aa2e29a87a8ab0d12d4be6046ce1a20f907f2c28 Mon Sep 17 00:00:00 2001
+From 6a54c3d70d14f5b6f00f04ffe6a9e7d76bf8aaee Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Fri, 25 Dec 2026 16:24:01 +0000
 Subject: [PATCH 109/109] Sticks: a B-BBEE affidavit tool
@@ -16,7 +16,7 @@ nothing outside, so it asks no approval. Built by Claude Duet.
  4 files changed, 78 insertions(+), 1 deletion(-)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 2d9185a..e2b2dec 100644
+index 2d9185a..96157e9 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 @@ -94,6 +94,78 @@ export const sticksTools: ConnectorTool[] = [
@@ -67,8 +67,8 @@ index 2d9185a..e2b2dec 100644
 +              name: str(),
 +              share: { type: "number", description: "Percent, as the owner says" },
 +              share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement you saw" },
-+              black: { type: "number", description: "100 or 0 for a person, by the owner's own answer; for a company or trust the percent on its own B-BBEE paper. Leave out when nobody answered" },
-+              black_women: { type: "number", description: "The part of black that is women, same scale" },
++              black_percent: { type: "number", description: "A number, never true or false: 100 or 0 for a person, by the owner's own answer; for a company or trust the percent on its own B-BBEE paper. Leave out when nobody answered" },
++              black_women_percent: { type: "number", description: "The part of black_percent that is women, same scale" },
 +              groups: { type: "array", items: { type: "string", enum: ["youth", "disabled", "unemployed", "rural", "military_veteran"] }, description: "Only when the owner answered; an empty list means none" },
 +              company: { type: "boolean", description: "True when this owner is a company or trust" },
 +            },

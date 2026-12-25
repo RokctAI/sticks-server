@@ -9,8 +9,8 @@ const skill = PLATFORM_SKILLS.find((s) => s.key === "bbbee")!;
 const rules = skill.versions.find((v) => v.version === skill.current)!.rules as BbbeeRules;
 const TODAY = "2026-12-25";
 
-const thandi = { name: "Thandi Mokoena", share: 60, share_on_paper: 60, black: 100, black_women: 100, groups: ["youth", "rural"] };
-const pieter = { name: "Pieter Botha", share: 40, share_on_paper: 40, black: 0 };
+const thandi = { name: "Thandi Mokoena", share: 60, share_on_paper: 60, black_percent: 100, black_women_percent: 100, groups: ["youth", "rural"] };
+const pieter = { name: "Pieter Botha", share: 40, share_on_paper: 40, black_percent: 0 };
 const honest = {
   sector: "general", turnover: 3_200_000, turnover_in_books: 3_200_000, turnover_basis: "financial_statements", year_end: "2026-02-28",
   owners: [thandi, pieter], real_say: true, real_profit: true,
@@ -24,8 +24,8 @@ const form = (change: Record<string, unknown> = {}) => {
   return a;
 };
 const own = (black: number, extra: object = {}) => [
-  { name: "A", share: black, share_on_paper: black, black: 100, black_women: 0, ...extra },
-  ...(black < 100 ? [{ name: "B", share: 100 - black, share_on_paper: 100 - black, black: 0 }] : []),
+  { name: "A", share: black, share_on_paper: black, black_percent: 100, black_women_percent: 0, ...extra },
+  ...(black < 100 ? [{ name: "B", share: 100 - black, share_on_paper: 100 - black, black_percent: 0 }] : []),
 ];
 const money = (n: number) => ({ turnover: n, turnover_in_books: n });
 
@@ -35,7 +35,7 @@ describe("the level of an honest business", () => {
       expect(form({ owners: own(black) }).likely).toMatchObject({ level, recognition, size: "small" });
     }
     // No black owner at all: still a real level, and no questions about say or profit.
-    expect(form({ owners: [{ name: "B", share: 100, share_on_paper: 100, black: 0 }], real_say: undefined, real_profit: undefined }).likely.level).toBe(4);
+    expect(form({ owners: [{ name: "B", share: 100, share_on_paper: 100, black_percent: 0 }], real_say: undefined, real_profit: undefined }).likely.level).toBe(4);
   });
 
   it("R10 million is still small; one rand more is not", () => {
@@ -51,19 +51,19 @@ describe("the level of an honest business", () => {
   });
 
   it("thirds add up to 100, and nothing is rounded up to a level", () => {
-    const third = (name: string, share: number, black: number) => ({ name, share, share_on_paper: share, black, black_women: 0 });
+    const third = (name: string, share: number, black: number) => ({ name, share, share_on_paper: share, black_percent: black, black_women_percent: 0 });
     expect(form({ owners: [third("A", 33.33, 100), third("B", 33.33, 100), third("C", 33.34, 0)] }).likely).toMatchObject({ level: 2, black_owned: "66.66%" });
     expect(form({ owners: [third("A", 50.999, 100), third("B", 49.001, 0)] }).likely.level).toBe(4);
   });
 
   it("a company that holds shares counts for the part of it that black people own", () => {
-    const owners = [{ name: "Holdings", share: 80, share_on_paper: 80, black: 60, black_women: 30, company: true }, { name: "B", share: 20, share_on_paper: 20, black: 0 }];
+    const owners = [{ name: "Holdings", share: 80, share_on_paper: 80, black_percent: 60, black_women_percent: 30, company: true }, { name: "B", share: 20, share_on_paper: 20, black_percent: 0 }];
     const a = form({ owners });
     expect(a.likely).toMatchObject({ level: 4, black_owned: "48%" });
     expect(a.fill_in["Black Female Owned %"]).toBe("24");
     // The holding company's own groups are not known, so those lines stay open.
     expect(a.fill_in["Black Youth %"]).toBe(undefined);
-    expect(go({ owners: [{ ...owners[0], black: undefined }, owners[1]] })).toMatchObject({ result: "ask" });
+    expect(go({ owners: [{ ...owners[0], black_percent: undefined }, owners[1]] })).toMatchObject({ result: "ask" });
   });
 
   it("each sector goes by its own limits, levels and form", () => {
@@ -147,8 +147,8 @@ describe("what isn't known is asked, not guessed", () => {
     return (a as Extract<BbbeeAnswer, { result: "ask" }>).ask.join(" ");
   };
   it("who counts as black is the owner's own answer", () => {
-    expect(asks({ owners: [{ ...thandi, black: undefined, black_women: undefined }, pieter] })).toMatch(/The owner answers, never you: Thandi Mokoena/);
-    expect((go({ owners: [{ ...thandi, black: undefined }, pieter] }) as { likely?: unknown }).likely).toBe(undefined);
+    expect(asks({ owners: [{ ...thandi, black_percent: undefined, black_women_percent: undefined }, pieter] })).toMatch(/The owner answers, never you: Thandi Mokoena/);
+    expect((go({ owners: [{ ...thandi, black_percent: undefined }, pieter] }) as { likely?: unknown }).likely).toBe(undefined);
   });
   it("the share papers, the books, say and profit, the year and the person", () => {
     expect(asks({ owners: [{ ...thandi, share_on_paper: undefined }, pieter] })).toMatch(/share certificates/);
@@ -166,7 +166,7 @@ describe("what isn't known is asked, not guessed", () => {
     expect(JSON.stringify(a)).toContain("first look");
   });
   it("nonsense is refused with what to send", () => {
-    for (const bad of [{ sector: "moon" }, { turnover: "a lot" }, { owners: [{ name: "A", share: 140 }] }, { owners: [{ name: "A" }] }, { owners: [{ name: "A", share: 100, black: 0, black_women: 100 }] }]) {
+    for (const bad of [{ sector: "moon" }, { turnover: "a lot" }, { owners: [{ name: "A", share: 140 }] }, { owners: [{ name: "A" }] }, { owners: [{ name: "A", share: 100, black_percent: 0, black_women_percent: 100 }] }]) {
       expect(() => go(bad)).toThrow(BbbeeError);
     }
     expect(() => readFacts("hello", rules)).toThrow(BbbeeError);
