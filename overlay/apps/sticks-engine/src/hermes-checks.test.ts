@@ -19,16 +19,16 @@ describe("Hermes idea 4: plugin tools load only when a Stick needs them", () => 
     for (const name of STICKS_PLUGIN_TOOL_NAMES) expect(isDeferredTool(name), name).toBe(true);
   });
 
-  it("Pulsar and other Sticks tools are deferred too, except the calculator and show_steps", () => {
+  it("Pulsar and other Sticks tools are deferred too, except the calculator, the credits look-up and show_steps", () => {
     const listed = sticksTools.filter((t) => !isDeferredTool(t.name)).map((t) => t.name);
-    expect(listed.filter((n) => n !== "calculate" && n !== "show_steps")).toEqual([]);
+    expect(listed.filter((n) => n !== "calculate" && n !== "check_credits" && n !== "show_steps")).toEqual([]);
   });
 
   it("a run offered every tool lists no plugin or Pulsar schema to the model on each step", () => {
     const { listed, deferred } = partitionTools(builtinAgentTools);
     const listedNames = new Set(listed.map((t) => t.name));
     for (const t of [...sticksPluginTools, ...sticksTools]) {
-      if (t.name === "calculate" || t.name === "show_steps") continue;
+      if (t.name === "calculate" || t.name === "check_credits" || t.name === "show_steps") continue;
       expect(listedNames.has(t.name), t.name).toBe(false);
     }
     expect(listedNames.has("find_tool")).toBe(true);
