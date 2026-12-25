@@ -15,7 +15,7 @@ const TZ = "Africa/Johannesburg";
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 type Row = Record<string, unknown>;
 
-function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean } = {}) {
+function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean; knowledge?: BoardDeps["knowledge"]; accounts?: BoardDeps["accounts"] } = {}) {
   const notes: Record<string, { content: string; at: Date }> = {};
   const setNote = (k: string, content: string, at = new Date("2026-01-01T00:00:00Z")) => { notes[k] = { content, at }; };
   for (const [k, v] of Object.entries(opts.notes ?? {})) setNote(k, v);
@@ -56,6 +56,8 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     postNote: async (_s, text) => { posted.push(text); },
     onboarding: async () => onboarding,
     opportunities: async () => opportunities,
+    knowledge: opts.knowledge ?? (async () => () => ""),
+    accounts: opts.accounts ?? (async () => {}),
     timezone: TZ,
   };
   return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes, setOnboarding: (x: OnboardingState) => { onboarding = x; } };
@@ -122,6 +124,36 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(chair).toContain("1. Open actions from the last minutes");
     expect(chair).toContain("Agreed: cut costs.");
     expect(chair).toContain("item by item");
+  });
+
+  it("each member knows its own seat, and has its account before the chair starts (Ray 2026-12-25)", async () => {
+    const order: string[] = [];
+    const f = fakeDeps({
+      notes: { [`cos:${BOARD_CALLS_PATH}`]: "directors: buy a second truck" },
+      knowledge: async (_lead, sitting) => (seat) => `KNOWS ${sitting.board}.${seat}`,
+      accounts: async () => void order.push(`accounts for ${f.bots.length - 1}`),
+    });
+    const start = f.deps.startStick;
+    f.deps.startStick = async (s, prompt) => (order.push(`start ${f.bots.find((b) => b.id === s.id)?.name ?? s.id}`), start(s, prompt));
+    await boardsPass(f.deps, WED);
+    expect(f.started[0]!.prompt).toContain("what the company owes");
+    await boardsPass(f.deps, later(3_700_000));
+    expect(order).toEqual(["start cos", "accounts for 4", "start Board chair"]);
+    const card = (name: string) => String(f.bots.find((b) => b.name === name)!.instructions);
+    expect(card("Finance & audit")).toContain("KNOWS directors.finance");
+    expect(card("Finance & audit")).toContain("never name the engine");
+    expect(card("Risk & compliance")).toContain("KNOWS directors.risk");
+    // A proxy speaks from its permanent Stick's brief, not from a seat.
+    expect(card(CHIEF_PROXY_SEAT.name)).not.toContain("KNOWS");
+  });
+
+  it("a board still sits when the knowledge or the accounts can't be had", async () => {
+    const no = async () => { throw new Error("no"); };
+    const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "directors: buy a second truck" }, knowledge: no, accounts: no });
+    await boardsPass(f.deps, WED);
+    await boardsPass(f.deps, later(3_700_000));
+    expect(f.bots.some((b) => b.name === "Finance & audit")).toBe(true);
+    expect(f.started).toHaveLength(2);
   });
 
   it("the hub team's advisory board sits without its Funding seat (Ray 2026-12-23: the senior chief shows no opportunities)", async () => {

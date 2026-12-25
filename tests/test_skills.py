@@ -92,11 +92,15 @@ class SkillsTest(unittest.TestCase):
                                  f"{name} was released: make a new version")
 
     def test_due_after_its_days_and_not_before(self):
+        for other in [p for p in self.root.iterdir() if p.is_dir() and p.name != "bbbee"]:
+            shutil.rmtree(other)
         self.assertEqual(skills_due.due(datetime.date(2027, 3, 24), self.root), [])
         got = skills_due.due(datetime.date(2027, 3, 25), self.root)
         self.assertEqual([(s["key"], s["checked"]) for s in got], [("bbbee", "2026-12-25")])
 
     def test_one_queue_item_until_it_is_checked_again(self):
+        for other in [p for p in self.root.iterdir() if p.is_dir() and p.name != "bbbee"]:
+            shutil.rmtree(other)
         today = datetime.date(2027, 4, 5)
         once = skills_due.add_items(QUEUE, skills_due.due(today, self.root), today)
         self.assertIn("\n16. **Read the rules of the B-BBEE skill again**", once)

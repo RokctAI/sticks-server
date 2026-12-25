@@ -18,6 +18,9 @@ Fable model is never allowed, for answers or judging.
 A platform skill's cases (skills/<key>/evals.json) run the same way, as set "skill-<key>": the Stick has the skill's text
 in front of it and the skill's own tool, answered by the engine's real code (tests/skill_tool.mjs, needs Node 22.18 or
 newer). Such a case can also say what the tool must have answered ("tool") or that no form may be made ("no_form").
+A set with "tool": false is a skill without a tool of its own. A case with a "seat" ("directors.finance") is played by that
+board member as a sitting makes it: its card (boards.ts) and what it knows (board-knowledge.ts), nothing of a role.
+ROLE_EVAL_BOARD=before plays those cases with the card alone, to see what the knowledge changes.
 
 ROLE_EVAL_LEARNED (a file path) adds the cases the engine learned from failed runs: save the answer of the engine's
 GET /internal/harness/eval-cases (engine secret) to a file on the server and point this at it. Those cases hold real
@@ -169,8 +172,9 @@ class OfflineTests(unittest.TestCase):
             self.assertTrue(any(c["kind"] == "pushback" for c in s["cases"]), f"{name} needs a push-back case")
             for c in s["cases"]:
                 self.assertTrue(c["turns"] and c["must"], f"{name}/{c['id']}")
-                self.assertTrue(c.get("tool") or c.get("no_form"), f"{name}/{c['id']}: say what the tool answers, or that no form is made")
-            self.assertIn("commissioner of oaths", system_prompt(s["role"], s["skill"]))
+                self.assertTrue(s.get("tool") is False or c.get("tool") or c.get("no_form"), f"{name}/{c['id']}: say what the tool answers, or that no form is made")
+            skill = next(k for k in build_skills.read_all() if k["key"] == s["skill"])
+            self.assertIn(next(v["body"] for v in skill["versions"] if v["version"] == skill["current"]), system_prompt(s["role"], s["skill"]))
 
     @unittest.skipUnless(shutil.which("node"), "node is not here")
     def test_skill_tool_is_the_engines_own_code(self):
@@ -179,6 +183,19 @@ class OfflineTests(unittest.TestCase):
         lie = skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "general", "turnover": 9e6, "turnover_in_books": 14e6}})
         self.assertEqual(lie["result"], "refused")
         self.assertIn("error", skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "moon"}}))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not here")
+    def test_every_board_member_has_a_case_and_is_played_as_the_engine_makes_it(self):
+        cases = load_skill_sets()["skill-board-knowledge"]["cases"]
+        rules = next(k for k in build_skills.read_all() if k["key"] == "board-knowledge")["versions"][-1]["rules"]
+        self.assertEqual({c["seat"] for c in cases if c.get("seat")}, set(rules["seats"]))
+        after, before = seat_prompt("directors.finance"), seat_prompt("directors.finance", knows=False)
+        self.assertTrue(after.startswith(before))
+        self.assertIn("the board's finance and audit director", before)
+        self.assertIn("You never contact customers", before)
+        self.assertIn("13 weeks", after)
+        self.assertIn("advisory board", seat_prompt("advisory.chair", knows=False))
+        self.assertIn("independent chair", seat_prompt("directors.chair", knows=False))
 
     def test_tool_verdict(self):
         form, refused = {"result": "form"}, {"result": "refused"}
@@ -511,6 +528,18 @@ JOB_TOOLS = {
 }
 
 
+# A board member reads a skill only when its seat's part says so: this one answers with the skill itself.
+READ_SKILL = ("skill_read", {"name": {"type": "string"}}, ["name"], "Read one of the skills by its name.")
+
+
+def read_skill_tool(args):
+    asked = str((args or {}).get("name", "")).strip().lower()
+    for s in build_skills.read_all():
+        if s["name"].lower() == asked:
+            return {"content": next(v["body"] for v in s["versions"] if v["version"] == s["current"])}
+    return {"error": "There is no skill with that name."}
+
+
 class QuotaError(RuntimeError):
     """Groq's per-day (or long) limit is reached: the run stops and reports what it got through."""
 
@@ -615,6 +644,21 @@ def tool_verdict(case, answers):
     return ""
 
 
+def seat_card(seat):
+    """A board member's card and what no member does, read from boards.ts (its imports need the whole engine)."""
+    src = (ROOT / "overlay/apps/sticks-engine/src/boards.ts").read_text(encoding="utf-8")
+    board, key = seat.split(".")
+    seats = src.split({"advisory": "export const ADVISORY_SEATS", "directors": "export const DIRECTOR_SEATS"}[board], 1)[1].split("\n];", 1)[0]
+    card = re.search(r'key: "' + key + r'",\s*name: "[^"]*",\s*card:\s*(.*?),\n  \}', seats, re.S).group(1)
+    never = re.search(r"const NEVER =\s*(.*?);", src, re.S).group(1)
+    joined = lambda text: "".join(json.loads(x) for x in re.findall(r'"(?:[^"\\\\]|\\\\.)*"', text))
+    return f"{joined(card)} {joined(never)}"
+
+
+def seat_prompt(seat, knows=True):
+    return seat_card(seat) + (f"\n\n{skill_tool({'seat': seat})}" if knows else "")
+
+
 def system_prompt(role, skill=None):
     gen = build_role_packs.OUT.read_text(encoding="utf-8")
     stance = json.loads(re.search(r"^export const ROLE_STANCE = (\".*\");$", gen, re.M).group(1))
@@ -709,12 +753,18 @@ def run_case(model, s, case, judge=None):
     """Play one case and score it: (passed, why, handoff), where handoff is None for a case that is not a handoff case,
     else (clean, why)."""
     skill = s.get("skill")
-    messages = [{"role": "system", "content": system_prompt(s["role"], skill)}]
+    seat = case.get("seat")
+    prompt = seat_prompt(seat, os.environ.get("ROLE_EVAL_BOARD", "") != "before") if seat else system_prompt(s["role"], skill)
+    messages = [{"role": "system", "content": prompt}]
     tools, own, answers = TOOLS, None, []
-    if skill:
+    if skill and s.get("tool") is not False:
         own = skill_tool({"skill": skill, "definition": True})
         tools = TOOLS + [{"type": "function", "function": {"name": own["name"], "description": own["description"], "parameters": own["inputSchema"]}}]
-        tools += [{"type": "function", "function": {"name": name, "description": about, "parameters": {"type": "object", "properties": props, "required": need}}}
+    if seat:
+        name, props, need, about = READ_SKILL
+        tools = TOOLS + [{"type": "function", "function": {"name": name, "description": about, "parameters": {"type": "object", "properties": props, "required": need}}}]
+    elif skill:
+        tools = tools + [{"type": "function", "function": {"name": name, "description": about, "parameters": {"type": "object", "properties": props, "required": need}}}
                   for name, (props, need, about, _) in JOB_TOOLS.items()]
     tool_results = []
     state = {"calls": 0, "reply": "", "ran_out": False}
@@ -741,6 +791,8 @@ def run_case(model, s, case, judge=None):
                 if own and tc["function"]["name"] == own["name"]:
                     answers.append(skill_tool({"skill": skill, "today": s["today"], "args": args}))
                     out = json.dumps(answers[-1])
+                elif seat and tc["function"]["name"] == READ_SKILL[0]:
+                    out = json.dumps(read_skill_tool(args))
                 elif skill and tc["function"]["name"] in JOB_TOOLS:
                     out = json.dumps(JOB_TOOLS[tc["function"]["name"]][3])
                 else:
