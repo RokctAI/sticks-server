@@ -46,7 +46,14 @@ jobs:
             echo "Files above have CRLF line endings; convert them to LF." >&2
             exit 1
           fi
-      - run: python -m pip install --quiet pyyaml
+      # openpyxl and poppler-utils: what a Stick opens an emailed file with (tests/test_open_file.py), as in the engine image.
+      - run: python -m pip install --quiet pyyaml openpyxl==3.0.9
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends poppler-utils
+      - name: Main, to see that no released skill version was edited (tests/test_skills.py)
+        run: git fetch --quiet --depth 1 origin main:refs/remotes/origin/main
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.24"
       - run: python -m unittest discover -s tests -t . -v
 
   engine:

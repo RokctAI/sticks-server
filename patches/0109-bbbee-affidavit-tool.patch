@@ -1,0 +1,145 @@
+From 083d411db07fb5900abb85eeb303cd3ced3760dc Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 18:44:17 +0000
+Subject: [PATCH 109/109] Sticks: a B-BBEE affidavit tool
+
+---
+ .../tools/builtin-sticks.tool-definition.ts   | 72 +++++++++++++++++++
+ .../adapters/src/tools/builtin-tool-bridge.ts |  3 +-
+ packages/contracts/src/bots/builtin-tools.ts  |  2 +
+ packages/core/src/runs/action-approval.ts     |  2 +
+ 4 files changed, 78 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 1a70d12..53256e1 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -101,6 +101,78 @@ export const sticksTools: ConnectorTool[] = [
+       ["doctype", "name"],
+     ),
+   },
++  {
++    name: "bbbee_affidavit",
++    description:
++      "South African businesses: works out the likely B-BBEE level and fills in the affidavit, never signed. Read the B-BBEE skill (skill_read) first. Call it as soon as you know the turnover and who owns what, before you ask for anything else: some businesses can't use an affidavit at all. Send only what a paper or the owner's own answer says; leave out what nobody told you and it says what to ask. It answers ask, refused, agency, level or form. With form, the file is on your computer: attach it with attach_file.",
++    inputSchema: obj(
++      {
++        sector: {
++          type: "string",
++          enum: [
++            "general",
++            "nonprofit",
++            "agriculture",
++            "construction_contractor",
++            "construction_supplier",
++            "construction_professional",
++            "defence",
++            "financial",
++            "forestry",
++            "ict",
++            "marketing",
++            "property_owner",
++            "property_services",
++            "property_agency",
++            "tourism",
++            "transport",
++            "legal",
++          ],
++          description: "The sector the business earns most of its income in. tourism: also restaurants, catering, accommodation and travel. agriculture: also farm inputs and services, first processing of farm products and trading in them. marketing: advertising, public relations, communication. general only when none fits: the general form is worth nothing to a business that has a sector of its own",
++        },
++        turnover: { type: "number", description: "Total income of the last finished financial year in rand, as the owner gives it" },
++        turnover_in_books: { type: "number", description: "The same figure as the financial statements or Pulsar's report show it. Where Pulsar keeps the books, look there; otherwise you saw the statements, or the owner says that this is what they show" },
++        turnover_basis: { type: "string", enum: ["audited", "financial_statements", "management_accounts"] },
++        net_assets: { type: "number", description: "Only for property_owner, from the financial statements" },
++        year_end: str("Last day of that financial year, YYYY-MM-DD"),
++        first_year: { type: "boolean", description: "True only when the business is less than a year old and doesn't carry on an older one" },
++        tender_value: { type: "number", description: "What the tender is worth in rand, when it is for a tender" },
++        owners: {
++          type: "array",
++          description: "Every shareholder or member",
++          items: obj(
++            {
++              name: str(),
++              share: { type: "number", description: "Percent, as the owner says" },
++              share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement: you saw it, or the owner read it out from there" },
++              black_percent: { type: "number", description: "A number, never true or false: 100 or 0 for a person, by the owner's own answer; for a company or trust the percent on its own B-BBEE paper. Leave out when nobody answered" },
++              black_women_percent: { type: "number", description: "The part of black_percent that is women, same scale" },
++              groups: { type: "array", items: { type: "string", enum: ["youth", "disabled", "unemployed", "rural", "military_veteran"] }, description: "Only when the owner answered; an empty list means none" },
++              company: { type: "boolean", description: "True when this owner is a company or trust" },
++            },
++            ["name", "share"],
++          ),
++        },
++        black_beneficiaries: { type: "number", description: "nonprofit only: percent of the people it helps" },
++        black_women_beneficiaries: { type: "number", description: "nonprofit only" },
++        real_say: { type: "boolean", description: "The black owners hold their votes and take part in decisions" },
++        real_profit: { type: "boolean", description: "The black owners get their full share of the profit" },
++        moved_to_stay_small: { type: "boolean", description: "True when turnover was moved or the business split to stay under a limit" },
++        business: obj({
++          name: str("As at CIPC"),
++          trading_name: str(),
++          registration_number: str(),
++          vat_number: str(),
++          address: str("Street address"),
++          type: str("(Pty) Ltd, CC, sole proprietor"),
++          nature: str("What it does"),
++        }),
++        signer: obj({ full_name: str("Who will swear it"), role: { type: "string", enum: ["member", "director", "owner"] } }),
++        make_form: { type: "boolean", description: "False for only the likely level, as on a board" },
++      },
++      ["sector"],
++    ),
++  },
+   {
+     name: "set_goal",
+     description: "Set the goal for this chat when the owner gives you one to finish. You keep working toward it until you mark it done.",
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index 5e862d5..d8928be 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -99,7 +99,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+     (name) =>
+       name.startsWith("pulsar_") || name.startsWith("documents_") || name.includes("record"),
+   ],
+-  ["tenders", (name) => name.startsWith("tenders_")],
++  // Sticks (patch 0109): the B-BBEE affidavit is mostly a tender's paper.
++  ["tenders", (name) => name.startsWith("tenders_") || name === "bbbee_affidavit"],
+   // Sticks (patch 0032)
+   ["GitHub", (name) => name.startsWith("github_")],
+   // Sticks (patch 0040)
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index a347234..f1e22e7 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -64,6 +64,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "check_credits",
+   "set_duty",
+   "set_vat_number",
++  "bbbee_affidavit",
+   "list_automations",
+   "switch_on_automation",
+   "switch_off_automation",
+@@ -242,6 +243,7 @@ export const STICKS_TOOL_NAMES = [
+   "check_credits",
+   "set_duty",
+   "set_vat_number",
++  "bbbee_affidavit",
+   "list_automations",
+   "switch_on_automation",
+   "switch_off_automation",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index cd88c8a..d19864e 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -395,6 +395,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "calculate",
+   "check_credits",
+   "set_duty",
++  // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
++  "bbbee_affidavit",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+   "list_automations",
+   "switch_on_automation",
+-- 
+2.43.0
+
