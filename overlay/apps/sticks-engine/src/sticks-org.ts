@@ -31,6 +31,7 @@ import { RUN_FROM_TABLE_SQL } from "./run-from.js";
 import { KEEP_GOING_TABLE_SQL } from "./keep-going.js";
 import { CREDIT_PAUSED_TABLE_SQL } from "./pulsar-credits.js";
 import { RECORD_REQUESTS_TABLE_SQL } from "./record-requests.js";
+import { OWN_TIMES_TABLE_SQL, SENT_MAIL_TABLE_SQL } from "./own-times.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 
 const ENGINE_TABLES: Record<string, string> = {
@@ -44,6 +45,8 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_record_requests: RECORD_REQUESTS_TABLE_SQL,
   sticks_v2_jobs: V2_JOBS_TABLE_SQL,
   sticks_v2_looks: V2_LOOKS_TABLE_SQL,
+  sticks_own_times: OWN_TIMES_TABLE_SQL,
+  sticks_sent_mail: SENT_MAIL_TABLE_SQL,
   sticks_guest: GUEST_TABLE_SQL,
 };
 

@@ -17,6 +17,8 @@ import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import type { NodeEnv } from "./serve.js";
 import { registerTenant } from "./tenants.js";
 import type { AnswerCard } from "./waiting.js";
+import { noteMail } from "./own-times.js";
+import type { PhoneNotes } from "./phone-notes.js";
 
 // Agent queue item 480, on a real Postgres: what the website's home reads. A question reaches only the person it was
 // asked of, a business's credits only its owner and admins, and every business's credits only the platform's owner.
@@ -230,10 +232,78 @@ describe("the website's home (agent queue item 480)", () => {
     expect((await get(owner)).asks.map((a) => a.message.runId)).toEqual([run.id]);
   }, 120_000);
 
+  // Ray 2026-12-25: "Yes, build all three".
+  it("lets a person approve a short email from the phone's notification, once, and gives them their morning brief", async () => {
+    await registerTenant(handles.sql, { tenant: "epsilon", site: "epsilon.usesticks.com", company: "Epsilon", publicKey: publicRaw });
+    const [owner, admin] = [await signIn("epsilon", "epsilon.usesticks.com", "owner@example.com", "Sticks Owner"), await signIn("epsilon", "epsilon.usesticks.com", "admin@example.com", "Sticks Admin")];
+    const { space_id } = await org("epsilon");
+    const mine = "epsilon/owner@example.com";
+    const notes = async (bearer: string, query = "") => (await (await handles.app.request(`/internal/phone-notes${query}`, { headers: { authorization: `Bearer ${bearer}` } })).json()) as PhoneNotes;
+    const tap = async (bearer: string, body: unknown) => {
+      const res = await handles.app.request("/internal/phone-notes", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) });
+      return [res.status, ((await res.json()) as { error?: string }).error ?? "sent"];
+    };
+    const [thandi, naledi] = [await stick(space_id, mine, "Thandi", "Sales"), await stick(space_id, mine, "Naledi", "Chief of staff")];
+    const draft = { kind: "email", to: "orders@mokoena.example", subject: "Your quote", body: "Paving: R18,400." };
+    await asks(thandi, mine, [{ kind: "ask", text: "Allow Gmail send?", status: "pending", actions: [{ id: "allow", label: "Send" }, { id: "deny", label: "Don't send" }], outgoingDraft: { values: draft } }]);
+
+    const { asks: [ask], brief } = await notes(owner);
+    expect(ask).toMatchObject({ stick: { id: thandi.id, name: "Thandi" }, one_tap: true, draft });
+    expect(brief).toBeNull();
+    expect(await notes(admin)).toEqual({ asks: [], brief: null });
+    const yes = { message: ask!.message, seal: ask!.seal, yes: true };
+    expect(await tap(admin, yes)).toEqual([409, "not_waiting"]);
+    expect(await tap(owner, { ...yes, seal: "another" })).toEqual([409, "changed"]);
+    // Two phones at the same moment: it goes out once.
+    expect((await Promise.all([tap(owner, yes), tap(owner, yes)])).map(([, said]) => said).sort()).toEqual(["not_waiting", "sent"]);
+    expect(await tap(owner, yes)).toEqual([409, "not_waiting"]);
+
+    // The morning brief: whose it is, and its words once it is there.
+    await handles.sql(
+      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
+       VALUES ('brief-epsilon', $1, $2, $3, 'Morning brief', 'x', $4, 'Africa/Johannesburg', true, true, now() + interval '1 day', now(), now())`,
+      [space_id, naledi.id, mine, ["30 7 * * 1-5"]],
+    );
+    expect((await notes(owner)).brief).toEqual({ stick: naledi.id, text: null });
+    const run = await asks(naledi, mine, [{ kind: "text", text: "Good morning. Revenue was R4,250." }]);
+    await prisma.run.update({ where: { id: run.id }, data: { status: "completed", completedAt: NOW, routineId: "brief-epsilon" } });
+    expect((await notes(owner)).brief).toEqual({ stick: naledi.id, text: "Good morning. Revenue was R4,250." });
+    expect((await notes(owner, `?since=${encodeURIComponent(new Date(NOW.getTime() + 60_000).toISOString())}`)).brief).toEqual({ stick: naledi.id, text: null });
+    expect((await notes(admin)).brief).toBeNull();
+    await handles.sql(`UPDATE routines SET active = false WHERE id = 'brief-epsilon'`, []);
+    expect((await notes(owner)).brief).toBeNull();
+  }, 120_000);
+
+  it("keeps the owner's own times for the business and counts the emails its Sticks sent", async () => {
+    await registerTenant(handles.sql, { tenant: "zeta", site: "zeta.usesticks.com", company: "Zeta", publicKey: publicRaw });
+    const [owner, admin] = [await signIn("zeta", "zeta.usesticks.com", "owner@example.com", "Sticks Owner"), await signIn("zeta", "zeta.usesticks.com", "admin@example.com", "Sticks Admin")];
+    await registerTenant(handles.sql, { tenant: "eta", site: "eta.usesticks.com", company: "Eta", publicKey: publicRaw });
+    const other = await signIn("eta", "eta.usesticks.com", "owner@example.com", "Sticks Owner");
+    const get = async (bearer: string, query = "") => (await handles.app.request(`/internal/own-times${query}`, { headers: { authorization: `Bearer ${bearer}` } })).json();
+    const set = async (bearer: string, body: unknown) =>
+      (await handles.app.request("/internal/own-times", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) })).status;
+    expect(await get(owner)).toEqual({ times: null, emails: 0, may_set: true });
+    const times = { invoice: 10, quote: 30, email: 5 };
+    expect([await set(admin, times), await set(owner, { ...times, email: "5" }), await set(owner, times)]).toEqual([403, 400, 200]);
+
+    const thandi = await stick((await org("zeta")).space_id, "zeta/owner@example.com", "Thandi", "Sales");
+    await noteMail(handles.sql, thandi.id, "gmail_send", { id: "m1" });
+    await noteMail(handles.sql, thandi.id, "gmail_send", { error: "no" });
+    await noteMail(handles.sql, thandi.id, "gmail_search", { id: "m1" });
+    // 23:30 on the 11th and 00:30 on the 12th in Johannesburg: only the second is in the seven days that end on the 18th.
+    await handles.sql(`INSERT INTO sticks_sent_mail (id, bot_id, at) VALUES ('a', $1, '2026-12-11T21:30:00Z'), ('b', $1, '2026-12-11T22:30:00Z'), ('c', $1, '2026-12-18T21:59:00Z'), ('d', $1, '2026-12-18T22:01:00Z')`, [thandi.id]);
+    expect(await get(admin, "?until=2026-12-18&tz=Africa/Johannesburg")).toEqual({ times, emails: 2, may_set: false });
+    expect(((await get(owner)) as { emails: number }).emails).toBeGreaterThanOrEqual(1);
+    expect(await get(other, "?until=2026-12-18&tz=Africa/Johannesburg")).toEqual({ times: null, emails: 0, may_set: true });
+  }, 120_000);
+
   it("refuses anyone who is not signed in", async () => {
     expect((await handles.app.request("/internal/asks")).status).toBe(401);
     expect((await handles.app.request("/internal/home")).status).toBe(401);
     expect((await handles.app.request("/internal/waiting")).status).toBe(401);
+    for (const path of ["/internal/phone-notes", "/internal/own-times"]) {
+      expect([(await handles.app.request(path)).status, (await handles.app.request(path, { method: "POST", body: "{}" })).status]).toEqual([401, 401]);
+    }
     expect((await handles.app.request("/internal/waiting/answer", { method: "POST", body: "{}" })).status).toBe(401);
     expect((await handles.app.request("/internal/home", { headers: { authorization: "Bearer nobody" } })).status).toBe(401);
   });

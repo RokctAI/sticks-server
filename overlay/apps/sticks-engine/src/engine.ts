@@ -25,6 +25,8 @@ import { grantMessageEditsToRuntime, MESSAGE_EDITS_TABLE_SQL } from "./message-e
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { lastResults } from "./last-results.js";
+import { noteMail, ownTimes, readTimes, saveTimes } from "./own-times.js";
+import { answerFromPhone, phoneNotes } from "./phone-notes.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
 import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, prismaNoteReader, routineOfferBot } from "./routine-offers.js";
@@ -1963,6 +1965,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         ),
       );
     });
+    /** Upstream's own threads.answer, as the person who asks. */
+    const answerAs = (c: { req: { header: (name: string) => string | undefined } }) => async (space: string, input: unknown): Promise<Response> => {
+      // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
+      const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
+      for (const name of ["authorization", "cookie", "origin"]) {
+        const value = c.req.header(name);
+        if (value) headers.set(name, value);
+      }
+      return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
+    };
     // The page where they answer (waiting.ts): GET /internal/waiting -> every open question in full, and
     // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer, as the person.
     handles.app.get("/internal/waiting", async (c) => {
@@ -1975,16 +1987,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
       const rows = await runAsSystem("sticks waiting", () => waitingRows(handles.prisma, user));
-      const out = await answerWaiting(rows, given, async (space, input) => {
-        // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
-        const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
-        for (const name of ["authorization", "cookie", "origin"]) {
-          const value = c.req.header(name);
-          if (value) headers.set(name, value);
-        }
-        return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
-      });
+      const out = await answerWaiting(rows, given, answerAs(c));
       return c.json(out.body, out.status);
+    });
+    // What the phone's notifications may do with each question, and today's morning brief (phone-notes.ts, Ray 2026-12-25):
+    // GET /internal/phone-notes[?since=<start of the person's day>], and POST {message, yes, seal} for a tap on one.
+    handles.app.get("/internal/phone-notes", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const dayAgo = Date.now() - 24 * 3_600_000;
+      const since = new Date(Math.max(Date.parse(c.req.query("since") ?? "") || dayAgo, dayAgo));
+      return c.json(await phoneNotes({ prisma: handles.prisma, query: sql, asSystem: (fn) => runAsSystem("sticks phone notes", fn) }, user, since));
+    });
+    handles.app.post("/internal/phone-notes", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+      const out = await answerFromPhone(await runAsSystem("sticks phone notes", () => waitingRows(handles.prisma, user)), given, answerAs(c));
+      return c.json(out.body, out.status);
+    });
+    // The owner's own minutes for an invoice, a quote and an email, and the emails the Sticks sent, for "Hours saved" on the
+    // app's report (own-times.ts, Ray 2026-12-25). Everybody in the business reads them; only the owner sets them.
+    handles.app.get("/internal/own-times", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ ...(await ownTimes(sql, org, c.req.query("until"), c.req.query("tz"))), may_set: owner });
+    });
+    handles.app.post("/internal/own-times", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const times = readTimes(await c.req.json().catch(() => null));
+      if (!times) return c.json({ error: "invoice, quote and email must each be whole minutes, 480 at most" }, 400);
+      await saveTimes(sql, org, user, times);
+      return c.json({ times });
     });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
@@ -3058,6 +3094,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       } catch {
         // not JSON: pass the text on
       }
+      // Counted for the owner's report (own-times.ts).
+      if (res.ok) await noteMail(sql, stickId, String(body.tool ?? ""), result).catch((error) => logger.error("a sent email is not counted", error));
       if (res.status === 404 && typeof result === "string") return c.json({ error: `The ${r.plugin} plugin is not set up on this engine. Nothing was done.` }, 404);
       return c.json(res.ok ? { result } : { error: (result as { error?: unknown })?.error ?? `HTTP ${res.status}` }, res.ok ? 200 : (res.status as 400));
     } catch (error) {
