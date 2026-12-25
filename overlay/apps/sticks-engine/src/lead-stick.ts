@@ -13,6 +13,7 @@ import { boardCallRule } from "./boards.js";
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
+import type { App } from "./mail-tracking.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 /** The routine's name; also how we find it again, so the owner may rename it to stop us re-adding it. */
@@ -125,7 +126,7 @@ export async function ensureMorningBrief(
   return added;
 }
 
-/** The inbox watch's name. It is made once the owner says yes to it (mailbox-check.ts). */
+/** The inbox watch's name. It is made once the owner switches it on (mailbox-check.ts). */
 export const INBOX_WATCH_NAME = "Inbox watch";
 /**
  * Checked every 15 minutes by upstream's watch checker, without a model: the Stick only runs when a new unread
@@ -140,6 +141,10 @@ export const INBOX_WATCH = {
   everyMinutes: 15,
   loud: false,
 } as const;
+/** The same look in a mailbox that is not Gmail (email-plugin.ts). */
+export const inboxWatch = (app: App) => (app === "gmail" ? INBOX_WATCH : ({ ...INBOX_WATCH, tool: "email_search", args: { limit: 20, unread_only: 1 }, track: ["uid"] } as const));
+/** Only an email that is new in the list wakes the Stick. Without a condition one that goes from it, read or moved, does too. */
+export const INBOX_WATCH_FILTER: Readonly<Record<App, unknown>> = { gmail: { watch: { contains: ['"id"'] } }, email: { watch: { contains: ['"uid"'] } } };
 export const INBOX_WATCH_PROMPT = [
   "New email arrived in the owner's inbox. In this check you only read: you cannot sort, archive or send from here, so do",
   "not try. Go by the owner's email rules: plain-English rules the owner gave you (such as 'invoices get the Invoices",
@@ -155,6 +160,10 @@ export const INBOX_WATCH_PROMPT = [
   "sort at most once a day, in one line. Unsubscribe only when the owner's own words ask for it, one sender at a time.",
   "Hand work that belongs to a teammate to that Stick. Never send, pay, sign or delete without the owner's yes.",
 ].join(" ");
+export const inboxWatchPrompt = (app: App): string =>
+  app === "gmail"
+    ? INBOX_WATCH_PROMPT
+    : INBOX_WATCH_PROMPT.replace("sort with gmail_sort (a rule's label, or the 'Cold email' label and archive; nothing is deleted)", "sort with email_move (a rule's folder, or the 'Cold email' folder; nothing is deleted)");
 
 /**
  * Inbox watches made before the Gmail plugin called the old app tool; they move to gmail_search (no alias kept).

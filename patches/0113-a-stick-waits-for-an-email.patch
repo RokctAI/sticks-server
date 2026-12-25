@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 14:41:50 +0000
+Subject: [PATCH] Sticks: a Stick waits for an email
+
+A new Sticks built-in tool, track_email: a Stick waits for an email from
+somebody, goes on waiting in a conversation, lists what it waits for or stops.
+The Sticks engine keeps the list and looks for the emails without a model turn
+(mail-tracking.ts), and wakes the Stick in the same chat. email_search and
+email_read take the uids of emails that are not needed any more (patch 0104),
+and email_read can give the quoted part or the rest of a long email. Built by
+Claude Duet.
+---
+ .../tools/builtin-sticks.tool-definition.ts   | 36 +++++++++++++++++--
+ packages/contracts/src/bots/builtin-tools.ts  |  2 ++
+ packages/core/src/runs/action-approval.ts     |  2 ++
+ 3 files changed, 37 insertions(+), 3 deletions(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 2d9185a..6ff36bf 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -7,6 +7,12 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
+ const str = (description?: string) => (description ? { type: "string", description } : { type: "string" });
+ const kind = { type: "string", enum: ["tender", "grant"], description: "tender (default) or grant" };
+ const folder = str("Folder, default INBOX");
++// Sticks (patch 0104): the runtime takes these emails' text out of the transcript.
++const notNeeded = {
++  type: "array",
++  items: str(),
++  description: "Uids of emails you read before and don't need any more. Their text leaves this chat, which saves credits; one line stays.",
++};
+ export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects", "manufacturing", "maintenance", "quality", "plan"];
+ const area = { type: "string", enum: STICKS_PULSAR_AREAS, description: "The Pulsar area" };
+ 
+@@ -116,16 +122,40 @@ export const sticksTools: ConnectorTool[] = [
+     inputSchema: obj({ requestId: str("From ask_to_confirm_record") }, ["requestId"]),
+     readOnly: true,
+   },
++  {
++    name: "track_email",
++    description:
++      "Wait for an email. The answers to emails you send are tracked by themselves for 30 days: never check the mailbox for them. action start: wait for an email from somebody you did not write to (from: their whole email address), or go on waiting in a conversation after an answer (conversation). You are woken in this chat when it comes, and waiting costs nothing. list: what you wait for here. stop: you don't wait for it any more. For anything like 'tell me when an email from X comes', use this and never a schedule that looks in the mailbox.",
++    inputSchema: obj(
++      {
++        action: { type: "string", enum: ["start", "list", "stop"] },
++        from: str("start: the sender's whole email address"),
++        conversation: str("start: the threadId of a Gmail email, or the message_id of an email from another mailbox"),
++        about: str("start: what you wait for and what you do when it comes, in one or two sentences"),
++        id: str("stop: its id, from list"),
++      },
++      ["action"],
++    ),
++  },
+   {
+     name: "email_search",
+     description: "The asking person's own mailbox: find recent emails (headers only), newest first. Read only when asked.",
+-    inputSchema: obj({ query: str("Words to look for"), folder, limit: { type: "integer", description: "At most 25" }, unread_only: { type: "integer", description: "1 for unread only" } }),
++    inputSchema: obj({ query: str("Words to look for"), folder, limit: { type: "integer", description: "At most 25" }, unread_only: { type: "integer", description: "1 for unread only" }, not_needed: notNeeded }),
+     readOnly: true,
+   },
+   {
+     name: "email_read",
+-    description: "Read one email by uid (stays unread).",
+-    inputSchema: obj({ uid: str("From email_search"), folder }, ["uid"]),
++    description: "Read one email by uid (stays unread): who it is from and to, its text and the names of its attachments.",
++    inputSchema: obj(
++      {
++        uid: str("From email_search"),
++        folder,
++        with_quoted: { type: "boolean", description: "Also the earlier emails quoted below a reply. Left out otherwise." },
++        start: { type: "integer", description: "For a long email: the character to read on from, as the last answer said" },
++        not_needed: notNeeded,
++      },
++      ["uid"],
++    ),
+     readOnly: true,
+   },
+   { name: "email_folders", description: "List the mailbox folders (find Sent and Archive).", inputSchema: obj({}), readOnly: true },
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 415114e..33287ca 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -67,6 +67,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "switch_on_automation",
+   "switch_off_automation",
+   "leave_out_of_automations",
++  "track_email",
+   "set_goal",
+   "complete_goal",
+   "ask_to_confirm_record",
+@@ -244,6 +245,7 @@ export const STICKS_TOOL_NAMES = [
+   "switch_on_automation",
+   "switch_off_automation",
+   "leave_out_of_automations",
++  "track_email",
+   "set_goal",
+   "complete_goal",
+   "ask_to_confirm_record",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index a1e59d3..c4b4399 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -397,6 +397,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "switch_on_automation",
+   "switch_off_automation",
+   "leave_out_of_automations",
++  // Sticks (patch 0113): which emails this Stick waits for, in its own words.
++  "track_email",
+   "set_goal",
+   "complete_goal",
+   "ask_to_confirm_record",
+-- 
+2.43.0
+

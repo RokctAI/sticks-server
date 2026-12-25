@@ -11,7 +11,7 @@ describe("SQL constants", () => {
     const bad: string[] = [];
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts"))) {
       for (const m of readFileSync(join(dir, f), "utf8").matchAll(/_SQL = `([^`]*)`/g)) {
-        const body = m[1]!.replace(/'[^']*'/g, "").trim().replace(/;$/, "");
+        const body = m[1]!.replace(/'[^']*'/g, "").replace(/\bDO \$\$[\s\S]*\$\$/, "DO").trim().replace(/;$/, "");
         if (body.includes(";")) bad.push(`${f}: ${body.slice(0, 60)}`);
       }
     }
