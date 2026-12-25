@@ -42,6 +42,13 @@ export function pluginLabel(plugin: string): string {
   return LABELS[plugin] ?? plugin.charAt(0).toUpperCase() + plugin.slice(1);
 }
 
+/** The shared connection of the person a call is made for, when they have that app connected. For the engine's own looks. */
+export async function connectionOf(plugin: string, call: GatewayCall): Promise<Record<string, unknown> | undefined> {
+  const got = await call(`api.connectors.${plugin}.connection`, {});
+  const connection = (got as { connection?: unknown } | null)?.connection;
+  return !failed(got) && connection && typeof connection === "object" ? (connection as Record<string, unknown>) : undefined;
+}
+
 const notConnected = (what: string) => ({ connected: false, note: `${what}. Leave it out, or say so in one line.` });
 
 /** Runs one plugin tool. The connection is fetched only for plugins that keep one (not Sage, which uses ctx.pulsar). */

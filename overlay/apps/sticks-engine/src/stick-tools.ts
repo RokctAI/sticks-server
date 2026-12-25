@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, duty, goal, record-confirm, company-vat, automations) are the engine's own and always on.
+// - SYSTEM plugins (calculator, duty, goal, record-confirm, company-vat, automations, mail-tracking) are the engine's own and always on.
 // - ADMIN plugins (email, tenders, the Pulsar areas and documents) need their plugin_draft row to be approved, as
 //   before: a draft is never callable. The run hides their tools until then (patch 0027 reads the same table).
 // Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
@@ -16,6 +16,7 @@ import { dutyPluginDocument } from "./duty.js";
 import { GITHUB_OPS } from "./github-app.js";
 import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
 import { goalPluginDocument } from "./keep-going-wiring.js";
+import { TRACKING_PLUGIN, trackingPluginDocument } from "./mail-tracking.js";
 import { areaPluginDocument, DOCUMENTS_AREA, pluginName, PULSAR_AREAS } from "./pulsar-plugin-docs.js";
 import { recordConfirmPluginDocument } from "./record-requests.js";
 import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
@@ -27,7 +28,8 @@ const LOCAL = "https://engine.local";
 // pulsar-plan: every company has its Plan On A Page, so every Stick may read it (writes: plan-editor.ts).
 // company-vat: the chief of staff keeps the business's VAT number on the owner's word (company-vat.ts).
 // automations: the chief of staff switches the messages to customers on and off for the owner (automations.ts).
-export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, AUTOMATIONS_PLUGIN] as const;
+// mail-tracking: a Stick waits for an email without looking for it (mail-tracking.ts).
+export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -40,6 +42,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed("duty", dutyPluginDocument, ["set_duty"]),
   ...fixed(COMPANY_VAT_PLUGIN, companyVatPluginDocument, ["set_vat_number"]),
   ...fixed(AUTOMATIONS_PLUGIN, automationsPluginDocument, ["list_automations", "switch_on_automation", "switch_off_automation", "leave_out_of_automations"]),
+  ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
   ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_folders", "email_senders", "email_unsubscribe", "email_unsubscribed", "email_undo_unsubscribe", "email_move", "email_send"]),

@@ -22,7 +22,8 @@ async function gmail(path: string, ctx: Ctx, init: RequestInit = {}): Promise<un
 }
 
 type Header = { name: string; value: string };
-type Meta = { id: string; threadId?: string; labelIds?: string[]; payload?: { headers?: Header[] } };
+type Part = { mimeType?: string; filename?: string; headers?: Header[]; body?: { data?: string; size?: number }; parts?: Part[] };
+type Meta = { id: string; threadId?: string; labelIds?: string[]; internalDate?: string; payload?: Part };
 
 function header(m: Meta, name: string): string {
   const h = m.payload?.headers?.find((x) => x.name.toLowerCase() === name.toLowerCase());
@@ -106,6 +107,146 @@ async function metadata(id: string, ctx: Ctx, headers: string[]): Promise<Meta> 
   return (await gmail(`/messages/${encodeURIComponent(id)}?${q}`, ctx)) as Meta;
 }
 
+/** Runs over a list a few at a time: Gmail refuses a person's fiftieth call in the same moment. */
+async function inTurns<A, B>(list: readonly A[], fn: (x: A) => Promise<B>, atOnce = 10): Promise<B[]> {
+  const out: B[] = [];
+  for (let i = 0; i < list.length; i += atOnce) out.push(...(await Promise.all(list.slice(i, i + atOnce).map(fn))));
+  return out;
+}
+
+// ---- an email as plain text ----------------------------------------------------------------------------------------
+// A Stick pays for every character it reads. Gmail's own answer for one email is the whole of it as coded parts, mostly
+// letters no one can read. So a Stick gets the words, who wrote them and what is attached, and no more.
+
+/** The most text of one email a Stick gets at once; `start` reads on. The engine cuts any tool's answer at 12,000. */
+export const BODY_CHARS = 10_000;
+
+function decoded(part: Part): string {
+  const bytes = Buffer.from(part.body?.data ?? "", "base64url");
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    const type = part.headers?.find((h) => h.name.toLowerCase() === "content-type")?.value ?? "";
+    try {
+      return new TextDecoder(/charset="?([^";\s]+)/i.exec(type)?.[1] ?? "latin1").decode(bytes);
+    } catch {
+      return bytes.toString("latin1");
+    }
+  }
+}
+
+const ENTITIES: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"', ndash: "-", mdash: "-", hellip: "...", euro: "€", pound: "£" };
+
+/** The words of an HTML email. A link keeps its address unless that is the long kind that only counts clicks. */
+export function htmlText(html: string): string {
+  const point = (n: number) => (n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "");
+  return html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(style|script|head|title)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<a\b[^>]*\bhref\s*=\s*["'](https?:[^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi, (_, url: string, words: string) =>
+      url.length > 150 || words.includes(url) ? words : `${words} (${url})`)
+    .replace(/<(br|\/p|\/div|\/tr|\/li|\/h[1-6]|\/table)\b[^>]*>/gi, "\n")
+    .replace(/<\/t[dh]\s*>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => point(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (_, n: string) => point(Number(n)))
+    .replace(/&([a-z]+);/gi, (all, name: string) => ENTITIES[name.toLowerCase()] ?? all);
+}
+
+/** Runs of blanks and empty lines, and the unseen characters newsletters fill up with, only cost. */
+const tidy = (text: string): string =>
+  text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u00ad\u034f\u200b-\u200f\u2060\ufeff]/g, "")
+    .replace(/[^\S\n]+/g, " ")
+    .replace(/ ?\n ?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+function* walk(part: Part | undefined): Generator<Part> {
+  if (!part) return;
+  yield part;
+  for (const p of part.parts ?? []) yield* walk(p);
+}
+
+/** The email's text: its plain part, or its HTML part as words when there is no plain one. */
+export function bodyText(payload: Part | undefined): string {
+  const parts = [...walk(payload)].filter((p) => !p.filename && p.body?.data);
+  const all = (type: string) => tidy(parts.filter((p) => p.mimeType === type).map(decoded).join("\n"));
+  return all("text/plain") || tidy(htmlText(parts.filter((p) => p.mimeType === "text/html").map(decoded).join("\n")));
+}
+
+/**
+ * The new words of a reply, without the earlier emails it quotes below them. Everything stays when somebody wrote
+ * between or under the quoted lines, or when there are no words above them.
+ */
+export function withoutQuoted(text: string): string {
+  const at = /\n(On [^\n]{5,200}(\n[^\n]{0,100})? wrote:|-{2,} ?Original Message ?-{2,}|_{10,}\nFrom: )/.exec(text);
+  if (!at || !text.slice(0, at.index).trim()) return text;
+  const below = text.slice(at.index + at[0].length).split("\n");
+  if (at[1]!.startsWith("On ") && below.some((l) => l.trim() && !l.startsWith(">"))) return text;
+  return text.slice(0, at.index).trim();
+}
+
+const LINE = ["From", "Subject", "Date"];
+
+/** One line of a list of emails: enough to see whether it is worth opening. */
+async function line(m: { id: string; threadId?: string }, ctx: Ctx): Promise<Record<string, unknown>> {
+  try {
+    const got = await metadata(m.id, ctx, LINE);
+    return { ...m, from: header(got, "From"), subject: header(got, "Subject"), date: header(got, "Date"), ...(got.labelIds?.includes("UNREAD") ? { unread: true } : {}) };
+  } catch (error) {
+    if (/^Gmail 404/.test(error instanceof Error ? error.message : "")) return { ...m, subject: "(deleted)" };
+    throw error;
+  }
+}
+
+// ---- mail a Stick waits for ----------------------------------------------------------------------------------------
+// Not a tool: the engine's own look for the emails its Sticks wait for (sticks-server mail-tracking.ts). It costs no
+// model turn. It asks Gmail for the numbers of the emails that came in since the last look, and opens the first lines of
+// only those that belong to a conversation or a sender somebody waits for.
+
+/** at: when Gmail got it, in milliseconds. */
+export type Incoming = { id: string; threadId: string; from: string; sender: string; subject: string; at: number; auto: boolean; bounced: boolean };
+export type WaitingFor = { after: Date; threads: readonly string[]; senders: readonly string[]; subjects: readonly string[] };
+
+/** An answer a machine wrote: out of office, "we got your mail". */
+const byMachine = (m: Meta): boolean =>
+  /^auto-(replied|generated)/i.test(header(m, "Auto-Submitted")) || !!header(m, "X-Autoreply") || !!header(m, "X-Autorespond") || /^(auto_reply|bulk|junk)$/i.test(header(m, "Precedence").trim());
+/** "Your message could not be delivered". */
+const isBounce = (from: string): boolean => /^(mailer-daemon|postmaster)@/i.test(address(from));
+
+async function listed(q: string, ctx: Ctx): Promise<Array<{ id: string; threadId: string }>> {
+  const out: Array<{ id: string; threadId: string }> = [];
+  let page = "";
+  for (let i = 0; i < 20; i++) {
+    const params = new URLSearchParams({ q, maxResults: "500", ...(page ? { pageToken: page } : {}) });
+    const got = (await gmail(`/messages?${params}`, ctx)) as { messages?: Array<{ id: string; threadId: string }>; nextPageToken?: string };
+    out.push(...(got.messages ?? []));
+    if (!got.nextPageToken) break;
+    page = got.nextPageToken;
+  }
+  return out;
+}
+
+export async function incoming(ctx: Ctx, want: WaitingFor): Promise<Incoming[]> {
+  const since = `after:${Math.floor(want.after.getTime() / 1000)} -in:sent -in:drafts -in:chats`;
+  const hits = new Map<string, { id: string; threadId: string }>();
+  const threads = new Set(want.threads);
+  if (threads.size) for (const m of await listed(since, ctx)) if (threads.has(m.threadId)) hits.set(m.id, m);
+  const terms = [...want.senders.map((s) => `from:${s}`), ...want.subjects.map((s) => `subject:"${s.replace(/"/g, "")}"`)];
+  // A few at a time: Gmail takes a search of limited length.
+  for (let i = 0; i < terms.length; i += 25) for (const m of await listed(`${since} {${terms.slice(i, i + 25).join(" ")}}`, ctx)) hits.set(m.id, m);
+  const got = await inTurns([...hits.values()], async (m) => ({ ...(await metadata(m.id, ctx, ["From", "Subject", "Auto-Submitted", "X-Autoreply", "X-Autorespond", "Precedence"])), threadId: m.threadId }));
+  return got
+    .filter((m) => !m.labelIds?.some((l) => l === "SENT" || l === "DRAFT"))
+    .map((m) => {
+      const from = header(m, "From");
+      const bounced = isBounce(from);
+      return { id: m.id, threadId: m.threadId, from, sender: address(from), subject: header(m, "Subject"), at: Number(m.internalDate ?? 0), auto: !bounced && byMachine(m), bounced };
+    });
+}
+
 type SendAs = { email: string; name: string; default: boolean };
 
 /** The account's own address and its verified "Send mail as" aliases (users.settings.sendAs.list). */
@@ -142,34 +283,70 @@ export function asksToUnsubscribe(ownerWords: string): boolean {
 /** Every unsubscribe is kept under this label, with sender and date, so the owner can see and undo it. */
 export const UNSUBSCRIBED_LABEL = "Unsubscribed by Stick";
 
+/** The engine takes those emails' text out of what the Stick still carries along; one line stays (sticks-server patch 0104). */
+const NOT_NEEDED = {
+  type: "array",
+  items: { type: "string" },
+  description: "Ids of emails you read before and don't need any more. Their text leaves this chat, which saves credits; one line stays.",
+};
+
 export const tools = [
   {
     name: "gmail_search",
-    description: "Search Gmail with Gmail's query syntax (for example from:ray@example.com is:unread).",
+    description:
+      "Search Gmail with Gmail's query syntax (for example from:ray@example.com is:unread). Gives each email's sender, " +
+      "subject and date: open only the ones you need with gmail_read.",
     input_schema: {
       type: "object",
       properties: {
         query: { type: "string" },
-        limit: { type: "number", description: "Max messages (1-50)." },
+        limit: { type: "number", description: "Max messages (1-50, default 10)." },
+        not_needed: NOT_NEEDED,
       },
       required: ["query"],
     },
     write: false,
-    run: async (input: { query: string; limit?: number }, ctx: Ctx) => {
+    run: async (input: { query: string; limit?: number; not_needed?: string[] }, ctx: Ctx) => {
       const q = new URLSearchParams({
         q: input.query,
         maxResults: String(Math.min(Math.max(input.limit ?? 10, 1), 50)),
       });
-      return gmail(`/messages?${q}`, ctx);
+      const got = (await gmail(`/messages?${q}`, ctx)) as { messages?: Array<{ id: string; threadId: string }>; nextPageToken?: string };
+      const messages = await inTurns(got.messages ?? [], ({ id, threadId }) => line({ id, threadId }, ctx));
+      return { messages, ...(got.nextPageToken ? { more: true } : {}) };
     },
   },
   {
     name: "gmail_read",
-    description: "Read one Gmail message by id (headers and plain-text body).",
-    input_schema: { type: "object", properties: { message_id: { type: "string" } }, required: ["message_id"] },
+    description: "Read one Gmail message by id: who it is from and to, its text and the names of its attachments.",
+    input_schema: {
+      type: "object",
+      properties: {
+        message_id: { type: "string" },
+        with_quoted: { type: "boolean", description: "Also the earlier emails quoted below a reply. Left out otherwise." },
+        start: { type: "number", description: "For a long email: the character to read on from, as the last answer said." },
+        not_needed: NOT_NEEDED,
+      },
+      required: ["message_id"],
+    },
     write: false,
-    run: async (input: { message_id: string }, ctx: Ctx) =>
-      gmail(`/messages/${encodeURIComponent(input.message_id)}?format=full`, ctx),
+    run: async (input: { message_id: string; with_quoted?: boolean; start?: number; not_needed?: string[] }, ctx: Ctx) => {
+      const m = (await gmail(`/messages/${encodeURIComponent(input.message_id)}?format=full`, ctx)) as Meta;
+      const whole = bodyText(m.payload);
+      const text = input.with_quoted ? whole : withoutQuoted(whole);
+      const start = Math.max(0, Math.floor(input.start ?? 0));
+      const files = [...walk(m.payload)].filter((p) => p.filename).map((p) => ({ name: p.filename, type: p.mimeType, bytes: p.body?.size }));
+      const head = Object.fromEntries(["From", "To", "Cc", "Subject", "Date"].map((h) => [h.toLowerCase(), header(m, h)]).filter(([, v]) => v));
+      return {
+        id: m.id,
+        threadId: m.threadId,
+        ...head,
+        body: text.slice(start, start + BODY_CHARS),
+        ...(text.length > start + BODY_CHARS ? { read_on_from: start + BODY_CHARS } : {}),
+        ...(text.length < whole.length ? { quoted_left_out: true } : {}),
+        ...(files.length ? { attachments: files } : {}),
+      };
+    },
   },
   {
     name: "gmail_send_as",

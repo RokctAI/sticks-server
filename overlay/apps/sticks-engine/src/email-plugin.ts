@@ -2,7 +2,8 @@
 // Composio. The mailbox lives in Pulsar (core Pulsar api.connectors.email.*, shared by every module): the person connects it on their own screen, the
 // password stays in Pulsar's password store and never reaches the engine or a Stick.
 // A Stick reaches it only through this plugin, as its own Pulsar account, with the person who asked in
-// X-Requested-By: Pulsar uses that person's mailbox, and refuses a call nobody asked for (no watching of mail).
+// X-Requested-By: Pulsar uses that person's mailbox, and refuses a call nobody asked for. The engine's own look for the
+// emails Sticks wait for goes to Pulsar by itself (mail-tracking.ts, api.connectors.email.incoming), never through here.
 // search and read are GET (run free); send is POST, a write, so the owner taps Approve or Decline first.
 import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
@@ -14,6 +15,8 @@ export const EMAIL_OPS = ["search", "read", "send", "folders", "senders", "unsub
 
 export function emailPluginDocument(engineUrl: string): unknown {
   const q = (name: string, type: string, description: string, required = false) => ({ name, in: "query", required, schema: { type }, description });
+  // Not sent on: the runtime takes these emails' text out of the chat (patch 0104).
+  const notNeeded = q("not_needed", "array", "Uids of emails read before that are not needed any more");
   return {
     openapi: "3.0.3",
     info: {
@@ -27,7 +30,7 @@ export function emailPluginDocument(engineUrl: string): unknown {
         get: {
           operationId: "email_search",
           summary: "Find recent emails (headers only), newest first",
-          parameters: [q("query", "string", "Words to look for"), q("folder", "string", "Folder, default INBOX"), q("limit", "integer", "At most 25"), q("unread_only", "integer", "1 for unread only")],
+          parameters: [q("query", "string", "Words to look for"), q("folder", "string", "Folder, default INBOX"), q("limit", "integer", "At most 25"), q("unread_only", "integer", "1 for unread only"), notNeeded],
           responses: { "200": { description: "Matching emails" } },
         },
       },
@@ -35,7 +38,13 @@ export function emailPluginDocument(engineUrl: string): unknown {
         get: {
           operationId: "email_read",
           summary: "Read one email by uid (stays unread)",
-          parameters: [q("uid", "string", "From email_search", true), q("folder", "string", "Folder, default INBOX")],
+          parameters: [
+            q("uid", "string", "From email_search", true),
+            q("folder", "string", "Folder, default INBOX"),
+            q("with_quoted", "boolean", "Also the earlier emails quoted below a reply"),
+            q("start", "integer", "For a long email: the character to read on from"),
+            notNeeded,
+          ],
           responses: { "200": { description: "The email" } },
         },
       },
@@ -151,7 +160,7 @@ export async function seedEmailPlugin(repo: DraftRepository, engineUrl: string):
 
 const ALLOWED: Record<(typeof EMAIL_OPS)[number], { method: "GET" | "POST"; fields: readonly string[] }> = {
   search: { method: "GET", fields: ["query", "folder", "limit", "unread_only"] },
-  read: { method: "GET", fields: ["uid", "folder"] },
+  read: { method: "GET", fields: ["uid", "folder", "with_quoted", "start"] },
   send: { method: "POST", fields: ["to", "subject", "body", "cc", "in_reply_to", "attachments"] },
   folders: { method: "GET", fields: [] },
   senders: { method: "GET", fields: ["folder", "limit"] },
