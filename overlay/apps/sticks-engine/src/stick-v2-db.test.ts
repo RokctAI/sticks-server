@@ -163,8 +163,8 @@ describe("a Stick earns its v2 look", () => {
     await handles.sql(`INSERT INTO sticks_v2_looks (bot_id) VALUES ($1)`, [id]);
     const other = await signUp("colleague");
     const bot = await prisma.bot.findUniqueOrThrow({ where: { id } });
-    const [{ userId }] = (await handles.sql(`SELECT u.id AS "userId" FROM "user" u WHERE u.name = 'colleague'`, [])) as Array<{ userId: string }>;
-    const [{ organizationId }] = (await handles.sql(`SELECT "organizationId" FROM spaces WHERE id = $1`, [bot.spaceId])) as Array<{ organizationId: string }>;
+    const { userId } = ((await handles.sql(`SELECT u.id AS "userId" FROM "user" u WHERE u.name = 'colleague'`, [])) as Array<{ userId: string }>)[0]!;
+    const { organizationId } = ((await handles.sql(`SELECT "organizationId" FROM spaces WHERE id = $1`, [bot.spaceId])) as Array<{ organizationId: string }>)[0]!;
     await handles.sql(`INSERT INTO member (id, "organizationId", "userId", role, "createdAt") VALUES ('m-colleague', $1, $2, 'member', now())`, [organizationId, userId]);
     await handles.sql(`INSERT INTO space_members (id, "spaceId", "organizationId", "userId", role, "createdAt") VALUES ('sm-colleague', $1, $2, $3, 'member', now()) ON CONFLICT ("spaceId", "userId") DO UPDATE SET role = 'member'`, [bot.spaceId, organizationId, userId]);
     const theirs = async () => (await looks(other)).sticks.find((s) => s.id === id);
