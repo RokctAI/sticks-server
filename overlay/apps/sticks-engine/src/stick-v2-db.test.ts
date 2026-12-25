@@ -52,6 +52,15 @@ describe("a Stick earns its v2 look", () => {
     return (await res.json()) as { needed: number; sticks: StickLook[] };
   };
   const look = async (id: string) => (await looks()).sticks.find((s) => s.id === id)!;
+  /** The app says that the whole change has played. */
+  const seen = async (id: unknown, as = cookie) => {
+    const res = await handles.app.request("/internal/stick-looks/seen", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: as, origin: ORIGIN },
+      body: JSON.stringify({ id }),
+    });
+    return { status: res.status, ...((await res.json()) as { v2?: boolean }) };
+  };
   const newStick = async (description = "Sales") => (await rpc<{ id: string }>("bots/create", { name: `Stick ${(made += 1)}`, title: "", description, instructions: "" })).id;
 
   /** `n` jobs on the board, finished by moving them as the app does. */
@@ -116,15 +125,55 @@ describe("a Stick earns its v2 look", () => {
     const id = await newStick();
     const jobs = await boardJobs(id, V2_JOBS - 1);
     expect(await ensureV2Looks(handles.sql)).not.toContain(id);
-    expect(await look(id)).toEqual({ id, v2: false, jobs: V2_JOBS - 1 });
+    expect(await look(id)).toEqual({ id, v2: false, jobs: V2_JOBS - 1, ready: false, play: false });
     jobs.push(...(await boardJobs(id, 1)));
     expect(await ensureV2Looks(handles.sql)).toEqual([id]);
-    expect(await look(id)).toEqual({ id, v2: true, jobs: V2_JOBS });
+    expect(await look(id)).toEqual({ id, v2: false, jobs: V2_JOBS, ready: true, play: true });
     await rpc("tickets/move", { id: jobs[0], status: "doing" });
     await rpc("tickets/move", { id: jobs[1], status: "todo" });
     expect(await ensureV2Looks(handles.sql)).toEqual([]);
-    expect(await look(id)).toEqual({ id, v2: true, jobs: V2_JOBS - 2 });
+    expect(await look(id)).toEqual({ id, v2: false, jobs: V2_JOBS - 2, ready: true, play: true });
+    expect(await seen(id)).toEqual({ status: 200, v2: true });
+    expect(await look(id)).toEqual({ id, v2: true, jobs: V2_JOBS - 2, ready: false, play: false });
+    // Another device that played it too, and the next count, change nothing.
+    const [before] = (await handles.sql(`SELECT seen_at FROM sticks_v2_looks WHERE bot_id = $1`, [id])) as Array<{ seen_at: Date }>;
+    expect(await seen(id)).toEqual({ status: 200, v2: true });
+    expect(await ensureV2Looks(handles.sql)).toEqual([]);
+    expect(await handles.sql(`SELECT seen_at FROM sticks_v2_looks WHERE bot_id = $1`, [id])).toEqual([before]);
   }, 60_000);
+
+  it("only a ready Stick can change, and the one that was ready first comes first", async () => {
+    const [young, first, second] = [await newStick(), await newStick(), await newStick()];
+    expect(await seen(young)).toEqual({ status: 200, v2: false });
+    expect((await look(young)).v2).toBe(false);
+    await handles.sql(`INSERT INTO sticks_v2_looks (bot_id, at) VALUES ($1, now()), ($2, now() - interval '1 hour')`, [second, first]);
+    expect((await looks()).sticks.filter((s) => s.play).map((s) => s.id)).toEqual([first, second]);
+    expect((await seen(undefined)).status).toBe(400);
+    expect((await seen(first, "")).status).toBe(401);
+    expect(await seen(first, await signUp("stranger"))).toEqual({ status: 200, v2: false });
+    expect((await look(first)).ready).toBe(true);
+    // Made chief of staff while it waited: v2 at once, nothing to show.
+    await handles.sql(`UPDATE bots SET description = 'Chief of Staff · Cashier' WHERE id = $1`, [second]);
+    expect(await look(second)).toMatchObject({ v2: true, ready: false, play: false });
+    expect(await ensureV2Looks(handles.sql)).toContain(second);
+  });
+
+  it("in a business with more people the change is the owner's to see, and then everybody sees v2", async () => {
+    const id = await newStick();
+    await handles.sql(`INSERT INTO sticks_v2_looks (bot_id) VALUES ($1)`, [id]);
+    const other = await signUp("colleague");
+    const bot = await prisma.bot.findUniqueOrThrow({ where: { id } });
+    const [{ userId }] = (await handles.sql(`SELECT u.id AS "userId" FROM "user" u WHERE u.name = 'colleague'`, [])) as Array<{ userId: string }>;
+    const [{ organizationId }] = (await handles.sql(`SELECT "organizationId" FROM spaces WHERE id = $1`, [bot.spaceId])) as Array<{ organizationId: string }>;
+    await handles.sql(`INSERT INTO member (id, "organizationId", "userId", role, "createdAt") VALUES ('m-colleague', $1, $2, 'member', now())`, [organizationId, userId]);
+    await handles.sql(`INSERT INTO space_members (id, "spaceId", "organizationId", "userId", role, "createdAt") VALUES ('sm-colleague', $1, $2, $3, 'member', now()) ON CONFLICT ("spaceId", "userId") DO UPDATE SET role = 'member'`, [bot.spaceId, organizationId, userId]);
+    const theirs = async () => (await looks(other)).sticks.find((s) => s.id === id);
+    expect(await theirs()).toMatchObject({ v2: false, ready: true, play: false });
+    expect(await seen(id, other)).toEqual({ status: 200, v2: false });
+    expect((await look(id)).play).toBe(true);
+    expect((await seen(id)).v2).toBe(true);
+    expect(await theirs()).toMatchObject({ v2: true, ready: false, play: false });
+  });
 
   it("a job sent back from For your review doesn't count, also once it is done", async () => {
     const id = await newStick();
@@ -198,7 +247,7 @@ describe("a Stick earns its v2 look", () => {
     expect((await ensureV2Looks(handles.sql)).sort()).toEqual([chief, senior].sort());
     // Its look is its own: another role later changes nothing.
     await handles.sql(`UPDATE bots SET description = 'Sales' WHERE id = $1`, [chief]);
-    expect((await look(chief)).v2).toBe(true);
+    expect(await look(chief)).toMatchObject({ v2: true, ready: false, play: false });
   });
 
   it("somebody else sees none of these Sticks, and somebody signed out nothing", async () => {

@@ -138,7 +138,7 @@ import { answerWaiting, waitingCards } from "./waiting.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
 import { ensureStickGenders } from "./stick-genders.js";
-import { ensureV2Looks, jobMoved, stickLooks } from "./stick-v2.js";
+import { ensureV2Looks, jobMoved, seenV2Change, stickLooks } from "./stick-v2.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale } from "./company-locale.js";
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
@@ -525,9 +525,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           gendersSeen = seen;
         })
         .catch((error) => logger.error("stick genders failed", error)),
-      // A Stick with enough good jobs gets its v2 look for good (stick-v2.ts).
+      // A Stick with enough good jobs is ready for its v2 look, which it gets when its owner sees it change (stick-v2.ts).
       ensureV2Looks(sql)
-        .then((sticks) => sticks.length && logger.info("Sticks that are v2 now", { sticks } as never))
+        .then((sticks) => sticks.length && logger.info("Sticks ready for their v2 look", { sticks } as never))
         .catch((error) => logger.error("v2 looks failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
       // One after the other: both rewrite a Stick's instructions.
@@ -2000,6 +2000,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const { user } = await ownerOrgOfSession(c);
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json(await stickLooks(sql, user));
+    });
+    // POST /internal/stick-looks/seen {id}: the app has played the whole change to v2 in front of this owner (stick-v2.ts).
+    handles.app.post("/internal/stick-looks/seen", async (c) => {
+      const { user } = await ownerOrgOfSession(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const { id } = (await c.req.json().catch(() => ({}))) as { id?: unknown };
+      if (typeof id !== "string" || !id) return c.json({ error: "id is needed" }, 400);
+      return c.json({ v2: await seenV2Change(sql, user, id) });
     });
     // What each board sitting cost, in credits (Ray 2026-12-12), for the Usage page. Owner or member of the space.
     // Instruction offers (instruction-offers.ts, Ray 2026-12-12): the open card for one Stick, and the owner's answer.
