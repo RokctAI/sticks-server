@@ -64,12 +64,12 @@ index 7a1365b..49a367f 100644
      allowOutgoingDraft:
        Boolean(connectorTool?.outgoingDraft || connectorTool?.batch?.outgoingDrafts) &&
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 2d9185a..a613359 100644
+index 1a70d12..655599d 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -192,6 +192,22 @@ export const sticksTools: ConnectorTool[] = [
-     description: "After the portal took the bid, record its reference number on the accepted tender.",
-     inputSchema: obj({ slug: str("The source in the accepted tender's brief"), reference: str("The portal's reference number"), kind }, ["slug", "reference"]),
+@@ -179,6 +179,22 @@ export const sticksTools: ConnectorTool[] = [
+     inputSchema: obj({ kind }),
+     readOnly: true,
    },
 +  {
 +    name: "tenders_equity",
@@ -87,9 +87,9 @@ index 2d9185a..a613359 100644
 +      ["purpose", "amount", "field", "from_tenders", "from_grants", "from_loan"],
 +    ),
 +  },
-   { name: "documents_types", description: "List the document types that can be read.", inputSchema: obj({}), readOnly: true },
    {
-     name: "documents_parse",
+     name: "tenders_submit",
+     description:
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
 index 415114e..aaafcaf 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts

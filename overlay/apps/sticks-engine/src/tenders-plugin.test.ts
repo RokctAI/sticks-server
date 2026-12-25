@@ -61,4 +61,11 @@ describe("tenders plugin", () => {
     expect(tendersGatewayRequest("submitted", "GET", q, {})).toEqual({ cmd: "api.sticks.tenders.submitted", payload: { slug: "dpwi-24", reference: "ETR-123" } });
     expect(() => tendersGatewayRequest("submitted", "GET", new URLSearchParams({ slug: "x" }), {})).toThrow(/reference/);
   });
+
+  it("a bid sent by email is recorded without a reference, and a Stick can't speak for its owner", () => {
+    const by = (how: string) => tendersGatewayRequest("submitted", "GET", new URLSearchParams({ slug: "x", how }), {});
+    expect(by("email")).toEqual({ cmd: "api.sticks.tenders.submitted", payload: { slug: "x", how: "email" } });
+    expect(() => by("portal")).toThrow(/reference/);
+    expect(() => by("owner")).toThrow(/portal or email/);
+  });
 });
