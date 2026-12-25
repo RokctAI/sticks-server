@@ -250,3 +250,17 @@ The chiefs of staff use one tool for jobs, `business_job` (patch 0098): `brief` 
 (`api.rooms.write_brief`), `hand_in` gives the work back (`api.rooms.hand_in_work`), and `list` and `read` show what was sent and
 came back (`api.rooms.read_jobs`), only while the owner is the one who asked. Sending a brief, asking for a change and saying yes
 are the owner's own presses in the app, straight to Pulsar.
+
+### The weekly briefing
+
+Once a week the chief of staff of each business a platform administrator runs briefs the hub's senior chief of staff, who
+makes one read of them for that person (Ray 2026-12-26: "Yes, weekly"). Core `pulsar/business_briefings.py` keeps the round;
+code here: `weekly-briefing.ts`. The calls take the engine secret or the site's caller key.
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /internal/briefings/ask` | `{site, briefing, user}` | `{status}`: `woken` (that person's chief of staff in this business has a run for it; the same `briefing` again starts nothing), `later`, `nobody` (that person has no chief of staff there). Never the senior chief of staff. |
+| `POST /internal/briefings/read` | `{site, week, user, task}` | `{status}`: `woken` (that person's senior chief of staff has a run for this `week`, once), `later`, `nobody`. |
+
+The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's three lists to Pulsar (`api.briefings.hand_in`);
+`leave_out` and `take_in` are the senior chief's, only while the owner is the one who asked (`api.briefings.choose`).
