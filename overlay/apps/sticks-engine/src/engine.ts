@@ -125,7 +125,7 @@ import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
-import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
@@ -146,7 +146,7 @@ import { ensureStickGenders } from "./stick-genders.js";
 import { nameNewStick } from "./hire-names.js";
 import { NAMES_TOKENS, namesKeeper } from "./names-stick.js";
 import { renameSecondEthan } from "./two-ethans.js";
-import { ensureV2Looks, jobMoved, stickLooks } from "./stick-v2.js";
+import { ensureV2Looks, jobMoved, seenV2Change, stickLooks } from "./stick-v2.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale } from "./company-locale.js";
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
@@ -559,9 +559,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         .catch((error) => logger.error("a second name failed", error)),
       // Few free names left: a Names Stick adds more. Not waited for, so a slow answer holds nothing up.
       Promise.resolve(void keepNames?.().catch((error) => logger.error("names list check failed", error))),
-      // A Stick with enough good jobs gets its v2 look for good (stick-v2.ts).
+      // A Stick with enough good jobs is ready for its v2 look, which it gets when its owner sees it change (stick-v2.ts).
       ensureV2Looks(sql)
-        .then((sticks) => sticks.length && logger.info("Sticks that are v2 now", { sticks } as never))
+        .then((sticks) => sticks.length && logger.info("Sticks ready for their v2 look", { sticks } as never))
         .catch((error) => logger.error("v2 looks failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
       // One after the other: both rewrite a Stick's instructions.
@@ -2132,6 +2132,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json(await stickLooks(sql, user));
     });
+    // POST /internal/stick-looks/seen {id}: the app has played the whole change to v2 in front of this owner (stick-v2.ts).
+    handles.app.post("/internal/stick-looks/seen", async (c) => {
+      const { user } = await ownerOrgOfSession(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const { id } = (await c.req.json().catch(() => ({}))) as { id?: unknown };
+      if (typeof id !== "string" || !id) return c.json({ error: "id is needed" }, 400);
+      return c.json({ v2: await seenV2Change(sql, user, id) });
+    });
     // GET /internal/last-results: what each Stick the signed-in person sees finished last, for the app's home (last-results.ts).
     handles.app.get("/internal/last-results", async (c) => {
       const { user } = await ownerOrgOfSession(c);
@@ -2592,6 +2600,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           (n) => n && logger.info("tender finds: fixed old card triggers", { runs: n }),
           (e) => logger.warn("tender finds: fixing old card triggers failed", { error: String(e) }),
         );
+        const tenderPulsar = async (botId: string, cmd: string, payload: Record<string, unknown>, owner?: string): Promise<unknown> => {
+          const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
+          const site = await pulsarSiteForStick(sql, botId);
+          const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json", ...requesterHeaders(secret, botId, owner) },
+            body: JSON.stringify({ cmd, payload }),
+          });
+          const out = (await res.json().catch(() => ({}))) as { message?: unknown };
+          if (!res.ok) {
+            logger.warn("tender finds: Pulsar refused", { cmd, status: res.status, site: site ?? "" });
+            throw new Error(`tenders: Pulsar answered ${res.status}`);
+          }
+          return out.message;
+        };
         const tenderDeps: TenderAskDeps = {
           query: sql,
           chiefs: () => businessChiefs(sql),
@@ -2603,21 +2626,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             // only the plan gates the finds. The Stick's tenders tool draft is for its bid tools, not for finding.
             return pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME);
           },
-          pulsar: async (botId, cmd, payload) => {
-            const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
-            const site = await pulsarSiteForStick(sql, botId);
-            const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
-              method: "POST",
-              headers: { authorization: `token ${token}`, "content-type": "application/json" },
-              body: JSON.stringify({ cmd, payload }),
-            });
-            const out = (await res.json().catch(() => ({}))) as { message?: unknown };
-            if (!res.ok) {
-              logger.warn("tender finds: Pulsar refused", { cmd, status: res.status, site: site ?? "" });
-              throw new Error(`tenders: Pulsar answered ${res.status}`);
-            }
-            return out.message;
+          pulsar: (botId, cmd, payload) => tenderPulsar(botId, cmd, payload),
+          pulsarForOwner: async (lead, cmd, payload) => {
+            const owner = await pulsarNameFor(sql, lead.id, lead.userId);
+            if (!owner) throw new Error("tenders: Pulsar has no name for the Stick's owner");
+            return tenderPulsar(lead.id, cmd, payload, owner);
           },
+          localNow: () => new Date(Date.now() + offset * 60_000).toISOString().slice(0, 16),
           postAsk: (lead, text, detail, tender) => tenderSys(() => store.postAsk(lead, text, detail, tender)),
           postNote: (lead, text) => tenderSys(() => store.postNote(lead, text)),
           closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
@@ -2634,7 +2649,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             .then(() => raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() }))
             .catch((error) => logger.error("tender finds failed", error))
             .then(() => openEarlierProjects(tenderDeps))
-            .catch((error) => logger.error("opening earlier tender projects failed", error));
+            .catch((error) => logger.error("opening earlier tender projects failed", error))
+            .then(() => giveBriefings(tenderDeps))
+            .catch((error) => logger.error("giving tender briefings to their owners failed", error));
         };
         const lookOnce = once(look);
         setTimeout(() => void lookOnce(), 60_000).unref();
