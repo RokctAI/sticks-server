@@ -505,7 +505,7 @@ TOOLS = [{"type": "function", "function": {"name": "calculate", "description": "
 # A skill's job also uses these two of the Stick's own tools, and the Stick's instructions name them. Here they only say
 # that it worked, so that a model that follows its instructions isn't stopped by a tool that isn't there.
 JOB_TOOLS = {
-    "ticket_create": ({"title": {"type": "string"}, "description": {"type": "string"}, "priority": {"type": "string"}, "ownerBotId": {"type": "string"}}, ["title"],
+    "ticket_create": ({"title": {"type": "string"}, "description": {"type": "string"}, "priority": {"type": ["string", "null"]}, "ownerBotId": {"type": ["string", "null"]}}, ["title"],
                       "Open a ticket: a job with its steps, to follow it to the end.", {"ok": True}),
     "attach_file": ({"path": {"type": "string"}}, ["path"], "Attach a file from your computer to your reply.", {"attached": True}),
 }
@@ -593,8 +593,11 @@ def chat(model, messages, tools=None):
                 raise QuotaError(f"Groq does not serve {model}") from e
             if e.code == 400 and attempt < 5:  # Groq answers 400 when the model writes a broken tool call; try again
                 continue
-            if e.code == 400:  # Says what was wrong, with the call the model wrote: the cases hold made-up businesses only
-                raise RuntimeError(f"Groq answered 400: {e.read().decode(errors='replace')[:1500]}") from e
+            said = e.read().decode(errors="replace")[:1500]
+            if e.code in (400, 413):  # Says what was wrong, with the call the model wrote: the cases hold made-up businesses only
+                raise RuntimeError(f"Groq answered {e.code}: {said}") from e
+            if e.code == 429 and "per day" in said:  # a day's limit comes back drop by drop: the next model goes on now
+                raise QuotaError(f"Groq's daily limit reached for {model}") from e
             if e.code != 429 and e.code < 500:
                 raise
             wait = float(e.headers.get("retry-after") or 2 ** attempt)
@@ -627,7 +630,8 @@ def system_prompt(role, skill=None):
     read = next((s for s in build_skills.read_all() if s["key"] == skill), None) if skill else None
     how = "\n\nYou read the {} skill for this job:\n{}".format(
         read["name"], next(v["body"] for v in read["versions"] if v["version"] == read["current"])) if read else ""
-    return (f"{defaults}\n\nYour role: {role}.\n{stance}\nYour company is in South Africa: the South Africa rules below apply. "
+    # The free test account takes a small request only, so a skill's cases leave out the general house style.
+    return (f"{'' if read else defaults}\n\nYour role: {role}.\n{stance}\nYour company is in South Africa: the South Africa rules below apply. "
             f"Money is in ZAR.\n{pack['base']}{local}{how}")
 
 
