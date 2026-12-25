@@ -123,7 +123,7 @@ import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
-import { answerTenderAsk, giveBriefings, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, lookForPerson, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
@@ -2577,8 +2577,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             .then(() => openEarlierProjects(tenderDeps))
             .catch((error) => logger.error("opening earlier tender projects failed", error))
             .then(() => giveBriefings(tenderDeps))
-            .catch((error) => logger.error("giving tender briefings to their owners failed", error));
+            .catch((error) => logger.error("giving tender briefings to their owners failed", error))
+            .then(() => readBriefings(tenderDeps))
+            .catch((error) => logger.error("reading recorded briefings failed", error));
         };
+        handles.app.post("/internal/briefings/look", async (c) => {
+          const raw = sessionTokenFrom(c.req.raw.headers);
+          const { status, body } = await lookForPerson(tenderDeps, raw ? await signedPersonOf(sql, raw) : undefined);
+          return c.json(body, status);
+        });
         const lookOnce = once(look);
         setTimeout(() => void lookOnce(), 60_000).unref();
         setInterval(() => void lookOnce(), TENDER_ASK_EVERY_MS).unref();
