@@ -137,12 +137,46 @@ function decoded(part: Part): string {
 
 const ENTITIES: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"', ndash: "-", mdash: "-", hellip: "...", euro: "€", pound: "£" };
 
+const HIDING =
+  /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(\.0+)?(?![.\d])|font-size\s*:\s*0(\.0+)?(px|pt|em|rem|%)?(?![.\d])|(?<![-\w])color\s*:\s*(#fff(fff)?\b|white\b|rgba?\(\s*255\s*,\s*255\s*,\s*255)|max-height\s*:\s*0(?![.\d])|transparent/i;
+const hides = (tag: string): boolean =>
+  HIDING.test(/\sstyle\s*=\s*("[^"]*"|'[^']*')/i.exec(tag)?.[1] ?? "") || /\shidden(?=[\s=>/])/i.test(tag) || /\saria-hidden\s*=\s*["']?true/i.test(tag);
+
+/**
+ * An HTML email without what a person who opens it never sees. The engine does the same for HTML it gets (sticks-server
+ * patch 0010); here the HTML becomes plain words, so it has to go first.
+ */
+export function seenHtml(html: string): string {
+  const open = /<([a-z][\w-]*)\b[^>]*>/gi;
+  let out = "";
+  let last = 0;
+  for (let m = open.exec(html); m; m = open.exec(html)) {
+    if (!hides(m[0])) continue;
+    out += html.slice(last, m.index);
+    last = open.lastIndex;
+    if (/^(br|hr|img|input|meta|link|area|base|col|embed|source|track|wbr)$/i.test(m[1]!) || m[0].endsWith("/>")) continue;
+    const same = new RegExp(`<(/?)${m[1]}\\b[^>]*>`, "gi");
+    same.lastIndex = last;
+    last = html.length;
+    let depth = 1;
+    for (let s = same.exec(html); s; s = same.exec(html)) {
+      depth += s[1] ? -1 : s[0].endsWith("/>") ? 0 : 1;
+      if (depth > 0) continue;
+      last = same.lastIndex;
+      break;
+    }
+    open.lastIndex = last;
+  }
+  return out + html.slice(last);
+}
+
 /** The words of an HTML email. A link keeps its address unless that is the long kind that only counts clicks. */
 export function htmlText(html: string): string {
   const point = (n: number) => (n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "");
-  return html
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(style|script|head|title)\b[\s\S]*?<\/\1\s*>/gi, "")
+  const code = html
+    .replace(/<!--[\s\S]*?(-->|$)/g, "")
+    .replace(/<(style|script|head|title|iframe|object|noscript|template|svg)\b[\s\S]*?(<\/\1\s*>|$)/gi, "");
+  return seenHtml(code)
     .replace(/<a\b[^>]*\bhref\s*=\s*["'](https?:[^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi, (_, url: string, words: string) =>
       url.length > 150 || words.includes(url) ? words : `${words} (${url})`)
     .replace(/<(br|\/p|\/div|\/tr|\/li|\/h[1-6]|\/table)\b[^>]*>/gi, "\n")
@@ -188,13 +222,24 @@ export function withoutQuoted(text: string): string {
   return text.slice(0, at.index).trim();
 }
 
-const LINE = ["From", "Subject", "Date"];
+const CHECKS = "Authentication-Results";
+const LINE = ["From", "Subject", "Date", CHECKS];
+
+/**
+ * What the engine's guards need to know about an email (sticks-server patch 0010): what Google itself found out about who
+ * sent it, and that it lies in Spam. The engine makes a line of the first ("Not verified: ...") and takes the raw words out;
+ * an email in Spam it gives only when the owner asked for it. Google's own result is the first one in the email.
+ */
+function forTheGuards(m: Meta): Record<string, unknown> {
+  const found = header(m, CHECKS);
+  return { ...(/^\s*mx\.google\.com\s*;/i.test(found) ? { auth_results: found } : {}), ...(m.labelIds?.includes("SPAM") ? { labels: ["SPAM"] } : {}) };
+}
 
 /** One line of a list of emails: enough to see whether it is worth opening. */
 async function line(m: { id: string; threadId?: string }, ctx: Ctx): Promise<Record<string, unknown>> {
   try {
     const got = await metadata(m.id, ctx, LINE);
-    return { ...m, from: header(got, "From"), subject: header(got, "Subject"), date: header(got, "Date"), ...(got.labelIds?.includes("UNREAD") ? { unread: true } : {}) };
+    return { ...m, from: header(got, "From"), subject: header(got, "Subject"), date: header(got, "Date"), ...(got.labelIds?.includes("UNREAD") ? { unread: true } : {}), ...forTheGuards(got) };
   } catch (error) {
     if (/^Gmail 404/.test(error instanceof Error ? error.message : "")) return { ...m, subject: "(deleted)" };
     throw error;
@@ -340,6 +385,7 @@ export const tools = [
       return {
         id: m.id,
         threadId: m.threadId,
+        ...forTheGuards(m),
         ...head,
         body: text.slice(start, start + BODY_CHARS),
         ...(text.length > start + BODY_CHARS ? { read_on_from: start + BODY_CHARS } : {}),
