@@ -32,7 +32,7 @@ export async function ensureLeadStick(query: SqlQuery, spaceId: string, userId: 
     return found[0].id;
   }
   const id = randomUUID();
-  const named = namedStick(LEAD_ROLE, LEAD_PURPOSE, LEAD_INSTRUCTIONS);
+  const named = await namedStick(query, userId, LEAD_ROLE, LEAD_PURPOSE, LEAD_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,

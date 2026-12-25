@@ -184,6 +184,10 @@ export function readFacts(raw: unknown, rules: BbbeeRules): BbbeeFacts {
     if (share === undefined) throw new BbbeeError(`${name} needs a share, in percent.`);
     const black = typeof o.black_percent === "boolean" ? (o.black_percent ? 100 : 0) : amount(o.black_percent, `${name}'s black_percent`, 100);
     const women = typeof o.black_women_percent === "boolean" ? (o.black_women_percent ? 100 : 0) : amount(o.black_women_percent, `${name}'s black_women_percent`, 100);
+    // A person's own share put here again (60 for a 60% owner) would come out as a lower level: say so, never work with it.
+    if (o.company !== true && [black, women].some((v) => v !== undefined && v !== 0 && v !== 100)) {
+      throw new BbbeeError(`${name}: a person's black_percent and black_women_percent are 100 (yes) or 0 (no). How much they own goes in share. For a company or trust, send company true.`);
+    }
     if (black !== undefined && women !== undefined && women > black) throw new BbbeeError(`${name}: black_women_percent can't be more than black_percent.`);
     return {
       name,
