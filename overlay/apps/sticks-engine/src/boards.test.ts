@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import {
-  ADVISORY_SEATS, BOARD_CALLS_PATH, CHIEF_PROXY_SEAT, DIRECTOR_SEATS,
+  ADVISORY_SEATS, BBBEE_SKILL_NAME, BOARD_CALLS_PATH, CHIEF_PROXY_SEAT, DIRECTOR_SEATS,
   FAILED_PAUSE_MS, INVESTORS_CLOSED, INVESTORS_OPEN, MINUTES_PATH, NO_MINUTES, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls,
   pausedUntil, proxyCard, regularDue, sittingFailed, sittingPrompt, SITTING_MAX_MS, type BoardDeps,
 } from "./boards.js";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH } from "./board-notes.js";
 import { briefPrompt } from "./lead-stick.js";
 import { MARKET_WATCH_INSTRUCTIONS, marketWatchSpawnKey } from "./market-watch.js";
+import { PLATFORM_SKILLS } from "./skills.generated.js";
 import { ONBOARDING_WAIT_NOTE, type OnboardingState } from "./onboarding-gate.js";
 
 const TZ = "Africa/Johannesburg";
@@ -91,6 +92,10 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(SEATS.advisory.filter((s) => s.proxyOf).map((s) => s.proxyOf)).toEqual(["market", "chief"]);
     expect(SEATS.directors.filter((s) => s.proxyOf).map((s) => s.proxyOf)).toEqual(["chief"]);
     expect(DIRECTOR_SEATS[0]!.card).toContain("not the legal board");
+    // Risk & compliance finds the B-BBEE skill under the name it has in the skills folder; no other seat pays for it.
+    expect(PLATFORM_SKILLS.find((x) => x.key === "bbbee")!.name).toBe(BBBEE_SKILL_NAME);
+    const named = [...ADVISORY_SEATS, ...DIRECTOR_SEATS].filter((x) => x.card.includes(`read the ${BBBEE_SKILL_NAME} skill`));
+    expect(named.map((x) => x.key)).toEqual(["risk"]);
     expect(proxyCard("chief", "cos", "Want the truck")).toContain("ask the chief of staff right then");
     expect(MARKET_WATCH_INSTRUCTIONS).toContain("never sit on a board yourself");
   });

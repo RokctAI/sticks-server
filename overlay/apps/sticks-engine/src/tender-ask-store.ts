@@ -37,7 +37,7 @@ export function tenderAskStore(deps: Deps) {
   }
 
   async function postMessage(lead: Lead, blocks: unknown[], waiting: boolean, prompt = TENDER_TASK): Promise<PostedAsk | undefined> {
-    const threadId = await threadOf(prisma, lead.id);
+    const threadId = lead.threadId ?? (await threadOf(prisma, lead.id));
     if (!threadId) return undefined;
     await keys(lead.spaceId);
     const done = await prisma.$transaction(async (tx) => {

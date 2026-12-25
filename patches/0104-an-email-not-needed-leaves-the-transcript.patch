@@ -1,0 +1,260 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 14:42:24 +0000
+Subject: [PATCH] Sticks: an email a Stick does not need leaves the transcript
+
+An email a Stick opened and did not need was sent along again with every later
+model call. The mail tools now take the ids of those emails (not_needed), and
+the run's context policy puts one line in the place of each: who it was from,
+its subject and its date. The call that names them comes right after they were
+read, so little of the provider's cached prefix is written anew. Built by
+Claude Duet.
+---
+ .../src/runtime/context/runtime-context.ts    |   5 +-
+ .../runtime/context/unneeded-mail.prompt.ts   |  16 +++
+ .../src/runtime/context/unneeded-mail.test.ts | 104 ++++++++++++++++++
+ .../src/runtime/context/unneeded-mail.ts      |  75 +++++++++++++
+ 4 files changed, 199 insertions(+), 1 deletion(-)
+ create mode 100644 packages/adapters/src/runtime/context/unneeded-mail.prompt.ts
+ create mode 100644 packages/adapters/src/runtime/context/unneeded-mail.test.ts
+ create mode 100644 packages/adapters/src/runtime/context/unneeded-mail.ts
+
+diff --git a/packages/adapters/src/runtime/context/runtime-context.ts b/packages/adapters/src/runtime/context/runtime-context.ts
+index a7a4e0e..a4513e9 100644
+--- a/packages/adapters/src/runtime/context/runtime-context.ts
++++ b/packages/adapters/src/runtime/context/runtime-context.ts
+@@ -39,6 +39,7 @@ import {
+   navigationSnapshotsPrompt,
+   RECALLED_MEMORY_LEAD,
+ } from "./runtime-context.prompt.js";
++import { dropUnneededMail } from "./unneeded-mail.js";
+ 
+ const openingUser = { role: "user" as const, content: CONVERSATION_START, timestamp: 0 };
+ const openingTokens = estimateContextTokens(openingUser);
+@@ -846,7 +847,9 @@ export function createRuntimeContextPolicy(
+      * that fixes a limit the appended transcript breaks (the model's window or image limit) or
+      * when rebuildPaysOff; thinking from the first rewritten message on is then dropped.
+      */
+-    prepareContext(ctx: Context, model: Model<Api>, maxOutputTokens?: number): Context {
++    prepareContext(whole: Context, model: Model<Api>, maxOutputTokens?: number): Context {
++      const wanted = dropUnneededMail(whole.messages);
++      const ctx = wanted === whole.messages ? whole : { ...whole, messages: wanted };
+       const reserve = maxOutputTokens ?? outputReserve(model);
+       let built = rebuild(ctx, model, reserve);
+       const head = createHash("sha256")
+diff --git a/packages/adapters/src/runtime/context/unneeded-mail.prompt.ts b/packages/adapters/src/runtime/context/unneeded-mail.prompt.ts
+new file mode 100644
+index 0000000..55ab5ca
+--- /dev/null
++++ b/packages/adapters/src/runtime/context/unneeded-mail.prompt.ts
+@@ -0,0 +1,16 @@
++/** The value of a field in a mail tool's JSON answer, without parsing the answer: it may be cut. */
++function field(answer: string, name: string): string {
++  const found = new RegExp(`"${name}"\\s*:\\s*("(?:\\\\.|[^"\\\\])*")`).exec(answer)?.[1];
++  if (!found) return "";
++  try {
++    return String(JSON.parse(found)).replace(/\s+/g, " ").trim().slice(0, 120);
++  } catch {
++    return "";
++  }
++}
++
++/** What stays of an email a Stick said it does not need. */
++export function unneededMailNote(answer: string): string {
++  const about = ["from", "subject", "date"].map((name) => field(answer, name)).filter(Boolean);
++  return `[Email you read and did not need${about.length ? `: ${about.join(" | ")}` : ""}. Its text was taken out; read it again if you need it after all.]`;
++}
+diff --git a/packages/adapters/src/runtime/context/unneeded-mail.test.ts b/packages/adapters/src/runtime/context/unneeded-mail.test.ts
+new file mode 100644
+index 0000000..566e880
+--- /dev/null
++++ b/packages/adapters/src/runtime/context/unneeded-mail.test.ts
+@@ -0,0 +1,104 @@
++import type { Api, Message, Model } from "@earendil-works/pi-ai";
++import type { AgentRunRequest } from "@rakazo/adapter-kit";
++import { describe, expect, it } from "vitest";
++import { createRuntimeContextPolicy } from "./runtime-context.js";
++import { dropUnneededMail } from "./unneeded-mail.js";
++
++const call = (id: string, name: string, args: Record<string, unknown>, viaUseTool = false) =>
++  ({
++    role: "assistant",
++    content: [
++      viaUseTool
++        ? { type: "toolCall", id, name: "use_tool", arguments: { name, arguments: args } }
++        : { type: "toolCall", id, name, arguments: args },
++    ],
++    timestamp: 0,
++  }) as unknown as Message;
++const result = (toolCallId: string, text: string, isError = false) =>
++  ({
++    role: "toolResult",
++    toolCallId,
++    toolName: "use_tool",
++    content: [{ type: "text", text }],
++    isError,
++    timestamp: 0,
++  }) as unknown as Message;
++const mail = (from: string, subject: string) =>
++  JSON.stringify({ id: "m", from, subject, date: "1 Dec", body: "secret words ".repeat(200) });
++const texts = (messages: Message[]) =>
++  messages.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)));
++
++describe("Sticks: an email a Stick does not need leaves the transcript (patch 0104)", () => {
++  const read = [
++    { role: "user", content: "Find Ann's order", timestamp: 0 } as Message,
++    call("c1", "gmail_read", { message_id: "1" }, true),
++    result("c1", mail("Bo <bo@x.co>", 'A "sale"')),
++    call("c2", "gmail_read", { message_id: "2", not_needed: ["1"] }, true),
++    result("c2", mail("Ann <ann@x.co>", "Order")),
++  ];
++
++  it("leaves one line of it, and the wanted email whole", () => {
++    const out = dropUnneededMail(read);
++    expect(out).toHaveLength(read.length);
++    expect(texts(out)[2]).toContain('Bo <bo@x.co> | A \\"sale\\" | 1 Dec');
++    expect(texts(out)[2]).not.toContain("secret words");
++    expect(out[4]).toBe(read[4]);
++  });
++
++  it("changes nothing when none was named, for another app's number, or for a failed read", () => {
++    const none = read.slice(0, 3);
++    expect(dropUnneededMail(none)).toBe(none);
++    const other = [...none, call("c3", "email_search", { query: "x", not_needed: ["1"] })];
++    expect(dropUnneededMail(other)).toBe(other);
++    const failed = [read[1]!, result("c1", mail("Bo", "x"), true), read[3]!];
++    expect(dropUnneededMail(failed)).toBe(failed);
++  });
++
++  it("keeps an email that was opened again", () => {
++    const again = [
++      ...read,
++      call("c3", "gmail_read", { message_id: "1" }),
++      result("c3", mail("Bo", "x")),
++    ];
++    const out = dropUnneededMail(again);
++    expect(texts(out)[2]).not.toContain("secret words");
++    expect(texts(out)[6]).toContain("secret words");
++  });
++
++  it("reads the other mailbox's calls, and arguments that came as text", () => {
++    const out = dropUnneededMail([
++      call("c1", "email_read", { uid: "7" }),
++      result("c1", mail("Bo", "x")),
++      call("c2", "email_search", '{"query":"y","not_needed":[7]}' as never),
++    ]);
++    expect(texts(out)[1]).not.toContain("secret words");
++  });
++
++  it("the next model call goes without it, and the ones after that send the same transcript", () => {
++    const policy = createRuntimeContextPolicy({
++      botId: "bot",
++      threadId: "thread-unneeded-mail",
++      runId: "run",
++      instructions: "",
++      prompt: "Find Ann's order",
++      history: [],
++      tools: [],
++      model: { provider: "synthetic-provider", id: "synthetic-model" },
++    } as unknown as AgentRunRequest);
++    const model = {
++      id: "synthetic-model",
++      provider: "synthetic-provider",
++      baseUrl: "https://synthetic.invalid",
++      contextWindow: 200_000,
++      maxTokens: 4096,
++    } as Model<Api>;
++    const send = (messages: Message[]) =>
++      texts(policy.prepareContext({ systemPrompt: "", messages }, model).messages);
++    expect(send(read.slice(0, 3)).join()).toContain("secret words");
++    const second = send(read);
++    expect(second[2]).not.toContain("secret words");
++    expect(second[4]).toContain("secret words");
++    const third = send([...read, call("c3", "gmail_search", { query: "z" }), result("c3", "{}")]);
++    expect(third.slice(0, 5)).toEqual(second);
++  });
++});
+diff --git a/packages/adapters/src/runtime/context/unneeded-mail.ts b/packages/adapters/src/runtime/context/unneeded-mail.ts
+new file mode 100644
+index 0000000..8b07457
+--- /dev/null
++++ b/packages/adapters/src/runtime/context/unneeded-mail.ts
+@@ -0,0 +1,75 @@
++import type { Message } from "@earendil-works/pi-ai";
++import { USE_TOOL } from "../../tools/builtin.tool-definition.js";
++import { unneededMailNote } from "./unneeded-mail.prompt.js";
++
++/**
++ * Sticks (patch 0104): an email a Stick opened and did not need is sent along again with every later
++ * model call. When it opens or looks for the next one it names those it is done with (`not_needed`),
++ * and their text leaves the transcript; one line stays. The call that names them comes right after
++ * they were read, so little of the provider's cached prefix is written anew.
++ */
++const READS: Readonly<Record<string, { app: string; id: string }>> = {
++  gmail_read: { app: "gmail", id: "message_id" },
++  email_read: { app: "email", id: "uid" },
++};
++const NAMES_THEM: Readonly<Record<string, string>> = {
++  gmail_read: "gmail",
++  gmail_search: "gmail",
++  email_read: "email",
++  email_search: "email",
++};
++/** A shorter result is about as long as the line that would take its place. */
++const WORTH_DROPPING_CHARS = 1_000;
++
++function objectOf(value: unknown): Record<string, unknown> {
++  let read = value;
++  if (typeof read === "string") {
++    try {
++      read = JSON.parse(read);
++    } catch {
++      return {};
++    }
++  }
++  return read && typeof read === "object" && !Array.isArray(read)
++    ? (read as Record<string, unknown>)
++    : {};
++}
++
++/** The tool a call runs and its arguments, also when it goes through `use_tool`. */
++function toolCall(part: { name: string; arguments?: unknown }) {
++  const args = objectOf(part.arguments);
++  return part.name === USE_TOOL
++    ? { name: String(args.name ?? ""), args: objectOf(args.arguments) }
++    : { name: part.name, args };
++}
++
++export function dropUnneededMail(messages: Message[]): Message[] {
++  const readBy = new Map<string, { index: number; key: string }>();
++  const done = new Map<number, string>();
++  for (const [index, message] of messages.entries()) {
++    if (message.role === "assistant") {
++      for (const part of message.content) {
++        if (part.type !== "toolCall") continue;
++        const { name, args } = toolCall(part);
++        const app = NAMES_THEM[name];
++        const ids = Array.isArray(args.not_needed) ? args.not_needed.map(String) : [];
++        for (const [callId, read] of readBy)
++          if (app && ids.some((id) => read.key === `${app}:${id}`) && read.index >= 0)
++            done.set(read.index, callId);
++        const read = READS[name];
++        // The mail this very call opens is wanted again, whatever it says of it.
++        if (read) readBy.set(part.id, { index: -1, key: `${read.app}:${String(args[read.id])}` });
++      }
++    } else if (message.role === "toolResult") {
++      const read = readBy.get(message.toolCallId);
++      if (read && !message.isError) read.index = index;
++    }
++  }
++  if (!done.size) return messages;
++  return messages.map((message, index) => {
++    if (!done.has(index) || message.role !== "toolResult") return message;
++    const text = message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
++    if (text.length < WORTH_DROPPING_CHARS) return message;
++    return { ...message, content: [{ type: "text" as const, text: unneededMailNote(text) }] };
++  });
++}
+-- 
+2.43.0
+

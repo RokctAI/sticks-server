@@ -151,7 +151,8 @@ export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetail
   };
 }
 
-export type Lead = { id: string; spaceId: string; userId: string };
+/** threadId: one of its chats; left out, its first. */
+export type Lead = { id: string; spaceId: string; userId: string; threadId?: string };
 export type PostedAsk = { runId: string; messageId: string };
 
 export type TenderAskDeps = {

@@ -2,18 +2,23 @@
 // Composio. The mailbox lives in Pulsar (core Pulsar api.connectors.email.*, shared by every module): the person connects it on their own screen, the
 // password stays in Pulsar's password store and never reaches the engine or a Stick.
 // A Stick reaches it only through this plugin, as its own Pulsar account, with the person who asked in
-// X-Requested-By: Pulsar uses that person's mailbox, and refuses a call nobody asked for (no watching of mail).
+// X-Requested-By: Pulsar uses that person's mailbox, and refuses a call nobody asked for. The engine's own look for the
+// emails Sticks wait for goes to Pulsar by itself (mail-tracking.ts, api.connectors.email.incoming), never through here.
+// open_file fetches a file attached to an email for the engine, which opens it (open-file.ts): the Stick gets what it says.
 // search and read are GET (run free); send is POST, a write, so the owner taps Approve or Decline first.
 import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 import { cleanOutgoing } from "./swear-filter.js";
+import type { AttachedFile, OpenedFile } from "./open-file.js";
 import { asksToUnsubscribe } from "./plugins/gmail.js";
 
 export const EMAIL_PLUGIN_NAME = "email";
-export const EMAIL_OPS = ["search", "read", "send", "folders", "senders", "unsubscribe", "unsubscribed", "undo_unsubscribe", "move"] as const;
+export const EMAIL_OPS = ["search", "read", "open_file", "send", "folders", "senders", "unsubscribe", "unsubscribed", "undo_unsubscribe", "move"] as const;
 
 export function emailPluginDocument(engineUrl: string): unknown {
   const q = (name: string, type: string, description: string, required = false) => ({ name, in: "query", required, schema: { type }, description });
+  // Not sent on: the runtime takes these emails' text out of the chat (patch 0104).
+  const notNeeded = q("not_needed", "array", "Uids of emails read before that are not needed any more");
   return {
     openapi: "3.0.3",
     info: {
@@ -27,7 +32,7 @@ export function emailPluginDocument(engineUrl: string): unknown {
         get: {
           operationId: "email_search",
           summary: "Find recent emails (headers only), newest first",
-          parameters: [q("query", "string", "Words to look for"), q("folder", "string", "Folder, default INBOX"), q("limit", "integer", "At most 25"), q("unread_only", "integer", "1 for unread only")],
+          parameters: [q("query", "string", "Words to look for"), q("folder", "string", "Folder, default INBOX"), q("limit", "integer", "At most 25"), q("unread_only", "integer", "1 for unread only"), notNeeded],
           responses: { "200": { description: "Matching emails" } },
         },
       },
@@ -35,8 +40,29 @@ export function emailPluginDocument(engineUrl: string): unknown {
         get: {
           operationId: "email_read",
           summary: "Read one email by uid (stays unread)",
-          parameters: [q("uid", "string", "From email_search", true), q("folder", "string", "Folder, default INBOX")],
+          parameters: [
+            q("uid", "string", "From email_search", true),
+            q("folder", "string", "Folder, default INBOX"),
+            q("with_quoted", "boolean", "Also the earlier emails quoted below a reply"),
+            q("start", "integer", "For a long email: the character to read on from"),
+            notNeeded,
+          ],
           responses: { "200": { description: "The email" } },
+        },
+      },
+      "/internal/email/open_file": {
+        get: {
+          operationId: "email_open_file",
+          summary: "Open a file attached to an email (PDF, Word, Excel, text or picture) and read what it says",
+          parameters: [
+            q("uid", "string", "From email_search", true),
+            q("filename", "string", "The attachment's name, as email_read gave it", true),
+            q("folder", "string", "Folder, default INBOX"),
+            q("which_one", "integer", "Which one, when several have that name"),
+            q("start", "integer", "For a long file: the character to read on from"),
+            q("page", "integer", "Show this page of a PDF as a picture"),
+          ],
+          responses: { "200": { description: "What the file says" } },
         },
       },
       "/internal/email/folders": {
@@ -151,7 +177,8 @@ export async function seedEmailPlugin(repo: DraftRepository, engineUrl: string):
 
 const ALLOWED: Record<(typeof EMAIL_OPS)[number], { method: "GET" | "POST"; fields: readonly string[] }> = {
   search: { method: "GET", fields: ["query", "folder", "limit", "unread_only"] },
-  read: { method: "GET", fields: ["uid", "folder"] },
+  read: { method: "GET", fields: ["uid", "folder", "with_quoted", "start"] },
+  open_file: { method: "GET", fields: ["uid", "folder", "filename", "which_one"] },
   send: { method: "POST", fields: ["to", "subject", "body", "cc", "in_reply_to", "attachments"] },
   folders: { method: "GET", fields: [] },
   senders: { method: "GET", fields: ["folder", "limit"] },
@@ -226,4 +253,20 @@ export async function loadAttachments(paths: string[], read: (path: string) => P
     out.push({ name: path.split(/[\\/]/).pop() || "file", data: Buffer.from(bytes).toString("base64") });
   }
   return out;
+}
+
+/** What the Stick gets for a file attached to an email: what it says, or Pulsar's own line when there is no such file. */
+export async function openedEmailFile(answer: string, q: URLSearchParams, open: (file: AttachedFile) => Promise<OpenedFile>): Promise<unknown> {
+  let got: Record<string, unknown> | undefined;
+  try {
+    const body = JSON.parse(answer) as Record<string, unknown>;
+    got = (body.message && typeof body.message === "object" ? body.message : body) as Record<string, unknown>;
+  } catch {
+    // Not JSON: nothing of it is passed on, it may hold the file.
+  }
+  if (got?.status !== "ok" || typeof got.data !== "string") {
+    const { status, message, attachments } = got ?? {};
+    return { status: status === "ok" || !status ? "error" : status, message: typeof message === "string" ? message : "The mailbox did not answer. Please try again.", ...(attachments ? { attachments } : {}) };
+  }
+  return open({ name: String(got.name ?? ""), data: Buffer.from(got.data, "base64"), start: q.get("start") ?? undefined, page: q.get("page") ?? undefined });
 }

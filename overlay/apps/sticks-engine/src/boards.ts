@@ -44,6 +44,9 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { MICROS_PER_CREDIT } from "./pulsar-credits.js";
 import { ensureStickSetup } from "./stick-setup.js";
 
+/** The skill's name as a Stick finds it (skills/bbbee/skill.json); boards.test.ts holds the two together. */
+export const BBBEE_SKILL_NAME = "B-BBEE";
+
 export type BoardKind = "advisory" | "directors";
 /** A seat is either made fresh from its role card, or is the proxy of a permanent Stick ("chief" or "market"). */
 export type Permanent = "chief" | "market";
@@ -122,7 +125,9 @@ export const DIRECTOR_SEATS: Seat[] = [
     name: "Risk & compliance",
     card:
       "You are the board's risk and compliance director: laws, tax (SARS deadlines and compliance status), B-BBEE, " +
-      "contracts, safety and the company's reputation. Say what could go wrong with what is proposed and how to avoid it.",
+      "contracts, safety and the company's reputation. Say what could go wrong with what is proposed and how to avoid it. " +
+      `In a South African company, read the ${BBBEE_SKILL_NAME} skill (skill_read) before you speak when the company's B-BBEE level counts: ` +
+      "its turnover nears a limit, who owns it changes, or a tender or a customer asks for a level. Otherwise leave it out.",
   },
 ];
 
