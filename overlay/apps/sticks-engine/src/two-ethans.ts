@@ -44,13 +44,6 @@ export async function renameSecondEthan(query: SqlQuery): Promise<string[]> {
     ])) as unknown[];
     if (!changed.length) continue;
     await query(`INSERT INTO sticks_name_changes (bot_id, was) VALUES ($1, $2) ON CONFLICT (bot_id) DO NOTHING`, [row.id, TWICE]);
-    // Its memory opens with its name.
-    await query(`UPDATE memory_documents SET content = '# ' || $2::text || substr(content, $3::int) WHERE "botId" = $1 AND path = 'MEMORY.md' AND content LIKE '# ' || $4::text || E'\\n%'`, [
-      row.id,
-      name,
-      3 + TWICE.length,
-      TWICE,
-    ]);
     done.push(row.id);
   }
   return done;

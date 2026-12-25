@@ -72,7 +72,7 @@ describe("every Stick has a name of its own", () => {
   const hire = async (who: Owner, ask: { name: string; description: string; instructions?: string; ownersName?: boolean; runId?: string }) => {
     const chief = await prisma.bot.findFirstOrThrow({ where: { spaceId: who.spaceId, parentBotId: null } });
     const made = await spawnBot(
-      { prisma: handles.prisma, jobs: handles.jobs },
+      { prisma, jobs: handles.jobs },
       { spawnedBy: { id: chief.id, name: chief.name, spaceId: who.spaceId, userId: who.userId }, runId: ask.runId ?? `run-${(runs += 1)}`, ...ask },
     );
     if ("error" in made) throw new Error(made.error);
@@ -123,8 +123,6 @@ describe("every Stick has a name of its own", () => {
     expect(now.name).not.toBe("Ethan");
     expect(ourNames().filter((n) => n.gender === "man").map((n) => n.name)).toContain(now.name);
     expect(now).toEqual({ name: now.name, description: "Sales (He/him)", instructions: `You are ${now.name}.` });
-    const [memory] = (await handles.sql(`SELECT content FROM memory_documents WHERE "botId" = $1 AND path = 'MEMORY.md'`, [ethan])) as Array<{ content: string }>;
-    expect(memory!.content).toBe(`# ${now.name}\n\n`);
     expect((await stick(senior.id)).name).toBe("Ethan");
     expect((await stick(theirs)).name).toBe("Ethan");
     // Once: the owner may call it Ethan again.
