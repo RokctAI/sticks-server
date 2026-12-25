@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BusinessChief } from "./business-chiefs.js";
-import { acceptedPrompt, answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { acceptedPrompt, answerTenderAsk, briefingNote, giveBriefings, openEarlierProjects, raiseTenderAsks, settleTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner", org: "org1" };
 /** The hub's senior chief of staff: same business in Pulsar, another space, never a business's chief. */
@@ -20,6 +20,9 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
   const pulsarCalls: Array<[string, Record<string, unknown>]> = [];
   const opened: string[][] = [];
   const openAnswers: Record<string, unknown> = {};
+  /** What Pulsar answers for a chief's briefings, and the calls made for the owner: "chief for owner: command". */
+  const briefings: Record<string, unknown> = {};
+  const ownerCalls: string[] = [];
   let n = 0;
   const query = async (text: string, v: unknown[] = []) => {
     if (text.startsWith("CREATE TABLE")) return [];
@@ -44,6 +47,10 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
       return asks
         .filter((a) => a.answer === "accept" && !opened.some((o) => o[0] === a.bot_id && o[1] === a.kind && o[2] === a.slug))
         .map((a) => ({ ...a, space_id: of(a.bot_id).spaceId, user_id: of(a.bot_id).userId, org: of(a.bot_id).org }));
+    }
+    if (text.startsWith("SELECT 1 FROM sticks_tender_asks a JOIN bots")) {
+      const org = team.find((b) => b.spaceId === v[0])!.org;
+      return asks.some((a) => a.kind === "tender" && a.answer === "accept" && of(a.bot_id).org === org) ? [1] : [];
     }
     if (text.includes("FROM sticks_tender_asks a JOIN bots")) {
       return asks
@@ -77,6 +84,13 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
       }
       return { status: "accepted", project: { title: "Build a hall", name: projectName } };
     },
+    pulsarForOwner: async (lead, cmd, payload) => {
+      ownerCalls.push(`${lead.id} for ${lead.userId}: ${cmd} ${payload.now}`);
+      const a = briefings[lead.id];
+      if (a instanceof Error) throw a;
+      return { briefings: a ?? [] };
+    },
+    localNow: () => "2027-01-13T09:00",
     postAsk: async (_lead, text) => {
       posted.push(text);
       n++;
@@ -103,7 +117,7 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
   /** A card that is already open at this Stick, from before the rule or from an earlier chief. */
   const card = (bot: { id: string }, slug: string, runId: string, answer: string | null = null, kind = "tender") =>
     asks.push({ bot_id: bot.id, kind, slug, run_id: runId, message_id: `m-${runId}`, answer });
-  return { deps, posted, notes, closed, started, pulsarCalls, asks, opened, openAnswers, withdrawn, copied, card };
+  return { deps, posted, notes, closed, started, pulsarCalls, asks, opened, openAnswers, withdrawn, copied, card, briefings, ownerCalls };
 }
 
 const T = (slug: string, extra: Record<string, unknown> = {}) => ({ slug, title: `Tender Opportunity: ${slug}`, institution: "City", closing_date: "2026-12-30", ...extra });
@@ -398,5 +412,71 @@ describe("one find, one card: at the chief of the business it fits (Ray 2026-12-
     expect(f.copied).toEqual(["one>bot1", "two>bot1"]);
     expect(where(f)).toEqual(["bot1:tender:a:null", "bot1:tender:b:null"]);
     errors.mockRestore();
+  });
+});
+
+describe("a tender's briefing goes under the owner's own tasks (Ray 2026-12-24)", () => {
+  const CALL = "api.sticks.tenders.briefings 2027-01-13T09:00";
+  const B = { state: "reminder", title: "Rehabilitation of roads", when: "2027-01-14 10:00", where: "Municipal Shelter", link: "", online: false, must: true };
+  const accept = { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "owner", answer: "accept" };
+
+  it("is asked for in the owner's name right after they accept a tender, and not for a grant or a decline", async () => {
+    const f = fake({ tender: [T("a")] });
+    await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+    await answerTenderAsk(f.deps, accept);
+    await vi.waitFor(() => expect(f.ownerCalls).toEqual([`bot1 for owner: ${CALL}`]));
+    for (const [kind, answer] of [["grant", "accept"], ["tender", "decline"]] as const) {
+      const g = fake({ [kind]: [T("a")] });
+      await raiseTenderAsks(g.deps, { day: "2026-12-11", hour: 8 });
+      await answerTenderAsk(g.deps, { ...accept, answer });
+      await giveBriefings(g.deps); // the hourly look has nothing to ask either
+      expect(g.ownerCalls).toEqual([]);
+    }
+  });
+
+  it("an accept is answered and its work starts also when Pulsar can't give the briefing yet", async () => {
+    const f = fake({ tender: [T("a")] });
+    f.briefings.bot1 = new Error("Pulsar answered 404");
+    await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+    expect(await answerTenderAsk(f.deps, accept)).toBe(true);
+    expect([f.closed.length, f.started.length]).toEqual([1, 1]);
+    expect(await giveBriefings(f.deps)).toBe(0);
+  });
+
+  it("the hourly look asks for each business with an accepted tender, and one that fails keeps no other from it", async () => {
+    const TWO = { id: "bot2", spaceId: "sp2", userId: "other", org: "org2" };
+    const THREE = { id: "bot3", spaceId: "sp3", userId: "third", org: "org3" };
+    const f = fake({}, true, null, [LEAD, TWO, THREE]);
+    f.card(LEAD, "a", "r1", "accept");
+    f.card(TWO, "b", "r2", "accept");
+    f.card(THREE, "c", "r3", "decline");
+    f.briefings.bot1 = new Error("no");
+    f.briefings.bot2 = [{ ...B, state: "given" }, B];
+    expect(await giveBriefings(f.deps)).toBe(1);
+    expect(f.ownerCalls).toEqual([`bot1 for owner: ${CALL}`, `bot2 for other: ${CALL}`]);
+    expect(f.notes).toEqual(["Reminder: the compulsory briefing for Rehabilitation of roads is on Thu 14 Jan at 10:00. Municipal Shelter."]);
+  });
+
+  it("asks nothing for a business whose plan has no tenders", async () => {
+    const f = fake({}, false);
+    f.card(LEAD, "a", "r1", "accept");
+    expect(await giveBriefings(f.deps)).toBe(0);
+    expect(f.ownerCalls).toEqual([]);
+  });
+
+  it("words a briefing online, one that moved, and one with no time", () => {
+    const link = "https://teams.microsoft.com/meet/1";
+    expect(briefingNote({ ...B, must: false, online: true, where: "Microsoft Teams", link })).toBe(
+      `Reminder: the optional briefing for Rehabilitation of roads is on Thu 14 Jan at 10:00. It's online: Microsoft Teams. Join at ${link}`,
+    );
+    expect(briefingNote({ ...B, state: "changed", when: "2027-01-20", where: "" })).toBe(
+      "The listing has changed the compulsory briefing for Rehabilitation of roads. It's on Wed 20 Jan.",
+    );
+    expect(briefingNote({ ...B, state: "given" })).toBe("");
+    expect(briefingNote({ ...B, when: "" })).toBe("");
+  });
+
+  it("the Stick is told that the briefing is the owner's", () => {
+    expect(acceptedPrompt("tender", { name: "PROJ-1" })).toContain("the owner's own tasks, because a person must be there");
   });
 });
