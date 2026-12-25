@@ -1,7 +1,7 @@
 // A Stick opens a file that came attached to an email: a supplier's PDF quote, a price list in Excel (Ray 2026-12-24:
 // "Yes, add attachments"). gmail_open_file (plugins/gmail.ts) and email_open_file (email-plugin.ts) fetch it as the person
 // who asked, with their own connection, so a Stick opens a file only where it may read that email. The bytes come here and
-// no further: the Stick gets the words, in pieces, or the pages as pictures (patch 0106).
+// no further: the Stick gets the words, in pieces, or the pages as pictures (patch 0107).
 //
 // - The file is a stranger's. PDF, Word, Excel and plain text are read in the sandbox (sandbox/open-file-script.ts): no
 //   network, a uid of their own, caps on time and memory. Nothing in a file is run.
