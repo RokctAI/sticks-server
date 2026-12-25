@@ -9,9 +9,11 @@ import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
-export const TENDERS_OPS = ["prefs", "submit", "submitted", "plan"] as const;
+export const TENDERS_OPS = ["prefs", "submit", "submitted", "plan", "equity"] as const;
 
 const KINDS = ["tender", "grant"] as const;
+/** The kinds of business Pulsar's funder list knows (plugins repo, tenders/pulsar/equity.py FIELDS). */
+export const EQUITY_FIELDS = ["manufacturing", "consumer goods", "farming", "health", "technology", "energy", "tourism", "services", "other"] as const;
 /** How a Stick can send a bid. That the owner sent one is said on a card, never by a Stick (project-offers.ts). */
 const SENT_BY = ["portal", "email"] as const;
 /** The most tasks one plan call may add (Pulsar's api.sticks.tenders.plan keeps the same cap). */
@@ -26,7 +28,7 @@ export function tendersPluginDocument(engineUrl: string): unknown {
       title: "Tenders and grants (built-in plugin)",
       version: "1.0.0",
       description:
-        "Tenders and grants the owner accepted. Never search for tenders, grants or opportunities yourself: the platform finds them automatically and shows the best ones in this chat as Accept or Decline asks. If asked to find some, call tenders_prefs once (no search): if nothing is picked yet, ask the owner to set what to look for in Tenders and grants in the profile; if picks are set, say in one short line that you already find opportunities for them and show them from time to time when available. Submitting a bid: by email only from the person's own connected mailbox (email_send with the bid pack as attachments), never from your own address or any platform email; on a portal only after the owner taps Submit.",
+        "Tenders and grants the owner accepted. Never search for tenders, grants or opportunities yourself: the platform finds them automatically and shows the best ones in this chat as Accept or Decline asks. If asked to find some, call tenders_prefs once (no search): if nothing is picked yet, ask the owner to set what to look for in Tenders and grants in the profile; if picks are set, say in one short line that you already find opportunities for them and show them from time to time when available. Submitting a bid: by email only from the person's own connected mailbox (email_send with the bid pack as attachments), never from your own address or any platform email; on a portal only after the owner taps Submit. Investors (equity, money for a share of the business): never suggest them yourself; tenders_equity says whether they may be brought up and asks the owner on a card.",
     },
     servers: [{ url: engineUrl }],
     paths: {
@@ -98,6 +100,34 @@ export function tendersPluginDocument(engineUrl: string): unknown {
           responses: { "200": { description: "The tasks added and the ones the project already had" } },
         },
       },
+      // Investors, rarely (Ray 2026-12-24): the engine answers this one itself (equity-asks.ts).
+      "/internal/tenders/equity": {
+        post: {
+          operationId: "tenders_equity",
+          summary:
+            "Whether an investor may be suggested to the owner for one need. Pulsar checks the owner's own switch, the sales and the books; when all fit, the owner gets one card. On no, don't bring investors up.",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["purpose", "amount", "field", "from_tenders", "from_grants", "from_loan"],
+                  properties: {
+                    purpose: { type: "string", description: "What the money is for, in a few plain words the owner knows" },
+                    amount: { type: "number", description: "How much it takes in all, in rand" },
+                    field: { type: "string", enum: [...EQUITY_FIELDS], description: "The kind of business" },
+                    from_tenders: { type: "number", description: "What tenders could bring towards it, in rand; 0 for nothing" },
+                    from_grants: { type: "number", description: "What grants could bring, in rand; 0 for nothing" },
+                    from_loan: { type: "number", description: "What a lender would lend, in rand; 0 for nothing" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "asked: the owner has the card; no: why not" } },
+        },
+      },
       "/internal/tenders/submitted": {
         get: {
           operationId: "tenders_submitted",
@@ -131,7 +161,7 @@ export class TendersProxyError extends Error {
   }
 }
 
-const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit">, "GET" | "POST"> = { prefs: "GET", submitted: "GET", plan: "POST" };
+const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit" | "equity">, "GET" | "POST"> = { prefs: "GET", submitted: "GET", plan: "POST" };
 
 /** Maps one plugin call to the single Pulsar gateway call. Only kind, slug, reference, how and a plan's tasks pass. */
 export function tendersGatewayRequest(op: string, method: string, q: URLSearchParams, body: Record<string, unknown>): { cmd: string; payload: Record<string, unknown> } {
