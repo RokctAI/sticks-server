@@ -23,6 +23,7 @@ describe("what a Stick finished last", () => {
   let prisma: PrismaClient;
   let cookie = "";
   let made = 0;
+  let spare: string | undefined;
 
   const rpc = async <T>(procedure: string, json: unknown): Promise<T> => {
     const res = await handles.app.request(`/rpc/${procedure}`, {
@@ -56,9 +57,10 @@ describe("what a Stick finished last", () => {
   const newStick = async (description = "Sales") => (await rpc<{ id: string }>("bots/create", { name: `Stick ${(made += 1)}`, title: "", description, instructions: "" })).id;
 
   const job = async (botId: string, title: string, status = "done", minutesAgo = 0) => {
-    // Given to the Stick in the table: over the call it would start on the job at once, and that work's own end, some
-    // time during the test, would count as something that went well.
-    const t = await rpc<{ id: string }>("tickets/create", { title });
+    // Handed over in the table: over the call the Stick would start on the job at once, and that work's own end, some
+    // time during the test, would count as something that went well. The call wants a Stick, so another one gets it first.
+    spare ??= await newStick();
+    const t = await rpc<{ id: string }>("tickets/create", { title, assigneeBotId: spare });
     if (status !== "todo") await rpc("tickets/move", { id: t.id, status });
     await handles.sql(`UPDATE tickets SET "assigneeBotId" = $2 WHERE id = $1`, [t.id, botId]);
     if (minutesAgo) await handles.sql(`UPDATE tickets SET "completedAt" = $2 WHERE id = $1`, [t.id, ago(minutesAgo)]);
