@@ -98,6 +98,8 @@ describe("the emails Sticks wait for", () => {
   /** As if it was sent 31 days ago. */
   const age = (id: string) => handles.sql(`UPDATE sticks_mail_tracking SET since = since - interval '31 days', until = until - interval '31 days' WHERE id = $1`, [id]);
   const rows = async () => (await handles.sql(`SELECT * FROM sticks_mail_tracking ORDER BY since, id`)) as Array<Record<string, unknown> & { id: string; state: string; ask_run: string; ask_message: string; judge_run: string }>;
+  const ended = (run: string) =>
+    vi.waitFor(async () => expect(["completed", "failed", "cancelled"]).toContain((await prisma.run.findUniqueOrThrow({ where: { id: run } })).status), { timeout: 60_000, interval: 200 });
   const tap = async (who: string, answer: string) => {
     const row = (await rows()).find((r) => r.state === "asked")!;
     const input = { spaceId: tenant.spaceId, runId: row.ask_run, messageId: row.ask_message, answeredByUserId: people[who]!.id, answer };
@@ -225,7 +227,7 @@ describe("the emails Sticks wait for", () => {
     asked = [];
     const run = await runOf(people.ben!.id);
     const { result } = await call(run, "email_send", { to: "cape@wood.co", subject: "Pine", body: "Is it in stock?" });
-    expect(result).toMatchObject({ status: "sent" });
+    expect(result).toMatchObject({ message: { status: "sent" } });
     expect(result!.tracking).toBeTruthy();
     const looks = () => asked.filter((a) => a.cmd === "api.connectors.email.incoming");
     expect(looks()).toEqual([{ cmd: "api.connectors.email.incoming", who: "ben@acme.co", payload: { message_ids: [], senders: [], subjects: [] } }]);
@@ -262,7 +264,7 @@ describe("the emails Sticks wait for", () => {
     const judge = judging[0]!.judge_run;
     const thanks = (await list("ann")).waiting.find((w) => w.subject === "Thank you")!;
     expect((await call(judge, "track_email", { action: "stop", id: thanks.id })).result).toBeTruthy();
-    await vi.waitFor(async () => expect(["completed", "failed", "cancelled"]).toContain((await prisma.run.findUniqueOrThrow({ where: { id: judge } })).status), { timeout: 60_000, interval: 200 });
+    await ended(judge);
     await look();
     expect((await rows()).map((r) => r.state)).toEqual(["asked"]);
     const card = (await said()).filter((b) => b.includes("Kobus hasn't answered in 30 days"));
@@ -279,7 +281,7 @@ describe("the emails Sticks wait for", () => {
     // Asked again after another 30 days, she wants a new email: a new job for the Stick, and this waiting is over.
     await handles.sql(`UPDATE sticks_mail_tracking SET until = now()`, []);
     await look();
-    await handles.sql(`UPDATE runs SET status = 'completed' WHERE id = $1`, [(await rows())[0]!.judge_run]);
+    await ended((await rows())[0]!.judge_run);
     await look();
     const before = (await woken()).length;
     expect(await tap("ann", "new_email")).toBe(true);

@@ -12,7 +12,7 @@ const found = (over: Partial<Found> = {}): Found => ({ id: "18d0", from: "Venda 
 describe("which emails that go out are waited for (Ray 2026-12-24: \"for all emails we send out\")", () => {
   it("every one a Stick sends from Gmail or another mailbox", () => {
     expect(send({ to: '"Venda Tiles" <v@x.co>' })).toEqual({ app: "gmail", mailId: "18c1", conversation: "18c0", who: "Venda Tiles", subject: "Price for the floor", paper: null });
-    expect(send({ to: "v@x.co", subject: "Quote SAL-QTN-2026-00012" }, { status: "sent", message_id: "<q@acme.co>" }, "email_send")).toMatchObject({ app: "email", conversation: "<q@acme.co>", who: "v@x.co", paper: "SAL-QTN-2026-00012" });
+    expect(send({ to: "v@x.co", subject: "Quote SAL-QTN-2026-00012" }, { message: { status: "sent", message_id: "<q@acme.co>" } }, "email_send")).toMatchObject({ app: "email", conversation: "<q@acme.co>", who: "v@x.co", paper: "SAL-QTN-2026-00012" });
   });
 
   it("not codes, mailings, addresses nobody reads, mail to oneself, or one that did not go", () => {

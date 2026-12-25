@@ -3274,7 +3274,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         for (const p of paused) approved.delete(p);
         extra.push(...pausedAppTools(paused));
         // Nobody asked: no person's app opens, so none is offered.
-        extra.push(...(person ? await unconnectedAppTools(`${stick}:${person.name.toLowerCase()}`, call) : PLUGIN_TOOL_NAMES));
+        extra.push(...(person ? await unconnectedAppTools(`${stick}:${person.name.toLowerCase()}`, call) : [...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)]));
       }
     }
     // What the person's yes does not cover (mailbox-check.ts): a check of a mailbox reads mail and opens no other app.

@@ -133,7 +133,9 @@ export type Sent = { app: App; mailId: string; conversation: string; who: string
 
 /** What to wait for after one tool call; undefined when the call sent no email, or one that needs no tracking. Pure; tested. */
 export function sentEmail(tool: string, args: Record<string, unknown>, result: unknown): Sent | undefined {
-  const r = (result ?? {}) as { id?: unknown; threadId?: unknown; labelIds?: unknown; status?: unknown; message_id?: unknown };
+  // What Pulsar answers comes inside "message".
+  const inside = (result as { message?: unknown } | null | undefined)?.message;
+  const r = ((inside && typeof inside === "object" ? inside : result) ?? {}) as { id?: unknown; threadId?: unknown; labelIds?: unknown; status?: unknown; message_id?: unknown };
   let sent: Pick<Sent, "app" | "mailId" | "conversation"> | undefined;
   if (tool === "gmail_send" && typeof r.id === "string" && typeof r.threadId === "string") {
     if (Array.isArray(r.labelIds) && r.labelIds.includes("INBOX")) return undefined; // to oneself
