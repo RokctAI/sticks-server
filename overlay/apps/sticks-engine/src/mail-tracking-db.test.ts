@@ -279,7 +279,7 @@ describe("the emails Sticks wait for", () => {
     expect(new Date((await rows())[0]!.until as string).getTime()).toBeGreaterThan(Date.now() + 29 * 86_400_000);
 
     // Asked again after another 30 days, she wants a new email: a new job for the Stick, and this waiting is over.
-    await handles.sql(`UPDATE sticks_mail_tracking SET until = now()`, []);
+    await handles.sql(`UPDATE sticks_mail_tracking SET until = now() - interval '1 minute'`, []);
     await look();
     expect((await rows()).map((r) => r.state)).toEqual(["judging"]);
     await judged();
