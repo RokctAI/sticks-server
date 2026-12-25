@@ -14,7 +14,7 @@ const TZ = "Africa/Johannesburg";
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 type Row = Record<string, unknown>;
 
-function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean } = {}) {
+function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean; marketWatch?: boolean } = {}) {
   const notes: Record<string, { content: string; at: Date }> = {};
   const setNote = (k: string, content: string, at = new Date("2026-01-01T00:00:00Z")) => { notes[k] = { content, at }; };
   for (const [k, v] of Object.entries(opts.notes ?? {})) setNote(k, v);
@@ -29,6 +29,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
   const waitNoted = new Set<string>();
   let onboarding: OnboardingState = opts.onboarding ?? "done";
   const opportunities = opts.opportunities ?? true;
+  const marketWatch = opts.marketWatch ?? true;
   const query = async (text: string, v: unknown[] = []) => {
     if (text.startsWith("SELECT space_id FROM sticks_onboarding_wait")) return waitNoted.has(String(v[0])) ? [{ space_id: v[0] }] : [];
     if (text.startsWith("INSERT INTO sticks_onboarding_wait")) { waitNoted.add(String(v[0])); return []; }
@@ -55,6 +56,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     postNote: async (_s, text) => { posted.push(text); },
     onboarding: async () => onboarding,
     opportunities: async () => opportunities,
+    marketWatch: async () => marketWatch,
     timezone: TZ,
   };
   return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes, setOnboarding: (x: OnboardingState) => { onboarding = x; } };
@@ -127,6 +129,17 @@ describe("two boards (Ray 2026-12-11)", () => {
       expect(f.bots.some((b) => b.name === "Funding")).toBe(opportunities);
       expect(f.bots.some((b) => b.name === "Sector expert")).toBe(true);
     }
+  });
+
+  it("the hub team's advisory board sits without a Market watch, and none is made for it (Ray 2026-12-25)", async () => {
+    const f = fakeDeps({ marketWatch: false, notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+    f.bots.splice(0);
+    await boardsPass(f.deps, WED);
+    expect(f.started.map((s) => s.id)).toEqual(["cos"]);
+    await boardsPass(f.deps, later(3_700_000));
+    expect(f.bots.some((b) => b.name === "Sector expert")).toBe(true);
+    expect(f.bots.filter((b) => /market/i.test(String(b.name)) || b.spawnKey === marketWatchSpawnKey("s1"))).toEqual([]);
+    expect(buildAgenda("advisory", true, [], undefined, true, false)).toEqual(["Customers and sales", "Funding, grants and tenders worth going for", "How companies in this sector are doing it better"]);
   });
 
   it("a sitting that wrote no minutes closes after its time without posting an empty note", async () => {

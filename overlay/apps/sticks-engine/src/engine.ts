@@ -519,7 +519,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         .then(() => syncBriefAudience(sql))
         .catch((error) => logger.error("morning brief setup failed", error)),
       moveInboxWatches(sql).catch((error) => logger.error("inbox watch setup failed", error)),
-      // Every company's permanent Market watch and its Monday check (market-watch.ts).
+      // Every company's permanent Market watch, never the hub team's, and its Monday check (market-watch.ts).
       leadSticks(sql)
         .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
         .catch((error) => logger.error("market watch setup failed", error)),
@@ -2620,6 +2620,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
             onboarding,
             opportunities: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
+            marketWatch: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.

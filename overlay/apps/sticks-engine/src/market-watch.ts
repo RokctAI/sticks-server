@@ -1,12 +1,14 @@
 // Market watch (Ray 2026-12-11): a permanent Stick in every company that checks the state of the market from time to
-// time and keeps what it learns between checks. The owner is assumed not to know how to watch a market, so it decides
-// what to watch itself and nothing is set up by hand. It checks every Monday at 06:00 local, before the advisory board
-// sits at 06:30. Like every permanent Stick it never sits on a board itself: a proxy of it sits on the advisory board
-// (boards.ts), speaks from its brief note, asks it live when needed, and reports back privately.
+// time and keeps what it learns between checks. It belongs to a business only: the hub's own team has none (Ray
+// 2026-12-25: "Market watch should be in sticks not hub"). The owner is assumed not to know how to watch a market, so it
+// decides what to watch itself and nothing is set up by hand. It checks every Monday at 06:00 local, before the advisory
+// board sits at 06:30. Like every permanent Stick it never sits on a board itself: a proxy of it sits on the advisory
+// board (boards.ts), speaks from its brief note, asks it live when needed, and reports back privately.
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
+import { hubTeamSpace } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
 import { namedStick, renameRoleNamedStick } from "./stick-names.js";
@@ -69,8 +71,9 @@ export async function ensureMarketWatch(query: SqlQuery, lead: Lead, now: Date =
 }
 
 /**
- * Every company with a chief of staff gets its Market watch and the weekly check once. A routine that exists (even
- * paused) is left alone. Returns how many routines were added.
+ * Every company with a chief of staff gets its Market watch and the weekly check once. The hub team's space is no company:
+ * it gets none, and one it had from before is not touched, so once archived it stays archived. A routine that exists
+ * (even paused) is left alone. Returns how many routines were added.
  */
 export async function ensureMarketWatchRoutines(
   query: SqlQuery,
@@ -79,8 +82,10 @@ export async function ensureMarketWatchRoutines(
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
 ): Promise<number> {
+  const hub = await hubTeamSpace(query);
   let added = 0;
   for (const lead of leads) {
+    if (lead.spaceId === hub) continue;
     const id = await ensureMarketWatch(query, lead, now);
     const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [id, MARKET_WATCH_ROUTINE])) as unknown[];
     if (existing.length) continue;

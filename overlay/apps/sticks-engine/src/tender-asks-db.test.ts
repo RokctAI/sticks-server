@@ -12,6 +12,7 @@ import { type EngineHandles, startEngine } from "./engine.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { leadSticks } from "./lead-stick.js";
+import { ensureMarketWatch, ensureMarketWatchRoutines, marketWatchId } from "./market-watch.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
@@ -277,5 +278,21 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     expect(await readBriefings(deps())).toBe(0);
     expect(heard).toEqual([]);
     expect(started).toHaveLength(before + 1);
+  });
+
+  it("Market watch stands in the business, never in the hub team (Ray 2026-12-25: \"Market watch should be in sticks not hub\")", async () => {
+    const pass = async () => ensureMarketWatchRoutines(handles.sql, await leadSticks(handles.sql), "Africa/Johannesburg", async () => {});
+    const hub = sticks.senior!.spaceId;
+    await pass();
+    expect(await marketWatchId(handles.sql, sticks.lead!.spaceId)).toBeTruthy();
+    expect(await marketWatchId(handles.sql, hub)).toBeUndefined();
+    // One the hub team had from before: left as it is, and once archived it is not brought back.
+    const old = await ensureMarketWatch(handles.sql, sticks.senior!);
+    const archived = async () => ((await handles.sql(`SELECT "archivedAt" AS at FROM bots WHERE id = $1`, [old])) as Array<{ at: Date | null }>)[0]!.at;
+    await pass();
+    expect(await archived()).toBeNull();
+    await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [old]);
+    await pass();
+    expect(await archived()).not.toBeNull();
   });
 });
