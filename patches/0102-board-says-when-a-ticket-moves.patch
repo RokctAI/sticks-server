@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 13:30:48 +0000
+Subject: [PATCH] Sticks: the board says when a ticket moves
+
+Nothing kept that a finished job was opened again: the ticket's row holds only
+its present status, and its completion time is cleared. A hook now hears every
+move from one status to another, with the Stick the ticket was assigned to; the
+Sticks engine keeps which finished jobs were sent back, so they don't count for
+a Stick's v2 look (stick-v2.ts). Built by Claude Duet.
+---
+ packages/adapters/src/tasks/ticket-changes.ts | 5 +++++
+ packages/adapters/src/tasks/ticket-tools.ts   | 5 ++++-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/tasks/ticket-changes.ts b/packages/adapters/src/tasks/ticket-changes.ts
+index d41b9e0..82cd9bd 100644
+--- a/packages/adapters/src/tasks/ticket-changes.ts
++++ b/packages/adapters/src/tasks/ticket-changes.ts
+@@ -15,6 +15,11 @@ export type TicketChange = {
+ };
+ export type TicketChangeNotifier = (change: TicketChange) => Promise<void>;
+ 
++/** Sticks: told after a ticket moves from one status to another, with the bot it was assigned to before the move. */
++export const ticketMovedHooks: Array<
++  (move: { ticketId: string; botId: string | null; from: string; to: string }) => Promise<void>
++> = [];
++
+ export function createTicketChangeNotifier(deps: {
+   boardEvents: BoardEvents;
+   prisma: PrismaClient;
+diff --git a/packages/adapters/src/tasks/ticket-tools.ts b/packages/adapters/src/tasks/ticket-tools.ts
+index 66813cf..3694d52 100644
+--- a/packages/adapters/src/tasks/ticket-tools.ts
++++ b/packages/adapters/src/tasks/ticket-tools.ts
+@@ -19,7 +19,7 @@ import {
+   toTicketDto,
+ } from "@rakazo/db";
+ import { TOOL_RESULT_TEXT_LIMIT } from "../runtime/pi/pi-runtime-limits.js";
+-import type { TicketChangeNotifier } from "./ticket-changes.js";
++import { type TicketChangeNotifier, ticketMovedHooks } from "./ticket-changes.js";
+ 
+ type TicketToolDeps = {
+   prisma: PrismaClient;
+@@ -313,11 +313,14 @@ export async function updateTicket(
+     const restored = current.archivedAt !== null && row.archivedAt === null;
+     return {
+       row,
++      moved: { ticketId: row.id, botId: current.assigneeBotId, from: current.status, to: row.status },
+       reassigned,
+       wake: !row.archivedAt && (reassigned || restored) && row.assigneeBotId !== input.botId,
+     };
+   });
+   if (!result) return { error: "Ticket not found." };
++  if (result.moved.from !== result.moved.to)
++    for (const hook of ticketMovedHooks) await hook(result.moved);
+   // A new assignee was checked above. A restore keeps the assignee, so it wakes
+   // that bot only when it belongs to the acting user.
+   const wakeAssignee =
+-- 
+2.43.0
+
