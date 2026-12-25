@@ -105,7 +105,7 @@ index a1e59d3..c4b4399 100644
    "switch_on_automation",
    "switch_off_automation",
    "leave_out_of_automations",
-+  // Sticks (patch 0103): which emails this Stick waits for, in its own words.
++  // Sticks (patch 0113): which emails this Stick waits for, in its own words.
 +  "track_email",
    "set_goal",
    "complete_goal",

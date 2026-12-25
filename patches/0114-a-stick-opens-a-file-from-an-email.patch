@@ -35,7 +35,7 @@ index f6dde05..6f6ac15 100644
 +export const PICTURE_READING_TOOLS = new Set([
 +  "read_file",
 +  "web_fetch",
-+  // Sticks (patch 0107)
++  // Sticks (patch 0114)
 +  "gmail_open_file",
 +  "email_open_file",
 +]);
@@ -112,7 +112,7 @@ index 0000000..6bf6922
 --- /dev/null
 +++ b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
 @@ -0,0 +1,33 @@
-+// Sticks (patch 0107): a file attached to an email that is a picture, or a scan, comes from the Sticks engine as
++// Sticks (patch 0114): a file attached to an email that is a picture, or a scan, comes from the Sticks engine as
 +// `pictures` (base64) beside its words. The model gets the pictures themselves, scaled as read_file scales one; the rest
 +// of the answer is their text. The pixels never reach a stored step or a text part.
 +import type { AgentToolExecutionResult } from "@rakazo/adapter-kit";
@@ -161,7 +161,7 @@ index a0fae3e..cc1aa57 100644
          const error = typeof body.error === "string" ? body.error : `HTTP ${res.status}`;
          return call.finish({ error: /nothing was/i.test(error) ? error : `${error}. Nothing was done.` });
        }
-+      // Sticks (patch 0107): the pages of a scan or a picture that came with an email.
++      // Sticks (patch 0114): the pages of a scan or a picture that came with an email.
 +      if (EMAIL_FILE_TOOLS.includes(name) && body.result && typeof body.result === "object")
 +        return call.finish(
 +          await filePicturesResult(
@@ -224,7 +224,7 @@ index 8b07457..47f909d 100644
  const READS: Readonly<Record<string, { app: string; id: string }>> = {
    gmail_read: { app: "gmail", id: "message_id" },
    email_read: { app: "email", id: "uid" },
-+  // Sticks (patch 0107): the files opened from that email go with it.
++  // Sticks (patch 0114): the files opened from that email go with it.
 +  gmail_open_file: { app: "gmail", id: "message_id" },
 +  email_open_file: { app: "email", id: "uid" },
  };

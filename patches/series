@@ -91,6 +91,7 @@
 0100-ticket-says-who-wrote-it.patch
 0101-several-finds-say-how-many.patch
 0102-board-says-when-a-ticket-moves.patch
-0103-a-stick-waits-for-an-email.patch
+0103-hired-sticks-get-their-own-name.patch
 0104-an-email-not-needed-leaves-the-transcript.patch
-0107-a-stick-opens-a-file-from-an-email.patch
+0113-a-stick-waits-for-an-email.patch
+0114-a-stick-opens-a-file-from-an-email.patch
