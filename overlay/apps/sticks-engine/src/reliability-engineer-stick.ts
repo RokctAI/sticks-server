@@ -45,7 +45,7 @@ export async function ensureReliabilityEngineer(query: SqlQuery, now: Date = new
   const lead = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [LEAD_SPAWN_KEY])) as Stick[];
   if (!lead[0]) return undefined;
   const stick = { id: randomUUID(), spaceId: hub ?? lead[0].spaceId, userId: lead[0].userId };
-  const named = namedStick(RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_PURPOSE, RELIABILITY_ENGINEER_INSTRUCTIONS);
+  const named = await namedStick(query, stick.userId, RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_PURPOSE, RELIABILITY_ENGINEER_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
