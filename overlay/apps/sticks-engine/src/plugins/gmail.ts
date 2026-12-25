@@ -365,14 +365,14 @@ export const tools = [
       properties: {
         message_id: { type: "string" },
         filename: { type: "string", description: "The attachment's name, as gmail_read gave it." },
-        number: { type: "number", description: "Which one, when several attachments have that name (1 is the first)." },
+        which_one: { type: "number", description: "Which one, when several attachments have that name (1 is the first)." },
         start: { type: "number", description: "For a long file: the character to read on from, as the last answer said." },
         page: { type: "number", description: "Show this page of a PDF as a picture: for a scan, a drawing or a stamp." },
       },
       required: ["message_id", "filename"],
     },
     write: false,
-    run: async (input: { message_id: string; filename: string; number?: number; start?: number; page?: number }, ctx: Ctx) => {
+    run: async (input: { message_id: string; filename: string; which_one?: number; start?: number; page?: number }, ctx: Ctx) => {
       if (!ctx.openFile) throw new Error("Files can't be opened here");
       const id = encodeURIComponent(input.message_id);
       const m = (await gmail(`/messages/${id}?format=full`, ctx)) as Meta;
@@ -381,10 +381,10 @@ export const tools = [
       const files = [...walk(m.payload)].filter((p) => p.filename);
       const same = (a = "", b = "") => a.trim().toLowerCase() === b.trim().toLowerCase();
       const named = files.filter((p) => same(p.filename, input.filename));
-      const file = named[Math.max(1, Math.floor(input.number ?? 1)) - 1];
+      const file = named[Math.max(1, Math.floor(input.which_one ?? 1)) - 1];
       const seen = files.map((p) => p.filename);
       if (!file) return { opened: false, why: files.length ? "This email has no such file." : "This email has no files.", ...(seen.length ? { attachments: seen } : {}) };
-      if (named.length > 1 && input.number === undefined) return { opened: false, why: `${named.length} files have this name: say which with number.`, attachments: seen };
+      if (named.length > 1 && input.which_one === undefined) return { opened: false, why: `${named.length} files have this name: say which with which_one.`, attachments: seen };
       if ((file.body?.size ?? 0) > MOST_FILE_BYTES) return { file: file.filename, opened: false, why: "It is over 20 MB, which is too large to open here. Ask for a smaller one." };
       const data = file.body?.data ?? (file.body?.attachmentId ? ((await gmail(`/messages/${id}/attachments/${encodeURIComponent(file.body.attachmentId)}`, ctx)) as { data?: string }).data : "");
       return ctx.openFile({ name: file.filename!, data: Buffer.from(data ?? "", "base64url"), start: input.start, page: input.page });

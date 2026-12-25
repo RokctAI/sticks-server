@@ -58,7 +58,7 @@ export function emailPluginDocument(engineUrl: string): unknown {
             q("uid", "string", "From email_search", true),
             q("filename", "string", "The attachment's name, as email_read gave it", true),
             q("folder", "string", "Folder, default INBOX"),
-            q("number", "integer", "Which one, when several have that name"),
+            q("which_one", "integer", "Which one, when several have that name"),
             q("start", "integer", "For a long file: the character to read on from"),
             q("page", "integer", "Show this page of a PDF as a picture"),
           ],
@@ -178,7 +178,7 @@ export async function seedEmailPlugin(repo: DraftRepository, engineUrl: string):
 const ALLOWED: Record<(typeof EMAIL_OPS)[number], { method: "GET" | "POST"; fields: readonly string[] }> = {
   search: { method: "GET", fields: ["query", "folder", "limit", "unread_only"] },
   read: { method: "GET", fields: ["uid", "folder", "with_quoted", "start"] },
-  open_file: { method: "GET", fields: ["uid", "folder", "filename", "number"] },
+  open_file: { method: "GET", fields: ["uid", "folder", "filename", "which_one"] },
   send: { method: "POST", fields: ["to", "subject", "body", "cc", "in_reply_to", "attachments"] },
   folders: { method: "GET", fields: [] },
   senders: { method: "GET", fields: ["folder", "limit"] },

@@ -257,7 +257,7 @@ index 6ff36bf..9f5bc3a 100644
 +        uid: str("From email_search"),
 +        filename: str("The attachment's name, as email_read gave it"),
 +        folder,
-+        number: { type: "integer", description: "Which one, when several attachments have that name (1 is the first)" },
++        which_one: { type: "integer", description: "Which one, when several attachments have that name (1 is the first)" },
 +        start: { type: "integer", description: "For a long file: the character to read on from, as the last answer said" },
 +        page: { type: "integer", description: "Show this page of a PDF as a picture: for a scan, a drawing or a stamp" },
 +      },
