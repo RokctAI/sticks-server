@@ -66,7 +66,8 @@ import { attachedForMember, GithubError, githubStatus, installLink, Installation
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
 import { PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
-import { connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, unconnectedAppTools } from "./connected-apps.js";
+import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
+import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, LOOK_EVERY_MS, missingNeeds, missingNote, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -2671,6 +2672,68 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         setTimeout(() => void refundLook(), 90_000).unref();
         setInterval(() => void refundLook(), REFUND_ASK_EVERY_MS).unref();
       }
+      // A Stick says what isn't connected before it starts, on a card with a Connect button (connect-card.ts, patch 0105).
+      {
+        const connectSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks connect card", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        /** What the plan has and a person can sign in to in the app. `fresh`: asked of Pulsar now. */
+        const statesOf = async (stick: string, name: string | undefined, fresh: boolean): Promise<States> => {
+          const call = name ? await stickGateway(stick, name) : undefined;
+          if (!call) return {};
+          const plan = await readSitePlan(sql, (await pulsarSiteForStick(sql, stick)) ?? "");
+          const approved = await approvedPlugins(sql);
+          const all: States = fresh ? await readAppStates(call) : await appStates(`${stick}:${name!.toLowerCase()}`, call);
+          const has = (app: string) => pluginAllowed(plan, app) && (app !== EMAIL_PLUGIN_NAME || approved.has(app));
+          const out: Record<string, States[string]> = Object.fromEntries(Object.entries(all).filter(([app]) => SIGN_IN.includes(app) && has(app)));
+          if (githubConfig && approved.has(GITHUB_PLUGIN_NAME) && has(GITHUB_PLUGIN_NAME)) {
+            const [at] = (await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as Array<{ org: string }>;
+            if (at) out.github = { connected: (await githubStatus(sql, at.org, true)).connected };
+          }
+          return out;
+        };
+        const connectDeps: ConnectDeps = {
+          query: sql,
+          states: async (stick, userId) => statesOf(stick, await nameFor(stick, userId), true),
+          postAsk: (stick, text, detail, actions) => connectSys(() => store.postAsk(stick, text, detail, undefined, { actions, task: CONNECT_TASK, json: true })),
+          postNote: (stick, text) => connectSys(() => store.postNote(stick, text)),
+          closeAsk: (a) => connectSys(() => store.closeAsk(a)),
+          startStick: (stick, prompt) => connectSys(() => store.startStick(stick, prompt)),
+          forget: forgetConnectedApps,
+        };
+        askAnswerHooks.push((input) => answerConnectCard(connectDeps, input));
+        const connectLook = once(() => connectPass(connectDeps).then(() => undefined, (error) => logger.error("connect card pass failed", error)));
+        setInterval(() => void connectLook(), LOOK_EVERY_MS).unref();
+        /** Who asked, when it is a person's own ask: not a check or a brief the engine scheduled, which opens less. */
+        const ownAsk = async (stick: string, runId: unknown, someoneElse: boolean) => {
+          const asked = typeof runId === "string" && runId ? await askerOfRun(askerDeps, stick, runId, someoneElse) : undefined;
+          const who = await madeFor(stick, asked);
+          return asked && who && NEW_WORK_TOOLS.every((tool) => who.covers(tool)) ? { userId: asked.userId, name: who.name, routine: asked.routineId !== undefined } : undefined;
+        };
+        sticksRunNotes.push(async (r) => {
+          const who = await ownAsk(r.botId, r.runId, false);
+          if (!who) return undefined;
+          const missing = missingNeeds(await statesOf(r.botId, who.name, false));
+          return missingNote(missing, missing.length ? await goneWithout(sql, r.botId, who.userId) : []);
+        });
+        // connect_app (patch 0105). The Stick, the chat and the run come from the run itself.
+        handles.app.post("/internal/connect-card", async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; run_id?: unknown; someone_else?: unknown; app?: unknown };
+          const stick = typeof body.stick_id === "string" ? body.stick_id : "";
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick) || typeof body.thread_id !== "string") return c.json({ error: "stick_id and thread_id are required" }, 400);
+          const owns = (await sql(`SELECT 1 FROM threads WHERE id = $1 AND "botId" = $2`, [body.thread_id, stick])) as unknown[];
+          const who = owns.length ? await ownAsk(stick, body.run_id, body.someone_else !== false) : undefined;
+          if (!who) return c.json({ result: { error: "The card shows only in your own chat with the person who asked you. Say in one line what is not connected, and that they connect it under Plugins. No card was shown." } });
+          return c.json({ result: await showConnectCard(connectDeps, stick, who.userId, body.app, who.routine) });
+        });
+        // The app, after this person connected something: look now, so the Stick carries on at once.
+        handles.app.post("/internal/connect-card/look", async (c) => {
+          const raw = sessionTokenFrom(c.req.raw.headers);
+          const who = raw ? await signedPersonOf(sql, raw) : undefined;
+          if (!who) return c.json({ error: "unauthorized" }, 401);
+          return c.json({ carried_on: await connectPass(connectDeps, who.userId) });
+        });
+      }
       // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
       // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.
       if (accessApproval) {
@@ -3135,7 +3198,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         for (const p of paused) approved.delete(p);
         extra.push(...pausedAppTools(paused));
         // Nobody asked: no person's app opens, so none is offered.
-        extra.push(...(person ? await unconnectedAppTools(`${stick}:${person.name.toLowerCase()}`, call) : PLUGIN_TOOL_NAMES));
+        extra.push(...(person ? await unconnectedAppTools(`${stick}:${person.name.toLowerCase()}`, call) : APP_TOOL_NAMES));
       }
     }
     // What the person's yes does not cover (mailbox-check.ts): a check of a mailbox reads mail and opens no other app.
