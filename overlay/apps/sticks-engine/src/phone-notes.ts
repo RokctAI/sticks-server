@@ -51,6 +51,27 @@ function onlyTheDraft(detail: string, values: Block): boolean {
   return !/[\p{L}\p{N}]/u.test(rest.replace(/\b(to|subject|body|text|message|recipient)\b/gi, " "));
 }
 
+/** What an email tool can also be given: one of these beside the draft, or a line that looks like one, is for the app. */
+const MORE = /^(to|from|subject|c\.?c|b\.?c\.?c|reply[ _]to|in[ _]reply[ _]to|attachments?|files?)[ \t]*:/im;
+
+/** An email as the engine writes it out for approval: "To: ...", "Subject: ...", "Body: ...". Null when it says more than that. */
+function mailOf(b: Block): Block | null {
+  if ((b.app !== "Gmail" && b.app !== "Email") || b.detailFormat === "code") return null;
+  // The number of the email it answers says nothing to a person.
+  const lines = words(b.detail).split("\n").filter((l) => !/^in[ _]reply[ _]to: \S+$/i.test(l));
+  const head: Record<string, string> = {};
+  let at = 0;
+  for (; at < 2; at++) {
+    const m = /^(To|Subject): (.*)$/.exec(lines[at] ?? "");
+    if (!m || !m[2]!.trim() || head[m[1]!] !== undefined) return null;
+    head[m[1]!] = m[2]!.trim();
+  }
+  const rest = lines.slice(at).join("\n");
+  if (!rest.startsWith("Body: ")) return null;
+  const body = rest.slice("Body: ".length).trim();
+  return MORE.test(body) ? null : { kind: "email", to: head.To, subject: head.Subject, body };
+}
+
 /** What the notification may do with this question. Pure; tested. */
 export function phoneAsk(row: Pick<WaitingRow, "waiting" | "block">): PhoneAsk {
   const b = row.block;
@@ -62,11 +83,12 @@ export function phoneAsk(row: Pick<WaitingRow, "waiting" | "block">): PhoneAsk {
     draft: null,
     seal: sealOf(b),
   };
-  const v = isMap(b.outgoingDraft) ? b.outgoingDraft.values : undefined;
+  const written = isMap(b.outgoingDraft) ? undefined : mailOf(b);
+  const v = isMap(b.outgoingDraft) ? b.outgoingDraft.values : written;
   if (!isMap(v) || (v.kind !== "email" && v.kind !== "message") || !has(b, "allow") || !has(b, "deny")) return ask;
   if (Object.keys(b).some((k) => !KNOWN.has(k) && !empty(b[k])) || Object.keys(v).some((k) => !PLAIN.has(k) && !empty(v[k]))) return ask;
   const draft = { kind: v.kind, to: words(v.to), subject: words(v.subject), body: words(v.body) } as NonNullable<PhoneAsk["draft"]>;
-  if (!draft.to || !draft.body || !onlyTheDraft(words(b.detail), v)) return ask;
+  if (!draft.to || !draft.body || (!written && !onlyTheDraft(words(b.detail), v))) return ask;
   const all = [draft.to, draft.subject, draft.body].filter(Boolean).join("\n");
   ask.long = all.length > MOST_LETTERS || all.split("\n").length > MOST_LINES;
   ask.one_tap = !ask.long;

@@ -58,11 +58,34 @@ describe("what a notification may do with a question", () => {
 
   it("goes by the question as the engine really makes it", () => {
     const args = { to: mail.to, subject: mail.subject, body: mail.body };
-    const plain = real("gmail_send", args);
-    const withFile = real("email_send", { ...args, attachments: ["quote.pdf"], cc: "boss@example.com" });
-    expect(may(plain), JSON.stringify(plain)).toEqual([true, false]);
-    expect(may(withFile)).toEqual([false, false]);
-    expect(may(real("pulsar_submit", { area: "accounts", doctype: "Payment Entry", name: "PE-1" }))).toEqual([false, false]);
+    for (const tool of ["gmail_send", "email_send"]) {
+      const plain = phoneAsk(row(real(tool, args)));
+      expect(plain, JSON.stringify(real(tool, args))).toMatchObject({ one_tap: true, long: false, draft: mail });
+      expect(phoneAsk(row(real(tool, { ...args, body: "word ".repeat(100) })))).toMatchObject({ one_tap: false, long: true, draft: null });
+      for (const more of [{ cc: "boss@example.com" }, { from: "sales@example.com" }, { attachments: ["quote.pdf"] }, { something: "new" }]) {
+        const block = real(tool, { ...args, ...more });
+        // Anything more is either refused, or every word of it stands in what the person reads.
+        const a = phoneAsk(row(block));
+        expect(a.one_tap && !("something" in more), JSON.stringify(block)).toBe(false);
+        if (a.one_tap) expect(a.draft!.body).toContain("new");
+      }
+    }
+    // The number of the email it answers is nothing to read.
+    expect(phoneAsk(row(real("email_send", { ...args, in_reply_to: "<a1@mail.example>" }))), JSON.stringify(real("email_send", { ...args, in_reply_to: "<a1@mail.example>" }))).toMatchObject({ one_tap: true, draft: mail });
+    for (const [tool, given] of [["pulsar_submit", { area: "accounts", doctype: "Payment Entry", name: "PE-1" }], ["slack_post_message", { channel: "sales", text: "Hi" }], ["gmail_sort", { ids: ["1"] }]] as const) {
+      expect(may(real(tool, given)), tool).toEqual([false, false]);
+    }
+  });
+
+  it("reads an email that is written out, and nothing that only looks like one", () => {
+    const out = (detail: string, more: Block = {}): Block => ({ kind: "ask", text: "Allow Gmail send?", detail, status: "pending", approvalEffectId: "e1", app: "Gmail", actions, ...more });
+    const good = `To: ${mail.to}\nSubject: ${mail.subject}\nBody: ${mail.body}`;
+    expect(phoneAsk(row(out(good)))).toMatchObject({ one_tap: true, draft: mail });
+    for (const b of [
+      out(good, { app: undefined }), out(good, { app: "Xero" }), out(good, { detailFormat: "code" }),
+      out(`${good}\nAttachments: quote.pdf`), out(`${good}\nCc: boss@example.com`), out(`From: a@example.com\n${good}`),
+      out(`To: ${mail.to}\nTo: b@example.com\nBody: Hi`), out(`To: ${mail.to}\nBody: Hi`), out("To: \nSubject: x\nBody: Hi"), out(""),
+    ]) expect(may(b), JSON.stringify(b)).toEqual([false, false]);
   });
 });
 
@@ -79,6 +102,9 @@ describe("a tap on the notification", () => {
     expect(JSON.parse(yes.sent[0]!.answer)).toEqual({ outgoingDraft: mail });
     const no = await tap(ask(), { yes: false });
     expect(no.sent[0]!.answer).toBe("deny");
+    // Written out, the engine has the draft itself and takes a plain yes.
+    const written = await tap(real("gmail_send", { to: mail.to, subject: mail.subject, body: mail.body }));
+    expect(written.sent[0]!.answer).toBe("allow");
   });
 
   it("sends nothing for a question that changed, is gone, or belongs in the app", async () => {

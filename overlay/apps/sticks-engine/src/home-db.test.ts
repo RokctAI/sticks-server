@@ -248,7 +248,7 @@ describe("the website's home (agent queue item 480)", () => {
     };
     const [thandi, naledi] = [await stick(space_id, mine, "Thandi", "Sales"), await stick(space_id, mine, "Naledi", "Chief of staff")];
     const draft = { kind: "email", to: "orders@mokoena.example", subject: "Your quote", body: "Paving: R18,400." };
-    await asks(thandi, mine, [{ kind: "ask", text: "Allow Gmail send?", status: "pending", actions: [{ id: "allow", label: "Send" }, { id: "deny", label: "Don't send" }], outgoingDraft: { values: draft } }]);
+    await asks(thandi, mine, [{ kind: "ask", text: "Allow Gmail send?", status: "pending", actions: [{ id: "allow", label: "Send" }, { id: "deny", label: "Don't send" }], app: "Gmail", detail: `To: ${draft.to}\nSubject: ${draft.subject}\nBody: ${draft.body}` }]);
 
     const { asks: [ask], brief } = await notes(owner);
     expect(ask).toMatchObject({ stick: { id: thandi.id, name: "Thandi" }, one_tap: true, draft });
