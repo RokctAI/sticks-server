@@ -52,12 +52,12 @@ function draftOf(b: Block): Draft | null {
   }
 }
 
-/** Facts for the app's own card (record-access.ts), whose question says it all in words already. */
+/** Facts for the app's own card (record-access.ts, connect-card.ts), whose question says it all in words already. */
 function factsOnly(b: Block): boolean {
   if (b.detailFormat !== "code") return false;
   try {
     const d: unknown = JSON.parse(words(b.detail));
-    return isMap(d) && isMap(d.record_access);
+    return isMap(d) && (isMap(d.record_access) || isMap(d.connect_app));
   } catch {
     return false;
   }

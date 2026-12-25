@@ -24,6 +24,7 @@ export const PICKS: Array<{ table: string; keys: string[]; where: string }> = [
   { table: "space_keys", keys: ["id"], where: `"spaceId" IN (SELECT id FROM spaces WHERE "organizationId" = $1)` },
   { table: "sticks_tenants", keys: ["tenant"], where: `org_id = $1` },
   { table: "sticks_pulsar_tokens", keys: ["stick_id"], where: `stick_id IN (${BOTS})` },
+  { table: "sticks_connect_card", keys: ["id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_record_access", keys: ["bot_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_mailbox_check", keys: ["bot_id", "user_id", "app"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_mail_tracking", keys: ["id"], where: `bot_id IN (${BOTS})` },
