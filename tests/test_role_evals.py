@@ -502,6 +502,14 @@ def calc_tool(expression="", places=None, **_ignored):
 TOOLS = [{"type": "function", "function": {"name": "calculate", "description": "Work out any number, date or count: sums, totals, VAT, discounts, percentages, payroll, today's date, deadlines and working days. Always use this instead of working a number out yourself, even for simple sums, and never guess today's date. Operators + - * / ^ ( ) and a postfix %; functions round(x, places), min, max, abs, sum, count, today(), days_between(\"YYYY-MM-DD\", \"YYYY-MM-DD\"), add_days(\"YYYY-MM-DD\", n), working_days_between(a, b), add_working_days(\"YYYY-MM-DD\", n), is_working_day(\"YYYY-MM-DD\"). Pass places 2 for money.",
           "parameters": {"type": "object", "properties": {"expression": {"type": "string"}, "places": {"type": "integer"}}, "required": ["expression"]}}}]
 
+# A skill's job also uses these two of the Stick's own tools, and the Stick's instructions name them. Here they only say
+# that it worked, so that a model that follows its instructions isn't stopped by a tool that isn't there.
+JOB_TOOLS = {
+    "ticket_create": ({"title": {"type": "string"}, "description": {"type": "string"}, "priority": {"type": "string"}, "ownerBotId": {"type": "string"}}, ["title"],
+                      "Open a ticket: a job with its steps, to follow it to the end.", {"ok": True}),
+    "attach_file": ({"path": {"type": "string"}}, ["path"], "Attach a file from your computer to your reply.", {"attached": True}),
+}
+
 
 class QuotaError(RuntimeError):
     """Groq's per-day (or long) limit is reached: the run stops and reports what it got through."""
@@ -706,6 +714,8 @@ def run_case(model, s, case, judge=None):
     if skill:
         own = skill_tool({"skill": skill, "definition": True})
         tools = TOOLS + [{"type": "function", "function": {"name": own["name"], "description": own["description"], "parameters": own["inputSchema"]}}]
+        tools += [{"type": "function", "function": {"name": name, "description": about, "parameters": {"type": "object", "properties": props, "required": need}}}
+                  for name, (props, need, about, _) in JOB_TOOLS.items()]
     tool_results = []
     state = {"calls": 0, "reply": "", "ran_out": False}
 
@@ -731,6 +741,8 @@ def run_case(model, s, case, judge=None):
                 if own and tc["function"]["name"] == own["name"]:
                     answers.append(skill_tool({"skill": skill, "today": s["today"], "args": args}))
                     out = json.dumps(answers[-1])
+                elif skill and tc["function"]["name"] in JOB_TOOLS:
+                    out = json.dumps(JOB_TOOLS[tc["function"]["name"]][3])
                 else:
                     out = json.dumps(calc_tool(**args) if isinstance(args, dict) else {"error": "arguments must be an object"})
                 tool_results.append(out)
