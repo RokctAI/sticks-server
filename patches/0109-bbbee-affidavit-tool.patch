@@ -1,13 +1,8 @@
-From 6a54c3d70d14f5b6f00f04ffe6a9e7d76bf8aaee Mon Sep 17 00:00:00 2001
+From 32789d34da354e302172a4d98c7e66990167d47e Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
-Date: Fri, 25 Dec 2026 16:24:01 +0000
+Date: Fri, 25 Dec 2026 18:44:17 +0000
 Subject: [PATCH 109/109] Sticks: a B-BBEE affidavit tool
 
-A new Sticks built-in tool, bbbee_affidavit: the likely B-BBEE level of a
-South African business and its affidavit, filled in and never signed. The
-Sticks engine answers it in plain code (bbbee.ts), refuses untrue ownership
-or turnover, and saves the form on the Stick's own computer. It changes
-nothing outside, so it asks no approval. Built by Claude Duet.
 ---
  .../tools/builtin-sticks.tool-definition.ts   | 72 +++++++++++++++++++
  .../adapters/src/tools/builtin-tool-bridge.ts |  3 +-
@@ -16,17 +11,17 @@ nothing outside, so it asks no approval. Built by Claude Duet.
  4 files changed, 78 insertions(+), 1 deletion(-)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 2d9185a..96157e9 100644
+index 1a70d12..a0ba379 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -94,6 +94,78 @@ export const sticksTools: ConnectorTool[] = [
+@@ -101,6 +101,78 @@ export const sticksTools: ConnectorTool[] = [
        ["doctype", "name"],
      ),
    },
 +  {
 +    name: "bbbee_affidavit",
 +    description:
-+      "South African businesses: works out the likely B-BBEE level and fills in the affidavit, never signed. Read the B-BBEE skill (skill_read) first. Send only what a paper or the owner's own answer says; leave out what nobody told you and it says what to ask. It answers ask, refused, agency, level or form. With form, the file is on your computer: attach it with attach_file.",
++      "South African businesses: works out the likely B-BBEE level and fills in the affidavit, never signed. Read the B-BBEE skill (skill_read) first. Call it as soon as you know the turnover and who owns what, before you ask for anything else: some businesses can't use an affidavit at all. Send only what a paper or the owner's own answer says; leave out what nobody told you and it says what to ask. It answers ask, refused, agency, level or form. With form, the file is on your computer: attach it with attach_file.",
 +    inputSchema: obj(
 +      {
 +        sector: {
@@ -66,7 +61,7 @@ index 2d9185a..96157e9 100644
 +            {
 +              name: str(),
 +              share: { type: "number", description: "Percent, as the owner says" },
-+              share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement you saw" },
++              share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement: you saw it, or the owner read it out from there" },
 +              black_percent: { type: "number", description: "A number, never true or false: 100 or 0 for a person, by the owner's own answer; for a company or trust the percent on its own B-BBEE paper. Leave out when nobody answered" },
 +              black_women_percent: { type: "number", description: "The part of black_percent that is women, same scale" },
 +              groups: { type: "array", items: { type: "string", enum: ["youth", "disabled", "unemployed", "rural", "military_veteran"] }, description: "Only when the owner answered; an empty list means none" },
@@ -99,10 +94,10 @@ index 2d9185a..96157e9 100644
      name: "set_goal",
      description: "Set the goal for this chat when the owner gives you one to finish. You keep working toward it until you mark it done.",
 diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
-index 79204c5..9d3ba25 100644
+index 5e862d5..d8928be 100644
 --- a/packages/adapters/src/tools/builtin-tool-bridge.ts
 +++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
-@@ -97,7 +97,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+@@ -99,7 +99,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
      (name) =>
        name.startsWith("pulsar_") || name.startsWith("documents_") || name.includes("record"),
    ],
@@ -113,19 +108,19 @@ index 79204c5..9d3ba25 100644
    ["GitHub", (name) => name.startsWith("github_")],
    // Sticks (patch 0040)
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 415114e..90cb33a 100644
+index a347234..f1e22e7 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -63,6 +63,7 @@ export const BUILTIN_TOOL_NAMES = [
-   "calculate",
+@@ -64,6 +64,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "check_credits",
    "set_duty",
    "set_vat_number",
 +  "bbbee_affidavit",
    "list_automations",
    "switch_on_automation",
    "switch_off_automation",
-@@ -240,6 +241,7 @@ export const STICKS_TOOL_NAMES = [
-   "calculate",
+@@ -242,6 +243,7 @@ export const STICKS_TOOL_NAMES = [
+   "check_credits",
    "set_duty",
    "set_vat_number",
 +  "bbbee_affidavit",
@@ -133,12 +128,12 @@ index 415114e..90cb33a 100644
    "switch_on_automation",
    "switch_off_automation",
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index a1e59d3..95f6a9d 100644
+index cd88c8a..d19864e 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -392,6 +392,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
-   // Sticks (patch 0027): the engine's own state and the owner's answers, nothing from outside.
+@@ -395,6 +395,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "calculate",
+   "check_credits",
    "set_duty",
 +  // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
 +  "bbbee_affidavit",

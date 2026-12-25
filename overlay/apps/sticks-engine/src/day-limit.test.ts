@@ -238,6 +238,19 @@ describe("stopping and going on", () => {
     expect(f.posted).toHaveLength(1);
   });
 
+  it("a look-up counts a typed go on and writes nothing (credits-look.ts)", async () => {
+    const f = world();
+    f.spend(5);
+    await f.stop();
+    f.later(HOUR);
+    f.wrote.push({ text: "go on", at: f.w.now });
+    f.later(1000);
+    expect(await f.limit.standing("b1", f.w.now, true)).toMatchObject({ spent: 0 });
+    expect(f.stops[0]).toMatchObject({ answer: null, went_on_at: null });
+    expect(await f.limit.standing("b1", f.w.now)).toMatchObject({ spent: 0 });
+    expect(f.stops[0]).toMatchObject({ answer: "Go on" });
+  });
+
   it("a no typed after a yes wins", async () => {
     const f = world();
     f.spend(5.1);

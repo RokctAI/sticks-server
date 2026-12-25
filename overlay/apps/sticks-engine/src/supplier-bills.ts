@@ -72,7 +72,7 @@ const str = (description?: string) => (description ? { type: "string", descripti
 export const SUPPLIER_BILLS_TOOL = {
   name: "supplier_bills",
   description:
-    "Checks suppliers' bills against the business's books and lists what to pay this week. It only reads: it never pays, saves a bill or changes a supplier. Read the Supplier bills skill (skill_read) first. Send each new bill exactly as the paper says; leave out what isn't on it. Send no bills to get only the list. Bills under check_first are not to be paid until the owner has checked them.",
+    "Checks suppliers' bills against the business's books and lists what to pay this week. It only reads: it never pays, saves a bill or changes a supplier. Read the Supplier bills skill (skill_read) first. Send each new bill exactly as the paper says; leave out what isn't on it. Call it with no bills whenever somebody only asks what must be paid: it reads the books itself. Bills under check_first are not to be paid until the owner has checked them.",
   inputSchema: obj({
     bills: {
       type: "array",

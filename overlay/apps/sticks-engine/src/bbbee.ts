@@ -70,7 +70,7 @@ const str = (description?: string) => (description ? { type: "string", descripti
 export const BBBEE_TOOL = {
   name: "bbbee_affidavit",
   description:
-    "South African businesses: works out the likely B-BBEE level and fills in the affidavit, never signed. Read the B-BBEE skill (skill_read) first. Send only what a paper or the owner's own answer says; leave out what nobody told you and it says what to ask. It answers ask, refused, agency, level or form. With form, the file is on your computer: attach it with attach_file.",
+    "South African businesses: works out the likely B-BBEE level and fills in the affidavit, never signed. Read the B-BBEE skill (skill_read) first. Call it as soon as you know the turnover and who owns what, before you ask for anything else: some businesses can't use an affidavit at all. Send only what a paper or the owner's own answer says; leave out what nobody told you and it says what to ask. It answers ask, refused, agency, level or form. With form, the file is on your computer: attach it with attach_file.",
   inputSchema: obj(
   {
     sector: {
@@ -110,7 +110,7 @@ export const BBBEE_TOOL = {
         {
           name: str(),
           share: { type: "number", description: "Percent, as the owner says" },
-          share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement you saw" },
+          share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement: you saw it, or the owner read it out from there" },
           black_percent: { type: "number", description: "A number, never true or false: 100 or 0 for a person, by the owner's own answer; for a company or trust the percent on its own B-BBEE paper. Leave out when nobody answered" },
           black_women_percent: { type: "number", description: "The part of black_percent that is women, same scale" },
           groups: { type: "array", items: { type: "string", enum: ["youth", "disabled", "unemployed", "rural", "military_veteran"] }, description: "Only when the owner answered; an empty list means none" },
@@ -184,6 +184,10 @@ export function readFacts(raw: unknown, rules: BbbeeRules): BbbeeFacts {
     if (share === undefined) throw new BbbeeError(`${name} needs a share, in percent.`);
     const black = typeof o.black_percent === "boolean" ? (o.black_percent ? 100 : 0) : amount(o.black_percent, `${name}'s black_percent`, 100);
     const women = typeof o.black_women_percent === "boolean" ? (o.black_women_percent ? 100 : 0) : amount(o.black_women_percent, `${name}'s black_women_percent`, 100);
+    // A person's own share put here again (60 for a 60% owner) would come out as a lower level: say so, never work with it.
+    if (o.company !== true && [black, women].some((v) => v !== undefined && v !== 0 && v !== 100)) {
+      throw new BbbeeError(`${name}: a person's black_percent and black_women_percent are 100 (yes) or 0 (no). How much they own goes in share. For a company or trust, send company true.`);
+    }
     if (black !== undefined && women !== undefined && women > black) throw new BbbeeError(`${name}: black_women_percent can't be more than black_percent.`);
     return {
       name,
@@ -321,14 +325,14 @@ export function workOut(f: BbbeeFacts, rules: BbbeeRules, today: string): BbbeeA
 
   // What a form needs on top of a level.
   if (!nonprofit && f.owners.length) {
-    if (f.owners.some((o) => o.share_on_paper === undefined)) ask.push("What do the share certificates, the share register or the founding statement say each owner holds? Look at the paper itself.");
+    if (f.owners.some((o) => o.share_on_paper === undefined)) ask.push("What do the share certificates, the share register or the founding statement say each owner holds? Look at the paper, or have the owner read it out from there, and send it as share_on_paper.");
     if (black > 0) {
       if (f.real_say === undefined) ask.push("Do the black owners hold their votes and take part in decisions?");
       if (f.real_profit === undefined) ask.push("Do the black owners get their full share of the profit?");
     }
     if (f.owners.some((o) => (o.black ?? 0) > 0 && o.black_women === undefined)) ask.push("Which of the black owners are women? The form asks for that percentage.");
   } else if (nonprofit && f.black_women_beneficiaries === undefined) ask.push("What percentage of the people the organisation helps are black women?");
-  if (!f.first_year && !assets && f.turnover_in_books === undefined) ask.push("What turnover do the financial statements or Pulsar's own report show for that year? Look there, don't take it from the owner's word.");
+  if (!f.first_year && !assets && f.turnover_in_books === undefined) ask.push("What turnover do the financial statements or Pulsar's own report show for that year? Look there, don't take it from the owner's word, and send it as turnover_in_books.");
   if (!f.first_year && f.turnover_basis === undefined) ask.push("Which accounts does the turnover come from: audited, financial statements or management accounts?");
   if (f.first_year) {
     const registered = Number(/^\d{4}/.exec(f.business.registration_number ?? "")?.[0]);
