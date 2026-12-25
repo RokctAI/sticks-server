@@ -44,13 +44,13 @@ export async function cycleStart(query: SqlQuery, spaceId: string, now: Date = n
   return rows[0]?.at ? new Date(rows[0].at) : startOfMonthUtc(now);
 }
 
-/** True when this assigned Stick may not start another run. Pulsar being unreachable never blocks a run here. */
-export async function creditCapReached(query: SqlQuery, t: CreditsTransport, botId: string, now: Date = new Date()): Promise<boolean> {
-  if (!botId) return false;
+/** An assigned Stick's cap and what it and the whole space used this cycle, in micro-dollars; undefined without a cap. */
+async function capOf(query: SqlQuery, botId: string, now: Date): Promise<{ cap: number; mine: number; all: number } | undefined> {
+  if (!botId) return undefined;
   await query(ASSIGNMENTS_TABLE_SQL, []);
   const a = (await query(`SELECT space_id, credit_cap FROM sticks_assignments WHERE bot_id = $1`, [botId])) as Array<{ space_id: string; credit_cap: number | null }>;
   const cap = a[0]?.credit_cap;
-  if (!a[0] || cap === null || cap === undefined) return false;
+  if (!a[0] || cap === null || cap === undefined) return undefined;
   await query(CREDIT_RUN_BOTS_TABLE_SQL, []);
   const since = await cycleStart(query, a[0].space_id, now);
   const used = (await query(
@@ -59,6 +59,19 @@ export async function creditCapReached(query: SqlQuery, t: CreditsTransport, bot
      WHERE b.space_id = $2 AND b.created_at >= $3`,
     [botId, a[0].space_id, since],
   )) as Array<{ mine: number | string; all: number | string }>;
+  return { cap: Number(cap), mine: Number(used[0]?.mine ?? 0), all: Number(used[0]?.all ?? 0) };
+}
+
+/** Where an assigned Stick stands in its share, for its own look-up (credits-look.ts); undefined without a cap. */
+export async function capUse(query: SqlQuery, botId: string, balance: number, now: Date = new Date()): Promise<{ cap: number; used: number; left: number } | undefined> {
+  const c = await capOf(query, botId, now);
+  return c && { cap: c.cap, used: c.mine, left: Math.max(0, c.cap * (c.all + Math.max(0, balance)) - c.mine) };
+}
+
+/** True when this assigned Stick may not start another run. Pulsar being unreachable never blocks a run here. */
+export async function creditCapReached(query: SqlQuery, t: CreditsTransport, botId: string, now: Date = new Date()): Promise<boolean> {
+  const c = await capOf(query, botId, now);
+  if (!c) return false;
   let balance = 0;
   try {
     const r = await t.call("/credits/balance", {});
@@ -67,7 +80,7 @@ export async function creditCapReached(query: SqlQuery, t: CreditsTransport, bot
   } catch {
     return false;
   }
-  return overCap(Number(cap), Number(used[0]?.mine ?? 0), Number(used[0]?.all ?? 0), balance);
+  return overCap(c.cap, c.mine, c.all, balance);
 }
 
 /** Pulsar's work counts (core pulsar/work_share.py, POST /work/share on the engine socket). */
