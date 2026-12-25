@@ -66,6 +66,8 @@ function fake(check: () => unknown = () => ({ status: "fits", slug: "bottling-li
       }
       return { status: "ok" };
     },
+    pulsarForOwner: async () => ({ briefings: [] }),
+    localNow: () => "2026-12-25T09:00",
     postAsk: async (lead, text, detail, tender, card) => {
       posted.push({ to: lead.id, text, detail, tender, card });
       return { runId: `run${posted.length}`, messageId: `msg${posted.length}` };

@@ -1,0 +1,106 @@
+From a0b3bd7b92b1badc0449c444da1f059d4d409352 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 15:50:00 +0000
+Subject: [PATCH] Sticks: check_credits, a Stick looks up its business's
+ credits
+
+Sticks: a built-in check_credits tool (Ray 2026-12-24: "Sticks should be able to check it"), so a Stick can
+look up what is left of its business's credits, when they renew and its own limit for a day, and whether a job
+of so many steps fits, before it starts. The Sticks engine answers it (credits-look.ts). Always listed (small
+schema), reads only, no approval.
+---
+ packages/adapters/src/tools/builtin-skills.prompt.ts       | 2 +-
+ .../adapters/src/tools/builtin-sticks.tool-definition.ts   | 7 +++++++
+ packages/adapters/src/tools/builtin-tool-bridge.ts         | 2 ++
+ packages/contracts/src/bots/builtin-tools.ts               | 2 ++
+ packages/core/src/runs/action-approval.ts                  | 3 +++
+ 5 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/tools/builtin-skills.prompt.ts b/packages/adapters/src/tools/builtin-skills.prompt.ts
+index 5ffe650..cc3ae94 100644
+--- a/packages/adapters/src/tools/builtin-skills.prompt.ts
++++ b/packages/adapters/src/tools/builtin-skills.prompt.ts
+@@ -62,7 +62,7 @@ If a question can be answered by exploring the codebase or available context, ex
+   {
+     name: "Sticks",
+     description: "What Sticks and our platform are and how to use them: chats, connected apps, company plugins, plans",
+-    body: `Answer questions about Sticks and the platform it runs on (the company plugins: CRM, Accounting, ERP, HR) from what the app shows and what you can see through your own tools. Answer briefly in your own words and point to the screen in the Sticks app that does it (Profile, Plugins, Connected apps, Usage). Never invent menus, buttons, or steps. Account-specific facts (plan, usage, credit) come from the Usage and Plan screens. Never name the engine Sticks is built on or link its website or code; to the user, this is Sticks.`,
++    body: `Answer questions about Sticks and the platform it runs on (the company plugins: CRM, Accounting, ERP, HR) from what the app shows and what you can see through your own tools. Answer briefly in your own words and point to the screen in the Sticks app that does it (Profile, Plugins, Connected apps, Usage). Never invent menus, buttons, or steps. How many credits are left and when they renew comes from check_credits; other account facts (plan, usage) come from the Usage and Plan screens. Never name the engine Sticks is built on or link its website or code; to the user, this is Sticks.`,
+   },
+ ];
+ 
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 2d9185a..1a70d12 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -37,6 +37,13 @@ export const sticksTools: ConnectorTool[] = [
+     ),
+     readOnly: true,
+   },
++  {
++    name: "check_credits",
++    description:
++      "Look up the AI credits this business has left, when they renew, and your own limit for a day. It is free, reads only, and can go in the same step as other tools. Call it before big work (more than about 30 tool calls, a long list of items, research over many pages) with about how many steps it takes: the answer says whether that fits and what to tell the person if it may not. Call it when somebody asks how many credits are left, unless the figures are in your instructions already. Not for customer credit, credit notes or credit limits.",
++    inputSchema: obj({ steps: { type: "integer", description: "About how many tool calls the work takes; leave out to only look" } }),
++    readOnly: true,
++  },
+   {
+     name: "set_duty",
+     description:
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index 79204c5..5e862d5 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -68,6 +68,8 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+   "end_call",
+   // Sticks (patch 0027): every number and date comes from the calculator, so it is always listed.
+   "calculate",
++  // Sticks (patch 0106): small, and a Stick needs it before it starts big work, so it is always listed.
++  "check_credits",
+ ]);
+ 
+ const FLEET_NAMES: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 415114e..a347234 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -61,6 +61,7 @@ export const BUILTIN_TOOL_NAMES = [
+   // Sticks (patch 0027): the engine's built-in plugins (calculator, duty, goal, record-confirm, email, tenders,
+   // documents, Pulsar areas). Answered by the Sticks engine; hidden while their plugin is not switched on.
+   "calculate",
++  "check_credits",
+   "set_duty",
+   "set_vat_number",
+   "list_automations",
+@@ -238,6 +239,7 @@ export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
+ /** Sticks (patch 0027): the tools the Sticks engine answers (run-tools-sticks.ts). */
+ export const STICKS_TOOL_NAMES = [
+   "calculate",
++  "check_credits",
+   "set_duty",
+   "set_vat_number",
+   "list_automations",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index a1e59d3..cd88c8a 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -72,6 +72,8 @@ const OUTSIDE_RUN_SAFE_BUILTIN_TOOLS = new Set([
+   "view_image",
+   // Sticks (patch 0027): pure arithmetic.
+   "calculate",
++  // Sticks (patch 0106): the business's own credits, read from the engine; it changes nothing.
++  "check_credits",
+   "purchase_status",
+   "read_email",
+   "read_file",
+@@ -391,6 +393,7 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "view_image",
+   // Sticks (patch 0027): the engine's own state and the owner's answers, nothing from outside.
+   "calculate",
++  "check_credits",
+   "set_duty",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+   "list_automations",
+-- 
+2.43.0
+
