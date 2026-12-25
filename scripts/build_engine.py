@@ -371,7 +371,8 @@ def main() -> int:
     r = up.run([pnpm, "exec", "vitest", "run", "--config", "vitest.overlay.config.mjs"], cwd=checkout, check=False)
     print(r.stdout[-3000:])
     if r.returncode != 0:
-        print(r.stderr[-3000:], file=sys.stderr)
+        # Every failure, not only the last few: the first one is often the cause of the rest.
+        print(r.stderr[-40000:], file=sys.stderr)
         return EXIT_BROKEN
     return EXIT_OK
 

@@ -138,6 +138,9 @@ import { answerWaiting, waitingCards } from "./waiting.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
 import { ensureStickGenders } from "./stick-genders.js";
+import { nameNewStick } from "./hire-names.js";
+import { NAMES_TOKENS, namesKeeper } from "./names-stick.js";
+import { renameSecondEthan } from "./two-ethans.js";
 import { ensureV2Looks, jobMoved, seenV2Change, stickLooks } from "./stick-v2.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale } from "./company-locale.js";
@@ -148,6 +151,7 @@ import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from 
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours } from "./duty.js";
 import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
+import { newBotHooks } from "../../../packages/adapters/src/bots/new-bot-names.ts";
 import { ticketMovedHooks } from "../../../packages/adapters/src/tasks/ticket-changes.ts";
 import { ticketWakeHooks } from "../../../packages/adapters/src/tasks/ticket-wake.ts";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
@@ -468,6 +472,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   ticketWakeHooks.push((woke) => keepTicketRun(sql, woke.runId, woke.writtenByRunId).catch((error) => logger.error("who wrote a ticket was not kept", error)));
   // A finished job that is opened again does not count for the Stick's v2 look (stick-v2.ts).
   ticketMovedHooks.push((move) => jobMoved(sql, move).catch((error) => logger.error("a job sent back was not kept", error)));
+  // A Stick that another Stick makes gets a name of its own, and is a man or a woman (hire-names.ts).
+  newBotHooks.push((bot) => nameNewStick(sql, bot));
+  // The Names Stick (names-stick.ts): the cheapest Auto model, on the platform's own key.
+  const namesTier = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
+  const namesGateway = env.STICKS_GATEWAY_URL?.trim();
+  const keepNames =
+    namesTier && namesGateway
+      ? namesKeeper(
+          sql,
+          (prompt) =>
+            gatewayAsk({
+              baseFor: (p) => gatewayUrlFor(namesGateway, p),
+              headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)),
+              maxTokens: NAMES_TOKENS,
+              timeoutMs: 30_000,
+            })(namesTier, prompt),
+          (msg, f) => logger.info(msg, f as never),
+        )
+      : undefined;
   /** Who a call is made for: their Pulsar name, and which tools it covers. Undefined: nobody, so no person's apps open. */
   type For = { name: string; covers: (tool: string) => boolean };
   const madeFor = async (stick: string, asked: Asked | undefined): Promise<For | undefined> => {
@@ -517,14 +540,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         .catch((error) => logger.error("space names failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
-      // Every Stick we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
+      // Every Stick is a man or a woman, and one we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
       ensureStickGenders(sql)
         .then(({ mended, differ, chance }) => {
           const seen = JSON.stringify([differ, chance]);
           if (mended.length || seen !== gendersSeen) logger.info("stick names and drawings", { mended, differ, chance } as never);
           gendersSeen = seen;
         })
-        .catch((error) => logger.error("stick genders failed", error)),
+        .catch((error) => logger.error("stick genders failed", error))
+        // The business's Ethan gets a name of its own, once (two-ethans.ts).
+        .then(() => renameSecondEthan(sql))
+        .then((sticks) => sticks.length && logger.info("Sticks that got a name of their own", { sticks } as never))
+        .catch((error) => logger.error("a second name failed", error)),
+      // Few free names left: a Names Stick adds more. Not waited for, so a slow answer holds nothing up.
+      Promise.resolve(void keepNames?.().catch((error) => logger.error("names list check failed", error))),
       // A Stick with enough good jobs is ready for its v2 look, which it gets when its owner sees it change (stick-v2.ts).
       ensureV2Looks(sql)
         .then((sticks) => sticks.length && logger.info("Sticks ready for their v2 look", { sticks } as never))
