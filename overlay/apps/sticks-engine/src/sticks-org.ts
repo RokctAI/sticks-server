@@ -23,6 +23,7 @@ import { exportOrg, importOrg } from "./org-move.js";
 import { exportEngineRows, importEngineRows, type EngineRows } from "./engine-rows.js";
 import { ensureTenantsTable, TENANTS_TABLE_SQL } from "./tenants.js";
 import { renameTenant } from "./tenant-rename.js";
+import { V2_JOBS_TABLE_SQL, V2_LOOKS_TABLE_SQL } from "./stick-v2.js";
 import { STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
 import { ACCESS_TABLE_SQL } from "./record-access-tables.js";
 import { MAILBOX_CHECK_TABLE_SQL } from "./mailbox-check-tables.js";
@@ -41,6 +42,8 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_keep_going: KEEP_GOING_TABLE_SQL,
   sticks_credit_paused: CREDIT_PAUSED_TABLE_SQL,
   sticks_record_requests: RECORD_REQUESTS_TABLE_SQL,
+  sticks_v2_jobs: V2_JOBS_TABLE_SQL,
+  sticks_v2_looks: V2_LOOKS_TABLE_SQL,
   sticks_guest: GUEST_TABLE_SQL,
 };
 
