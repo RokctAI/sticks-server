@@ -120,7 +120,7 @@ import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
-import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
+import { PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { answerTenderAsk, giveBriefings, lookForPerson, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
@@ -3064,7 +3064,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           // The Plan On A Page is in every plan; only the top Stick changes it (plan-editor.ts).
           if (c.req.param("area") === PLAN_AREA) {
             if (!PLAN_READ_OPS.includes(c.req.param("op")) && !(await mayEditPlan(sql, stick))) return c.json({ error: NOT_PLAN_EDITOR }, 403);
-          } else if (!pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
+          } else if (!PULSAR_GATED_AREAS.has(c.req.param("area")) && !pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
           // A new Stick opens only what its owner said yes to (record-access.ts); Pulsar holds the same rights.
           if (accessApproval) {
             const doctype = c.req.method === "GET" ? new URL(c.req.url).searchParams.get("doctype") : body.doctype;

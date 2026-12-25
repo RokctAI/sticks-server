@@ -1,0 +1,33 @@
+From 8c5cf75802d08b308a5eb17a3843bd8120b0195f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 20:51:26 +0000
+Subject: [PATCH] Sticks: a Stick's Pulsar tools reach a school's lessons and a
+ lender's loans
+
+Two areas join the list that pulsar_find and pulsar_get take: lms (courses, lessons and announcements) and
+lending (loans, payouts and repayments). The Sticks engine only reads them, and only for a Stick whose
+owner said yes (record-access.ts); no pupil's or applicant's own details are in either.
+
+Built by Claude Duet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ packages/adapters/src/tools/builtin-sticks.tool-definition.ts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 6cd01ac..f442069 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -7,7 +7,7 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
+ const str = (description?: string) => (description ? { type: "string", description } : { type: "string" });
+ const kind = { type: "string", enum: ["tender", "grant"], description: "tender (default) or grant" };
+ const folder = str("Folder, default INBOX");
+-export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects", "manufacturing", "maintenance", "quality", "plan"];
++export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects", "manufacturing", "maintenance", "quality", "lms", "lending", "plan"];
+ const area = { type: "string", enum: STICKS_PULSAR_AREAS, description: "The Pulsar area" };
+ 
+ /** Weekly hours for set_duty: a time zone and, per day mon to sun, a list of ["HH:MM","HH:MM"]. */
+-- 
+2.43.0
+

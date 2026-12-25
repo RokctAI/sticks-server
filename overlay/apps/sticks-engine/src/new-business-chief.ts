@@ -10,13 +10,15 @@
 import { ONBOARDING_WAIT_SQL } from "./onboarding-gate.js";
 import {
   CHIEF_OF_STAFF_SPAWN_KEY,
+  chiefInstructions,
   ensureOnboardingTable,
   giveCompanyTemplates,
   giveDefaultHours,
   NEW_BUSINESS_CHIEF_INSTRUCTIONS,
 } from "./onboarding-sessions.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { ensurePresetTeam, fixedId, presetTeam } from "./preset-teams.js";
+import { presetTeam } from "./preset-team-list.js";
+import { ensurePresetTeam, fixedId } from "./preset-teams.js";
 import { namedStick } from "./stick-names.js";
 import { ensureStickSetup } from "./stick-setup.js";
 import type { Tenant } from "./tenants.js";
@@ -39,7 +41,7 @@ export function newBusinessChiefId(spaceId: string): string {
 
 /**
  * The Sticks of a business of the platform owner's own: its chief of staff, and the team that was planned for it
- * (preset-teams.ts), under that chief. A chief that came from the onboarding chat gets none.
+ * (preset-team-list.ts), under that chief. A chief that came from the onboarding chat gets none.
  */
 export async function ensureNewBusinessTeam(
   query: SqlQuery,
@@ -61,13 +63,21 @@ export async function ensureNewBusinessChief(
   now: Date = new Date(),
 ): Promise<string | undefined> {
   const any = (await query(`SELECT 1 FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE s."organizationId" = $1 LIMIT 1`, [business.orgId])) as unknown[];
-  if (any.length) return undefined;
+  if (any.length) {
+    // Made at an earlier sign-in that stopped halfway: it still gets the chat and the computer it needs.
+    const own = (await query(
+      `SELECT b.id, b."userId" FROM bots b WHERE b.id = $1 AND (b."computerId" IS NULL OR NOT EXISTS (SELECT 1 FROM threads t WHERE t."botId" = b.id))`,
+      [newBusinessChiefId(business.spaceId)],
+    )) as Array<{ id: string; userId: string }>;
+    if (own[0]) await ensureStickSetup(query, { ...own[0], spaceId: business.spaceId }, now);
+    return undefined;
+  }
   await ensureOnboardingTable(query);
   const chatting = (await query(`SELECT 1 FROM sticks_onboarding_sessions WHERE org_id = $1 OR tenant = $2 LIMIT 1`, [business.orgId, business.tenant])) as unknown[];
   if (chatting.length) return undefined;
   const team = presetTeam(business.tenant);
   const stick = { id: newBusinessChiefId(business.spaceId), spaceId: business.spaceId, userId: ownerUserId };
-  const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, team?.chief ?? NEW_BUSINESS_CHIEF_INSTRUCTIONS);
+  const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, team ? chiefInstructions(team.chief, team.ownHours) : NEW_BUSINESS_CHIEF_INSTRUCTIONS);
   const made = (await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT (id) DO NOTHING RETURNING id`,
@@ -77,8 +87,8 @@ export async function ensureNewBusinessChief(
   await ensureStickSetup(query, stick, now);
   if (!made.length) return undefined;
   await giveCompanyTemplates(query, stick, now);
-  // A planned team keeps its own hours: always on, and no company hours to follow.
-  if (!team) await giveDefaultHours(query, stick.id);
+  // A team that keeps its own hours is always on, so there are no company hours to follow.
+  if (!team?.ownHours) await giveDefaultHours(query, stick.id);
   // Meetings wait for onboarding, and the note that says so names an onboarding chat, which this business hasn't got.
   await query(ONBOARDING_WAIT_SQL, []);
   await query(`INSERT INTO sticks_onboarding_wait (space_id) VALUES ($1) ON CONFLICT DO NOTHING`, [stick.spaceId]);
