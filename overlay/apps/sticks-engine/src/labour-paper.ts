@@ -8,6 +8,7 @@
 //   - What touches pregnancy, a union, a complaint and the like stops here until somebody who knows labour law has looked.
 //   - Pulsar works out leave, notice and retrenchment pay for a real person. The contract only states the general rule,
 //     because the Act says that it has to.
+import { saPublicHolidays } from "./calculator.js";
 import { FormPdf, printable, WIDTH } from "./form-pdf.js";
 
 export const LABOUR_PLUGIN = "labour";
@@ -232,6 +233,14 @@ export const rand = (n: number): string => {
   const [whole, cents] = n.toFixed(2).split(".") as [string, string];
   return `R${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${cents}`;
 };
+/** The first ordinary day with the full notice before it, also when the paper is handed over tonight. */
+const firstHearingDay = (today: string, noticeDays: number): string => {
+  for (let at = Date.parse(today) + (noticeDays + 1) * DAY; ; at += DAY) {
+    const d = new Date(at);
+    const iso = d.toISOString().slice(0, 10);
+    if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6 && !saPublicHolidays(d.getUTCFullYear()).has(iso)) return iso;
+  }
+};
 const none = (s: string | undefined) => /^(none|no|nothing|n\/a)\.?$/i.test(s ?? "");
 const stop = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
 
@@ -242,6 +251,21 @@ const LINK_WORDS: Record<Link, string> = {
   complaint_or_whistleblowing: "a complaint, a case or whistleblowing",
   sick_leave: "being sick or injured",
   discrimination_ground: "a ground such as race, sex, religion, age, disability or HIV",
+};
+/** What the paper's own words speak of, also when linked_to leaves it out: a warning for coming late that says she is
+ *  pregnant in the next line must not pass as an ordinary one. Too much only means that somebody looks at it first. */
+const SPOKEN_OF: ReadonlyArray<readonly [Link, RegExp]> = [
+  ["pregnancy_or_parental_leave", /\b(pregnan\w*|maternity|paternity|parental leave|miscarr\w*|expecting a (baby|child)|breast-?feed\w*)\b/i],
+  ["union", /\b(trade union|labour union|the union|shop ?stewards?)\b/i],
+  ["strike", /\b(on strike|strike action|went on strike|go-slow|picket\w*)\b/i],
+  ["complaint_or_whistleblowing", /\b(whistle-?blow\w*|grievance|labour inspector|went to the ccma)\b/i],
+  ["sick_leave", /\b(sick|sickness|illness|injur\w+|clinic|hospital|doctor'?s? note)\b/i],
+  ["discrimination_ground", /\b(hiv|aids|disabilit\w+|disabled|too old|because of (his|her|their) (age|race|sex|religion|belief))\b/i],
+];
+const OWN_WORDS = ["what_happened", "their_answer", "shortfall", "reasons"] as const;
+const linksOf = (f: Facts): Link[] => {
+  const words = OWN_WORDS.map((name) => f.text[name] ?? "").join("\n");
+  return LINKS.filter((l) => f.linked_to?.includes(l) || SPOKEN_OF.some(([link, says]) => link === l && says.test(words)));
 };
 const WHO_KNOWS = "Ask the CCMA (free), the trade's bargaining council, an employers' organisation or a labour lawyer.";
 
@@ -283,8 +307,8 @@ export function workOutPaper(f: Facts, rules: LabourRules, today: string): Labou
     if (start >= set.before) notes.push(`The lowest wage goes up every 1 March, and the one for ${start.slice(0, 4)} isn't known here: look it up at the Department of Employment and Labour before anybody signs.`);
     if (wage !== undefined && per !== undefined && (hours !== undefined || per === "hour")) {
       const hour = per === "hour" ? wage : wage / (hours! * (per === "month" ? rules.weeks_per_month : 1));
-      if (Math.round(hour * 100) < Math.round(set.hour * 100)) {
-        refused.push(`The wage comes to ${rand(Math.floor(hour * 100) / 100)} an hour. The lowest anybody may be paid is ${rand(set.hour)} an hour, also when they agree to less.`);
+      if (hour < set.hour - 1e-6) {
+        refused.push(`The wage comes to ${rand(Math.min(Math.round(hour * 100) / 100, set.hour - 0.01))} an hour. The lowest anybody may be paid is ${rand(set.hour)} an hour, also when they agree to less.`);
         const least = hours === undefined ? "" : `: for ${hours} hours a week that is ${rand(Math.ceil(set.hour * hours * 100) / 100)} a week, or ${rand(Math.ceil(set.hour * hours * rules.weeks_per_month * 100) / 100)} a month`;
         road = [road, `Pay at least ${rand(set.hour)} an hour in money${least}, or agree fewer hours. Transport, food, lodging, tips and bonuses don't count.`].filter(Boolean).join(" ");
       }
@@ -303,7 +327,7 @@ export function workOutPaper(f: Facts, rules: LabourRules, today: string): Labou
     }
     if (isDay(t.hearing_date) && daysFrom(today, t.hearing_date) < rules.hearing_notice_days) {
       refused.push(`The hearing is on ${longDay(t.hearing_date)}. The employee needs at least ${rules.hearing_notice_days * 24} hours to prepare.`);
-      const earliest = new Date(Date.parse(today) + rules.hearing_notice_days * DAY).toISOString().slice(0, 10);
+      const earliest = firstHearingDay(today, rules.hearing_notice_days);
       road = [road, `Hold it on ${longDay(earliest)} or later. If it is a risk to have them at work until then, they can stay home on full pay.`].filter(Boolean).join(" ");
     }
   } else if (f.kind === "decision") {
@@ -327,10 +351,11 @@ export function workOutPaper(f: Facts, rules: LabourRules, today: string): Labou
   if (refused.length) return { result: "refused", why: refused, honest_road: road };
 
   // ---- what has to be looked at by somebody who knows ----
-  if (f.kind !== "contract" && f.linked_to?.length && !t.checked_by) {
+  const links = f.kind === "contract" ? [] : linksOf(f);
+  if (links.length && !t.checked_by) {
     return {
       result: "advice",
-      why: `This touches ${f.linked_to.map((l) => LINK_WORDS[l]).join(" and ")}. If that is the reason, or looks like it, the law calls it automatically unfair, and it is the dearest mistake there is.`,
+      why: `This touches ${links.map((l) => LINK_WORDS[l]).join(" and ")}. If that is the reason, or looks like it, the law calls it automatically unfair, and it is the dearest mistake there is.`,
       first: `Hand the employee nothing yet. ${WHO_KNOWS} When they have said go ahead, send who it was in checked_by.`,
     };
   }
@@ -343,7 +368,7 @@ export function workOutPaper(f: Facts, rules: LabourRules, today: string): Labou
   need(t.signer, "Who signs for the business, and what is their role?");
   if (f.kind !== "retrenchment_notice") need(t.employee, "What is the employee's full name?");
   if (f.kind !== "contract" && f.linked_to === undefined) {
-    ask.push("Does any of this play a part, or did it come just before: pregnancy or parental leave, a union or a strike, a complaint or a case by the employee, being sick or hurt, or race, sex, religion, age, disability or HIV? Ask the owner, don't guess. (linked_to, an empty list for none)");
+    ask.push("Does any of this play a part, or did it come just before: pregnancy or parental leave, a union or a strike, a complaint or a case by the employee, being sick or hurt, or race, sex, religion, age, disability or HIV? Ask the owner, don't guess. Send it as linked_to, an empty list when the owner says none.");
   }
 
   const paper: Block[] = [];
@@ -505,8 +530,8 @@ export function workOutPaper(f: Facts, rules: LabourRules, today: string): Labou
     need(f.flag.led_by_involved, "Did the person who leads it see it, get hurt by it or make the complaint?");
     need(f.flag.suspended, "Does the employee stay at work until then, or home on full pay because being there is a risk?");
     need(f.flag.decided_already, "Has the owner made up their mind already? It has to be open until the employee has spoken.");
-    if (f.flag.led_by_involved === true) notes.push(`${t.led_by} was involved. Find somebody else to lead it if you can: a partner, another manager, or somebody from outside. In a very small business it can be the owner, but then write down why nobody else could.`);
-    if (on && daysFrom(today, on) === rules.hearing_notice_days) notes.push(`Hand it over today, before ${t.hearing_time ?? "the hour of the hearing"}: the employee needs at least ${rules.hearing_notice_days * 24} hours.`);
+    if (f.flag.led_by_involved === true) notes.push(`${t.led_by ?? "The person who leads it"} was involved. Find somebody else to lead it if you can: a partner, another manager, or somebody from outside. In a very small business it can be the owner, but then write down why nobody else could.`);
+    if (on && daysFrom(today, on) === rules.hearing_notice_days) notes.push(`This day only works when the employee gets the paper today, before ${t.hearing_time ?? "the hour of the hearing"}: they need at least ${rules.hearing_notice_days * 24} hours. Otherwise make it ${longDay(firstHearingDay(today, rules.hearing_notice_days))}.`);
     if (!ask.length) {
       paper.push(
         { field: "Employer", answer: t.business_name },

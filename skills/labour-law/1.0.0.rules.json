@@ -1,7 +1,7 @@
 {
   "country": "ZA",
   "minimum_wage": [{"from": "2026-03-01", "before": "2027-03-01", "hour": 30.23}],
-  "weeks_per_month": 4.333,
+  "weeks_per_month": 4.3333333,
   "conditions": {
     "hours_per_week": 45,
     "hours_per_day_up_to_five_days": 9,

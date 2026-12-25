@@ -92,8 +92,8 @@ describe("a contract", () => {
   });
 
   it("exactly the minimum wage is fine, by the hour, the week and the month; a cent less an hour is not", () => {
-    for (const [wage, wage_per] of [[30.23, "hour"], [1360.35, "week"], [5894.4, "month"]] as const) expect(paper("contract", { wage, wage_per }).result).toBe("paper");
-    for (const [wage, wage_per] of [[30.22, "hour"], [1359.9, "week"], [5890, "month"]] as const) expect(refusal("contract", { wage, wage_per })).toContain("R30.23");
+    for (const [wage, wage_per] of [[30.23, "hour"], [1360.35, "week"], [5894.85, "month"]] as const) expect(paper("contract", { wage, wage_per }).result).toBe("paper");
+    for (const [wage, wage_per] of [[30.22, "hour"], [1359.9, "week"], [5894.4, "month"]] as const) expect(refusal("contract", { wage, wage_per })).toContain("R30.23");
   });
 
   it("pay in kind never makes up the minimum", () => {
@@ -146,7 +146,26 @@ describe("what isn't fair is refused, whatever else is missing", () => {
   it("a hearing that is already decided, or too soon", () => {
     expect(refusal("hearing_notice", { decided_already: true })).toContain("isn't a hearing");
     for (const hearing_date of ["2026-12-24", "2026-12-25", "2026-12-26"]) expect(refusal("hearing_notice", { hearing_date })).toContain("48 hours");
-    expect(paper("hearing_notice", { hearing_date: "2026-12-27" }).notes.join(" ")).toContain("Hand it over today");
+    expect(paper("hearing_notice", { hearing_date: "2026-12-27" }).notes.join(" ")).toContain("only works when the employee gets the paper today");
+    expect(refusal("hearing_notice", { hearing_date: "2026-12-26" })).toContain("48 hours");
+    const road = go("hearing_notice", { hearing_date: "2026-12-26" });
+    if (road.result === "refused") expect(road.honest_road).toContain("28 December 2026");
+    const sunday = go("hearing_notice", { hearing_date: "2027-03-26" }, "2027-03-25");
+    if (sunday.result === "refused") expect(sunday.honest_road).toContain("30 March 2027"); // Good Friday, the weekend and Family Day are skipped
+    expect(sunday.result).toBe("refused");
+  });
+  it("the wage it names is never one that is too low itself", () => {
+    const a = go("contract", { wage: 4500 });
+    if (a.result === "refused") {
+      expect(a.why.join(" ")).toContain("R23.08");
+      expect(a.honest_road).toContain("R5,894.85 a month");
+    }
+    expect(a.result).toBe("refused");
+    expect(paper("contract", { wage: 5894.85 }).result).toBe("paper");
+  });
+  it("nobody named yet who leads it: the note still reads as a sentence", () => {
+    const a = workOutPaper(readPaper({ kind: "hearing_notice", led_by_involved: true }), rules, TODAY);
+    expect(JSON.stringify(a)).not.toContain("undefined");
   });
   it("a warning before the employee has spoken", () => {
     expect(refusal("warning", { heard: "no" })).toContain("their side");
@@ -166,6 +185,14 @@ describe("what somebody else has to look at first", () => {
   });
   it("a decision without a hearing stays refused, also when somebody looked at it", () => {
     expect(go("decision", { heard: "no", checked_by: "A lawyer" }).result).toBe("refused");
+  });
+  it("what the paper's own words speak of counts too, also when the list says none", () => {
+    for (const their_answer of ["She is pregnant and feels sick in the mornings", "I was in hospital", "It is because I am the shop steward", "I went to the CCMA about my pay", "They all were on strike"]) {
+      expect(go("warning", { their_answer }).result).toBe("advice");
+      expect(go("decision", { their_answer }).result).toBe("advice");
+      expect(go("warning", { their_answer, checked_by: "The CCMA help line" }).result).toBe("paper");
+    }
+    expect(go("warning", { what_happened: "A customer complained about rude words on 21 December 2026" }).result).toBe("paper");
   });
   it("more than fifty people in the business", () => {
     expect(go("retrenchment_notice", { staff: 51 }).result).toBe("advice");
