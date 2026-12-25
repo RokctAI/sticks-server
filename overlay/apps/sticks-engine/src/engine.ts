@@ -69,6 +69,7 @@ import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
+import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, unconnectedAppTools } from "./connected-apps.js";
@@ -123,7 +124,7 @@ import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
-import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
+import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
@@ -2414,6 +2415,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const until = tenderLock.unlock(stick, portal);
         return c.json({ status: "approved", portal, until: new Date(until).toISOString(), note: "Click Submit once now, then save the portal's reference number." });
       });
+      // A file that came with an email is read in the sandbox, in its business's turn, and not kept (open-file.ts).
+      const openFileFor = (stick: string, site: string | null | undefined, { features }: Awaited<ReturnType<typeof readSitePlan>>) => (file: AttachedFile) =>
+        openAttachedFile(file, {
+          stick,
+          job: { tenant: site ?? `stick:${stick}`, plan: features.operator || features.assign_people ? "team" : "standard" },
+          helper: helperFromEnv(env),
+        });
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -2446,7 +2454,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const site = await pulsarSiteForStick(sql, stick);
           if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
           // Plan gating (Ray 12-04): a plugin the tenant's plan switches off is refused here, whatever the Stick tries.
-          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
+          const plan = await readSitePlan(sql, site ?? "");
+          if (!pluginAllowed(plan, plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
           const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
             method: "POST",
             headers: {
@@ -2456,6 +2465,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             },
             body: JSON.stringify(r),
           });
+          if (plugin === EMAIL_PLUGIN_NAME && c.req.param("op") === "open_file") {
+            // Pulsar's answer holds the file itself: it is opened here and goes no further.
+            return c.json(await openedEmailFile(await res.text(), new URL(c.req.url).searchParams, openFileFor(stick, site, plan)));
+          }
           return new Response(await res.text(), { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
           if (error instanceof EmailProxyError || error instanceof TendersProxyError) return c.json({ error: error.message }, error.status);
@@ -2932,12 +2945,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const requestedBy = c.req.header("x-sticks-requested-by");
         const site = await pulsarSiteForStick(sql, stick);
         if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
-        if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
+        const plan = await readSitePlan(sql, site ?? "");
+        if (!pluginAllowed(plan, hit.plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
         const call = await stickGateway(stick, requestedBy);
         if (!call) return c.json({ error: "This Stick has no Pulsar account yet" }, 503);
         try {
           const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-          return c.json(await runPluginTool(hit.tool.name, body, call));
+          return c.json(await runPluginTool(hit.tool.name, body, call, openFileFor(stick, site, plan)));
         } catch (error) {
           if (error instanceof PluginToolError) return c.json({ error: error.message }, error.status);
           throw error;

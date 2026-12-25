@@ -34,7 +34,7 @@ import { REVIEW_NAME } from "./weekly-review.js";
 /** What a check may call: the tools of that mailbox that only read. */
 export const CHECK_TOOLS: Readonly<Record<App, ReadonlySet<string>>> = {
   gmail: new Set([...PLUGIN_TOOL_INDEX].filter(([, x]) => x.plugin === "gmail" && !x.tool.write).map(([name]) => name)),
-  email: new Set(["email_search", "email_read", "email_folders", "email_senders", "email_unsubscribed"]),
+  email: new Set(["email_search", "email_read", "email_open_file", "email_folders", "email_senders", "email_unsubscribed"]),
 };
 /** The tools that set up or rewrite work for later. A check gets none: such work would go on after the check is off. */
 export const NEW_WORK_TOOLS: readonly string[] = ["schedule_create", "schedule_update", "track_email"];

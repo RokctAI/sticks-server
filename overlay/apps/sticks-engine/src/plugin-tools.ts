@@ -4,9 +4,11 @@
 // - ctx.connection: the shared connection of the person who asked the Stick, from Pulsar api.connectors.<id>.connection
 //   (core plugin_connections.py). Refreshed there when it expires. Never shown to the model.
 // - ctx.pulsar.call(cmd, args): the Stick's own Pulsar account on the one gateway (Sage keeps its login in Pulsar).
+// - ctx.openFile(file): the words or pages of a file the tool fetched (open-file.ts); its bytes never go to the Stick.
 // Writes never get here unasked: patch 0040 puts every write tool in the owner's approval list.
 import { PLUGIN_TOOLS, type PluginTool } from "./plugin-tools.generated.js";
 import { connectedFrom } from "./connected-apps.js";
+import type { AttachedFile, OpenedFile } from "./open-file.js";
 
 export const PLUGIN_TOOL_INDEX: ReadonlyMap<string, { plugin: string; tool: PluginTool }> = new Map(
   Object.entries(PLUGIN_TOOLS).flatMap(([plugin, tools]) => tools.map((tool) => [tool.name, { plugin, tool }] as const)),
@@ -52,7 +54,7 @@ export async function connectionOf(plugin: string, call: GatewayCall): Promise<R
 const notConnected = (what: string) => ({ connected: false, note: `${what}. Leave it out, or say so in one line.` });
 
 /** Runs one plugin tool. The connection is fetched only for plugins that keep one (not Sage, which uses ctx.pulsar). */
-export async function runPluginTool(name: string, input: unknown, call: GatewayCall): Promise<unknown> {
+export async function runPluginTool(name: string, input: unknown, call: GatewayCall, openFile?: (file: AttachedFile) => Promise<OpenedFile>): Promise<unknown> {
   const hit = PLUGIN_TOOL_INDEX.get(name);
   if (!hit) throw new PluginToolError(`unknown tool ${name}`, 404);
   const args = input && typeof input === "object" && !Array.isArray(input) ? { ...(input as Record<string, unknown>) } : {};
@@ -70,6 +72,7 @@ export async function runPluginTool(name: string, input: unknown, call: GatewayC
   }
   const ctx = {
     connection,
+    ...(openFile ? { openFile } : {}),
     pulsar: {
       call: async (cmd: string, payload: Record<string, unknown>) => {
         if (!cmd.startsWith(`api.connectors.${hit.plugin}.`)) throw new PluginToolError(`${hit.plugin} may only call its own commands`, 403);

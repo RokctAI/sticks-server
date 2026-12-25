@@ -7,8 +7,8 @@ import { PLUGIN_TOOL_INDEX } from "./plugin-tools.js";
 
 describe("what a check of an owner's mailbox may do (agent queue item 402)", () => {
   it("only reads that mailbox: no sending, sorting or unsubscribing, and no other app", () => {
-    expect([...CHECK_TOOLS.gmail].sort()).toEqual(["gmail_awaiting_reply", "gmail_read", "gmail_search", "gmail_send_as", "gmail_senders", "gmail_unsubscribed"]);
-    expect([...CHECK_TOOLS.email].sort()).toEqual(["email_folders", "email_read", "email_search", "email_senders", "email_unsubscribed"]);
+    expect([...CHECK_TOOLS.gmail].sort()).toEqual(["gmail_awaiting_reply", "gmail_open_file", "gmail_read", "gmail_search", "gmail_send_as", "gmail_senders", "gmail_unsubscribed"]);
+    expect([...CHECK_TOOLS.email].sort()).toEqual(["email_folders", "email_open_file", "email_read", "email_search", "email_senders", "email_unsubscribed"]);
     for (const app of APPS) expect(CHECK_TOOLS[app].has(inboxWatch(app).tool)).toBe(true);
   });
 

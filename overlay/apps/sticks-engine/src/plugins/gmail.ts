@@ -2,7 +2,11 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
-type Ctx = { connection: Record<string, unknown> };
+type Ctx = {
+  connection: Record<string, unknown>;
+  /** The engine opens a file that came with an email (sticks-server open-file.ts): the Stick gets what it says, never its bytes. */
+  openFile?: (file: { name: string; data: Uint8Array; start?: unknown; page?: unknown }) => Promise<unknown>;
+};
 
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 
@@ -22,7 +26,7 @@ async function gmail(path: string, ctx: Ctx, init: RequestInit = {}): Promise<un
 }
 
 type Header = { name: string; value: string };
-type Part = { mimeType?: string; filename?: string; headers?: Header[]; body?: { data?: string; size?: number }; parts?: Part[] };
+type Part = { mimeType?: string; filename?: string; headers?: Header[]; body?: { data?: string; size?: number; attachmentId?: string }; parts?: Part[] };
 type Meta = { id: string; threadId?: string; labelIds?: string[]; internalDate?: string; payload?: Part };
 
 function header(m: Meta, name: string): string {
@@ -190,6 +194,9 @@ export function withoutQuoted(text: string): string {
 
 const LINE = ["From", "Subject", "Date"];
 
+/** The largest file a Stick opens; it is not fetched when it is larger. */
+export const MOST_FILE_BYTES = 20 * 1024 * 1024;
+
 /** One line of a list of emails: enough to see whether it is worth opening. */
 async function line(m: { id: string; threadId?: string }, ctx: Ctx): Promise<Record<string, unknown>> {
   try {
@@ -346,6 +353,41 @@ export const tools = [
         ...(text.length < whole.length ? { quoted_left_out: true } : {}),
         ...(files.length ? { attachments: files } : {}),
       };
+    },
+  },
+  {
+    name: "gmail_open_file",
+    description:
+      "Open a file attached to a Gmail message and read what it says: a PDF, a Word or Excel file, a text file or a " +
+      "picture. For a quote, an invoice, a price list. Take the file's name from gmail_read.",
+    input_schema: {
+      type: "object",
+      properties: {
+        message_id: { type: "string" },
+        filename: { type: "string", description: "The attachment's name, as gmail_read gave it." },
+        number: { type: "number", description: "Which one, when several attachments have that name (1 is the first)." },
+        start: { type: "number", description: "For a long file: the character to read on from, as the last answer said." },
+        page: { type: "number", description: "Show this page of a PDF as a picture: for a scan, a drawing or a stamp." },
+      },
+      required: ["message_id", "filename"],
+    },
+    write: false,
+    run: async (input: { message_id: string; filename: string; number?: number; start?: number; page?: number }, ctx: Ctx) => {
+      if (!ctx.openFile) throw new Error("Files can't be opened here");
+      const id = encodeURIComponent(input.message_id);
+      const m = (await gmail(`/messages/${id}?format=full`, ctx)) as Meta;
+      // Where hostile mail lands. The Stick may read such an email on its owner's word, never open what came with it.
+      if (m.labelIds?.includes("SPAM")) return { opened: false, why: "This email is in Spam: a file that came with it is not opened. The owner can move the email to the inbox first." };
+      const files = [...walk(m.payload)].filter((p) => p.filename);
+      const same = (a = "", b = "") => a.trim().toLowerCase() === b.trim().toLowerCase();
+      const named = files.filter((p) => same(p.filename, input.filename));
+      const file = named[Math.max(1, Math.floor(input.number ?? 1)) - 1];
+      const seen = files.map((p) => p.filename);
+      if (!file) return { opened: false, why: files.length ? "This email has no such file." : "This email has no files.", ...(seen.length ? { attachments: seen } : {}) };
+      if (named.length > 1 && input.number === undefined) return { opened: false, why: `${named.length} files have this name: say which with number.`, attachments: seen };
+      if ((file.body?.size ?? 0) > MOST_FILE_BYTES) return { file: file.filename, opened: false, why: "It is over 20 MB, which is too large to open here. Ask for a smaller one." };
+      const data = file.body?.data ?? (file.body?.attachmentId ? ((await gmail(`/messages/${id}/attachments/${encodeURIComponent(file.body.attachmentId)}`, ctx)) as { data?: string }).data : "");
+      return ctx.openFile({ name: file.filename!, data: Buffer.from(data ?? "", "base64url"), start: input.start, page: input.page });
     },
   },
   {
