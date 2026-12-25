@@ -339,7 +339,8 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
     await asks("earlier", "Purchase Invoice", "find", said);
     await asks("earlier", "Sales Invoice", "find", later);
     await asks("earlier", "Employee", "find", later);
-    expect((await accessPass(deps(), later)).asked).toEqual([]);
+    // Others may be due in the same pass: the Stock Manager above still lacks what its job needs.
+    expect((await accessPass(deps(), later)).asked).not.toContain(sticks.earlier);
     await asks("earlier", "Purchase Invoice", "find", later);
     expect((await accessPass(deps(), later)).asked).toEqual([sticks.earlier]);
 
