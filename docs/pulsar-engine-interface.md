@@ -200,6 +200,18 @@ an answer too) and `in_app` (only the app can take the answer: a password, a cod
 `POST /internal/waiting/answer` with `{message, option}` or `{message, text}` sends one answer as the person: 200 `{answered:
 true}`, 409 `not_waiting`, 400 `not_an_answer`, 502 `not_sent` with a `reason`. Code: `waiting.ts`.
 
+`GET /internal/phone-notes[?since=<start of the day, ISO>]` (signed in): `{asks: [{message, stick, one_tap, long, draft, seal}], brief}`,
+what a phone's notification may do with each question that waits for the person. `one_tap` is true only for an email or a
+message that the notification can show whole (`draft`); everything else opens the app, and `long` says that only its length
+was in the way. `brief` is `{stick, text}` for the person's morning brief, null when they have none; `text` is null until it
+is there. `POST /internal/phone-notes` with `{message, yes, seal}` takes one tap: 200 `{answered: true}`, or 409 with
+`not_waiting`, `changed` (the question isn't what `seal` stood for) or `open_the_app`.
+
+`GET /internal/own-times[?until=YYYY-MM-DD&tz=Africa/Johannesburg]` (signed in): `{times, emails, may_set}`, the owner's own
+minutes for an invoice, a quote and an email (null until set) and the emails the business's Sticks sent in the seven days
+that end on `until`. `POST /internal/own-times` with `{invoice, quote, email}` (whole minutes, 480 at most) is the owner's;
+anyone else gets 403 `owner_only`.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.
