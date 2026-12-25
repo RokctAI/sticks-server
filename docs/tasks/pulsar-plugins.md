@@ -2,6 +2,7 @@
 
 - `pulsar-plugins.ts`: one plugin per area (`PULSAR_AREAS`: crm, selling, accounts, stock, hr, projects). Each has five tools: find and get (read-only), and create, update and submit (each write asks the owner, by upstream's approval rule).
 - Seeded at boot as drafts (`pulsar-<area>`). Nothing is callable until a tenant admin approves the area, so approving an area is the switch.
+- Suppliers and purchase orders (area accounts) are read only, for every Stick and whatever the owner opened: `LOOK_ONLY`. Bank accounts are in no area; the supplier bills skill only hears from Pulsar whether a bill's account is the one on file (`supplier-bills.ts`, pay `api.erp.supplier_bank.compare`).
 - Proxy `/internal/pulsar/:area/:op`: it only touches that area's record types. It calls Pulsar's `/api/resource` at `STICKS_PULSAR_URL` (inside the same container) with the calling Stick's own token (see Stick accounts). That Stick user's roles in Pulsar decide what is visible. Only the engine secret is accepted (Stick runs); a person's session, guest or not, gets 401.
 - Callers: Stick runs (the plugin tools), and the call rules' contact check. The CRM area is the first one used, for calls (Contact, Lead, Customer).
 - Not yet: the live end-to-end check (a real model calls the CRM plugin against a real Pulsar), to come as a manual workflow like `live-tool-use.yml`.

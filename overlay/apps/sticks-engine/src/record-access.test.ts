@@ -23,7 +23,7 @@ describe("which records a Stick's job needs (queue item 332)", () => {
     expect(Object.fromEntries(GROUPS.map((g) => [g, recordTypesOf(g).sort()]))).toEqual({
       customers: ["Appointment", "Campaign", "Contact", "Contract", "Customer", "Lead", "Opportunity", "Prospect"],
       sales: ["Quotation", "Sales Order"],
-      invoices: ["Payment Entry", "Purchase Invoice", "Sales Invoice"],
+      invoices: ["Payment Entry", "Purchase Invoice", "Purchase Order", "Sales Invoice", "Supplier"],
       stock: ["Delivery Note", "Item", "Purchase Receipt", "Stock Entry"],
       staff: ["Attendance", "Employee", "Leave Application"],
       projects: ["Project", "Task", "Timesheet"],

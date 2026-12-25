@@ -9,6 +9,7 @@ on:
       - "skills/**"
       - "tests/skill_tool.mjs"
       - "overlay/apps/sticks-engine/src/bbbee.ts"
+      - "overlay/apps/sticks-engine/src/supplier-bills.ts"
 
 permissions:
   contents: read

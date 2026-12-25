@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 21:30:00 +0000
+Subject: [PATCH] Sticks: a supplier bills tool that only reads
+
+A new Sticks built-in tool, supplier_bills: holds a supplier's bill against
+the business's books and lists what to pay this week. The Sticks engine
+answers it in plain code (supplier-bills.ts). It is read-only: it never pays,
+saves a bill or changes a supplier. A bill already in the books, or with other
+bank details than the ones on file, never stands on the list to pay. What it
+answers holds words from bills and the books, so it isn't among the tools
+whose results come from the engine itself. Built by Claude Duet.
+---
+ 3 files changed, 36 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -166,6 +166,38 @@
+       ["sector"],
+     ),
+   },
++  {
++    name: "supplier_bills",
++    description:
++      "Checks suppliers' bills against the business's books and lists what to pay this week. It only reads: it never pays, saves a bill or changes a supplier. Read the Supplier bills skill (skill_read) first. Send each new bill exactly as the paper says; leave out what isn't on it. Send no bills to get only the list. Bills under check_first are not to be paid until the owner has checked them.",
++    inputSchema: obj({
++      bills: {
++        type: "array",
++        description: "The bills the person sent, one entry each; leave out for only the list from the books",
++        items: obj(
++          {
++            supplier: str("The name on the bill"),
++            bill_number: str("Invoice number"),
++            bill_date: str("YYYY-MM-DD"),
++            due_date: str("YYYY-MM-DD, only when the bill names a day"),
++            days_to_pay: { type: "number", description: "When the bill says so many days instead of a day, such as 30" },
++            amount: { type: "number", description: "The total to pay, VAT included" },
++            vat: { type: "number", description: "The VAT on the bill" },
++            currency: str("Leave out for the business's own currency"),
++            supplier_vat_number: str(),
++            order_number: str("The business's own order number, when the bill names one"),
++            bank_name: str("Bank on the bill"),
++            account_number: str("Account number on the bill, or in the message it came with"),
++            branch_code: str(),
++            says_bank_changed: { type: "boolean", description: "True when the bill or the message says the bank details are new" },
++          },
++          ["supplier"],
++        ),
++      },
++      days_ahead: { type: "number", description: "How far to look; leave out for this week" },
++    }),
++    readOnly: true,
++  },
+   {
+     name: "set_goal",
+     description: "Set the goal for this chat when the owner gives you one to finish. You keep working toward it until you mark it done.",
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -99,6 +99,8 @@
+   ],
+   // Sticks (patch 0109): the B-BBEE affidavit is mostly a tender's paper.
+   ["tenders", (name) => name.startsWith("tenders_") || name === "bbbee_affidavit"],
++  // Sticks (patch 0115)
++  ["bills to pay", (name) => name === "supplier_bills"],
+   // Sticks (patch 0032)
+   ["GitHub", (name) => name.startsWith("github_")],
+   // Sticks (patch 0040)
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -64,6 +64,7 @@
+   "set_duty",
+   "set_vat_number",
+   "bbbee_affidavit",
++  "supplier_bills",
+   "list_automations",
+   "switch_on_automation",
+   "switch_off_automation",
+@@ -242,6 +243,7 @@
+   "set_duty",
+   "set_vat_number",
+   "bbbee_affidavit",
++  "supplier_bills",
+   "list_automations",
+   "switch_on_automation",
+   "switch_off_automation",
+-- 
+2.43.0
+

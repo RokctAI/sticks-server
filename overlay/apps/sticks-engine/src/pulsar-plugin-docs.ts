@@ -5,7 +5,7 @@
 export const PULSAR_AREAS: Readonly<Record<string, { title: string; doctypes: readonly string[] }>> = {
   crm: { title: "CRM", doctypes: ["Lead", "Opportunity", "Prospect", "Contact", "Customer", "Appointment", "Campaign", "Contract"] },
   selling: { title: "Selling", doctypes: ["Quotation", "Sales Order", "Customer"] },
-  accounts: { title: "Accounts", doctypes: ["Sales Invoice", "Purchase Invoice", "Payment Entry"] },
+  accounts: { title: "Accounts", doctypes: ["Sales Invoice", "Purchase Invoice", "Payment Entry", "Supplier", "Purchase Order"] },
   stock: { title: "Stock", doctypes: ["Item", "Stock Entry", "Delivery Note", "Purchase Receipt"] },
   hr: { title: "HR", doctypes: ["Employee", "Leave Application", "Attendance"] },
   projects: { title: "Projects", doctypes: ["Project", "Task", "Timesheet"] },
@@ -16,6 +16,13 @@ export const PULSAR_AREAS: Readonly<Record<string, { title: string; doctypes: re
   // The company's Plan On A Page (Ray 2026-12-10): every Stick reads it; only the top Stick changes it (plan-editor.ts).
   plan: { title: "Plan On A Page", doctypes: ["Plan On A Page", "Vision", "Pillar", "Strategic Objective", "KPI"] },
 };
+
+/**
+ * Record types a Stick reads and never writes, whatever the owner opened for it (Ray 2026-12-25, supplier-bills.ts): who
+ * gets paid is not a Stick's to change. Pulsar holds the same (core stick_access.py LOOK_ONLY). Bank Account is in no area:
+ * it holds the business's own accounts too, so a Stick only hears whether a bill's account is the one on file.
+ */
+export const LOOK_ONLY: ReadonlySet<string> = new Set(["Supplier", "Purchase Order"]);
 
 export const OPS = ["find", "get", "create", "update", "submit"] as const;
 export type Op = (typeof OPS)[number];
@@ -106,6 +113,7 @@ export function areaPluginDocument(area: string, engineUrl: string): unknown {
   if (!a) throw new Error(`unknown Pulsar area: ${area}`);
   const doctype = { name: "doctype", in: "query", required: true, schema: { type: "string", enum: [...a.doctypes] } };
   const nameParam = { name: "name", in: "query", required: true, schema: { type: "string" } };
+  const writable = { ...doctype.schema, enum: a.doctypes.filter((d) => !LOOK_ONLY.has(d)) };
   const body = (props: Record<string, unknown>, required: string[]) => ({
     required: true,
     content: { "application/json": { schema: { type: "object", required, properties: props } } },
@@ -126,13 +134,13 @@ export function areaPluginDocument(area: string, engineUrl: string): unknown {
       },
       [`${base}/get`]: { get: { operationId: `${area}_get`, summary: `Read one ${a.title} record`, parameters: [doctype, nameParam], responses: { "200": { description: "The record" } } } },
       [`${base}/create`]: {
-        post: { operationId: `${area}_create`, summary: `Create a ${a.title} record`, requestBody: body({ doctype: doctype.schema, fields: { type: "object" } }, ["doctype", "fields"]), responses: { "200": { description: "The new record" } } },
+        post: { operationId: `${area}_create`, summary: `Create a ${a.title} record`, requestBody: body({ doctype: writable, fields: { type: "object" } }, ["doctype", "fields"]), responses: { "200": { description: "The new record" } } },
       },
       [`${base}/update`]: {
-        post: { operationId: `${area}_update`, summary: `Update a ${a.title} record`, requestBody: body({ doctype: doctype.schema, name: { type: "string" }, fields: { type: "object" } }, ["doctype", "name", "fields"]), responses: { "200": { description: "The record" } } },
+        post: { operationId: `${area}_update`, summary: `Update a ${a.title} record`, requestBody: body({ doctype: writable, name: { type: "string" }, fields: { type: "object" } }, ["doctype", "name", "fields"]), responses: { "200": { description: "The record" } } },
       },
       [`${base}/submit`]: {
-        post: { operationId: `${area}_submit`, summary: `Submit a ${a.title} draft`, requestBody: body({ doctype: doctype.schema, name: { type: "string" } }, ["doctype", "name"]), responses: { "200": { description: "The record" } } },
+        post: { operationId: `${area}_submit`, summary: `Submit a ${a.title} draft`, requestBody: body({ doctype: writable, name: { type: "string" } }, ["doctype", "name"]), responses: { "200": { description: "The record" } } },
       },
     },
   };
@@ -159,6 +167,7 @@ export function pulsarRequest(area: string, op: string, q: URLSearchParams, body
   if (!(OPS as readonly string[]).includes(op)) throw new PulsarProxyError("unknown operation", 404);
   const doctype = String((op === "find" || op === "get" ? q.get("doctype") : body.doctype) ?? "");
   if (!a.doctypes.includes(doctype)) throw new PulsarProxyError(`${doctype || "that record type"} is not in ${a.title}`, 403);
+  if (LOOK_ONLY.has(doctype) && op !== "find" && op !== "get") throw new PulsarProxyError(`A Stick may read a ${doctype} but never change one. Nothing was changed: the owner does that in the business's books.`, 403);
   const dt = encodeURIComponent(doctype);
   const name = String((op === "get" ? q.get("name") : body.name) ?? "");
   if ((op === "get" || op === "update" || op === "submit") && !name) throw new PulsarProxyError("name is required", 400);
