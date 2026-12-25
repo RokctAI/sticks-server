@@ -1,4 +1,4 @@
-From 5c679b0b4b3679a89fc8284b8ff0360cffc6d2b2 Mon Sep 17 00:00:00 2001
+From 083d411db07fb5900abb85eeb303cd3ced3760dc Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Fri, 25 Dec 2026 18:44:17 +0000
 Subject: [PATCH 109/109] Sticks: a B-BBEE affidavit tool
@@ -11,7 +11,7 @@ Subject: [PATCH 109/109] Sticks: a B-BBEE affidavit tool
  4 files changed, 78 insertions(+), 1 deletion(-)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 1a70d12..a691e91 100644
+index 1a70d12..53256e1 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 @@ -101,6 +101,78 @@ export const sticksTools: ConnectorTool[] = [
@@ -21,7 +21,7 @@ index 1a70d12..a691e91 100644
 +  {
 +    name: "bbbee_affidavit",
 +    description:
-+      "South African businesses: works out the likely B-BBEE level and fills in the affidavit, never signed. Read the B-BBEE skill (skill_read) first. Send only what a paper or the owner's own answer says; leave out what nobody told you and it says what to ask. It answers ask, refused, agency, level or form. With form, the file is on your computer: attach it with attach_file.",
++      "South African businesses: works out the likely B-BBEE level and fills in the affidavit, never signed. Read the B-BBEE skill (skill_read) first. Call it as soon as you know the turnover and who owns what, before you ask for anything else: some businesses can't use an affidavit at all. Send only what a paper or the owner's own answer says; leave out what nobody told you and it says what to ask. It answers ask, refused, agency, level or form. With form, the file is on your computer: attach it with attach_file.",
 +    inputSchema: obj(
 +      {
 +        sector: {
@@ -45,10 +45,10 @@ index 1a70d12..a691e91 100644
 +            "transport",
 +            "legal",
 +          ],
-+          description: "The sector the business earns most of its income in; general when none fits",
++          description: "The sector the business earns most of its income in. tourism: also restaurants, catering, accommodation and travel. agriculture: also farm inputs and services, first processing of farm products and trading in them. marketing: advertising, public relations, communication. general only when none fits: the general form is worth nothing to a business that has a sector of its own",
 +        },
 +        turnover: { type: "number", description: "Total income of the last finished financial year in rand, as the owner gives it" },
-+        turnover_in_books: { type: "number", description: "The same figure as the financial statements or Pulsar's report show it. Only from there, never the owner's word" },
++        turnover_in_books: { type: "number", description: "The same figure as the financial statements or Pulsar's report show it. Where Pulsar keeps the books, look there; otherwise you saw the statements, or the owner says that this is what they show" },
 +        turnover_basis: { type: "string", enum: ["audited", "financial_statements", "management_accounts"] },
 +        net_assets: { type: "number", description: "Only for property_owner, from the financial statements" },
 +        year_end: str("Last day of that financial year, YYYY-MM-DD"),
@@ -61,7 +61,7 @@ index 1a70d12..a691e91 100644
 +            {
 +              name: str(),
 +              share: { type: "number", description: "Percent, as the owner says" },
-+              share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement you saw" },
++              share_on_paper: { type: "number", description: "Percent on the share certificate, share register or founding statement: you saw it, or the owner read it out from there" },
 +              black_percent: { type: "number", description: "A number, never true or false: 100 or 0 for a person, by the owner's own answer; for a company or trust the percent on its own B-BBEE paper. Leave out when nobody answered" },
 +              black_women_percent: { type: "number", description: "The part of black_percent that is women, same scale" },
 +              groups: { type: "array", items: { type: "string", enum: ["youth", "disabled", "unemployed", "rural", "military_veteran"] }, description: "Only when the owner answered; an empty list means none" },
