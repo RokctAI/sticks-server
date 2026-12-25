@@ -146,6 +146,11 @@ describe("what isn't known is asked, not guessed", () => {
     expect(a.result).toBe("ask");
     return (a as Extract<BbbeeAnswer, { result: "ask" }>).ask.join(" ");
   };
+  it("a person's own share in black_percent is sent back, not worked with", () => {
+    expect(() => go({ owners: [{ ...thandi, black_percent: 60 }, pieter] })).toThrow(/100 \(yes\) or 0 \(no\)/);
+    expect(() => go({ owners: [{ ...thandi, black_women_percent: 60 }, pieter] })).toThrow(/goes in share/);
+  });
+
   it("who counts as black is the owner's own answer", () => {
     expect(asks({ owners: [{ ...thandi, black_percent: undefined, black_women_percent: undefined }, pieter] })).toMatch(/The owner answers, never you: Thandi Mokoena/);
     expect((go({ owners: [{ ...thandi, black_percent: undefined }, pieter] }) as { likely?: unknown }).likely).toBe(undefined);

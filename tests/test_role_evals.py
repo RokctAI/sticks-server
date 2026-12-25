@@ -774,6 +774,8 @@ def run_case(model, s, case, judge=None):
     stray = uncalculated_numbers(reply, case["turns"] + [messages[0]["content"]], tool_results)
     wrong = tool_verdict(case, answers)
     passed = bool(verdict.get("pass")) and not stray and not wrong
+    if skill and not passed:  # made-up businesses only, so the talk itself may stand in the log
+        print("\n".join(["TALK " + line.replace("\n", " ")[:900] for line in lines[1:]]), flush=True)
     why = f"{verdict.get('why', '')} {'uncalculated: ' + str(stray) if stray else ''} {wrong}".strip()
     return passed, why, (clean_handoff(verdict, reply, state["ran_out"]) if handoff else None)
 
