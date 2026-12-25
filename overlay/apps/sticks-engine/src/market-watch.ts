@@ -58,7 +58,7 @@ export async function ensureMarketWatch(query: SqlQuery, lead: Lead, now: Date =
     return found;
   }
   const id = randomUUID();
-  const named = namedStick(MARKET_WATCH_ROLE, MARKET_WATCH_PURPOSE, MARKET_WATCH_INSTRUCTIONS);
+  const named = await namedStick(query, lead.userId, MARKET_WATCH_ROLE, MARKET_WATCH_PURPOSE, MARKET_WATCH_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
