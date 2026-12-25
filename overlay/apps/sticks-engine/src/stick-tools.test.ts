@@ -1,11 +1,15 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { STICKS_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { sticksTools as definitions, STICKS_PULSAR_AREAS } from "../../../packages/adapters/src/tools/builtin-sticks.tool-definition.ts";
 import { sticksPluginTools } from "../../../packages/adapters/src/tools/builtin-sticks-plugins.tool-definition.ts";
 import { builtinAgentTools } from "../../../packages/adapters/src/tools/builtin.tool-definition.ts";
 import { isDeferredTool } from "../../../packages/adapters/src/tools/builtin-tool-bridge.ts";
-import { outsideRunToolRequiresApproval, toolRequiresApproval, toolResultTaintsRun } from "../../../packages/core/src/runs/action-approval.ts";
+import { outsideRunToolRequiresApproval, toolAllowsStandingApproval, toolAsksInEveryMode, toolRequiresApproval, toolResultTaintsRun } from "../../../packages/core/src/runs/action-approval.ts";
 import { calculate } from "./calculator.js";
+import { MAX_PLAN_TASKS } from "./tenders-plugin.js";
 import {
   ALL_STICK_TOOL_NAMES,
   approvedPlugins,
@@ -60,6 +64,44 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
       // record-confirm's document gives no property list; its body is checked by the route.
       if (fromDoc.length) expect(props, name).toEqual(fromDoc);
     }
+  });
+
+  it("no operation of a plugin is left out: a Stick has a tool for each (tenders_plan had none, agent queue item 963)", () => {
+    for (const [name, entry] of STICK_TOOLS) {
+      const paths = (entry.document("https://engine.local") as { paths: Record<string, Record<string, { operationId?: string }>> }).paths;
+      for (const op of Object.values(paths).flatMap((item) => Object.values(item))) expect(STICK_TOOLS.has(op.operationId!), `${entry.plugin} (${name}): ${op.operationId}`).toBe(true);
+    }
+  });
+
+  it("every tool that our words tell a Stick to use is one that a Stick can call", () => {
+    const can = new Set<string>(builtinAgentTools.map((t) => t.name));
+    // Named the same way in our words, but no tools: a function of the calculator, and fields of a call.
+    const notTools = new Set(["add_working_days", "which_one", "read_id", "make_form", "week_of", "get_branch"]);
+    const here = dirname(fileURLToPath(import.meta.url));
+    const files = readdirSync(here).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+    const missing: string[] = [];
+    let seen = 0;
+    for (const file of files) {
+      const said = readFileSync(join(here, file), "utf8").split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
+      for (const [, name] of said.matchAll(/\b(?:[Cc]all|calls|calling|called|[Uu]se|using|with)\s+`?([a-z]+(?:_[a-z0-9]+)+)\b/g)) {
+        if (can.has(name!)) seen++;
+        else if (!notTools.has(name!)) missing.push(`${file}: ${name}`);
+      }
+    }
+    expect(missing).toEqual([]);
+    expect(seen).toBeGreaterThan(20); // it does find them
+  });
+
+  it("the tender plan runs without a card, and the final Submit asks the owner whatever the approval mode (Ray 2026-12-06)", () => {
+    const tasks = [{ id: "a", subject: "Fill in the forms" }];
+    expect(stickToolRequest("tenders_plan", { slug: "road", kind: "grant", tasks, stick_id: "other" }, ids, new Set(["tenders"]))).toEqual({
+      plugin: "tenders", method: "POST", path: "/internal/tenders/plan", body: { slug: "road", kind: "grant", tasks, stick_id: "stick_1", thread_id: "thread_1" },
+    });
+    const def = definitions.find((d) => d.name === "tenders_plan")!.inputSchema as { properties: { tasks: { maxItems: number } } };
+    expect(def.properties.tasks.maxItems).toBe(MAX_PLAN_TASKS);
+    expect(toolRequiresApproval("tenders_plan", false)).toBe(false);
+    expect(toolAsksInEveryMode("tenders_submit")).toBe(true);
+    expect(toolAllowsStandingApproval("tenders_submit")).toBe(false);
   });
 
   it("the calculator truly reaches a Stick run: always listed, free, not tainting, always on", () => {
