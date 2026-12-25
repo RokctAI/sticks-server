@@ -62,7 +62,7 @@ diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapt
    ],
    // Sticks (patch 0109): the B-BBEE affidavit is mostly a tender's paper.
    ["tenders", (name) => name.startsWith("tenders_") || name === "bbbee_affidavit"],
-+  // Sticks (patch 0115)
++  // Sticks (patch 0116)
 +  ["bills to pay", (name) => name === "supplier_bills"],
    // Sticks (patch 0032)
    ["GitHub", (name) => name.startsWith("github_")],

@@ -68,7 +68,7 @@ export class BillsError extends Error {}
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required });
 const str = (description?: string) => (description ? { type: "string", description } : { type: "string" });
 
-/** What a Stick sees of the tool. Patch 0115 carries the same text to the engine's tool list; supplier-bills.test.ts holds the two together. */
+/** What a Stick sees of the tool. Patch 0116 carries the same text to the engine's tool list; supplier-bills.test.ts holds the two together. */
 export const SUPPLIER_BILLS_TOOL = {
   name: "supplier_bills",
   description:
