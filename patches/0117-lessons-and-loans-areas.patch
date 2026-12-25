@@ -1,6 +1,6 @@
-From 8c5cf75802d08b308a5eb17a3843bd8120b0195f Mon Sep 17 00:00:00 2001
+From adfd6665bd201926f6c1b8339250f7b1e06851c1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 20:51:26 +0000
+Date: Fri, 25 Dec 2026 22:50:56 +0000
 Subject: [PATCH] Sticks: a Stick's Pulsar tools reach a school's lessons and a
  lender's loans
 
@@ -16,13 +16,13 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 6cd01ac..f442069 100644
+index e2c938d..a88d94b 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -7,7 +7,7 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
- const str = (description?: string) => (description ? { type: "string", description } : { type: "string" });
- const kind = { type: "string", enum: ["tender", "grant"], description: "tender (default) or grant" };
- const folder = str("Folder, default INBOX");
+@@ -13,7 +13,7 @@ const notNeeded = {
+   items: str(),
+   description: "Uids of emails you read before and don't need any more. Their text leaves this chat, which saves credits; one line stays.",
+ };
 -export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects", "manufacturing", "maintenance", "quality", "plan"];
 +export const STICKS_PULSAR_AREAS = ["crm", "selling", "accounts", "stock", "hr", "projects", "manufacturing", "maintenance", "quality", "lms", "lending", "plan"];
  const area = { type: "string", enum: STICKS_PULSAR_AREAS, description: "The Pulsar area" };
