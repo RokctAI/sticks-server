@@ -9,6 +9,7 @@ import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { pulsarNameFor } from "./asker.js";
 import { businessChiefs } from "./business-chiefs.js";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { suggestEquity, withdrawClosedEquity } from "./equity-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { leadSticks } from "./lead-stick.js";
@@ -17,7 +18,7 @@ import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { ensureStickSetup } from "./stick-setup.js";
-import { answerTenderAsk, giveBriefings, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { registerTenant } from "./tenants.js";
 
@@ -45,6 +46,7 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
   const sticks: Record<string, { id: string; spaceId: string; userId: string }> = {};
   const answers: Array<[string, string, string]> = [];
   const started: string[] = [];
+  let investorsOpen = true;
   /** The calls made for a chief's owner: the chief and the name Pulsar is told. */
   const forOwner: Array<[string, string | undefined]> = [];
   const heard: Array<Record<string, unknown>> = [];
@@ -94,6 +96,9 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
           const done = answers.filter(([b]) => b === business).map(([, slug]) => slug);
           return { matches: (payload.kind === "tender" ? [T("road"), T("fence")] : [T("seed-fund")]).filter((m) => !done.includes(m.slug)) };
         }
+        if (cmd === "api.sticks.tenders.equity_check") return { status: "fits", slug: "second-line", offer: { title: "A second line", amount: "R2.5 million", funders: [{ name: "Made-up Fund", asks: ["Sales"] }] } };
+        if (cmd === "api.sticks.tenders.equity_get") return { open: investorsOpen };
+        if (cmd === "api.sticks.tenders.equity_shown") return { status: "ok" };
         answers.push([business, String(payload.slug), String(payload.answer)]);
         return { status: "accepted", project: null };
       },
@@ -106,7 +111,7 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
         return { briefings: [{ state: "reminder", title: "Bridge repairs", when: "2027-01-14 10:00", where: "Municipal Shelter", must: true }] };
       },
       localNow: () => "2027-01-13T09:00",
-      postAsk: (lead, text, detail, tender) => sys(() => store.postAsk(lead, text, detail, tender)),
+      postAsk: (lead, text, detail, tender, card) => sys(() => store.postAsk(lead, text, detail, tender, card)),
       postNote: (lead, text) => sys(() => store.postNote(lead, text)),
       closeAsk: (a) => sys(() => store.closeAsk(a)),
       copyAsk: (a, to) => sys(() => store.copyAsk(a, to)),
@@ -266,6 +271,31 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     expect(owner).toBeTruthy();
     expect(forOwner).toEqual([[sticks.lead!.id, owner], [sticks.lead!.id, owner]]);
     expect((await onHome("hub", "lead")).words).toMatch(/^Reminder: the compulsory briefing for Bridge repairs is on Thu 14 Jan/);
+  });
+
+  it("an investor card is the lead's alone, goes when the owner switches it off, and his yes starts the lead once (Ray 2026-12-24)", async () => {
+    const before = started.length;
+    const need = { purpose: "A second line", amount: 4_000_000, field: "manufacturing", from_tenders: 0, from_grants: 0, from_loan: 1_500_000 };
+    const equity = async () => (await cards()).filter((c) => c.includes("second-line"));
+    // The senior chief of staff asks; the card is at the business's own chief.
+    expect((await suggestEquity(deps(), sticks.senior!.id, need)).status).toBe("asked");
+    expect(await equity()).toEqual(["lead:second-line:null"]);
+    expect((await suggestEquity(deps(), sticks.lead!.id, need)).status).toBe("no");
+    expect(await withdrawClosedEquity(deps())).toBe(0);
+    investorsOpen = false;
+    expect(await withdrawClosedEquity(deps())).toBe(1);
+    expect(await equity()).toEqual([]);
+
+    investorsOpen = true;
+    expect((await suggestEquity(deps(), sticks.lead!.id, need)).status).toBe("asked");
+    const [ask] = (await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE kind = 'equity'`, [])) as Array<{ run_id: string; message_id: string }>;
+    await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: ask!.run_id, messageId: ask!.message_id, answeredByUserId: sticks.lead!.userId, answer: "accept" });
+    expect(await equity()).toEqual(["lead:second-line:accept"]);
+    expect(started.slice(before)).toEqual([sticks.lead!.id]);
+    // The hourly look for accepts whose project is missing leaves investors alone.
+    const given = answers.length;
+    await openEarlierProjects(deps());
+    expect(answers.slice(given).filter(([, slug]) => slug === "second-line")).toEqual([]);
   });
 
   it("a recorded briefing starts its own business's chief, once, on a real database (Ray 2026-12-25)", async () => {

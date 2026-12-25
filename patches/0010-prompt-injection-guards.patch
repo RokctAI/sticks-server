@@ -194,10 +194,10 @@ index 057a147d8..5793dd860 100644
          });
 diff --git a/packages/core/src/hidden-text.test.ts b/packages/core/src/hidden-text.test.ts
 new file mode 100644
-index 000000000..440f7c644
+index 000000000..ee58fda87
 --- /dev/null
 +++ b/packages/core/src/hidden-text.test.ts
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,120 @@
 +import { describe, expect, it } from "vitest";
 +import { linkCameFromOutside, linksIn, stripHiddenFromResult, stripHiddenText } from "./hidden-text.js";
 +import { addSenderChecks } from "./mail-sender-check.js";
@@ -258,6 +258,16 @@ index 000000000..440f7c644
 +    expect(r.value.messages[1]).toMatchObject({ id: 2, in_spam: true });
 +    expect(JSON.stringify(r.value)).not.toContain("SPAM");
 +  });
++  it("one email read by itself, and a mailbox's own spam folder", () => {
++    const read = { id: "m1", from: "win@x.co", body: "You won", labels: ["SPAM"] };
++    expect(dropSpamMessages(read)).toMatchObject({ dropped: 1, value: { id: "m1", in_spam: true } });
++    expect(JSON.stringify(dropSpamMessages(read).value)).not.toContain("You won");
++    expect(dropSpamMessages({ status: "ok", uid: "4", body: "You won", labels: ["Junk"] }).value).toMatchObject({ uid: "4", in_spam: true });
++    const fine = { id: "m1", body: "Hi", labels: ["INBOX"] };
++    expect(dropSpamMessages(fine).value).toBe(fine);
++    expect(mailCallTargetsSpam("email_read", { uid: "4", folder: "INBOX.Junk" })).toBe(true);
++    expect(mailCallTargetsSpam("email_read", { uid: "4", folder: "INBOX.Archive" })).toBe(false);
++  });
 +});
 +
 +describe("Sticks: sender check", () => {
@@ -274,6 +284,26 @@ index 000000000..440f7c644
 +    expect(out[0]!.sender_check).toContain("says from sars.gov.za, really sent by bulkmailer.ru");
 +    expect(out[1]!.sender_check).toBe("Verified: sent by dha.gov.za.");
 +    expect(out[2]!.sender_check).toBeUndefined();
++  });
++  it("knows a fake sender in our plugins' short emails, and keeps the server's note out of the chat", () => {
++    const bad = "mx.google.com; dkim=pass header.i=@bulkmailer.ru; dmarc=fail header.from=sars.gov.za";
++    const good = "mx.google.com; dkim=pass header.i=@sars.gov.za; dmarc=pass header.from=sars.gov.za";
++    const from = "SARS <noreply@sars.gov.za>";
++    const check = (mail: Record<string, unknown>) => addSenderChecks(mail).value as Record<string, unknown>;
++    expect(check({ id: "1", from, body: "Pay", auth_results: bad })).toEqual({ sender_check: expect.stringContaining("really sent by bulkmailer.ru"), id: "1", from, body: "Pay" });
++    expect(check({ id: "1", from, body: "Hi", auth_results: good }).sender_check).toBe("Verified: sent by sars.gov.za.");
++    // Another mailbox's note warns, and never vouches.
++    expect(check({ uid: "4", from, body: "Pay", auth_results_unproven: bad }).sender_check).toContain("Not verified");
++    expect(check({ uid: "4", from, body: "Hi", auth_results_unproven: good })).toEqual({ uid: "4", from, body: "Hi" });
++    // In a list only the doubtful one is marked.
++    const { messages } = addSenderChecks({ messages: [{ id: "1", from, auth_results: bad }, { id: "2", from, auth_results: good }] }).value;
++    expect((messages as Record<string, unknown>[]).map((m) => Object.keys(m))).toEqual([["sender_check", "id", "from"], ["id", "from"]]);
++  });
++  it("goes by the receiving server's own notes", () => {
++    const mail = (...notes: string[]) => addSenderChecks({ payload: { headers: [{ name: "From", value: "a@sars.gov.za" }, ...notes.map((value) => ({ name: "Authentication-Results", value }))] } }).value as Record<string, unknown>;
++    expect(mail("mx.a.co; dmarc=fail", "mx.b.co; dmarc=pass").sender_check).toContain("Not verified");
++    expect(mail("mx.a.co; spf=none", "mx.a.co; dmarc=pass").sender_check).toContain("Verified: sent by");
++    expect(mail('mx.a.co; dmarc=fail smtp.mailfrom="dkim=pass header.d=sars.gov.za"').sender_check).toContain("Not verified");
 +  });
 +});
 +
@@ -475,14 +505,19 @@ index ed699176d..c9b0ff195 100644
 +export * from "./mail-sender-check.js";
 diff --git a/packages/core/src/mail-sender-check.ts b/packages/core/src/mail-sender-check.ts
 new file mode 100644
-index 000000000..423db04a0
+index 000000000..b8093f596
 --- /dev/null
 +++ b/packages/core/src/mail-sender-check.ts
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,125 @@
 +// Sticks (sticks-server patch 0010, Ray 2026-11-28): every email a mail tool returns gets a
 +// sender_check line. The From address can be typed by anyone; the receiving server's signed checks
 +// (Authentication-Results: DMARC, DKIM, SPF) say who really sent it. When they do not back the From
 +// domain, the line says so plainly: "Not verified: says from dha.gov.za, really sent by x.com".
++
++//
++// Our own Gmail and email plugins give an email as a few plain fields, so they hand over that server's note by itself:
++// auth_results (Gmail's own), or auth_results_unproven (any other mailbox: the server may check nothing and leave standing
++// what the sender wrote, so it only ever makes a warning). The note is for this check and goes no further.
 +
 +type Headers = Map<string, string[]>;
 +
@@ -510,6 +545,8 @@ index 000000000..423db04a0
 +      }
 +    }
 +  }
++  add("authentication-results", msg.auth_results);
++  add("authentication-results", msg.auth_results_unproven);
 +  if (!map.has("from") && typeof msg.from === "string") add("from", msg.from);
 +  return map.has("authentication-results") || map.has("received-spf") ? map : undefined;
 +}
@@ -533,7 +570,11 @@ index 000000000..423db04a0
 +  if (!headers) return undefined;
 +  const fromDomain = domainOf(headers.get("from")?.[0]);
 +  if (!fromDomain) return undefined;
-+  const auth = (headers.get("authentication-results") ?? []).join("; ").toLowerCase();
++  // The receiving server writes its note above everything it was sent, so the first one says whose notes count. Words a
++  // sender chose stand between quotes or in a comment.
++  const notes = (headers.get("authentication-results") ?? []).map((n) => n.replace(/"[^"]*"?|\([^)]*\)?/g, " ").trim().toLowerCase());
++  const writer = (n: string) => n.split(/[;\s]/)[0];
++  const auth = notes.filter((n) => writer(n) === writer(notes[0]!)).join("; ");
 +  const dmarc = /dmarc=(\w+)/.exec(auth)?.[1];
 +  const dkimDomains = [...auth.matchAll(/dkim=pass[^;]*?header\.(?:d|i)=@?([a-z0-9.-]+)/g)].map((m) => m[1]!);
 +  const spfPass = /spf=pass/.test(auth) || /^\s*pass/i.test(headers.get("received-spf")?.[0] ?? "");
@@ -571,6 +612,13 @@ index 000000000..423db04a0
 +    if (Object.getPrototypeOf(v) !== Object.prototype) return v;
 +    const obj = v as Record<string, unknown>;
 +    const check = checkSender(obj);
++    if ("auth_results" in obj || "auth_results_unproven" in obj) {
++      const { auth_results: _own, auth_results_unproven: unproven, ...rest } = obj;
++      if (check && !check.verified) unverified++;
++      // A list says it only of an email to be careful with.
++      const say = check && (!check.verified || (unproven === undefined && "body" in obj));
++      return say ? { sender_check: check.line, ...rest } : rest;
++    }
 +    if (check) {
 +      if (!check.verified) unverified++;
 +      return { sender_check: check.line, ...obj };
@@ -588,10 +636,10 @@ index 000000000..423db04a0
 +}
 diff --git a/packages/core/src/mail-spam.ts b/packages/core/src/mail-spam.ts
 new file mode 100644
-index 000000000..0de6d74ce
+index 000000000..06e832173
 --- /dev/null
 +++ b/packages/core/src/mail-spam.ts
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,160 @@
 +// Sticks (sticks-server patch 0010): a Stick does not read Spam or Junk. Those folders are where
 +// hostile mail lands, so a mail tool call that asks for them is refused unless the owner's own
 +// words in this run name spam or junk, and messages a mail tool returns that carry a spam or junk
@@ -599,7 +647,7 @@ index 000000000..0de6d74ce
 +
 +const MAIL_TOOL = /mail|gmail|outlook|inbox|imap|message/i;
 +const SPAM_WORD = /\b(spam|junk|bulk mail|junk e-?mail)\b/i;
-+const SPAM_ARG = /(^|[\s:"'(\/_-])(spam|junk|junkemail|bulk)([\s"')\/_-]|$)/i;
++const SPAM_ARG = /(^|[\s:"'(\/._-])(spam|junk|junkemail|bulk)([\s"')\/_-]|$)/i;
 +const FOLDER_KEY = /^(q|query|search|filter|label|labels|label_?ids?|folder|folder_?(id|name)|mailbox|box|category|categories|in)$/i;
 +const SPAM_LABEL = /^(spam|junk|junkemail|junk e-?mail|bulk)$/i;
 +
@@ -644,7 +692,15 @@ index 000000000..0de6d74ce
 +  return false;
 +}
 +
-+/** Drop spam/junk-labelled messages from a mail tool's result. Returns the same value when none. */
++/** Kept as a stub, so the Stick can tell the owner the email is in Spam and ask. */
++const inSpam = (m: Record<string, unknown>) => ({
++  ...(m.id !== undefined ? { id: m.id } : {}),
++  ...(m.uid !== undefined ? { uid: m.uid } : {}),
++  in_spam: true,
++  note: "This email is in Spam or Junk and was not read. Tell the owner; read it only if they say so.",
++});
++
++/** Drop spam/junk-labelled messages from a mail tool's result: in a list, or the one email it read. Returns the same value when none. */
 +export function dropSpamMessages<T>(value: T): { value: T; dropped: number } {
 +  let dropped = 0;
 +  const walk = (v: unknown, depth: number): unknown => {
@@ -654,15 +710,9 @@ index 000000000..0de6d74ce
 +      const out: unknown[] = [];
 +      for (const x of v) {
 +        if (x && typeof x === "object" && !Array.isArray(x) && labelled(x as Record<string, unknown>)) {
-+          // Kept as a stub, so the Stick can tell the owner the email is in Spam and ask.
-+          const m = x as Record<string, unknown>;
 +          dropped++;
 +          changed = true;
-+          out.push({
-+            ...(m.id !== undefined ? { id: m.id } : {}),
-+            in_spam: true,
-+            note: "This email is in Spam or Junk and was not read. Tell the owner; read it only if they say so.",
-+          });
++          out.push(inSpam(x as Record<string, unknown>));
 +          continue;
 +        }
 +        const y = walk(x, depth + 1);
@@ -672,9 +722,14 @@ index 000000000..0de6d74ce
 +      return changed ? out : v;
 +    }
 +    if (Object.getPrototypeOf(v) !== Object.prototype) return v;
++    const one = v as Record<string, unknown>;
++    if ((one.id !== undefined || one.uid !== undefined) && labelled(one)) {
++      dropped++;
++      return inSpam(one);
++    }
 +    let changed = false;
 +    const out: Record<string, unknown> = {};
-+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
++    for (const [k, x] of Object.entries(one)) {
 +      const y = walk(x, depth + 1);
 +      if (y !== x) changed = true;
 +      out[k] = y;

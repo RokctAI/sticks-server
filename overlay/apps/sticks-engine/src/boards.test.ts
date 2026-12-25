@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import {
   ADVISORY_SEATS, BBBEE_SKILL_NAME, BOARD_CALLS_PATH, CHIEF_PROXY_SEAT, DIRECTOR_SEATS,
-  FAILED_PAUSE_MS, MINUTES_PATH, NO_MINUTES, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls,
+  FAILED_PAUSE_MS, INVESTORS_CLOSED, INVESTORS_OPEN, MINUTES_PATH, NO_MINUTES, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls,
   pausedUntil, proxyCard, regularDue, sittingFailed, sittingPrompt, SITTING_MAX_MS, type BoardDeps,
 } from "./boards.js";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH } from "./board-notes.js";
@@ -15,7 +15,7 @@ const TZ = "Africa/Johannesburg";
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 type Row = Record<string, unknown>;
 
-function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean; marketWatch?: boolean } = {}) {
+function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean; investors?: boolean | Error; marketWatch?: boolean } = {}) {
   const notes: Record<string, { content: string; at: Date }> = {};
   const setNote = (k: string, content: string, at = new Date("2026-01-01T00:00:00Z")) => { notes[k] = { content, at }; };
   for (const [k, v] of Object.entries(opts.notes ?? {})) setNote(k, v);
@@ -58,6 +58,10 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     onboarding: async () => onboarding,
     opportunities: async () => opportunities,
     marketWatch: async () => marketWatch,
+    investors: async () => {
+      if (opts.investors instanceof Error) throw opts.investors;
+      return opts.investors ?? false;
+    },
     timezone: TZ,
   };
   return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes, setOnboarding: (x: OnboardingState) => { onboarding = x; } };
@@ -145,6 +149,18 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(f.bots.some((b) => b.name === "Sector expert")).toBe(true);
     expect(f.bots.filter((b) => /market/i.test(String(b.name)) || b.spawnKey === marketWatchSpawnKey("s1"))).toEqual([]);
     expect(buildAgenda("advisory", true, [], undefined, true, false)).toEqual(["Customers and sales", "Funding, grants and tenders worth going for", "How companies in this sector are doing it better"]);
+  });
+
+  it("the Funding seat keeps quiet about investors unless the owner is open to them (Ray 2026-12-24)", async () => {
+    for (const [investors, says] of [[false, INVESTORS_CLOSED], [new Error("Pulsar is away"), INVESTORS_CLOSED], [true, INVESTORS_OPEN]] as const) {
+      const f = fakeDeps({ investors, notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+      await boardsPass(f.deps, WED);
+      await boardsPass(f.deps, later(3_700_000));
+      const funding = String(f.bots.find((b) => b.name === "Funding")?.instructions);
+      expect(funding).toContain(says);
+      expect(funding).not.toContain(says === INVESTORS_OPEN ? INVESTORS_CLOSED : INVESTORS_OPEN);
+      expect(f.bots.filter((b) => /investor/.test(String(b.instructions)))).toHaveLength(1);
+    }
   });
 
   it("a sitting that wrote no minutes closes after its time without posting an empty note", async () => {

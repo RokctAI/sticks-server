@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 20:21:58 +0000
+Subject: [PATCH] Sticks: a Stick opens a file attached to an email
+
+A new Sticks built-in tool, email_open_file, and its twin for Gmail
+(gmail_open_file, patch 0041): the Sticks engine opens the file and answers
+with what it says (open-file.ts). A picture, or the pages of a scan, reaches
+the model as pictures, scaled as read_file scales one, and is not kept with the
+reply as a screenshot. A file opened from an email that is not needed leaves the
+transcript with that email (patch 0104). Built by Claude Duet.
+---
+ .../adapters/src/media/tool-result-image.ts   |  8 ++-
+ .../tools/run-tools-file-pictures.test.ts     | 58 +++++++++++++++++++
+ .../src/runs/tools/run-tools-file-pictures.ts | 33 +++++++++++
+ .../src/runs/tools/run-tools-sticks.ts        |  9 +++
+ .../runtime/context/unneeded-mail.prompt.ts   |  3 +
+ .../src/runtime/context/unneeded-mail.test.ts | 19 ++++++
+ .../src/runtime/context/unneeded-mail.ts      |  6 +-
+ .../tools/builtin-sticks.tool-definition.ts   | 17 ++++++
+ packages/contracts/src/bots/builtin-tools.ts  |  2 +
+ 9 files changed, 153 insertions(+), 2 deletions(-)
+ create mode 100644 packages/adapters/src/runs/tools/run-tools-file-pictures.test.ts
+ create mode 100644 packages/adapters/src/runs/tools/run-tools-file-pictures.ts
+
+diff --git a/packages/adapters/src/media/tool-result-image.ts b/packages/adapters/src/media/tool-result-image.ts
+index f6dde05..9a2cbf4 100644
+--- a/packages/adapters/src/media/tool-result-image.ts
++++ b/packages/adapters/src/media/tool-result-image.ts
+@@ -24,7 +24,13 @@ const JPEG_FALLBACK_QUALITIES = [85, 70, 55, 40] as const;
+ const MAX_INPUT_PIXELS = 50_000_000;
+ 
+ /** Tools whose pictures are files or pages the bot read, not screenshots to keep with the reply. */
+-export const PICTURE_READING_TOOLS = new Set(["read_file", "web_fetch"]);
++export const PICTURE_READING_TOOLS = new Set([
++  "read_file",
++  "web_fetch",
++  // Sticks (patch 0114)
++  "gmail_open_file",
++  "email_open_file",
++]);
+ 
+ type ToolResultImage = Extract<AgentToolResultContent, { type: "image" }>;
+ 
+diff --git a/packages/adapters/src/runs/tools/run-tools-file-pictures.test.ts b/packages/adapters/src/runs/tools/run-tools-file-pictures.test.ts
+new file mode 100644
+index 0000000..23528fc
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/run-tools-file-pictures.test.ts
+@@ -0,0 +1,58 @@
++import type { AgentToolExecutionResult } from "@rakazo/adapter-kit";
++import { BUILTIN_TOOL_NAMES, STICKS_TOOL_NAMES } from "@rakazo/contracts";
++import { blockedAttachmentCall, toolResultTaintsRun } from "@rakazo/core";
++import sharp from "sharp";
++import { describe, expect, it } from "vitest";
++import { isInternalAgentToolResult } from "../../approvals/approval-effect.js";
++import { PICTURE_READING_TOOLS, TOOL_IMAGE_MAX_EDGE } from "../../media/tool-result-image.js";
++import { EMAIL_FILE_TOOLS, filePicturesResult } from "./run-tools-file-pictures.js";
++
++const page = async (width = 2000, height = 100) =>
++  (
++    await sharp({ create: { width, height, channels: 3, background: "#ffffff" } })
++      .jpeg()
++      .toBuffer()
++  ).toString("base64");
++
++describe("Sticks: a file attached to an email that is a picture", () => {
++  it("reaches the model as pictures, scaled to fit, with the rest of the answer as text", async () => {
++    const answer = { file: "quote.pdf", pages: 2, pictures: [await page(), await page()] };
++    const result = (await filePicturesResult(answer, true)) as AgentToolExecutionResult;
++    expect(isInternalAgentToolResult(result)).toBe(true);
++    expect(result.content.map((part) => part.type)).toEqual(["text", "image", "image"]);
++    expect(result.content[0]).toEqual({ type: "text", text: '{"file":"quote.pdf","pages":2}' });
++    expect(result.details).toEqual({ file: "quote.pdf", pages: 2 });
++    const image = result.content[1] as { data: string };
++    expect((await sharp(Buffer.from(image.data, "base64")).metadata()).width).toBe(
++      TOOL_IMAGE_MAX_EDGE,
++    );
++  });
++
++  it("an answer without pictures stays as it is", async () => {
++    expect(await filePicturesResult({ file: "a.csv", text: "x" }, true)).toEqual({
++      file: "a.csv",
++      text: "x",
++    });
++  });
++
++  it("a damaged picture, or a model that can't see, is said and never sent as letters", async () => {
++    const broken = Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 1, 2]).toString("base64");
++    expect(await filePicturesResult({ file: "a.png", pictures: [broken] }, true)).toMatchObject({
++      file: "a.png",
++      opened: false,
++    });
++    const blind = await filePicturesResult({ file: "a.png", pictures: [await page()] }, false);
++    expect(JSON.stringify(blind).length).toBeLessThan(300);
++  });
++
++  it("the tools are known, taint the run, keep no picture with the reply, and open no blocked kind", () => {
++    for (const name of EMAIL_FILE_TOOLS) {
++      expect(BUILTIN_TOOL_NAMES).toContain(name);
++      expect(STICKS_TOOL_NAMES).toContain(name);
++      expect(toolResultTaintsRun(name)).toBe(true);
++      expect(PICTURE_READING_TOOLS.has(name)).toBe(true);
++      expect(blockedAttachmentCall(name, { filename: "Invoice.html" })).toBe("Invoice.html");
++      expect(blockedAttachmentCall(name, { filename: "Quote.pdf" })).toBeUndefined();
++    }
++  });
++});
+diff --git a/packages/adapters/src/runs/tools/run-tools-file-pictures.ts b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
+new file mode 100644
+index 0000000..13ffd42
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
+@@ -0,0 +1,33 @@
++// Sticks (patch 0114): a file attached to an email that is a picture, or a scan, comes from the Sticks engine as
++// `pictures` (base64) beside its words. The model gets the pictures themselves, scaled as read_file scales one; the rest
++// of the answer is their text. The pixels never reach a stored step or a text part.
++import type { AgentToolExecutionResult } from "@rakazo/adapter-kit";
++import { internalAgentToolResult } from "../../approvals/approval-effect.js";
++import { imageToolResult } from "../../media/tool-result-image.js";
++import { IMAGE_MODEL_CANNOT_SEE, IMAGE_UNREADABLE } from "../../media/tool-result-image.prompt.js";
++
++/** The Sticks tools that open a file attached to an email. */
++export const EMAIL_FILE_TOOLS: readonly string[] = ["gmail_open_file", "email_open_file"];
++const MOST_PICTURES = 3;
++
++export async function filePicturesResult(
++  answer: Record<string, unknown>,
++  modelSeesImages: boolean,
++): Promise<unknown> {
++  const { pictures, ...details } = answer;
++  if (!Array.isArray(pictures) || !pictures.length) return details;
++  if (!modelSeesImages) return { ...details, pictures: IMAGE_MODEL_CANNOT_SEE };
++  const images: AgentToolExecutionResult["content"] = [];
++  for (const picture of pictures.slice(0, MOST_PICTURES)) {
++    if (typeof picture !== "string") continue;
++    const seen = await imageToolResult(new Uint8Array(Buffer.from(picture, "base64")), {}, true);
++    const content = (seen as { content?: AgentToolExecutionResult["content"] }).content ?? [];
++    images.push(...content.filter((part) => part.type === "image"));
++  }
++  if (!images.length) return { ...details, opened: false, why: IMAGE_UNREADABLE };
++  return internalAgentToolResult({
++    kind: "agent_tool_result",
++    content: [{ type: "text", text: JSON.stringify(details) }, ...images],
++    details,
++  });
++}
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+index d75dbaf..c7cd2b2 100644
+--- a/packages/adapters/src/runs/tools/run-tools-sticks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+@@ -6,6 +6,7 @@ import { join } from "node:path";
+ import { STICKS_TOOL_NAMES } from "@rakazo/contracts";
+ import type { RunContext } from "../assembly/run-context.js";
+ import type { ToolHandler, ToolHandlers } from "./run-tool-gate.js";
++import { EMAIL_FILE_TOOLS, filePicturesResult } from "./run-tools-file-pictures.js";
+ 
+ const engineBase = () => `http://127.0.0.1:${process.env.API_PORT || "3100"}`;
+ 
+@@ -62,6 +63,14 @@ const sticksTool =
+         const error = typeof body.error === "string" ? body.error : `HTTP ${res.status}`;
+         return call.finish({ error: /nothing was/i.test(error) ? error : `${error}. Nothing was done.` });
+       }
++      // Sticks (patch 0114): the pages of a scan or a picture that came with an email.
++      if (EMAIL_FILE_TOOLS.includes(name) && body.result && typeof body.result === "object")
++        return call.finish(
++          await filePicturesResult(
++            body.result as Record<string, unknown>,
++            ctx.computer.modelSeesImages,
++          ),
++        );
+       return call.finish(body.result ?? { ok: true });
+     } catch {
+       return call.finish({ error: "The Sticks engine could not be reached. Nothing was done." });
+diff --git a/packages/adapters/src/runtime/context/unneeded-mail.prompt.ts b/packages/adapters/src/runtime/context/unneeded-mail.prompt.ts
+index 55ab5ca..ce688c4 100644
+--- a/packages/adapters/src/runtime/context/unneeded-mail.prompt.ts
++++ b/packages/adapters/src/runtime/context/unneeded-mail.prompt.ts
+@@ -11,6 +11,9 @@ function field(answer: string, name: string): string {
+ 
+ /** What stays of an email a Stick said it does not need. */
+ export function unneededMailNote(answer: string): string {
++  const file = field(answer, "file");
++  if (file)
++    return `[File you opened from an email you did not need: ${file}. What it said was taken out; open it again if you need it after all.]`;
+   const about = ["from", "subject", "date"].map((name) => field(answer, name)).filter(Boolean);
+   return `[Email you read and did not need${about.length ? `: ${about.join(" | ")}` : ""}. Its text was taken out; read it again if you need it after all.]`;
+ }
+diff --git a/packages/adapters/src/runtime/context/unneeded-mail.test.ts b/packages/adapters/src/runtime/context/unneeded-mail.test.ts
+index 566e880..7cd1d86 100644
+--- a/packages/adapters/src/runtime/context/unneeded-mail.test.ts
++++ b/packages/adapters/src/runtime/context/unneeded-mail.test.ts
+@@ -74,6 +74,25 @@ describe("Sticks: an email a Stick does not need leaves the transcript (patch 01
+     expect(texts(out)[1]).not.toContain("secret words");
+   });
+ 
++  it("a file opened from that email goes with it, its pictures too", () => {
++    const out = dropUnneededMail([
++      call("c1", "gmail_open_file", { message_id: "1", filename: "quote.pdf" }),
++      result("c1", JSON.stringify({ file: "quote.pdf", text: "secret words ".repeat(200) })),
++      call("c2", "gmail_open_file", { message_id: "1", filename: "scan.jpg" }),
++      {
++        ...result("c2", JSON.stringify({ file: "scan.jpg" })),
++        content: [
++          { type: "text", text: JSON.stringify({ file: "scan.jpg" }) },
++          { type: "image", data: "AAAA", mimeType: "image/png" },
++        ],
++      } as Message,
++      call("c3", "gmail_search", { query: "y", not_needed: ["1"] }),
++    ]);
++    expect(texts(out)[1]).toContain("quote.pdf");
++    expect(texts(out)[1]).not.toContain("secret words");
++    expect(JSON.stringify(out[3])).not.toContain("AAAA");
++  });
++
+   it("the next model call goes without it, and the ones after that send the same transcript", () => {
+     const policy = createRuntimeContextPolicy({
+       botId: "bot",
+diff --git a/packages/adapters/src/runtime/context/unneeded-mail.ts b/packages/adapters/src/runtime/context/unneeded-mail.ts
+index 8b07457..d88b510 100644
+--- a/packages/adapters/src/runtime/context/unneeded-mail.ts
++++ b/packages/adapters/src/runtime/context/unneeded-mail.ts
+@@ -11,6 +11,9 @@ import { unneededMailNote } from "./unneeded-mail.prompt.js";
+ const READS: Readonly<Record<string, { app: string; id: string }>> = {
+   gmail_read: { app: "gmail", id: "message_id" },
+   email_read: { app: "email", id: "uid" },
++  // Sticks (patch 0114): the files opened from that email go with it.
++  gmail_open_file: { app: "gmail", id: "message_id" },
++  email_open_file: { app: "email", id: "uid" },
+ };
+ const NAMES_THEM: Readonly<Record<string, string>> = {
+   gmail_read: "gmail",
+@@ -69,7 +72,8 @@ export function dropUnneededMail(messages: Message[]): Message[] {
+   return messages.map((message, index) => {
+     if (!done.has(index) || message.role !== "toolResult") return message;
+     const text = message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+-    if (text.length < WORTH_DROPPING_CHARS) return message;
++    if (text.length < WORTH_DROPPING_CHARS && message.content.every((part) => part.type === "text"))
++      return message;
+     return { ...message, content: [{ type: "text" as const, text: unneededMailNote(text) }] };
+   });
+ }
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index bb3fd2f..c27964d 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -165,6 +165,23 @@ export const sticksTools: ConnectorTool[] = [
+     ),
+     readOnly: true,
+   },
++  {
++    name: "email_open_file",
++    description:
++      "Open a file attached to an email and read what it says: a PDF, a Word or Excel file, a text file or a picture. For a quote, an invoice, a price list. Take the file's name from email_read.",
++    inputSchema: obj(
++      {
++        uid: str("From email_search"),
++        filename: str("The attachment's name, as email_read gave it"),
++        folder,
++        which_one: { type: "integer", description: "Which one, when several attachments have that name (1 is the first)" },
++        start: { type: "integer", description: "For a long file: the character to read on from, as the last answer said" },
++        page: { type: "integer", description: "Show this page of a PDF as a picture: for a scan, a drawing or a stamp" },
++      },
++      ["uid", "filename"],
++    ),
++    readOnly: true,
++  },
+   { name: "email_folders", description: "List the mailbox folders (find Sent and Archive).", inputSchema: obj({}), readOnly: true },
+   {
+     name: "email_senders",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 3dee8e1..0b44524 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -75,6 +75,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "get_record_answer",
+   "email_search",
+   "email_read",
++  "email_open_file",
+   "email_folders",
+   "email_senders",
+   "email_unsubscribe",
+@@ -254,6 +255,7 @@ export const STICKS_TOOL_NAMES = [
+   "get_record_answer",
+   "email_search",
+   "email_read",
++  "email_open_file",
+   "email_folders",
+   "email_senders",
+   "email_unsubscribe",
+-- 
+2.43.0
+
