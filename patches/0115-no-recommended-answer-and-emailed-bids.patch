@@ -1,0 +1,75 @@
+From 77d6eaa3ca0c18192fe2a520995f17a9e46fa65a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 14:27:55 +0000
+Subject: [PATCH] Sticks: a question can say that no answer is recommended, and a
+ bid sent by email is recorded
+
+An ask block may carry recommend: false, for a question of fact or one that deletes (agent queue item 822): the
+Sticks app then marks no answer as the recommended one. The tool tenders_submitted takes how=email without a
+reference, so that a bid sent from the owner's own mailbox leaves a record too.
+---
+ .../src/tools/builtin-sticks.tool-definition.ts     | 13 +++++++++++--
+ .../src/threads/ask-recommend-sticks.test.ts        | 13 +++++++++++++
+ packages/contracts/src/threads/message-blocks.ts    |  2 ++
+ 3 files changed, 26 insertions(+), 2 deletions(-)
+ create mode 100644 packages/contracts/src/threads/ask-recommend-sticks.test.ts
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 2d9185a..5b32e55 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -189,8 +189,17 @@ export const sticksTools: ConnectorTool[] = [
+   },
+   {
+     name: "tenders_submitted",
+-    description: "After the portal took the bid, record its reference number on the accepted tender.",
+-    inputSchema: obj({ slug: str("The source in the accepted tender's brief"), reference: str("The portal's reference number"), kind }, ["slug", "reference"]),
++    description:
++      "Record that the bid went in, right after it did: with the portal's reference number, or with how=email when you sent it from the owner's own mailbox. Without it nobody knows later that a bid was sent.",
++    inputSchema: obj(
++      {
++        slug: str("The source in the accepted tender's brief"),
++        reference: str("The portal's reference number; leave it out for a bid sent by email"),
++        how: { type: "string", enum: ["portal", "email"], description: "portal (default) or email" },
++        kind,
++      },
++      ["slug"],
++    ),
+   },
+   { name: "documents_types", description: "List the document types that can be read.", inputSchema: obj({}), readOnly: true },
+   {
+diff --git a/packages/contracts/src/threads/ask-recommend-sticks.test.ts b/packages/contracts/src/threads/ask-recommend-sticks.test.ts
+new file mode 100644
+index 0000000..e2c495e
+--- /dev/null
++++ b/packages/contracts/src/threads/ask-recommend-sticks.test.ts
+@@ -0,0 +1,13 @@
++import { expect, it } from "vitest";
++import { MessageBlock } from "./message-blocks.js";
++
++const ask = { kind: "ask", text: "Should I delete this project?", status: "pending", actions: [{ id: "delete", label: "Yes, delete it" }, { id: "keep", label: "No, keep it" }] };
++
++it("keeps the mark that no answer is recommended, so the app can read it", () => {
++  expect(MessageBlock.parse({ ...ask, recommend: false })).toMatchObject({ recommend: false });
++});
++
++it("an ordinary question carries no mark", () => {
++  expect(MessageBlock.parse(ask)).not.toHaveProperty("recommend");
++  expect(MessageBlock.safeParse({ ...ask, recommend: true }).success).toBe(false);
++});
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index 3044024..945f721 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -163,6 +163,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     outgoingDraft: OutgoingDraft.optional(),
+     /** Sticks: the app the action runs in (e.g. "Gmail", "Email"), so apps can say where an email goes from. */
+     app: z.string().max(200).optional(),
++    /** Sticks: false when no answer is the better one (a question of fact, or one that deletes), so the app marks none. */
++    recommend: z.literal(false).optional(),
+     /** Sticks: the ERP document this ask sends, so the app shows and asks for its print template. */
+     print: z.object({ doc_type: z.string().max(140), name: z.string().max(140).optional() }).optional(),
+     /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
+-- 
+2.43.0
+
