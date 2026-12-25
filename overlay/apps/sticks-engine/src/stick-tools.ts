@@ -5,13 +5,14 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, duty, goal, record-confirm, company-vat, automations, mail-tracking) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, automations, mail-tracking) are the engine's own and always on.
 // - ADMIN plugins (email, tenders, the Pulsar areas and documents) need their plugin_draft row to be approved, as
 //   before: a draft is never callable. The run hides their tools until then (patch 0027 reads the same table).
 // Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
 import { AUTOMATIONS_PLUGIN, automationsPluginDocument } from "./automations.js";
 import { calculatorPluginDocument } from "./calculator.js";
 import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
+import { CREDITS_LOOK_PLUGIN, CREDITS_LOOK_TOOL, creditsLookPluginDocument } from "./credits-look.js";
 import { dutyPluginDocument } from "./duty.js";
 import { GITHUB_OPS } from "./github-app.js";
 import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
@@ -29,7 +30,8 @@ const LOCAL = "https://engine.local";
 // company-vat: the chief of staff keeps the business's VAT number on the owner's word (company-vat.ts).
 // automations: the chief of staff switches the messages to customers on and off for the owner (automations.ts).
 // mail-tracking: a Stick waits for an email without looking for it (mail-tracking.ts).
-export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN] as const;
+// credits-look: a Stick looks up its business's credits (credits-look.ts).
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -39,6 +41,7 @@ const fixed = (plugin: string, document: (url: string) => unknown, ops: string[]
 /** Every Stick tool except the five Pulsar area tools, by tool name (= the plugin's operationId). */
 export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed("calculator", calculatorPluginDocument, ["calculate"]),
+  ...fixed(CREDITS_LOOK_PLUGIN, creditsLookPluginDocument, [CREDITS_LOOK_TOOL]),
   ...fixed("duty", dutyPluginDocument, ["set_duty"]),
   ...fixed(COMPANY_VAT_PLUGIN, companyVatPluginDocument, ["set_vat_number"]),
   ...fixed(AUTOMATIONS_PLUGIN, automationsPluginDocument, ["list_automations", "switch_on_automation", "switch_off_automation", "leave_out_of_automations"]),

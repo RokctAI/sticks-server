@@ -184,8 +184,11 @@ export type DayLimitDeps = {
 export class DayLimit {
   constructor(private readonly d: DayLimitDeps) {}
 
-  /** Where the Stick stands now. A "go on" that the owner typed after the last stop is taken here. */
-  async standing(botId: string, now: Date): Promise<Standing> {
+  /**
+   * Where the Stick stands now. A "go on" that the owner typed after the last stop is taken here, and kept, unless
+   * `readOnly`: a look-up (credits-look.ts) counts it and writes nothing.
+   */
+  async standing(botId: string, now: Date, readOnly = false): Promise<Standing> {
     const { today, start } = dayIn(await clockOf(this.d.query, botId, this.d.env), now);
     const stops = (await this.d.query(
       `SELECT * FROM sticks_day_stops WHERE bot_id = $1 AND (created_at >= $2::timestamptz OR went_on_at >= $2::timestamptz) ORDER BY created_at DESC`,
@@ -194,7 +197,7 @@ export class DayLimit {
     // Yesterday's card may be answered today: a "go on" counts from when it was said.
     const said = stops.flatMap((s) => (s.went_on_at ? [new Date(s.went_on_at)] : [])).filter((at) => at >= start);
     const last = stops[0];
-    const typed = last && !last.went_on_at ? await this.typedGoOn(last) : undefined;
+    const typed = last && !last.went_on_at ? await this.typedGoOn(last, readOnly) : undefined;
     const again = [...said, ...(typed ? [typed] : [])].sort((a, b) => b.getTime() - a.getTime())[0];
     const since = again ?? start;
     return { today, since, spent: await spentSince(this.d.query, botId, since), ...(again ? { wentOnAt: again } : {}) };
@@ -271,11 +274,11 @@ export class DayLimit {
   }
 
   /** The newest plain yes or no the person typed since the stop; a yes counts from when they wrote it. */
-  private async typedGoOn(stop: StopRow): Promise<Date | undefined> {
+  private async typedGoOn(stop: StopRow, readOnly: boolean): Promise<Date | undefined> {
     const chat = { botId: stop.bot_id, threadId: stop.thread_id, spaceId: stop.space_id, userId: stop.user_id };
     for (const m of await this.d.wrote(chat, new Date(stop.created_at))) {
       if (saysGoOn(m.text)) {
-        await this.settle(stop, GO_ON.label, m.at);
+        if (!readOnly) await this.settle(stop, GO_ON.label, m.at);
         return m.at;
       }
       if (m.text.trim().length <= 60 && NO.test(m.text)) return undefined;
