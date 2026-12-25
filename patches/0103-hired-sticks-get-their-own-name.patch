@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 14:30:00 +0000
+Subject: [PATCH] Sticks: a Stick made by another Stick gets a name of its own
+
+No two Sticks share a name on the platform (Ray 2026-12-24). When a Stick makes
+another one, a hook now says what it is called; the Sticks engine keeps a free
+name and gives another in place of a taken one (hire-names.ts), and writes down
+one gender, never both. The new texts call it by that name, the answer says it,
+and a name the owner chose stays (name_is_owners). Without a hook nothing
+changes. Built by Claude Duet.
+---
+ packages/adapters/src/bots/child-bots.ts      | 23 +++++++++++++++----
+ .../adapters/src/bots/new-bot-names.test.ts   | 17 ++++++++++++++
+ packages/adapters/src/bots/new-bot-names.ts   | 22 ++++++++++++++++++
+ packages/adapters/src/index.ts                |  1 +
+ .../src/runs/tools/run-tools-fleet.ts         |  1 +
+ .../pi/tools/pi-runtime-tool-parameters.ts    |  1 +
+ .../src/runtime/pi/tools/pi-runtime-tools.ts  |  1 +
+ .../tools/builtin-fleet.tool-definition.ts    |  5 ++++
+ 8 files changed, 67 insertions(+), 4 deletions(-)
+ create mode 100644 packages/adapters/src/bots/new-bot-names.test.ts
+ create mode 100644 packages/adapters/src/bots/new-bot-names.ts
+
+diff --git a/packages/adapters/src/bots/child-bots.ts b/packages/adapters/src/bots/child-bots.ts
+index 01a00f0..78dae4a 100644
+--- a/packages/adapters/src/bots/child-bots.ts
++++ b/packages/adapters/src/bots/child-bots.ts
+@@ -63,6 +63,7 @@ import { forgetPageShareSecrets } from "../secrets/vault/page-share-secrets.js";
+ import { removeAgentHome, removeAgentHomeFolders } from "../storage/home.js";
+ import type { BotLifecycleDeps, LifecycleBot } from "./bot-lifecycle.js";
+ import { releaseCalendarAutoJoin } from "./bot-lifecycle.js";
++import { calledBy, newBotHooks } from "./new-bot-names.js";
+ 
+ export function confirmSpawnedBotName(confirmName: string, botName: string) {
+   if (confirmName !== botName) {
+@@ -92,6 +93,8 @@ export async function spawnBot(
+     instructions?: string;
+     prompt?: string;
+     computerMode?: ComputerMode;
++    /** The person chose this name themselves, so it stays. */
++    ownersName?: boolean;
+   },
+ ) {
+   const name = input.name.trim();
+@@ -114,13 +117,22 @@ export async function spawnBot(
+   // A retry can omit optional setup fields or use another tool call id.
+   // Keep approval tied to the full arguments, but create one child per name and run.
+   const spawnKey = toolEffectIdempotencyKey(input.runId, "spawn_bot", { name: name.toLowerCase() });
++  // Sticks: the engine may give another name. The key above holds the name that was asked for, so a retry still finds
++  // the bot it made.
++  const description = (input.description ?? "").trim().slice(0, BOT_DESCRIPTION_MAX_LENGTH - 20);
++  let named = { name, description, job: false };
++  for (const hook of newBotHooks)
++    named = await hook({ name, description, userId: actor.userId, ownersName: input.ownersName === true });
+   let insertedId: string | undefined;
+   let created: Pick<Bot, "id" | "name" | "threadId">;
+   try {
+     created = await createRepos(deps.prisma).createBot(actor, {
+-      name,
+-      description: (input.description ?? "").trim().slice(0, BOT_DESCRIPTION_MAX_LENGTH),
+-      instructions: (input.instructions ?? "").trim().slice(0, BOT_INSTRUCTIONS_MAX_LENGTH),
++      name: named.name,
++      description: calledBy(named.description, name, named.name, named.job),
++      instructions: calledBy((input.instructions ?? "").trim(), name, named.name, named.job).slice(
++        0,
++        BOT_INSTRUCTIONS_MAX_LENGTH,
++      ),
+       notifyOnFinish: true,
+       // Creation provenance only; bots remain peers in the roster.
+       parentBotId: input.spawnedBy.id,
+@@ -152,7 +164,7 @@ export async function spawnBot(
+     created = { id: existing.id, name: existing.name, threadId: existing.thread.id };
+   }
+ 
+-  const prompt = (input.prompt ?? "").trim();
++  const prompt = calledBy((input.prompt ?? "").trim(), name, created.name, named.job);
+   if (prompt) {
+     const run = await ensureSpawnRun(deps.prisma, {
+       spaceId: input.spawnedBy.spaceId,
+@@ -172,6 +184,9 @@ export async function spawnBot(
+     botId: created.id,
+     name: created.name,
+     threadId: created.threadId,
++    ...(created.name === name
++      ? {}
++      : { note: `Its name is ${created.name}, not ${name}: call it ${created.name} from now on.` }),
+   };
+ }
+ 
+diff --git a/packages/adapters/src/bots/new-bot-names.test.ts b/packages/adapters/src/bots/new-bot-names.test.ts
+new file mode 100644
+index 0000000..f0f8356
+--- /dev/null
++++ b/packages/adapters/src/bots/new-bot-names.test.ts
+@@ -0,0 +1,17 @@
++import { describe, expect, it } from "vitest";
++import { calledBy } from "./new-bot-names.js";
++
++describe("a new bot that got another name than was asked for", () => {
++  it("is called by it wherever its texts name it, and nothing else changes", () => {
++    const text = "You are Ethan, the bookkeeper. Ethan's books are due; Ethanol is not. Ask $& first.";
++    expect(calledBy(text, "Ethan", "Lwazi", false)).toBe(
++      "You are Lwazi, the bookkeeper. Lwazi's books are due; Ethanol is not. Ask $& first.",
++    );
++    expect(calledBy(text, "Ethan", "Ethan", false)).toBe(text);
++  });
++  it("keeps the job's word where it is the job", () => {
++    expect(
++      calledBy("You are HR. The HR Stick hires. You are HR lead for this team.", "HR", "Naledi", true),
++    ).toBe("You are Naledi. The HR Stick hires. You are HR lead for this team.");
++  });
++});
+diff --git a/packages/adapters/src/bots/new-bot-names.ts b/packages/adapters/src/bots/new-bot-names.ts
+new file mode 100644
+index 0000000..95c9024
+--- /dev/null
++++ b/packages/adapters/src/bots/new-bot-names.ts
+@@ -0,0 +1,22 @@
++/** Sticks: what the bot that makes another one asked for. `ownersName`: its owner chose the name. */
++export type NewBotAsk = { name: string; description: string; userId: string; ownersName: boolean };
++/** `job`: the name that was asked for is only the job's, like "Bookkeeper". */
++export type NewBotNamed = { name: string; description: string; job: boolean };
++
++/** Sticks: names a bot that another bot makes, and answers its name and description. The engine adds one. */
++export const newBotHooks: Array<(bot: NewBotAsk) => Promise<NewBotNamed>> = [];
++
++/**
++ * The text with the name that was asked for replaced by the one the bot got. A name that is an ordinary word of the job
++ * is only replaced where the text calls the bot by it.
++ */
++export function calledBy(text: string, asked: string, given: string, job: boolean): string {
++  if (asked === given) return text;
++  const word = asked.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
++  const whole = `(?<![\\p{L}\\p{N}])${word}(?![\\p{L}\\p{N}])`;
++  if (!job) return text.replace(new RegExp(whole, "gu"), () => given);
++  return text.replace(
++    new RegExp(`\\b(you are|you're|your name is|called|named) ${whole}(?=\\s*(?:[,.;:!?\\n]|$))`, "giu"),
++    (_match, before: string) => `${before} ${given}`,
++  );
++}
+diff --git a/packages/adapters/src/index.ts b/packages/adapters/src/index.ts
+index fafc60b..b39ed62 100644
+--- a/packages/adapters/src/index.ts
++++ b/packages/adapters/src/index.ts
+@@ -22,6 +22,7 @@ export * from "./bots/agent-import-settings.js";
+ export * from "./bots/bot-avatar.js";
+ export { releaseCalendarAutoJoin } from "./bots/bot-lifecycle.js";
+ export * from "./bots/child-bots.js";
++export * from "./bots/new-bot-names.js";
+ export * from "./bots/group-handoff.js";
+ export * from "./bots/teaching-session.js";
+ export * from "./browser/browser-emulator.js";
+diff --git a/packages/adapters/src/runs/tools/run-tools-fleet.ts b/packages/adapters/src/runs/tools/run-tools-fleet.ts
+index 359adf8..c3c4be9 100644
+--- a/packages/adapters/src/runs/tools/run-tools-fleet.ts
++++ b/packages/adapters/src/runs/tools/run-tools-fleet.ts
+@@ -230,6 +230,7 @@ export const fleetTools: ToolHandlers = {
+       instructions: args.instructions ? String(args.instructions) : undefined,
+       prompt: args.prompt ? String(args.prompt) : undefined,
+       computerMode,
++      ownersName: args.name_is_owners === true,
+     });
+     if ("error" in spawned) return call.finish(spawned);
+     if (!(await call.persistEffectResult(spawned))) return uncertainEffectResult(name);
+diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
+index a1ec9b8..7adec19 100644
+--- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
++++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
+@@ -111,6 +111,7 @@ function builtinParameters(tool: ConnectorTool) {
+       instructions: Type.Optional(Type.String()),
+       prompt: Type.Optional(Type.String()),
+       computer_mode: Type.Optional(stringEnum(["team", "dedicated"], {})),
++      name_is_owners: Type.Optional(Type.Boolean()),
+     });
+   }
+   if (tool.name === "update_bot") {
+diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
+index 8e1bfb7..b805f7f 100644
+--- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
++++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tools.ts
+@@ -361,6 +361,7 @@ function toAgentTool(
+           prompt: raw.prompt ? String(raw.prompt) : "",
+           // Left out means Team; an empty string would fail the mode's enum.
+           ...(raw.computer_mode ? { computer_mode: String(raw.computer_mode) } : {}),
++          ...(raw.name_is_owners === true ? { name_is_owners: true } : {}),
+         };
+       }
+       if (tool.name === "update_bot" || FLEET_TOOL_NAMES.some((name) => name === tool.name)) {
+diff --git a/packages/adapters/src/tools/builtin-fleet.tool-definition.ts b/packages/adapters/src/tools/builtin-fleet.tool-definition.ts
+index e0eb5be..b521ed9 100644
+--- a/packages/adapters/src/tools/builtin-fleet.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-fleet.tool-definition.ts
+@@ -185,6 +185,11 @@ export const fleetTools: ConnectorTool[] = [
+           description:
+             "Optional. team shares a computer with other Team bots and gives each bot its own screen. dedicated (Private) gives the bot its own computer. Defaults to team.",
+         },
++        name_is_owners: {
++          type: "boolean",
++          description:
++            "True only when the person chose this name themselves. Leave it out otherwise: the new one may then get another name, which the result gives.",
++        },
+       },
+       required: ["name"],
+     },
+-- 
+2.43.0
+
