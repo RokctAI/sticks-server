@@ -12,6 +12,9 @@ import type {
   ComputerRef,
 } from "../../../packages/adapter-kit/src/index.ts";
 
+/** Where funders take applications (equity-asks.ts): the last Submit there waits for the owner as well (Ray 2026-12-24). */
+export const FUNDER_SITES = ["nefcorp.co.za", "idc.co.za", "businesspartners.co.za", "edgegrowth.com", "sechacapital.com", "kalonvp.com", "knifecap.com"];
+
 /** Portals where bids are submitted. More can be added with STICKS_TENDER_PORTALS (comma-separated hosts). */
 export const TENDER_PORTALS = ["etenders.gov.za"];
 
@@ -22,7 +25,7 @@ export const UNLOCK_MS = 15 * 60_000;
 
 export function portalHosts(env: NodeJS.ProcessEnv = process.env): string[] {
   const extra = (env.STICKS_TENDER_PORTALS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
-  return [...TENDER_PORTALS, ...extra];
+  return [...TENDER_PORTALS, ...FUNDER_SITES, ...extra];
 }
 
 /** The portal a page is on (its host, or the portal it is a subdomain of), or undefined when it is none. */
@@ -57,7 +60,7 @@ export class TenderSubmitLock {
 }
 
 export const LOCKED =
-  "This is the tender's final Submit, and only the owner can let it go. Call tenders_submit with the portal page, the tender, the closing time and the files you uploaded; the owner gets an Approve card. Once they approve, click Submit again.";
+  "This is the final Submit of a tender or of an application to a funder, and only the owner can let it go. Call tenders_submit with the page, the tender or funder, the closing time and the files you uploaded; the owner gets an Approve card. Once they approve, click Submit again.";
 
 /** Keys that send a form: Enter or Return, typed as a key name or a line break. */
 export const SUBMIT_KEYS = /[\r\n]|\{(enter|return)\}|^\s*(enter|return)\s*$/i;

@@ -13,6 +13,7 @@
 // business, not per Stick. The same tender may fit two businesses: each chief then brings it, naming its own business,
 // and each business answers for itself. settleTenderAsks() takes back every open card that is not at its business's chief.
 import type { BusinessChief } from "./business-chiefs.js";
+import { EQUITY, equityPrompt } from "./equity-asks.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { workTitle } from "./tender-words.js";
 
@@ -150,7 +151,8 @@ export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetail
   };
 }
 
-export type Lead = { id: string; spaceId: string; userId: string };
+/** threadId: one of its chats; left out, its first. */
+export type Lead = { id: string; spaceId: string; userId: string; threadId?: string };
 export type PostedAsk = { runId: string; messageId: string };
 
 export type TenderAskDeps = {
@@ -167,8 +169,8 @@ export type TenderAskDeps = {
   pulsarForOwner: (lead: Lead, cmd: string, payload: Record<string, unknown>) => Promise<unknown>;
   /** The business's own time now, as "yyyy-mm-ddThh:mm". */
   localNow: () => string;
-  /** Posts a pending card (a waiting run with no model turn) in the Stick's chat. */
-  postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails) => Promise<PostedAsk | undefined>;
+  /** Posts a pending card (a waiting run with no model turn) in the Stick's chat; card: other buttons than a tender's. */
+  postAsk: (lead: Lead, text: string, detail: string, tender?: TenderDetails, card?: { actions: ReadonlyArray<{ id: string; label: string }>; task: string }) => Promise<PostedAsk | undefined>;
   /** Posts one plain line from the Stick (no card, no run). */
   postNote: (lead: Lead, text: string) => Promise<void>;
   /** Marks the card answered and ends its waiting run. */
@@ -210,6 +212,7 @@ export function bestFirst(found: Array<{ kind: TenderAskKind; m: TenderMatch & {
 }
 
 type Find = { org: string; kind: string; slug: string };
+type AskKind = TenderAskKind | typeof EQUITY;
 type FindCard = { bot_id: string; run_id: string; message_id: string; answer: string | null };
 
 /** Every card of one find in one business, whoever holds it. */
@@ -285,7 +288,7 @@ export async function settleTenderAsks(deps: TenderAskDeps): Promise<number> {
   return taken;
 }
 
-async function keepAsk(query: SqlQuery, botId: string, kind: string, slug: string, ask: PostedAsk): Promise<void> {
+export async function keepAsk(query: SqlQuery, botId: string, kind: string, slug: string, ask: PostedAsk): Promise<void> {
   await query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
     botId,
     kind,
@@ -423,7 +426,7 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
     `SELECT a.bot_id, a.kind, a.slug, a.answer, b."spaceId" AS space_id, b."userId" AS user_id, s."organizationId" AS org
        FROM sticks_tender_asks a JOIN bots b ON b.id = a.bot_id JOIN spaces s ON s.id = b."spaceId" WHERE a.run_id = $1 AND a.message_id = $2`,
     [input.runId, input.messageId],
-  )) as Array<{ bot_id: string; kind: TenderAskKind; slug: string; answer: string | null; space_id: string; user_id: string; org: string }>;
+  )) as Array<{ bot_id: string; kind: AskKind; slug: string; answer: string | null; space_id: string; user_id: string; org: string }>;
   const ask = rows[0];
   if (!ask) return false;
   const answer = input.answer.trim().toLowerCase();
@@ -441,6 +444,10 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
     answer,
   ])) as unknown[];
   if (!claimed.length) return true;
+  if (ask.kind === EQUITY) {
+    await answerEquity(deps, ask, input, answer);
+    return true;
+  }
   const got = (await deps.pulsar(ask.bot_id, "api.sticks.tenders.answer", { kind: ask.kind, slug: ask.slug, answer })) as { project?: unknown } | undefined;
   await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer });
   for (const c of others) await closeAsAnswered(deps, c, answer).catch((error) => console.error("tender finds: a second card stayed open", { bot: c.bot_id, error: String(error) }));
@@ -462,6 +469,24 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
     }
   }
   return true;
+}
+
+/** An investor suggestion's answer (equity-asks.ts). A yes starts the chief on getting ready, and on nothing else. */
+async function answerEquity(deps: TenderAskDeps, ask: { bot_id: string; slug: string; space_id: string; user_id: string }, input: AnswerInput, answer: string): Promise<void> {
+  const got = (await deps.pulsar(ask.bot_id, "api.sticks.tenders.equity_answer", { slug: ask.slug, answer }).catch((error) => {
+    console.error("investor answer: Pulsar did not take it", { bot: ask.bot_id, error: String(error) });
+    return undefined;
+  })) as { status?: unknown; project?: unknown } | undefined;
+  const lead = { id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id };
+  await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer });
+  if (answer !== "accept") return;
+  try {
+    // Switched off since, or Pulsar could not say: then nothing starts, and the owner reads why.
+    if (got?.status === "accepted") await deps.startStick(lead, equityPrompt(got.project));
+    else await deps.postNote(lead, "I haven't started on investors: \"Open to investors\" is off, or I couldn't check it. Switch it on in Tenders and grants if you want me to.");
+  } catch (error) {
+    console.error("investor yes: the Stick did not start after the answer was saved", { bot: ask.bot_id, error: String(error) });
+  }
 }
 
 async function markOpened(deps: TenderAskDeps, botId: string, kind: string, slug: string, status: string): Promise<void> {
@@ -486,7 +511,7 @@ export async function openEarlierProjects(deps: TenderAskDeps): Promise<number> 
     `SELECT a.bot_id, a.kind, a.slug, b."spaceId" AS space_id, b."userId" AS user_id
        FROM sticks_tender_asks a JOIN bots b ON b.id = a.bot_id
        LEFT JOIN sticks_tender_opened o ON o.bot_id = a.bot_id AND o.kind = a.kind AND o.slug = a.slug
-      WHERE a.answer = 'accept' AND o.slug IS NULL`,
+      WHERE a.answer = 'accept' AND a.kind <> 'equity' AND o.slug IS NULL`,
     [],
   )) as Array<{ bot_id: string; kind: TenderAskKind; slug: string; space_id: string; user_id: string }>;
   let opened = 0;

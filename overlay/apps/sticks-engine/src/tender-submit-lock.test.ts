@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BrowserProvider } from "../../../packages/adapter-kit/src/index.ts";
-import { LOCKED, lockTenderSubmit, portalOf, TenderSubmitLock, UNLOCK_MS } from "./tender-submit-lock.js";
+import { FUNDER_SITES, LOCKED, lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock, UNLOCK_MS } from "./tender-submit-lock.js";
 
 const computer = { botId: "tumi", id: "c1" } as never;
 const ctx = {} as never;
@@ -32,6 +32,16 @@ describe("tender submit lock (Ray 2026-12-06: owner only)", () => {
   it("knows the portals", () => {
     expect(portalOf("https://www.etenders.gov.za/Home/Bid", ["etenders.gov.za"])).toBe("etenders.gov.za");
     expect(portalOf("https://example.com", ["etenders.gov.za"])).toBeUndefined();
+  });
+
+  it("a funder's own site is locked as well: no application goes in without the owner (Ray 2026-12-24)", async () => {
+    for (const site of FUNDER_SITES) expect(portalOf(`https://apply.${site}/form`, portalHosts({}))).toBe(site);
+    expect(portalOf("https://etenders.gov.za", portalHosts({}))).toBe("etenders.gov.za");
+    const { b, acted } = fakeBrowser("https://www.nefcorp.co.za/apply");
+    const w = lockTenderSubmit(b, new TenderSubmitLock(), portalHosts({}));
+    await w.snapshot(computer, {}, ctx);
+    expect((await w.act(computer, { actions: [{ kind: "click", ref: "e2" }] }, ctx)).error).toBe(LOCKED);
+    expect(acted).toEqual([]);
   });
 
   it("lets ordinary clicks through and refuses Submit until the owner approves, once", async () => {

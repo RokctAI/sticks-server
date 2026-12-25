@@ -103,6 +103,7 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     expect(hiddenStickTools(none)).not.toContain("pulsar_find");
     const on = new Set(["email", "tenders"]);
     expect(hiddenStickTools(on)).not.toContain("email_send");
+    expect(stickToolRequest("tenders_equity", { purpose: "A van", amount: 1, field: "services", from_tenders: 0, from_grants: 0, from_loan: 0 }, ids, on)).toMatchObject({ method: "POST", path: expect.stringContaining("/internal/tenders/equity") });
     expect(stickToolRequest("tenders_prefs", { kind: "grant" }, ids, on).path).toBe("/internal/tenders/prefs?kind=grant&stick=stick_1&thread=thread_1");
   });
 
