@@ -15,7 +15,7 @@ import { sessionIdentity } from "./drain.js";
 import { engineUserId, knownTenant } from "./tenants.js";
 import { notePlatformCaller, platformSiteIn } from "./platform-callers.js";
 import { ensureLeadStick } from "./hub-lead-stick.js";
-import { ensureNewBusinessChief, isPlatformOwner } from "./new-business-chief.js";
+import { ensureNewBusinessTeam, isPlatformOwner } from "./new-business-chief.js";
 import { ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHubTeamSpace, ensureSeniorChiefOfStaff, hubTeamSpaceOn } from "./hub-team.js";
 
@@ -93,9 +93,10 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         // Where this person's own Pulsar calls go from now on (platform-callers.ts).
         if (registered) await notePlatformCaller(deps.query, session.userId, platformSite);
         // A business the platform's own administrator made without the onboarding chat has no chief of staff yet
-        // (new-business-chief.ts): they get it at their sign-in there, which goes on when it can't be made.
+        // (new-business-chief.ts): they get it, and the team planned for it, at their sign-in there, which goes on when it
+        // can't be made.
         if (registered && !registered.platform && platformSite && isPlatformOwner(verified.user, deps.env)) {
-          await ensureNewBusinessChief(deps.query, registered, session.userId, at).catch((error) =>
+          await ensureNewBusinessTeam(deps.query, registered, session.userId, at).catch((error) =>
             console.error(JSON.stringify({ level: "error", event: "new_business_chief_failed", tenant: registered.tenant, error: String(error) })),
           );
         }

@@ -10,6 +10,7 @@ import { isChiefOfStaff } from "./company-vat.js";
 import { DutyStore } from "./duty.js";
 import { CHIEF_OF_STAFF_SPAWN_KEY, startOnboardingSession, VAT_REGISTRATION_ASK, WORKING_HOURS_ASK } from "./onboarding-sessions.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { PRESET_TEAMS, presetMemberId } from "./preset-teams.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import type { NodeEnv } from "./serve.js";
 import { registerTenant } from "./tenants.js";
@@ -70,7 +71,7 @@ describe("the chief of staff of a business made without the onboarding chat", ()
       secretsDir: secrets,
       overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN },
     });
-    for (const tenant of ["acme", "globex", "initech"]) {
+    for (const tenant of ["acme", "globex", "initech", "cortex"]) {
       await registerTenant(handles.sql, { tenant, site: `${tenant}.usesticks.com`, company: tenant, publicKey: publicRaw });
     }
   }, 600_000);
@@ -117,6 +118,51 @@ describe("the chief of staff of a business made without the onboarding chat", ()
     const started = await startOnboardingSession(handles.sql, "onboarding-token-initech", AUTH_SECRET, new Date(), chat);
     await signIn("initech", RAY, "Sticks Admin", PLATFORM);
     expect((await sticks("initech")).map((b) => b.id)).toEqual([started.stickId]);
+  });
+
+  it("gives Cortex Agency the team planned for it, once, with hours of its own (Ray 2026-12-25)", async () => {
+    await Promise.all([signIn("cortex", RAY, "Sticks Admin", PLATFORM), signIn("cortex", RAY, "Sticks Admin", PLATFORM)]);
+    await signIn("cortex", RAY, "Sticks Admin", PLATFORM);
+    const team = (await sticks("cortex")) as Array<Awaited<ReturnType<typeof sticks>>[number] & { parentBotId: string | null }>;
+    const role = (r: string) => team.find((b) => b.description.startsWith(`${r}\n`))!;
+    expect(team.map((b) => b.description.split("\n")[0]).sort()).toEqual(["Chief of staff", "Dev lead", "Developer", "Portfolio and content", "Reliability engineer"]);
+    const chief = role("Chief of staff");
+    expect(await isChiefOfStaff(handles.sql, chief.id)).toBe(true);
+    expect(chief.instructions).toContain("Cortex Agency");
+    expect(chief.instructions).not.toContain(WORKING_HOURS_ASK);
+    expect(role("Developer").parentBotId).toBe(role("Dev lead").id);
+    for (const r of ["Dev lead", "Reliability engineer", "Portfolio and content"]) expect(role(r).parentBotId).toBe(chief.id);
+    expect(new Set(team.map((b) => b.name)).size).toBe(5);
+    const duty = new DutyStore(handles.sql);
+    for (const b of team) {
+      expect(b.userId).toBe(`cortex/${RAY}`);
+      expect(b.computerId).toBeTruthy();
+      expect(await handles.sql(`SELECT 1 FROM threads WHERE "botId" = $1`, [b.id])).toHaveLength(1);
+      if (b.id !== chief.id) expect((await duty.get(b.id)).source).toBe("always");
+    }
+    const org = (await handles.sql(`SELECT org_id FROM sticks_tenants WHERE tenant = 'cortex'`)) as Array<{ org_id: string }>;
+    expect(await duty.companyHours(org[0]!.org_id)).toBeNull();
+
+    // What the owner takes off stays off, deleted or archived.
+    await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [role("Portfolio and content").id]);
+    await handles.sql(`DELETE FROM bots WHERE id = $1`, [role("Developer").id]);
+    await signIn("cortex", RAY, "Sticks Admin", PLATFORM);
+    expect(await sticks("cortex")).toHaveLength(4);
+    // A member the plan gets later joins the team that stands.
+    await handles.sql(`DELETE FROM sticks_preset_made WHERE key = 'developer'`);
+    await signIn("cortex", RAY, "Sticks Admin", PLATFORM);
+    expect((await sticks("cortex")).map((b) => b.id)).toContain(presetMemberId(chief.spaceId, "developer"));
+  });
+
+  it("every planned team is whole: known managers, one key each, and no word that Sticks don't use", () => {
+    for (const { chief, members } of Object.values(PRESET_TEAMS)) {
+      const keys = members.map((m) => m.key);
+      expect(new Set(keys).size).toBe(keys.length);
+      members.forEach((m, i) => m.reportsTo && expect(keys.slice(0, i)).toContain(m.reportsTo));
+      for (const text of [chief, ...members.flatMap((m) => [m.role, m.purpose, m.instructions])]) {
+        expect(text.replaceAll("never a bot", "")).not.toMatch(/\bbots?\b|rokct|rakazo/i);
+      }
+    }
   });
 
   it("signs him in even when the chief can't be made", async () => {

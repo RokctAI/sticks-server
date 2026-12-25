@@ -216,12 +216,12 @@ export const AUTOMATIONS_ASK =
   "that writes to customers over and over in their place.";
 export const ONBOARDING_SUMMARY_PATH = "onboarding-summary.md";
 /** What every chief of staff is told, after how it came to know the business. */
-const chiefInstructions = (knows: string): string =>
+/** `ownHours`: the team came with hours of its own (preset-teams.ts), so there are none to ask for. */
+export const chiefInstructions = (knows: string, ownHours = false): string =>
   `You are this business's chief of staff, its first Stick. ${knows} You work with the owner: keep the team and the work ` +
   "on track, plan, follow up and help with whatever they need. Ask before any change that cannot be undone. You " +
   "are a Stick, never a bot, and you never name the engine.\n\n" +
-  WORKING_HOURS_ASK +
-  "\n\n" +
+  (ownHours ? "" : WORKING_HOURS_ASK + "\n\n") +
   VAT_REGISTRATION_ASK +
   "\n\n" +
   AUTOMATIONS_ASK +

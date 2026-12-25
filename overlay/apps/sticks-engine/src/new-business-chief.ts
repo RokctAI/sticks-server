@@ -7,7 +7,6 @@
 // owned by him: he works in all of them from that one sign-in (Ray 2026-12-19), so its asks and briefs have to reach him
 // there. Never for anybody else, never where a Stick stands or ever stood (an archived one counts), and never while the
 // business is in its onboarding chat, whose Stick becomes the chief.
-import { createHash } from "node:crypto";
 import { ONBOARDING_WAIT_SQL } from "./onboarding-gate.js";
 import {
   CHIEF_OF_STAFF_SPAWN_KEY,
@@ -17,6 +16,7 @@ import {
   NEW_BUSINESS_CHIEF_INSTRUCTIONS,
 } from "./onboarding-sessions.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensurePresetTeam, fixedId, presetTeam } from "./preset-teams.js";
 import { namedStick } from "./stick-names.js";
 import { ensureStickSetup } from "./stick-setup.js";
 import type { Tenant } from "./tenants.js";
@@ -34,8 +34,23 @@ export function isPlatformOwner(user: string, env: NodeJS.ProcessEnv = process.e
 
 /** One chief for each space, so two sign-ins at the same moment make the same one. */
 export function newBusinessChiefId(spaceId: string): string {
-  const h = createHash("sha256").update(`sticks-new-business-chief:${spaceId}`).digest("hex");
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  return fixedId(`sticks-new-business-chief:${spaceId}`);
+}
+
+/**
+ * The Sticks of a business of the platform owner's own: its chief of staff, and the team that was planned for it
+ * (preset-teams.ts), under that chief. A chief that came from the onboarding chat gets none.
+ */
+export async function ensureNewBusinessTeam(
+  query: SqlQuery,
+  business: Pick<Tenant, "tenant" | "orgId" | "spaceId">,
+  ownerUserId: string,
+  now: Date = new Date(),
+): Promise<void> {
+  await ensureNewBusinessChief(query, business, ownerUserId, now);
+  if (!presetTeam(business.tenant)) return;
+  const chief = (await query(`SELECT id, "userId" FROM bots WHERE id = $1 AND "archivedAt" IS NULL`, [newBusinessChiefId(business.spaceId)])) as Array<{ id: string; userId: string }>;
+  if (chief[0]) await ensurePresetTeam(query, business, chief[0], now);
 }
 
 /** Makes the business's chief of staff when it has none coming; answers its id, or undefined when nothing was made. */
@@ -50,8 +65,9 @@ export async function ensureNewBusinessChief(
   await ensureOnboardingTable(query);
   const chatting = (await query(`SELECT 1 FROM sticks_onboarding_sessions WHERE org_id = $1 OR tenant = $2 LIMIT 1`, [business.orgId, business.tenant])) as unknown[];
   if (chatting.length) return undefined;
+  const team = presetTeam(business.tenant);
   const stick = { id: newBusinessChiefId(business.spaceId), spaceId: business.spaceId, userId: ownerUserId };
-  const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, NEW_BUSINESS_CHIEF_INSTRUCTIONS);
+  const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, team?.chief ?? NEW_BUSINESS_CHIEF_INSTRUCTIONS);
   const made = (await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT (id) DO NOTHING RETURNING id`,
@@ -61,7 +77,8 @@ export async function ensureNewBusinessChief(
   await ensureStickSetup(query, stick, now);
   if (!made.length) return undefined;
   await giveCompanyTemplates(query, stick, now);
-  await giveDefaultHours(query, stick.id);
+  // A planned team keeps its own hours: always on, and no company hours to follow.
+  if (!team) await giveDefaultHours(query, stick.id);
   // Meetings wait for onboarding, and the note that says so names an onboarding chat, which this business hasn't got.
   await query(ONBOARDING_WAIT_SQL, []);
   await query(`INSERT INTO sticks_onboarding_wait (space_id) VALUES ($1) ON CONFLICT DO NOTHING`, [stick.spaceId]);
