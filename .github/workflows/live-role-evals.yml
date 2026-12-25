@@ -46,7 +46,25 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24.24"
+      - name: TEMPORARY which test models answer now
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
+        run: |
+          python - <<'E'
+          import json, urllib.request, urllib.error
+          from tests.test_role_evals import BASE, HEADERS
+          ms = json.loads(urllib.request.urlopen(urllib.request.Request(f"{BASE}/models", headers=HEADERS), timeout=30).read())["data"]
+          for m in sorted(x["id"] for x in ms if x.get("active", True)):
+              if any(w in m for w in ("whisper", "guard", "tts", "orpheus", "safeguard")): continue
+              body = {"model": m, "messages": [{"role": "user", "content": "Say yes."}], "max_tokens": 200}
+              try:
+                  r = urllib.request.urlopen(urllib.request.Request(f"{BASE}/chat/completions", data=json.dumps(body).encode(), headers=HEADERS), timeout=60)
+                  print("SERVES", m, {k: v for k, v in r.headers.items() if k.lower().startswith("x-ratelimit")})
+              except urllib.error.HTTPError as e:
+                  print("NO", m, e.code, e.read().decode(errors="replace")[:300])
+          E
       - name: Run the role evals
+        if: ${{ inputs.roles != 'none' }}
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
           ROLE_EVAL_PROVIDER: ${{ inputs.provider || 'groq' }}

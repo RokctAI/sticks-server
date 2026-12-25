@@ -29,18 +29,6 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24.24"
-      - name: TEMPORARY the seats before and after, on one model
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
-          PYTHONUNBUFFERED: "1"
-          ROLE_EVAL_MODEL: openai/gpt-oss-20b
-          ROLE_EVAL_ROLES: skill-board-knowledge
-        run: |
-          cp skills/board-knowledge/evals.json /tmp/all.json
-          python -c "import json; p='skills/board-knowledge/evals.json'; d=json.load(open(p)); d['cases']=[c for c in d['cases'] if c.get('seat')]; json.dump(d, open(p, 'w'))"
-          echo "=== BEFORE"; ROLE_EVAL_BOARD=before timeout 1200 python -m unittest tests.test_role_evals.LiveRoleEvals -v || true
-          echo "=== AFTER"; timeout 1200 python -m unittest tests.test_role_evals.LiveRoleEvals -v || true
-          cp /tmp/all.json skills/board-knowledge/evals.json
       - name: Run the skill evals
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
