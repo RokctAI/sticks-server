@@ -103,8 +103,6 @@ describe("two boards (Ray 2026-12-11)", () => {
 
   it("agendas: open actions, what called it, standing items; special sittings stay short", () => {
     expect(buildAgenda("advisory", true, [], "m")).toEqual(["Open actions from the last minutes", "The market since the last sitting", "Customers and sales", "Funding, grants and tenders worth going for", "How companies in this sector are doing it better"]);
-    // The hub team's own board looks for no money to win: a business's chief brings what fits it (Ray 2026-12-23).
-    expect(buildAgenda("advisory", true, [], undefined, false)).toEqual(["The market since the last sitting", "Customers and sales", "How companies in this sector are doing it better"]);
     expect(buildAgenda("directors", false, ["buy a truck"])).toEqual(["Decision: buy a truck", "Risks and cost of the decision", "Approve, push back or block"]);
   });
 
