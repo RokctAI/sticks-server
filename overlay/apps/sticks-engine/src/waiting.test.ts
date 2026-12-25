@@ -19,11 +19,10 @@ describe("answerCard", () => {
     expect(card).toMatchObject({ full: "Send the quote?\n\nIt is for 120 rolls.", said: "They want it by noon.", detail: "R2,150", draft: null, options: actions, typed: false, in_app: false });
   });
 
-  it("shows the mailbox and access questions in words, without the facts meant for the app (agent queue item 402)", () => {
-    const text = "Ann, may I check your Gmail by myself?\nI read nothing until you say yes.";
-    for (const facts of [{ mailbox_check: { owner: "Ann", app: "Gmail" } }, { record_access: { name: "Thandi", access: [] } }]) {
-      expect(answerCard(row({ kind: "ask", text, actions, detailFormat: "code", detail: JSON.stringify(facts) }))).toMatchObject({ full: text, detail: "", draft: null, options: actions });
-    }
+  it("shows the access question in words, without the facts meant for the app (agent queue item 402)", () => {
+    const text = "Ann, may Thandi open these?\nShe opens nothing until you say yes.";
+    const detail = JSON.stringify({ record_access: { name: "Thandi", access: [] } });
+    expect(answerCard(row({ kind: "ask", text, actions, detailFormat: "code", detail }))).toMatchObject({ full: text, detail: "", draft: null, options: actions });
     // Any other code stays as it is.
     expect(answerCard(row({ kind: "ask", text, actions, detailFormat: "code", detail: "SELECT 1" })).detail).toBe("SELECT 1");
   });

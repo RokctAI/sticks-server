@@ -6,7 +6,7 @@ describe("email plugin", () => {
   it("reads run free and send asks", () => {
     const d = draftFromOpenApi("email", emailPluginDocument("https://e.example"));
     expect(d.status).toBe("draft");
-    expect(d.operations.map((o) => o.method).sort()).toEqual(["GET", "GET", "GET", "GET", "GET", "POST", "POST", "POST", "POST"]);
+    expect(d.operations.map((o) => o.method).sort()).toEqual(["GET", "GET", "GET", "GET", "GET", "GET", "POST", "POST", "POST", "POST"]);
   });
 
   it("seeds once as a draft", async () => {
@@ -22,7 +22,7 @@ describe("email plugin", () => {
     const repo = { get: async (n: string) => store.get(n) as never, put: async (p: { name: string }) => void store.set(p.name, p as never) } as never;
     expect(await seedEmailPlugin(repo, "https://e.example")).toBe(true);
     expect(store.get("email")!.status).toBe("approved");
-    expect(store.get("email")!.operations).toHaveLength(9);
+    expect(store.get("email")!.operations).toHaveLength(10);
     expect(await seedEmailPlugin(repo, "https://e.example")).toBe(false);
   });
 

@@ -53,7 +53,12 @@ import { assignedOverview, type WorkShareTransport } from "./assigned-credits.js
 import { LimitsError, readLimits, saveLimits } from "./approval-limits.js";
 import { type AskerDeps, askerOfRun, peopleInSpace, pulsarNameFor } from "./asker.js";
 import { KEEP_PUSH_SQL, keepTicketRun, startedFrom, startRunFrom } from "./run-from.js";
-import { answerCheckCard, type Asked, callerFor, CHECK_ACTIONS, CHECK_EVERY_MS, CHECK_TASK, type CheckDeps, checkSwitch, mailboxPass, NEW_WORK_TOOLS, setCheck } from "./mailbox-check.js";
+import { type Asked, callerFor, CHECK_EVERY_MS, type CheckDeps, checkSwitch, mailboxPass, NEW_WORK_TOOLS, ownersOf, setCheck } from "./mailbox-check.js";
+import {
+  answerWaitCard, type App as MailApp, APPS as MAIL_APPS, ASK_ACTIONS, ASK_TASK, type Found, MAIL_LOOK_EVERY_MS, type Papers, type Place, stopFor, TRACKED_NOTE, trackedFor,
+  trackingPass, TRACKING_PATH, trackSent, trackTool, type TrackingDeps,
+} from "./mail-tracking.js";
+import { incoming as gmailIncoming } from "./plugins/gmail.js";
 import { AssignError, clearAssignment, listAssignments, saveAssignment } from "./assigned-people.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
@@ -69,7 +74,8 @@ import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
-import { PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
+import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
+import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
 import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingNeeds, missingNote, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
@@ -125,7 +131,7 @@ import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
-import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
+import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { answerTenderAsk, giveBriefings, lookForPerson, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
@@ -500,11 +506,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         )
       : undefined;
   /** Who a call is made for: their Pulsar name, and which tools it covers. Undefined: nobody, so no person's apps open. */
-  type For = { name: string; covers: (tool: string) => boolean };
+  type For = { userId: string; name: string; covers: (tool: string) => boolean };
   const madeFor = async (stick: string, asked: Asked | undefined): Promise<For | undefined> => {
     const caller = await callerFor(sql, stick, asked);
     const name = caller && (await nameFor(stick, caller.userId));
-    return caller && name ? { name, covers: caller.covers } : undefined;
+    return caller && name ? { userId: caller.userId, name, covers: caller.covers } : undefined;
   };
   const askerFor = async (stick: string, runId: unknown, someoneElse: boolean): Promise<For | undefined> =>
     typeof runId === "string" && runId ? madeFor(stick, await askerOfRun(askerDeps, stick, runId, someoneElse)) : undefined;
@@ -876,6 +882,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     runFinishedHooks.push(checked.finished);
   }
   // Set once the follow-up deps exist (below): continues a paused Stick in the chat where it stopped.
+  // The emails Sticks wait for (mail-tracking.ts). Set once Pulsar is linked; how a run is started in a chat, and whether a
+  // Stick is at work, come from the blocks that keep those.
+  let tracking: TrackingDeps | undefined;
+  let startInChat: TrackingDeps["start"] | undefined;
+  let atWork: TrackingDeps["onDuty"] = async () => true;
   let wakePaused: ((botId: string, where: PausedRun, reason?: string) => Promise<void>) | undefined;
 
   // Delete account (account-delete.ts): the person's Pulsar posts {site, user} after deleting the Pulsar account.
@@ -1424,6 +1435,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   {
     const duty = new DutyStore(sql);
     await duty.ensure();
+    atWork = async (botId, at) => dutyState(await duty.get(botId), at).on_duty;
     const overtimeStore = new OvertimeStore(sql);
     await overtimeStore.ensure();
     routineGates.push(async (routine, at) => dutyState(await duty.get(routine.botId), at).on_duty);
@@ -1699,6 +1711,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     };
     const queueFollowUp = async (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => {
       await queueFollowUpDurable(followUps, e, userId, prompt, delaySeconds);
+    };
+    startInChat = async (chat, prompt) => {
+      const e = { runId: chat.fromRun ?? "", outcome: "mail came", spaceId: chat.space, threadId: chat.thread, botId: chat.bot };
+      await learnOrg(e.spaceId);
+      return queueFollowUpDurable(followUps, e, chat.user, prompt, 0);
     };
     wakePaused = async (botId, where, reason) => {
       const e = { runId: where.runId, outcome: "credits_renewed", spaceId: where.spaceId, threadId: where.threadId, botId };
@@ -2546,6 +2563,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const until = tenderLock.unlock(stick, portal);
         return c.json({ status: "approved", portal, until: new Date(until).toISOString(), note: "Click Submit once now, then save the portal's reference number." });
       });
+      // A file that came with an email is read in the sandbox, in its business's turn, and not kept (open-file.ts).
+      const openFileFor = (stick: string, site: string | null | undefined, { features }: Awaited<ReturnType<typeof readSitePlan>>) => (file: AttachedFile) =>
+        openAttachedFile(file, {
+          stick,
+          job: { tenant: site ?? `stick:${stick}`, plan: features.operator || features.assign_people ? "team" : "standard" },
+          helper: helperFromEnv(env),
+        });
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -2578,7 +2602,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const site = await pulsarSiteForStick(sql, stick);
           if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
           // Plan gating (Ray 12-04): a plugin the tenant's plan switches off is refused here, whatever the Stick tries.
-          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
+          const plan = await readSitePlan(sql, site ?? "");
+          if (!pluginAllowed(plan, plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
           const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
             method: "POST",
             headers: {
@@ -2588,6 +2613,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             },
             body: JSON.stringify(r),
           });
+          if (plugin === EMAIL_PLUGIN_NAME && c.req.param("op") === "open_file") {
+            // Pulsar's answer holds the file itself: it is opened here and goes no further.
+            return c.json(await openedEmailFile(await res.text(), new URL(c.req.url).searchParams, openFileFor(stick, site, plan)));
+          }
           return new Response(await res.text(), { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
           if (error instanceof EmailProxyError || error instanceof TendersProxyError) return c.json({ error: error.message }, error.status);
@@ -2988,71 +3017,164 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           return c.json({ access: itemsOf((await allowAtHire(accessDeps, stick.id, by, readAccess(body.access))) ?? {}) });
         });
       }
-      // The chief of staff checks an owner's mailbox by itself once that owner says yes (mailbox-check.ts, queue item 402):
-      // on a card in its chat, or with the switch on the app's Gmail page.
+      /** Whether a person has a mailbox app connected and the plan has it; undefined when Pulsar does not say. Reads no mail. */
+      const mailbox = async (stick: string, userId: string, app: MailApp): Promise<{ call: GatewayCall; connected: boolean | undefined; address?: string } | undefined> => {
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!pluginAllowed(await readSitePlan(sql, site ?? ""), app) || (app === EMAIL_PLUGIN_NAME && !(await approvedPlugins(sql)).has(app))) return undefined;
+        const name = await nameFor(stick, userId);
+        const call = name ? await stickGateway(stick, name) : undefined;
+        if (!call) return undefined;
+        // status, not connection: this never fetches the mailbox token.
+        const at = await call(`api.connectors.${app}.status`, {});
+        const address = (at as { email?: unknown } | null)?.email;
+        return { call, connected: connectedFrom(at), ...(typeof address === "string" ? { address } : {}) };
+      };
+      // The chief of staff reads every new email in an owner's mailbox when that owner switches it on (mailbox-check.ts,
+      // queue item 402), on the app's page of that mailbox.
       {
         const checkSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks mailbox check", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
         const checkDeps: CheckDeps = {
           query: sql,
           leads: () => leadSticks(sql),
-          connected: async (stick, userId) => {
-            const site = await pulsarSiteForStick(sql, stick);
-            if (!pluginAllowed(await readSitePlan(sql, site ?? ""), "gmail")) return undefined;
-            const name = await nameFor(stick, userId);
-            const call = name ? await stickGateway(stick, name) : undefined;
-            // status, not connection: the check never fetches the mailbox token.
-            return call ? connectedFrom(await call("api.connectors.gmail.status", {})) : undefined;
-          },
+          connected: async (stick, userId, app) => (await mailbox(stick, userId, app))?.connected,
           timezone: briefZone,
           wake: wakeRoutine,
-          postAsk: (stick, text, detail) => checkSys(() => store.postAsk(stick, text, detail, undefined, { actions: CHECK_ACTIONS, task: CHECK_TASK, json: true })),
-          postNote: (stick, text) => checkSys(() => store.postNote(stick, text)),
           closeAsk: (a) => checkSys(() => store.closeAsk(a)),
         };
-        askAnswerHooks.push((input) => answerCheckCard(checkDeps, input));
         const checkLook = once(() => mailboxPass(checkDeps).catch((error) => logger.error("mailbox check pass failed", error)));
         setTimeout(() => void checkLook(), 75_000).unref();
         setInterval(() => void checkLook(), CHECK_EVERY_MS).unref();
-        // The owner's own switch: {available, on}. Only for an owner of the business, for their own mailbox.
         const person = async (c: { req: { raw: Request } }) => {
           const raw = sessionTokenFrom(c.req.raw.headers);
           return raw ? signedPersonOf(sql, raw) : undefined;
         };
+        const mailApp = (value: unknown): MailApp | undefined => MAIL_APPS.find((app) => app === (value ?? "gmail"));
+        // The owner's own switch: {available, on}. Only for an owner of the business, for their own mailbox.
         handles.app.get("/internal/mailbox-check", async (c) => {
           const who = await person(c);
           if (!who) return c.json({ error: "unauthorized" }, 401);
-          const at = await checkSwitch(checkDeps, who.org, who.userId);
+          const app = mailApp(c.req.query("app"));
+          if (!app) return c.json({ error: "unknown app" }, 400);
+          const at = await checkSwitch(checkDeps, who.org, who.userId, app);
           return c.json({ available: at !== undefined, on: at?.on === true });
         });
         handles.app.post("/internal/mailbox-check", async (c) => {
           const who = await person(c);
           if (!who) return c.json({ error: "unauthorized" }, 401);
-          const { on } = (await c.req.json().catch(() => ({}))) as { on?: unknown };
-          if (typeof on !== "boolean") return c.json({ error: "on must be true or false" }, 400);
-          const done = await setCheck(checkDeps, who.org, who.userId, on);
+          const body = (await c.req.json().catch(() => ({}))) as { on?: unknown; app?: unknown };
+          const app = mailApp(body.app);
+          if (typeof body.on !== "boolean" || !app) return c.json({ error: "on must be true or false" }, 400);
+          const done = await setCheck(checkDeps, who.org, who.userId, app, body.on);
           return done ? c.json({ available: true, on: done.on }) : c.json({ error: "not yours to set" }, 403);
+        });
+
+        // The emails Sticks wait for (mail-tracking.ts, Ray 2026-12-24: "Yes, build tracking").
+        const chatStick = { actions: ASK_ACTIONS, task: ASK_TASK };
+        const trackSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks waits for mail", fn);
+        const deps: TrackingDeps = {
+          query: sql,
+          look: async (stick, userId, app, wanted, since, place) => {
+            const at = await mailbox(stick, userId, app);
+            if (at?.connected !== true) return undefined;
+            if (app === "gmail") {
+              const connection = await connectionOf("gmail", at.call);
+              if (!connection) return undefined;
+              const mails = await gmailIncoming({ connection }, { after: since, threads: wanted.conversations, senders: wanted.senders, subjects: wanted.subjects });
+              return { found: mails.map((m): Found => ({ id: m.id, from: m.from, sender: m.sender, subject: m.subject, conversation: m.threadId, answers: [], auto: m.auto, bounced: m.bounced, at: m.at })) };
+            }
+            const got = (await at.call("api.connectors.email.incoming", {
+              message_ids: wanted.conversations, senders: wanted.senders, subjects: wanted.subjects,
+              // A mailbox seen for the first time only marks where it is now.
+              ...(place ? { cursor: place, since: since.toISOString().slice(0, 10) } : wanted.conversations.length + wanted.senders.length + wanted.subjects.length ? { since: since.toISOString().slice(0, 10) } : {}),
+            })) as { status?: unknown; message?: unknown; messages?: Array<Record<string, unknown>>; cursor?: Place } | null;
+            if (got?.status !== "ok" || !Array.isArray(got.messages)) throw new Error(typeof got?.message === "string" ? got.message : "the mailbox did not answer");
+            const word = (v: unknown) => (typeof v === "string" ? v : "");
+            return {
+              found: got.messages.map((m): Found => {
+                const answers = Array.isArray(m.answers) ? m.answers.map(String) : [];
+                return { id: word(m.uid), from: word(m.from), sender: word(m.sender), subject: word(m.subject), conversation: answers[0] ?? word(m.message_id), answers, auto: m.auto === true, bounced: m.bounced === true };
+              }),
+              ...(got.cursor ? { place: got.cursor } : {}),
+            };
+          },
+          mailboxes: async (stick, userId) => {
+            const out: Array<{ app: MailApp; address?: string }> = [];
+            for (const app of MAIL_APPS) {
+              const at = await mailbox(stick, userId, app).catch(() => undefined);
+              if (at?.connected === true) out.push({ app, ...(at.address ? { address: at.address } : {}) });
+            }
+            return out;
+          },
+          onDuty: (stick, at) => atWork(stick, at),
+          start: async (chat, prompt) => startInChat?.(chat, prompt),
+          chiefs: () => businessChiefs(sql),
+          owners: async (chief) => {
+            const people = await ownersOf(sql, chief.org);
+            return Promise.all(people.map(async (o) => ({ ...o, pulsar: await nameFor(chief.id, o.userId) })));
+          },
+          papers: async (chief, owner, since, numbers) => {
+            const call = owner.pulsar ? await stickGateway(chief.id, owner.pulsar) : undefined;
+            const got = (await call?.("api.erp.by_hand.sent", { ...(since ? { since } : {}), names: numbers })) as Partial<Papers> | null | undefined;
+            // A server without that call yet, or an owner who may not see the books: nothing to wait for.
+            return got && typeof got.now === "string" && Array.isArray(got.sent) && Array.isArray(got.settled) ? (got as Papers) : undefined;
+          },
+          postAsk: (stick, text, detail) => trackSys(() => store.postAsk(stick, text, detail, undefined, chatStick)),
+          postNote: (stick, text) => trackSys(() => store.postNote(stick, text)),
+          closeAsk: (a) => trackSys(() => store.closeAsk(a)),
+          log: (what, facts) => logger.warn(`mail tracking: ${what}`, facts),
+        };
+        tracking = deps;
+        askAnswerHooks.push((input) => answerWaitCard(deps, input));
+        const look = once(() => trackingPass(deps, new Date(), briefZone).then(() => undefined, (error) => logger.error("mail tracking pass failed", error)));
+        setTimeout(() => void look(), 90_000).unref();
+        setInterval(() => void look(), MAIL_LOOK_EVERY_MS).unref();
+        // A look now instead of within five minutes, for whoever keeps this server.
+        handles.app.post(`${TRACKING_PATH}/look`, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          return c.json(await trackingPass(deps, new Date(), briefZone));
+        });
+        // What the Sticks wait for in this person's own mailbox, and taking one off (the app's page of that mailbox).
+        handles.app.get(TRACKING_PATH, async (c) => {
+          const who = await person(c);
+          if (!who) return c.json({ error: "unauthorized" }, 401);
+          return c.json({ waiting: await trackedFor(sql, who.org, who.userId, c.req.query("app")) });
+        });
+        handles.app.post(TRACKING_PATH, async (c) => {
+          const who = await person(c);
+          if (!who) return c.json({ error: "unauthorized" }, 401);
+          const { stop } = (await c.req.json().catch(() => ({}))) as { stop?: unknown };
+          if (typeof stop !== "string" || !stop) return c.json({ error: "stop must name one" }, 400);
+          return (await stopFor(deps, who.org, who.userId, stop)) ? c.json({ ok: true }) : c.json({ error: "not yours to stop" }, 404);
         });
       }
       // Routine watches may check plugin tools (patch 0059): read-only ones only, as the routine's Stick for its user,
       // within the tenant's plan. The lead Stick's inbox watch uses gmail_search this way.
+      const EMAIL_WATCH = "email_search";
       watchToolProviders.push({
-        has: (tool) => PLUGIN_TOOL_INDEX.has(tool),
+        has: (tool) => PLUGIN_TOOL_INDEX.has(tool) || tool === EMAIL_WATCH,
         readOnly: (tool) => {
+          if (tool === EMAIL_WATCH) return true;
           const hit = PLUGIN_TOOL_INDEX.get(tool);
           return hit ? !hit.tool.write : undefined;
         },
         run: async (tool, args, routine) => {
-          const hit = PLUGIN_TOOL_INDEX.get(tool);
-          if (!hit) throw new Error(`unknown tool ${tool}`);
+          const plugin = tool === EMAIL_WATCH ? EMAIL_PLUGIN_NAME : PLUGIN_TOOL_INDEX.get(tool)?.plugin;
+          if (!plugin) throw new Error(`unknown tool ${tool}`);
           const site = await pulsarSiteForStick(sql, routine.botId);
           if (!site && (await hasSharedTenants(sql))) throw new Error("This Stick's tenant is not known on this docker");
-          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) throw new Error(NOT_IN_PLAN);
+          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), plugin)) throw new Error(NOT_IN_PLAN);
+          if (tool === EMAIL_WATCH && !(await approvedPlugins(sql)).has(plugin)) throw new Error("The email plugin is not switched on for this company");
           // A check of an owner's mailbox runs in that owner's name, and only while they allow it (mailbox-check.ts).
           const who = await madeFor(routine.botId, { userId: routine.userId, routineId: routine.id });
           const call = await stickGateway(routine.botId, who?.covers(tool) ? who.name : undefined);
           if (!call) throw new Error("This Stick has no Pulsar account yet");
-          return runPluginTool(tool, args, call);
+          if (tool !== EMAIL_WATCH) return runPluginTool(tool, args, call);
+          const q = new URLSearchParams(Object.entries((args ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
+          const { cmd, payload } = emailGatewayRequest("search", "GET", q, {});
+          const got = (await call(cmd, payload)) as { status?: unknown; message?: unknown } | null;
+          if (got?.status !== "ok") throw new Error(typeof got?.message === "string" ? got.message : "the mailbox did not answer");
+          return got;
         },
       });
       // The business's VAT number after onboarding (company-vat.ts, queue item 248): the chief of staff only, with the
@@ -3129,12 +3251,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const requestedBy = c.req.header("x-sticks-requested-by");
         const site = await pulsarSiteForStick(sql, stick);
         if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
-        if (!pluginAllowed(await readSitePlan(sql, site ?? ""), hit.plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
+        const plan = await readSitePlan(sql, site ?? "");
+        if (!pluginAllowed(plan, hit.plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
         const call = await stickGateway(stick, requestedBy);
         if (!call) return c.json({ error: "This Stick has no Pulsar account yet" }, 503);
         try {
           const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-          return c.json(await runPluginTool(hit.tool.name, body, call));
+          return c.json(await runPluginTool(hit.tool.name, body, call, openFileFor(stick, site, plan)));
         } catch (error) {
           if (error instanceof PluginToolError) return c.json({ error: error.message }, error.status);
           throw error;
@@ -3269,6 +3392,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
 
   // Stick tools (stick-tools.ts, patch 0027): the built-in plugins reach Stick runs as built-in tools. The run sends
   // its own Stick, chat and requester with the engine secret; the call runs on the plugin's own route in-process.
+  /** A helper has a chat of its own that nobody reads: what it waits for belongs in the chat of the Stick that sent it. */
+  const stickChatOf = async (runId: string, threadId: string): Promise<{ thread: string; run: string }> => {
+    let at = { thread: threadId, run: runId };
+    for (let step = 0; step < 4; step++) {
+      const [up] = (await sql(`SELECT f.id, f."threadId" AS thread FROM runs r JOIN runs f ON f.id = r."delegatedFromRunId" AND f."botId" = r."botId" WHERE r.id = $1`, [at.run])) as Array<{ id: string; thread: string }>;
+      if (!up) break;
+      at = { thread: up.thread, run: up.id };
+    }
+    return at;
+  };
   handles.app.post("/internal/stick-tools/call", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -3312,7 +3445,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (!look.ok) return c.json({ error: look.reply }, 409);
       }
       const who = await askerFor(stickId, body.run_id, body.someone_else !== false);
-      const requestedBy = who?.covers(String(body.tool ?? "")) ? who.name : undefined;
+      const tool = String(body.tool ?? "");
+      const requestedBy = who?.covers(tool) ? who.name : undefined;
+      const runId = typeof body.run_id === "string" ? body.run_id : "";
+      // The engine's own list, kept with the run that asks (mail-tracking.ts), so it is answered here.
+      if (tool === "track_email") {
+        if (!tracking) return c.json({ error: "Emails can't be waited for on this server. Nothing was set up." }, 503);
+        const chat = await stickChatOf(runId, threadId);
+        const r = await trackTool(tracking, { stick: stickId, ...chat, user: requestedBy ? who!.userId : undefined }, (body.args ?? {}) as Record<string, unknown>);
+        return c.json(r.status === 200 ? { result: r.body } : { error: r.body.error }, r.status);
+      }
       const res = await handles.app.request(r.path, {
         method: r.method,
         headers: {
@@ -3330,6 +3472,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         result = JSON.parse(text);
       } catch {
         // not JSON: pass the text on
+      }
+      // The answer to an email that went out is waited for by itself.
+      if (res.ok && tracking && who && requestedBy && result && typeof result === "object") {
+        const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
+        const waits = await stickChatOf(runId, threadId)
+          .then((chat) => trackSent(tracking!, { stick: stickId, ...chat, user: who.userId }, tool, args, result))
+          .catch((error) => {
+            logger.error("a sent email is not waited for", error); // it did go out, and the Stick is told that
+            return false;
+          });
+        if (waits) result = { ...result, tracking: TRACKED_NOTE };
       }
       if (res.status === 404 && typeof result === "string") return c.json({ error: `The ${r.plugin} plugin is not set up on this engine. Nothing was done.` }, 404);
       return c.json(res.ok ? { result } : { error: (result as { error?: unknown })?.error ?? `HTTP ${res.status}` }, res.ok ? 200 : (res.status as 400));
@@ -3451,6 +3604,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (person) extra.push(...[...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)].filter((tool) => !person.covers(tool)));
     // Nor does it start work that would go on after the owner switches it off (patch 0096).
     if (person) extra.push(...NEW_WORK_TOOLS.filter((tool) => !person.covers(tool)));
+    // Nobody's mailbox can be waited in: Gmail is not connected and the other mailboxes are not switched on here.
+    if (extra.includes("gmail_search") && !approved.has(EMAIL_PLUGIN_NAME)) extra.push("track_email");
     // B-BBEE is South African law: a business whose country is known to be another one never sees the tool.
     const country = valid ? (await readLocale(sql, stick).catch(() => undefined))?.country : undefined;
     if (country && country !== "ZA") extra.push("bbbee_affidavit");
