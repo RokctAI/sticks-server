@@ -56,7 +56,9 @@ describe("what a Stick finished last", () => {
   const newStick = async (description = "Sales") => (await rpc<{ id: string }>("bots/create", { name: `Stick ${(made += 1)}`, title: "", description, instructions: "" })).id;
 
   const job = async (botId: string, title: string, status = "done", minutesAgo = 0) => {
-    const t = await rpc<{ id: string }>("tickets/create", { title, assigneeBotId: botId });
+    // Given to the Stick in the database: the board itself would wake it, and that work ends well at a moment of its own.
+    const t = await rpc<{ id: string }>("tickets/create", { title });
+    await handles.sql(`UPDATE tickets SET "assigneeBotId" = $2 WHERE id = $1`, [t.id, botId]);
     if (status !== "todo") await rpc("tickets/move", { id: t.id, status });
     if (minutesAgo) await handles.sql(`UPDATE tickets SET "completedAt" = $2 WHERE id = $1`, [t.id, ago(minutesAgo)]);
     return t.id;
