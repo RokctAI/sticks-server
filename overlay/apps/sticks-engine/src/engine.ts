@@ -120,6 +120,7 @@ import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
+import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
 import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
@@ -2398,6 +2399,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const until = tenderLock.unlock(stick, portal);
         return c.json({ status: "approved", portal, until: new Date(until).toISOString(), note: "Click Submit once now, then save the portal's reference number." });
       });
+      // tenders_equity: may an investor be suggested to the owner? Plain code decides and posts the card (equity-asks.ts).
+      let askInvestors: ((stick: string, need: Record<string, unknown>) => Promise<EquityAnswer>) | undefined;
+      handles.app.post("/internal/tenders/equity", async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        if (!askInvestors) return c.json({ error: "The engine is still starting. Try again in a minute." }, 503);
+        return c.json(await askInvestors(stick, (await c.req.json().catch(() => ({}))) as Record<string, unknown>));
+      });
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -2481,7 +2491,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             }
             return out.message;
           },
-          postAsk: (lead, text, detail, tender) => tenderSys(() => store.postAsk(lead, text, detail, tender)),
+          postAsk: (lead, text, detail, tender, card) => tenderSys(() => store.postAsk(lead, text, detail, tender, card)),
           postNote: (lead, text) => tenderSys(() => store.postNote(lead, text)),
           closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
           copyAsk: (a, to) => tenderSys(() => store.copyAsk(a, to)),
@@ -2489,11 +2499,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           startStick: (lead, prompt) => tenderSys(() => store.startStick(lead, prompt)),
         };
         askAnswerHooks.push((input) => answerTenderAsk(tenderDeps, input));
+        askInvestors = (stick, need) => suggestEquity(tenderDeps, stick, need);
         const look = () => {
           const local = new Date(Date.now() + offset * 60_000);
           return settleTenderAsks(tenderDeps)
             .then((n) => n && logger.info("tender finds: took back cards that were not at their business's chief", { cards: n }))
             .catch((error) => logger.error("settling tender finds failed", error))
+            .then(() => withdrawClosedEquity(tenderDeps))
+            .catch((error) => logger.error("taking back investor cards failed", error))
             .then(() => raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() }))
             .catch((error) => logger.error("tender finds failed", error))
             .then(() => openEarlierProjects(tenderDeps))
@@ -2534,6 +2547,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
             onboarding,
             opportunities: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
+            investors: async (lead) => {
+              const token = (await stickToken(sql, lead.id, secret)) ?? readSecret(`pulsar_token_${lead.id}`, dir);
+              const res = await fetchForSite(await pulsarSiteForStick(sql, lead.id))(`${pulsarUrl}${GATEWAY_PATH}`, {
+                method: "POST",
+                headers: { authorization: `token ${token}`, "content-type": "application/json" },
+                body: JSON.stringify({ cmd: "api.sticks.tenders.equity_get", payload: {} }),
+              });
+              return res.ok && ((await res.json()) as { message?: { open?: unknown } }).message?.open === true;
+            },
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.

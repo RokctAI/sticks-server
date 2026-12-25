@@ -11,11 +11,17 @@ describe("tenders plugin", () => {
     expect(d.info.description).toContain("Tenders and grants in the profile");
     expect(d.info.description).toContain("you already find opportunities for them and show them from time to time when available");
   });
-  it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit, submitted and plan", () => {
+  it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit, submitted, plan and equity", () => {
     const d = draftFromOpenApi("tenders", tendersPluginDocument("https://e.example"));
     expect(d.status).toBe("draft");
-    expect(d.operations.map((o) => o.operationId).sort()).toEqual(["tenders_plan", "tenders_prefs", "tenders_submit", "tenders_submitted"]);
-    expect(d.operations.filter((o) => o.method === "POST").map((o) => o.operationId).sort()).toEqual(["tenders_plan", "tenders_submit"]);
+    expect(d.operations.map((o) => o.operationId).sort()).toEqual(["tenders_equity", "tenders_plan", "tenders_prefs", "tenders_submit", "tenders_submitted"]);
+    expect(d.operations.filter((o) => o.method === "POST").map((o) => o.operationId).sort()).toEqual(["tenders_equity", "tenders_plan", "tenders_submit"]);
+  });
+
+  it("investors are never the Stick's own idea to bring up, and only the engine answers that call (Ray 2026-12-24)", () => {
+    const d = tendersPluginDocument("http://engine") as { info: { description: string } };
+    expect(d.info.description).toContain("never suggest them yourself");
+    expect(() => tendersGatewayRequest("equity", "POST", new URLSearchParams(), { purpose: "x" })).toThrow(TendersProxyError);
   });
 
   it("plan passes the Stick's tasks to Pulsar, capped (Ray 2026-12-18)", () => {

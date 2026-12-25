@@ -1,0 +1,219 @@
+From 47121228053dcf99c19d77576fd463274ed3c8f7 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 17:45:00 +0000
+Subject: [PATCH] Sticks: tenders_equity, and a message to an investor always
+ asks
+
+Sticks: a built-in tenders_equity tool (Ray 2026-12-24: "Yes, build equity"), so a Stick can ask whether an
+investor may be suggested to the owner for one need. The Sticks engine answers it (equity-asks.ts): Pulsar checks the
+owner's switch, the sales and the books, and the owner gets the card. No approval, because it changes nothing outside.
+And nothing goes to an investor without the owner's yes: a message about investing, or to a funder, asks a person in
+every approval mode, whatever rule or reviewer there is, and its card never offers "Always allow".
+---
+ .../adapters/src/runs/tools/run-tool-gate.ts  |  8 +++-
+ .../tools/builtin-sticks.tool-definition.ts   | 16 ++++++++
+ packages/contracts/src/bots/builtin-tools.ts  |  2 +
+ packages/core/src/index.ts                    |  1 +
+ packages/core/src/investor-message.test.ts    | 37 +++++++++++++++++++
+ packages/core/src/runs/action-approval.ts     |  2 +
+ packages/core/src/runs/investor-message.ts    | 31 ++++++++++++++++
+ 7 files changed, 95 insertions(+), 2 deletions(-)
+ create mode 100644 packages/core/src/investor-message.test.ts
+ create mode 100644 packages/core/src/runs/investor-message.ts
+
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index 7a1365b..49a367f 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -11,6 +11,7 @@ import {
+   connectorToolApprovalIdentity,
+   connectorToolRequiresApproval,
+   linkCameFromOutside,
++  messageForInvestors,
+   taintedRunNeedsPerson,
+   decisiveActionApprovalRules,
+   displayName,
+@@ -386,8 +387,11 @@ export async function gateToolCall(
+       ));
+   // A reviewed call still fails closed when its review errors, and keeps its approval key.
+   const gated = requiresApprovalByDefault || reviewOnly;
++  // Sticks (patch 0112): nothing goes to an investor without the owner's yes to that message, in every mode.
++  const toInvestors = approvalToolNames.some((toolName) => messageForInvestors(toolName, args));
+   // In Ask and Auto these ask a person every time, whatever started the run.
+   const mandatoryInAnyRun =
++    toInvestors ||
+     paying ||
+     unattendedWatch ||
+     linkFromOutside ||
+@@ -473,7 +477,7 @@ export async function gateToolCall(
+         // A suggested rule changes what the owner approves, so it waits for them even in Never ask.
+         mode: name === SUGGEST_APPROVAL_RULE && mode === "never" ? "ask" : mode,
+         mandatory: mandatoryInAnyRun,
+-        everyMode: toolAsksInEveryMode(name),
++        everyMode: toInvestors || toolAsksInEveryMode(name),
+         steerable:
+           mode === "never" &&
+           (outsideScreenshot ||
+@@ -760,7 +764,7 @@ export async function gateToolCall(
+     summary: request.fleetSummary,
+     batch: connectorTool?.batch,
+     // A standing rule from this card would allow attachments without changing screen permissions.
+-    onceOnly: asksEveryTime || explicitApproval || attachesScreenshot,
++    onceOnly: asksEveryTime || explicitApproval || attachesScreenshot || toInvestors,
+     outgoingDraft: connectorTool?.outgoingDraft,
+     allowOutgoingDraft:
+       Boolean(connectorTool?.outgoingDraft || connectorTool?.batch?.outgoingDrafts) &&
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 2d9185a..a613359 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -192,6 +192,22 @@ export const sticksTools: ConnectorTool[] = [
+     description: "After the portal took the bid, record its reference number on the accepted tender.",
+     inputSchema: obj({ slug: str("The source in the accepted tender's brief"), reference: str("The portal's reference number"), kind }, ["slug", "reference"]),
+   },
++  {
++    name: "tenders_equity",
++    description:
++      "May an investor (equity: money for a share of the business) be suggested to the owner for one named need? Rare. Call it only when what the plan needs is more than tenders, grants and a loan can bring together, or when the owner asks you about investors. The platform checks the owner's own switch, the sales and the books. asked: the owner has a card, wait for their answer. no: don't suggest, mention or hint at investors; help with tenders, grants or a loan. When the owner asked you themselves and the switch is off, tell them it is under Tenders and grants, Open to investors. Never contact a funder on your own.",
++    inputSchema: obj(
++      {
++        purpose: str("What the money is for, in a few plain words the owner knows"),
++        amount: { type: "number", description: "How much it takes in all, in rand" },
++        field: { type: "string", enum: ["manufacturing", "consumer goods", "farming", "health", "technology", "energy", "tourism", "services", "other"], description: "The kind of business" },
++        from_tenders: { type: "number", description: "What tenders could bring towards it, in rand; 0 for nothing" },
++        from_grants: { type: "number", description: "What grants could bring, in rand; 0 for nothing" },
++        from_loan: { type: "number", description: "What a lender would lend, in rand; 0 for nothing" },
++      },
++      ["purpose", "amount", "field", "from_tenders", "from_grants", "from_loan"],
++    ),
++  },
+   { name: "documents_types", description: "List the document types that can be read.", inputSchema: obj({}), readOnly: true },
+   {
+     name: "documents_parse",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 415114e..aaafcaf 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -83,6 +83,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "tenders_prefs",
+   "tenders_submit",
+   "tenders_submitted",
++  "tenders_equity",
+   "documents_types",
+   "documents_parse",
+   "documents_result",
+@@ -260,6 +261,7 @@ export const STICKS_TOOL_NAMES = [
+   "tenders_prefs",
+   "tenders_submit",
+   "tenders_submitted",
++  "tenders_equity",
+   "documents_types",
+   "documents_parse",
+   "documents_result",
+diff --git a/packages/core/src/index.ts b/packages/core/src/index.ts
+index c9b0ff1..7add6d1 100644
+--- a/packages/core/src/index.ts
++++ b/packages/core/src/index.ts
+@@ -206,5 +206,6 @@ export * from "./threads/thread-scroll.js";
+ export * from "./threads/thread-snapshot-events.js";
+ export * from "./threads/thread-subscription.js";
+ export * from "./hidden-text.js";
++export * from "./runs/investor-message.js";
+ export * from "./mail-spam.js";
+ export * from "./mail-sender-check.js";
+diff --git a/packages/core/src/investor-message.test.ts b/packages/core/src/investor-message.test.ts
+new file mode 100644
+index 0000000..0097579
+--- /dev/null
++++ b/packages/core/src/investor-message.test.ts
+@@ -0,0 +1,37 @@
++import { describe, expect, it } from "vitest";
++import { planActionGate } from "./runs/action-approval.js";
++import { messageForInvestors } from "./runs/investor-message.js";
++
++describe("Sticks: a message to an investor waits for a person every time (Ray 2026-12-24)", () => {
++  const mail = (body: string, to = "someone@example.com") => ({ to, subject: "Hello", body });
++
++  it("knows a message about investing, and one to a funder, in every mail tool", () => {
++    for (const tool of ["email_send", "gmail_send", "m365_send_mail", "send_email", "GMAIL_REPLY_TO_THREAD", "whatsapp_send"]) {
++      expect(messageForInvestors(tool, mail("We are looking for an investor"))).toBe(true);
++      expect(messageForInvestors(tool, mail("Please find our form", "apply@nefcorp.co.za"))).toBe(true);
++      expect(messageForInvestors(tool, mail("Your quote is attached"))).toBe(false);
++    }
++    expect(messageForInvestors("email_send", mail("Dear team,\ninvestors asked for this"))).toBe(true);
++    expect(messageForInvestors("email_send", mail("20% of the shares in our company"))).toBe(true);
++    expect(messageForInvestors("email_send", mail("Attached", "x@funding.edgegrowth.com"))).toBe(true);
++    expect(messageForInvestors("email_send", { to: "x@y.co", subject: "s", body: "b", attachments: ["pitch deck.pdf"] })).toBe(true);
++  });
++
++  it("leaves other mail and tools that send nothing alone", () => {
++    expect(messageForInvestors("email_send", mail("Our employment equity report is due"))).toBe(false);
++    expect(messageForInvestors("email_send", mail("Thank you for sharing the delivery times"))).toBe(false);
++    expect(messageForInvestors("email_search", { query: "investor" })).toBe(false);
++    expect(messageForInvestors("correct_last_reply", { text: "The investor list is ready" })).toBe(false);
++    expect(messageForInvestors("web_search", { query: "equity funders" })).toBe(false);
++  });
++
++  it("asks whatever rule or mode is set", () => {
++    for (const mode of ["ask", "auto", "never"] as const) {
++      const plan = planActionGate({
++        resolved: { decision: "allow", source: "always_allow", matchingRules: [] } as never,
++        mode, mandatory: true, everyMode: messageForInvestors("email_send", mail("an investor")), consequential: true, checkerConfigured: true,
++      });
++      expect(plan).toBe("ask");
++    }
++  });
++});
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index a1e59d3..2d29aab 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -402,6 +402,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "ask_to_confirm_record",
+   "get_record_answer",
+   "tenders_prefs",
++  // Sticks (patch 0112): the platform's own answer, and at most one card to the owner.
++  "tenders_equity",
+   "read_history",
+   "recall_memory",
+   "reflect_memory",
+diff --git a/packages/core/src/runs/investor-message.ts b/packages/core/src/runs/investor-message.ts
+new file mode 100644
+index 0000000..a93d85e
+--- /dev/null
++++ b/packages/core/src/runs/investor-message.ts
+@@ -0,0 +1,31 @@
++/**
++ * Sticks: a message about investing in the business, or to a funder, is read and approved by a person every time (Ray
++ * 2026-12-24: nothing goes to an investor without the owner's yes). No "Always allow" rule, no automatic reviewer and no
++ * "Never ask" skips it, because a rule saved for quotes must not send a pitch. Plain words, so it asks rather too often
++ * than too seldom; one more tap is all that costs.
++ */
++const SENDS = /(^|[_-])(send|forward|reply)([_-]|$)/i;
++/** Named like it, but they look something up or stay between the Stick, its owner and their team. */
++const STAYS_HERE = new Set(["gmail_send_as", "gmail_awaiting_reply", "correct_last_reply", "broadcast_team_chat_reply", "cloud_agent_reply"]);
++
++/** Funders in the Sticks list (sticks-server tender-submit-lock.ts FUNDER_SITES). */
++const FUNDERS =
++  /@(?:[a-z0-9-]+\.)*(?:nefcorp\.co\.za|idc\.co\.za|businesspartners\.co\.za|edgegrowth\.com|sechacapital\.com|kalonvp\.com|knifecap\.com)\b/i;
++
++const ABOUT_INVESTING =
++  /\binvestors?\b|\bequity\b|\bshareholding\b|\b(?:stake|shares?|invest(?:ing|ment)?) in (?:our|my|the|this) (?:business|company)\b|\bpitch deck\b|\bterm sheet\b|\bventure capital\b/i;
++/** South African labour law's "employment equity" is about staff. */
++const STAFF_EQUITY = /\b(?:employment|pay|gender|racial) equity\b/gi;
++
++export function messageForInvestors(toolName: string, args: unknown): boolean {
++  if (!SENDS.test(toolName) || STAYS_HERE.has(toolName.toLowerCase())) return false;
++  let text: string;
++  try {
++    text = typeof args === "string" ? args : (JSON.stringify(args) ?? "");
++  } catch {
++    return true; // what can't be read is shown to a person
++  }
++  // The line breaks and tabs of a JSON text would join onto the next word.
++  text = text.replace(/\\[nrt]/g, " ").replace(STAFF_EQUITY, " ");
++  return FUNDERS.test(text) || ABOUT_INVESTING.test(text);
++}
+-- 
+2.43.0
+
