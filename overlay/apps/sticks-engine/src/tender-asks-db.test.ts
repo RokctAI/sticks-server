@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { pulsarNameFor } from "./asker.js";
 import { businessChiefs } from "./business-chiefs.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
@@ -15,7 +16,7 @@ import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { ensureStickSetup } from "./stick-setup.js";
-import { answerTenderAsk, raiseTenderAsks, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { registerTenant } from "./tenants.js";
 
@@ -43,6 +44,9 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
   const sticks: Record<string, { id: string; spaceId: string; userId: string }> = {};
   const answers: Array<[string, string, string]> = [];
   const started: string[] = [];
+  /** The calls made for a chief's owner: the chief and the name Pulsar is told. */
+  const forOwner: Array<[string, string | undefined]> = [];
+  const heard: Array<Record<string, unknown>> = [];
 
   /** The engine from its start, as after a release. */
   const start = async () => {
@@ -92,6 +96,15 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
         answers.push([business, String(payload.slug), String(payload.answer)]);
         return { status: "accepted", project: null };
       },
+      pulsarForOwner: async (lead, cmd, payload) => {
+        if (cmd === "api.sticks.tenders.briefings_heard") {
+          if (payload.done) heard.splice(0);
+          return { heard: lead.id === sticks.lead!.id ? [...heard] : [] };
+        }
+        forOwner.push([lead.id, await pulsarNameFor(handles.sql, lead.id, lead.userId)]);
+        return { briefings: [{ state: "reminder", title: "Bridge repairs", when: "2027-01-14 10:00", where: "Municipal Shelter", must: true }] };
+      },
+      localNow: () => "2027-01-13T09:00",
       postAsk: (lead, text, detail, tender) => sys(() => store.postAsk(lead, text, detail, tender)),
       postNote: (lead, text) => sys(() => store.postNote(lead, text)),
       closeAsk: (a) => sys(() => store.closeAsk(a)),
@@ -240,5 +253,29 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     // What the Stick says after it keeps its place, though one still waits.
     await deps().postNote(sticks.lead!, "Your invoice was paid.");
     expect((await onHome("hub", "lead")).words).toBe("Your invoice was paid.");
+  });
+
+  it("an accepted tender's briefing is asked for in its owner's name, and only where one was accepted (Ray 2026-12-24)", async () => {
+    expect(await giveBriefings(deps())).toBe(0);
+    expect(forOwner).toEqual([]); // nothing accepted yet, in either business
+    const [ask] = (await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND kind = 'tender' AND answer IS NULL`, [sticks.lead!.id])) as Array<{ run_id: string; message_id: string }>;
+    await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: ask!.run_id, messageId: ask!.message_id, answeredByUserId: sticks.lead!.userId, answer: "accept" });
+    expect(await giveBriefings(deps())).toBe(1); // after the one the accept started
+    const owner = await pulsarNameFor(handles.sql, sticks.lead!.id, sticks.lead!.userId);
+    expect(owner).toBeTruthy();
+    expect(forOwner).toEqual([[sticks.lead!.id, owner], [sticks.lead!.id, owner]]);
+    expect((await onHome("hub", "lead")).words).toMatch(/^Reminder: the compulsory briefing for Bridge repairs is on Thu 14 Jan/);
+  });
+
+  it("a recorded briefing starts its own business's chief, once, on a real database (Ray 2026-12-25)", async () => {
+    const before = started.length;
+    heard.push({ recording: "rec-1", slug: "bridge", title: "Bridge repairs", when: "2027-01-14 10:00", words: "Bring three references." });
+    const [again] = heard;
+    expect(await readBriefings(deps())).toBe(1);
+    expect(started.slice(before)).toEqual([sticks.lead!.id]);
+    heard.push(again!); // Pulsar missed the word that it was taken
+    expect(await readBriefings(deps())).toBe(0);
+    expect(heard).toEqual([]);
+    expect(started).toHaveLength(before + 1);
   });
 });
