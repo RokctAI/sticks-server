@@ -2782,7 +2782,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             startStick: (stick, prompt) => boardSys(() => store.startStick(stick, prompt)),
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
             onboarding,
-            opportunities: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
+            business: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
             knowledge: async (lead, sitting) => {
               const version = platformSkills.active(BOARD_KNOWLEDGE);
               const locale = await readLocale(sql, lead.id).catch(() => UNKNOWN_LOCALE);

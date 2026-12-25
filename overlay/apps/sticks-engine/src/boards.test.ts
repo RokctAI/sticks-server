@@ -15,7 +15,7 @@ const TZ = "Africa/Johannesburg";
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 type Row = Record<string, unknown>;
 
-function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean; investors?: boolean | Error; knowledge?: BoardDeps["knowledge"]; accounts?: BoardDeps["accounts"] } = {}) {
+function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; business?: boolean; investors?: boolean | Error; knowledge?: BoardDeps["knowledge"]; accounts?: BoardDeps["accounts"] } = {}) {
   const notes: Record<string, { content: string; at: Date }> = {};
   const setNote = (k: string, content: string, at = new Date("2026-01-01T00:00:00Z")) => { notes[k] = { content, at }; };
   for (const [k, v] of Object.entries(opts.notes ?? {})) setNote(k, v);
@@ -29,7 +29,6 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
   const memberDeletes: string[] = [];
   const waitNoted = new Set<string>();
   let onboarding: OnboardingState = opts.onboarding ?? "done";
-  const opportunities = opts.opportunities ?? true;
   const query = async (text: string, v: unknown[] = []) => {
     if (text.startsWith("SELECT space_id FROM sticks_onboarding_wait")) return waitNoted.has(String(v[0])) ? [{ space_id: v[0] }] : [];
     if (text.startsWith("INSERT INTO sticks_onboarding_wait")) { waitNoted.add(String(v[0])); return []; }
@@ -55,7 +54,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     startStick: async (s, prompt) => { started.push({ id: s.id, prompt }); },
     postNote: async (_s, text) => { posted.push(text); },
     onboarding: async () => onboarding,
-    opportunities: async () => opportunities,
+    business: async () => opts.business ?? true,
     knowledge: opts.knowledge ?? (async () => () => ""),
     accounts: opts.accounts ?? (async () => {}),
     investors: async () => {
@@ -160,14 +159,11 @@ describe("two boards (Ray 2026-12-11)", () => {
     expect(f.started).toHaveLength(2);
   });
 
-  it("the hub team's advisory board sits without its Funding seat (Ray 2026-12-23: the senior chief shows no opportunities)", async () => {
-    for (const opportunities of [true, false]) {
-      const f = fakeDeps({ opportunities, notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
-      await boardsPass(f.deps, WED);
-      await boardsPass(f.deps, later(3_700_000));
-      expect(f.bots.some((b) => b.name === "Funding")).toBe(opportunities);
-      expect(f.bots.some((b) => b.name === "Sector expert")).toBe(true);
-    }
+  it("a business's advisory board has its Funding seat", async () => {
+    const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+    await boardsPass(f.deps, WED);
+    await boardsPass(f.deps, later(3_700_000));
+    expect(f.bots.some((b) => b.name === "Funding")).toBe(true);
   });
 
   it("the Funding seat keeps quiet about investors unless the owner is open to them (Ray 2026-12-24)", async () => {
@@ -256,6 +252,39 @@ describe("boards sit only once the business finished onboarding (Ray 2026-12-18)
     expect(ONBOARDING_WAIT_NOTE).toContain("finished onboarding");
     expect(ONBOARDING_WAIT_NOTE).toContain("Friday report keep coming");
     expect(ONBOARDING_WAIT_NOTE).not.toMatch(/ROKCT|Rakazo|bot/i);
+  });
+});
+
+describe("the chief of staff speaks about board meetings, never the senior chief of staff (Ray 2026-12-26)", () => {
+  const MONDAY = new Date("2026-12-14T05:00:00Z"); // the advisory board's regular sitting is due
+
+  it("the hub team has no board: no sitting and no word about one, whatever its onboarding says", async () => {
+    for (const onboarding of ["done", "waiting", "unknown"] as const) {
+      const f = fakeDeps({ business: false, onboarding, notes: { [`cos:${BOARD_CALLS_PATH}`]: "directors: buy a second truck" } });
+      expect(await boardsPass(f.deps, MONDAY)).toEqual({ opened: 0, closed: 0 });
+      expect(f.started).toEqual([]);
+      expect(f.posted).toEqual([]);
+    }
+  });
+
+  it("a sitting the hub team still had open ends with nothing posted, and its members go", async () => {
+    const f = fakeDeps({ notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+    await boardsPass(f.deps, WED);
+    await boardsPass(f.deps, later(3_700_000));
+    const s = f.sittings[f.sittings.length - 1]!;
+    f.setNote(`${(s.seats as Record<string, string>).chair}:${MINUTES_PATH}`, "1. Advice: chase the three lapsed customers.");
+    expect(await boardsPass({ ...f.deps, business: async () => false }, later(4_000_000))).toEqual({ opened: 0, closed: 1 });
+    expect(f.posted).toEqual([]);
+    expect(f.bots.map((b) => b.id)).toEqual(["mw"]);
+    expect(s.closed_at).toEqual(later(4_000_000));
+  });
+
+  it("with both teams in one pass, only the business's chief of staff hears of its board", async () => {
+    const f = fakeDeps({ onboarding: "waiting" });
+    const heard: string[] = [];
+    const hub = { id: "senior", spaceId: "hub", userId: "u1" };
+    await boardsPass({ ...f.deps, leads: async () => [hub, lead], business: async (l) => l.spaceId !== "hub", postNote: async (l) => { heard.push(l.id); } }, MONDAY);
+    expect(heard).toEqual(["cos"]);
   });
 });
 
