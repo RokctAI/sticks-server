@@ -25,7 +25,9 @@ const BLOCK_END = "<!-- sticks-hiring:end -->";
 export const HIRE_GENDER =
   "Gender: if the owner or the chief of staff named one, use it. Otherwise do not pick by habit: if the team has " +
   "more women than men, hire a man; if more men, hire a woman; if even, use the current minute (even: a man, odd: a " +
-  "woman). Give a name that fits that gender and end the description with \"(He/him)\" or \"(She/her)\".";
+  "woman). Give a person's name that fits that gender and end the description with \"(He/him)\" or \"(She/her)\", one of " +
+  "the two, never both. Every Stick has a name of its own, so the new one may get another name than you gave: call it by " +
+  "the name in the answer. When your owner chose the name, keep it and set name_is_owners.";
 
 export const CHIEF_HIRING =
   `${BLOCK_START}\n` +
