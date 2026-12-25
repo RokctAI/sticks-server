@@ -118,6 +118,11 @@ describe("the card", () => {
       { group: "invoices", level: "change" },
     ]);
   });
+  it("tells the owner of a Stick hired earlier that nothing changes until the yes, and what is left after it", () => {
+    const { text, detail } = accessCard("Thandi", "Bookkeeper", JOBS["Accounts User"]!, true);
+    expect(text).toContain("Until you say yes, nothing changes for Thandi. After it, Thandi opens these records only.");
+    expect(JSON.parse(detail).record_access.earlier).toBe(true);
+  });
 });
 
 describe("who may answer", () => {
