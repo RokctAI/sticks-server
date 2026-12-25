@@ -40,7 +40,7 @@ export async function ensureOnboardingStick(
   const spaceId = spaces[0]?.id;
   if (!spaceId) return undefined;
   const id = randomUUID();
-  const named = namedStick(ONBOARDING_ROLE, ONBOARDING_PURPOSE, ONBOARDING_INSTRUCTIONS);
+  const named = await namedStick(query, userId, ONBOARDING_ROLE, ONBOARDING_PURPOSE, ONBOARDING_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "disabledBuiltinTools", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)`,
