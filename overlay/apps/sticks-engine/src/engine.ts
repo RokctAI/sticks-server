@@ -122,7 +122,7 @@ import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
-import { answerTenderAsk, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, openEarlierProjects, raiseTenderAsks, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
@@ -2525,6 +2525,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           (n) => n && logger.info("tender finds: fixed old card triggers", { runs: n }),
           (e) => logger.warn("tender finds: fixing old card triggers failed", { error: String(e) }),
         );
+        const tenderPulsar = async (botId: string, cmd: string, payload: Record<string, unknown>, owner?: string): Promise<unknown> => {
+          const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
+          const site = await pulsarSiteForStick(sql, botId);
+          const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json", ...requesterHeaders(secret, botId, owner) },
+            body: JSON.stringify({ cmd, payload }),
+          });
+          const out = (await res.json().catch(() => ({}))) as { message?: unknown };
+          if (!res.ok) {
+            logger.warn("tender finds: Pulsar refused", { cmd, status: res.status, site: site ?? "" });
+            throw new Error(`tenders: Pulsar answered ${res.status}`);
+          }
+          return out.message;
+        };
         const tenderDeps: TenderAskDeps = {
           query: sql,
           chiefs: () => businessChiefs(sql),
@@ -2536,21 +2551,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             // only the plan gates the finds. The Stick's tenders tool draft is for its bid tools, not for finding.
             return pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME);
           },
-          pulsar: async (botId, cmd, payload) => {
-            const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
-            const site = await pulsarSiteForStick(sql, botId);
-            const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
-              method: "POST",
-              headers: { authorization: `token ${token}`, "content-type": "application/json" },
-              body: JSON.stringify({ cmd, payload }),
-            });
-            const out = (await res.json().catch(() => ({}))) as { message?: unknown };
-            if (!res.ok) {
-              logger.warn("tender finds: Pulsar refused", { cmd, status: res.status, site: site ?? "" });
-              throw new Error(`tenders: Pulsar answered ${res.status}`);
-            }
-            return out.message;
+          pulsar: (botId, cmd, payload) => tenderPulsar(botId, cmd, payload),
+          pulsarForOwner: async (lead, cmd, payload) => {
+            const owner = await pulsarNameFor(sql, lead.id, lead.userId);
+            if (!owner) throw new Error("tenders: Pulsar has no name for the Stick's owner");
+            return tenderPulsar(lead.id, cmd, payload, owner);
           },
+          localNow: () => new Date(Date.now() + offset * 60_000).toISOString().slice(0, 16),
           postAsk: (lead, text, detail, tender) => tenderSys(() => store.postAsk(lead, text, detail, tender)),
           postNote: (lead, text) => tenderSys(() => store.postNote(lead, text)),
           closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
@@ -2567,7 +2574,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             .then(() => raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() }))
             .catch((error) => logger.error("tender finds failed", error))
             .then(() => openEarlierProjects(tenderDeps))
-            .catch((error) => logger.error("opening earlier tender projects failed", error));
+            .catch((error) => logger.error("opening earlier tender projects failed", error))
+            .then(() => giveBriefings(tenderDeps))
+            .catch((error) => logger.error("giving tender briefings to their owners failed", error));
         };
         const lookOnce = once(look);
         setTimeout(() => void lookOnce(), 60_000).unref();
