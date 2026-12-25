@@ -1,0 +1,35 @@
+{
+  "name": "South African labour law",
+  "description": "Hiring, contracts, warnings, hearings, dismissal, retrenchment, leave, minimum wage and the CCMA for a South African business",
+  "current": "1.0.0",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-25",
+      "rules_checked": "2026-12-25",
+      "check_every_days": 60,
+      "changed": "First version.",
+      "sources": [
+        "https://www.gov.za/sites/default/files/gcis_document/202509/53294gen3470.pdf",
+        "https://lawlibrary.org.za/akn/za/act/1997/75/eng@2020-01-01",
+        "https://www.gov.za/sites/default/files/gcis_document/202602/54075rg11941gon7083.pdf",
+        "https://www.gov.za/sites/default/files/gcis_document/201811/42060gon1303act9of2018.pdf",
+        "https://www.parliament.gov.za/storage/app/media/Docs/acts/587176_1.pdf",
+        "https://www.ccma.org.za/disciplinary-procedures/",
+        "https://www.ccma.org.za/wp-content/uploads/2025/08/Unfair-Dismissal-Disputes-info-sheet-2025-01.pdf",
+        "https://www.ccma.org.za/wp-content/uploads/2025/05/S198A-D-of-the-Labour-Relations-Act-Non-standard-employment-info-sheet-2025-01.pdf",
+        "https://www.ccma.org.za/wp-content/uploads/2022/01/Employee-V-Independent-Contractor-2018-01.pdf",
+        "https://www.saflii.org/za/cases/ZACC/2025/20.html",
+        "https://www.saflii.org/za/cases/ZACC/2024/29.html",
+        "https://www.gov.za/news/media-statements/employment-and-labour-issue-work-permits-18-nov-2026"
+      ],
+      "watch": [
+        "The minimum wage changes every 1 March: the notice comes out in February. Put the new figure in the text and in the rules file.",
+        "The Labour Law Amendment Bill and the Labour Relations Amendment Bill (Gazette 54220, 26 February 2026) were out for comment and are not in this version: see whether they became law.",
+        "Parental leave follows an interim court order of 3 October 2025 that lasts 36 months, or until Parliament changes the Act.",
+        "The 12 months' limit on compensation was read in a law firm's summary of the bills, not in section 194 itself: read the Act's own page.",
+        "Notice, leave and hours in the contract are also in Pulsar (pay, hrms za_labour_rules.json): change both together."
+      ]
+    }
+  ]
+}

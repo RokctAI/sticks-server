@@ -33,6 +33,22 @@ const TOOLS = {
       },
     };
   },
+  "labour-law": async () => {
+    const { LABOUR_TOOL, LabourError, labourFileName, paperReply, readPaper, workOutPaper } = await import(`${src}/labour-paper.ts`);
+    return {
+      definition: LABOUR_TOOL,
+      run(args, today, rules) {
+        try {
+          const facts = readPaper(args);
+          const answer = workOutPaper(facts, rules, today);
+          return answer.result === "paper" ? paperReply(answer, labourFileName(answer.title, facts.text.employee, today)) : answer;
+        } catch (error) {
+          if (error instanceof LabourError) return { error: `${error.message} Nothing was made.` };
+          throw error;
+        }
+      },
+    };
+  },
 };
 
 const request = JSON.parse(readFileSync(0, "utf8"));

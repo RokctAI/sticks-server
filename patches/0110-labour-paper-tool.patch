@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 19:10:00 +0000
+Subject: [PATCH] Sticks: a labour paper tool
+
+A new Sticks built-in tool, labour_paper: a contract, warning, improvement
+plan, hearing notice, decision or retrenchment letter for an employee of a
+South African business, filled in and never signed. The Sticks engine answers
+it in plain code (labour-paper.ts), refuses what labour law doesn't allow, and
+saves the paper on the Stick's own computer. It sends nothing and changes
+nothing outside, so it asks no approval. Built by Claude Duet.
+---
+ .../tools/builtin-sticks.tool-definition.ts   | 69 +++++++++++++++++++
+ .../adapters/src/tools/builtin-tool-bridge.ts |  2 +
+ packages/contracts/src/bots/builtin-tools.ts  |  2 +
+ packages/core/src/runs/action-approval.ts     |  2 +
+ 4 files changed, 75 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -166,6 +166,75 @@ export const sticksTools: ConnectorTool[] = [
+       ["sector"],
+     ),
+   },
++  {
++    name: "labour_paper",
++    description:
++      "South African businesses: checks the facts and fills in a paper for an employee, never signed. Read the South African labour law skill (skill_read) first. Send only what the owner or a record says; leave out what nobody told you and it says what to ask. It answers ask, refused, advice or paper. With paper, the file is on your computer: attach it with attach_file.",
++    inputSchema: obj(
++      {
++        kind: { type: "string", enum: ["contract", "warning", "improvement_plan", "hearing_notice", "decision", "retrenchment_notice"] },
++        business_name: str("As at CIPC"),
++        business_address: str("Street address"),
++        signer: str("Name and role of who signs for the business"),
++        employee: str("Full name"),
++        job: str("Job title"),
++        linked_to: { type: "array", items: { type: "string", enum: ["pregnancy_or_parental_leave", "union", "strike", "complaint_or_whistleblowing", "sick_leave", "discrimination_ground"] }, description: "Not for a contract. Ask the owner whether any of these plays a part or came just before; an empty list means the owner said none" },
++        checked_by: str("Only when the owner said so: who that knows labour law has looked at it and said go ahead"),
++        start_date: str("contract: first day, YYYY-MM-DD"),
++        place: str("contract: where they work. hearing_notice: where the hearing is"),
++        duties: str("contract: what they do, in a sentence or two"),
++        hours_per_week: { type: "number", description: "contract: without meal breaks" },
++        days_per_week: { type: "number", description: "contract" },
++        hours_text: str("contract: the days and times"),
++        wage: { type: "number", description: "contract: money for the ordinary hours, in rand, before deductions, without allowances, tips or anything in kind" },
++        wage_per: { type: "string", enum: ["hour", "week", "month"] },
++        pay_day: str("contract: when it is paid"),
++        other_pay: str("contract: allowances, commission, food or lodging and what each is worth; \"none\" when there is none"),
++        deductions: str("contract: besides tax and UIF, what the employee agrees to have taken off; \"none\" when there is none"),
++        council: str("contract: the bargaining council or sectoral determination of this trade; \"none\" only when the owner checked"),
++        council_checked: { type: "boolean", description: "contract: wage, hours, leave and notice were held against that council's or determination's own rules" },
++        farm_or_domestic: { type: "boolean", description: "contract: farm or domestic work" },
++        staff: { type: "number", description: "contract and retrenchment_notice: how many people work for the business" },
++        probation_months: { type: "number", description: "contract: 0 for none" },
++        end_date: str("contract: only for a fixed term, YYYY-MM-DD"),
++        end_reason: { type: "string", enum: ["stand_in", "busy_period", "training", "project", "work_visa", "season", "public_works", "outside_funding", "past_retirement", "trial", "other"], description: "contract: why the work itself ends" },
++        end_reason_text: str("contract: that reason in the owner's words"),
++        earlier_service: str("contract: earlier work that counts, or \"none\""),
++        other_terms: { type: "array", items: { type: "string" }, description: "contract: anything else both agreed" },
++        level: { type: "string", enum: ["written", "final"], description: "warning" },
++        what_happened: str("warning, hearing_notice, decision: what, when and where, as facts, not as a judgement"),
++        rule: str("warning, decision: the rule that was broken and how they knew it"),
++        heard: { type: "string", enum: ["yes", "no", "did_not_come"], description: "warning, improvement_plan, decision: did the employee get to answer before this? did_not_come only after a written notice" },
++        their_answer: str("warning, improvement_plan, decision: what the employee said"),
++        expected: str("warning, improvement_plan: what has to be different from now on"),
++        valid_months: { type: "number", description: "warning: leave out for the usual time" },
++        shortfall: str("improvement_plan: what falls short, with examples"),
++        support: str("improvement_plan: what help they get"),
++        review_dates: { type: "array", items: { type: "string" }, description: "improvement_plan: days on which you look at it together, YYYY-MM-DD" },
++        hearing_date: str("hearing_notice, decision: YYYY-MM-DD"),
++        hearing_time: str("hearing_notice"),
++        led_by: str("hearing_notice, decision: who leads the hearing"),
++        led_by_involved: { type: "boolean", description: "hearing_notice: that person saw it, was hurt by it or made the complaint" },
++        suspended: { type: "boolean", description: "hearing_notice: stays home on full pay until the hearing" },
++        decided_already: { type: "boolean", description: "hearing_notice, retrenchment_notice: true when the owner has already made up their mind" },
++        outcome: { type: "string", enum: ["no_action", "written_warning", "final_warning", "dismissal_with_notice", "dismissal_without_notice"], description: "decision" },
++        reasons: str("decision: why, also why nothing less will do. retrenchment_notice: why the business may need fewer people"),
++        last_day: str("decision: last working day, YYYY-MM-DD"),
++        notice_text: str("decision: the notice period as Pulsar works it out, worked or paid"),
++        how_many: { type: "number", description: "retrenchment_notice" },
++        jobs: str("retrenchment_notice: which jobs"),
++        alternatives: str("retrenchment_notice: what was looked at to avoid it, and why not if not"),
++        selection: str("retrenchment_notice: how it is chosen who, such as length of service or skills"),
++        when: str("retrenchment_notice: when it would be"),
++        severance: str("retrenchment_notice: what is proposed; Pulsar works out the least"),
++        help: str("retrenchment_notice: help offered, such as time off to look for work"),
++        rehire: str("retrenchment_notice: whether they are asked first when there is work again"),
++        meeting: str("retrenchment_notice: day, time and place of the first talk"),
++        union: str("retrenchment_notice: a union with members in those jobs, or \"none\""),
++      },
++      ["kind"],
++    ),
++  },
+   {
+     name: "set_goal",
+     description: "Set the goal for this chat when the owner gives you one to finish. You keep working toward it until you mark it done.",
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -99,6 +99,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+   ],
+   // Sticks (patch 0109): the B-BBEE affidavit is mostly a tender's paper.
+   ["tenders", (name) => name.startsWith("tenders_") || name === "bbbee_affidavit"],
++  // Sticks (patch 0110)
++  ["employees and labour law", (name) => name === "labour_paper"],
+   // Sticks (patch 0032)
+   ["GitHub", (name) => name.startsWith("github_")],
+   // Sticks (patch 0040)
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -64,6 +64,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "set_duty",
+   "set_vat_number",
+   "bbbee_affidavit",
++  "labour_paper",
+   "list_automations",
+   "switch_on_automation",
+   "switch_off_automation",
+@@ -242,6 +243,7 @@ export const STICKS_TOOL_NAMES = [
+   "set_duty",
+   "set_vat_number",
+   "bbbee_affidavit",
++  "labour_paper",
+   "list_automations",
+   "switch_on_automation",
+   "switch_off_automation",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -394,6 +394,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "set_duty",
+   // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
+   "bbbee_affidavit",
++  // Sticks (patch 0110): the same, for a labour paper.
++  "labour_paper",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+   "list_automations",
+   "switch_on_automation",
+-- 
+2.43.0
+
