@@ -71,6 +71,7 @@ import { connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, un
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
+import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay } from "./credits-look.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
@@ -726,6 +727,24 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           { percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT) },
         )
       : undefined;
+  // A Stick looks up its business's credits (credits-look.ts, Ray 2026-12-24): check_credits, and the figures at the
+  // start of a turn that needs them. ownDay is set with the day limit below.
+  let ownDay: ((botId: string, now: Date) => Promise<OwnDay>) | undefined;
+  const creditsLook = new CreditsLook({
+    query: sql,
+    transport: (org) => (meterRuns ? orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket) : undefined),
+    day: async (botId, now) => ownDay?.(botId, now),
+    percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT),
+    somebodyAsked: async (botId, runId) => (await askerFor(botId, runId, false))?.covers(CREDITS_LOOK_TOOL) === true,
+  });
+  sticksRunNotes.push(creditsLook.note);
+  handles.app.get(CREDITS_LOOK_PATH, async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const stick = c.req.header("x-sticks-stick") ?? "";
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+    return c.json(await creditsLook.answer(stick, c.req.header("x-sticks-thread") ?? "", stepsOf(c.req.query("steps")), Boolean(c.req.header("x-sticks-requested-by"))));
+  });
   // Auto is a router (Ray 2026-12-06): when a run starts on the cheapest model, that model reads the user's task and
   // names the family to use (STICKS_AUTO_MODELS, cheapest first, provider/id). Off unless 2+ models and the gateway.
   {
@@ -1600,6 +1619,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       },
       env,
     });
+    ownDay = async (botId, now) => {
+      const s = await dayLimit.standing(botId, now, true);
+      const { state } = await kgStore.get(botId);
+      const max = settings.get().keepGoing.maxPerDay;
+      const counts = state.day === s.today && !(s.wentOnAt && s.wentOnAt.getTime() / 1000 > state.lastContinueAt);
+      return { limitUsd: DEFAULT_POLICY.maxSpendPerDay, spentUsd: s.spent, today: s.today, ...(max > 0 ? { rounds: { had: counts ? state.continuesToday : 0, max } } : {}) };
+    };
     askAnswerHooks.push((input) => dayLimit.answer(input));
     sticksTurnSteers.push((run) => dayLimit.steer(run));
     runFinishedHooks.push(dayLimit.finished);
@@ -1763,7 +1789,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!shouldGuard(prompt, lastUser ? blocksText(lastUser.blocks) : "")) return;
       const reply = blocksText(last.blocks);
       const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const sources = [instructions, prompt, ...recent.slice(Math.max(own, 0) + 1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
+      const sources = [instructions, prompt, creditsLook.toldIn(e.threadId), ...recent.slice(Math.max(own, 0) + 1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
       const bad = uncalculatedNumbers(reply, sources);
       if (!bad.length) return;
       await queueFollowUp(e, run.userId, numberGuardPrompt(bad), 0);
@@ -3027,7 +3053,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const decision = jobApproval(est, { operator, buyLimit: (limits as { buy?: number }).buy, allowedCard });
           await sql(HARNESS_EVENTS_TABLE_SQL, []);
           void safeRecorder(sql)({ kind: "big_job", stick: stickId, thread: threadId, tool, reason: decision.ok ? `allowed by ${decision.by}` : `asking ${decision.ask}`, detail: { ...est } });
-          if (!decision.ok) return c.json({ error: decision.reply, estimate: est }, 409);
+          if (!decision.ok) {
+            const asked = (await askerFor(stickId, body.run_id, body.someone_else !== false))?.covers(CREDITS_LOOK_TOOL) === true;
+            return c.json({ error: decision.reply + (await creditsLook.bigJobWords(stickId, threadId, est.calls, asked)), estimate: est }, 409);
+          }
         }
       }
       const r = stickToolRequest(String(body.tool ?? ""), body.args, { stickId, threadId }, await approvedPlugins(sql));
@@ -3178,6 +3207,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (person) extra.push(...[...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)].filter((tool) => !person.covers(tool)));
     // Nor does it start work that would go on after the owner switches it off (patch 0096).
     if (person) extra.push(...NEW_WORK_TOOLS.filter((tool) => !person.covers(tool)));
+    // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
+    if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
     return c.json({ hidden });
   });
