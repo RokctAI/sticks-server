@@ -85,7 +85,7 @@ export async function ensureSeniorChiefOfStaff(query: SqlQuery, spaceId: string,
     return found[0];
   }
   const stick = { id: randomUUID(), spaceId, userId: ownerUserId };
-  const named = namedStick(SENIOR_CHIEF_ROLE, SENIOR_CHIEF_PURPOSE, SENIOR_CHIEF_INSTRUCTIONS);
+  const named = await namedStick(query, ownerUserId, SENIOR_CHIEF_ROLE, SENIOR_CHIEF_PURPOSE, SENIOR_CHIEF_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
