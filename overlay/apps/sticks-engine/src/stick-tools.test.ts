@@ -74,6 +74,16 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     expect(calculate(r.body!.expression, r.body!.places, {}).result).toBe("232.58");
   });
 
+  it("the credits look-up reaches every Stick run: always listed, no approval, reads only", () => {
+    expect(isDeferredTool("check_credits")).toBe(false);
+    expect(toolRequiresApproval("check_credits", false)).toBe(false);
+    expect(outsideRunToolRequiresApproval("webhook", "check_credits")).toBe(false);
+    expect(toolResultTaintsRun("check_credits")).toBe(false);
+    expect(hiddenStickTools(none)).not.toContain("check_credits");
+    const r = stickToolRequest("check_credits", { steps: 80, stick: "other" }, ids, none);
+    expect(r).toEqual({ plugin: "credits-look", method: "GET", path: "/internal/credits/look?steps=80&stick=stick_1&thread=thread_1" });
+  });
+
   it("stick and chat come from the run; ids the model sends are replaced", () => {
     const r = stickToolRequest("set_goal", { goal: "Send the quote", thread_id: "someone_else", stick_id: "other" }, ids, none);
     expect(r).toEqual({ plugin: "goal", method: "POST", path: "/internal/goal", body: { goal: "Send the quote", stick_id: "stick_1", thread_id: "thread_1" } });

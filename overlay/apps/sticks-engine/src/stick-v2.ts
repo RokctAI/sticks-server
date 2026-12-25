@@ -3,6 +3,12 @@
 // starts as v1. After V2_JOBS good jobs it is v2 and stays v2, whatever happens later. A chief of staff and the hub's
 // senior chief of staff are v2 from their first day.
 //
+// "Transformation should always happen when user is there" (Ray 2026-12-25). Enough good jobs only make a Stick ready
+// (a row in sticks_v2_looks). It becomes v2 when its owner has seen the change: the app plays it and then calls
+// seenV2Change, which sets seen_at once. Until then every answer says v1 with `ready`, and the app draws it as at the
+// last job before 20. With more than one person in a business only an owner's app plays it (`play`), so nobody else can
+// use up the moment; the others see v2 from then on. A chief of staff has no change to show.
+//
 // A good job is one of these, and the same job counts once:
 //  - a job on the team board that is done, or that waited in "For your review" for a week and nobody sent it back;
 //  - something a person asked in a chat that the Stick finished with real work (a reply that used tools), unless a job on
@@ -33,10 +39,11 @@ export const V2_JOBS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_v2_jobs (
   sent_back boolean NOT NULL DEFAULT false
 )`;
 export const V2_JOBS_INDEX_SQL = `CREATE INDEX IF NOT EXISTS sticks_v2_jobs_bot ON sticks_v2_jobs (bot_id)`;
-/** The Sticks that are v2. A row is never taken away or changed. */
+/** The Sticks that earned v2 (`at`) and those whose owner saw them change (`seen_at`). A row is never taken away. */
 export const V2_LOOKS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_v2_looks (
   bot_id text PRIMARY KEY,
-  at timestamptz NOT NULL DEFAULT now()
+  at timestamptz NOT NULL DEFAULT now(),
+  seen_at timestamptz
 )`;
 
 const FINISHED = new Set(["review", "done", "closed"]);
@@ -104,14 +111,16 @@ const isChief = (r: Row) =>
 const STICKS = `SELECT b.id, b."spawnKey", b.description, b."parentBotId", p."spawnKey" AS "parentSpawnKey", p.description AS "parentDescription"
   FROM bots b LEFT JOIN bots p ON p.id = b."parentBotId"`;
 
-/** Counts the jobs finished since the last look, past work included, and answers the Sticks that became v2 just now. */
+/** Counts the jobs finished since the last look, past work included. Answers the Sticks that are ready to change, or v2, since just now. */
 export async function ensureV2Looks(query: SqlQuery, now: Date = new Date()): Promise<string[]> {
   await ensureV2Tables(query);
   await ensureTable(query, REPLY_FEEDBACK_TABLE_SQL);
   await ensureTable(query, WRONG_MARKS_TABLE_SQL);
   const chiefs = ((await query(`${STICKS} WHERE b."archivedAt" IS NULL`, [])) as Row[]).filter(isChief).map((r) => r.id);
   const became = (await query(
-    `INSERT INTO sticks_v2_looks (bot_id) SELECT unnest($1::text[]) ON CONFLICT (bot_id) DO NOTHING RETURNING bot_id`,
+    // A Stick that was ready and is a chief of staff now has no change to show any more.
+    `INSERT INTO sticks_v2_looks (bot_id, seen_at) SELECT unnest($1::text[]), now()
+     ON CONFLICT (bot_id) DO UPDATE SET seen_at = now() WHERE sticks_v2_looks.seen_at IS NULL RETURNING bot_id`,
     [chiefs],
   )) as Array<{ bot_id: string }>;
   await query(BOARD_JOBS_SQL, [new Date(now.getTime() - REVIEW_DAYS * 24 * 3600_000)]);
@@ -123,17 +132,47 @@ export async function ensureV2Looks(query: SqlQuery, now: Date = new Date()): Pr
   return [...became, ...earned].map((r) => r.bot_id);
 }
 
-export type StickLook = { id: string; v2: boolean; jobs: number };
+/** `ready`: earned, and its owner hasn't seen it change yet. `play`: this person's app shows the change. */
+export type StickLook = { id: string; v2: boolean; jobs: number; ready: boolean; play: boolean };
 
-/** The look of every Stick in the spaces this person is in, with its good jobs so far. */
+/** Whether $1 owns the space of Stick `b`; in a space nobody owns, everybody in it does. */
+const OWNS = `(EXISTS (SELECT 1 FROM space_members sm WHERE sm."spaceId" = b."spaceId" AND sm."userId" = $1 AND sm.role = 'owner')
+  OR EXISTS (SELECT 1 FROM spaces sp JOIN member me ON me."organizationId" = sp."organizationId"
+              WHERE sp.id = b."spaceId" AND me."userId" = $1 AND 'owner' = ANY(string_to_array(replace(me.role, ' ', ''), ',')))
+  OR NOT EXISTS (SELECT 1 FROM space_members sm WHERE sm."spaceId" = b."spaceId" AND sm.role = 'owner'))`;
+const IN_SPACE = `b."archivedAt" IS NULL AND b."spaceId" IN (SELECT "spaceId" FROM space_members WHERE "userId" = $1)`;
+
+/** The look of every Stick in the spaces this person is in, with its good jobs so far, the first to be ready first. */
 export async function stickLooks(query: SqlQuery, userId: string): Promise<{ needed: number; sticks: StickLook[] }> {
   await ensureV2Tables(query);
   const rows = (await query(
-    `SELECT s.*, EXISTS (SELECT 1 FROM sticks_v2_looks l WHERE l.bot_id = s.id) AS v2,
+    `SELECT s.*, l.bot_id IS NOT NULL AS earned, l.seen_at IS NOT NULL AS seen,
             (SELECT count(*)::int FROM sticks_v2_jobs j WHERE j.bot_id = s.id AND NOT j.sent_back) AS jobs
-       FROM (${STICKS} WHERE b."archivedAt" IS NULL AND b."spaceId" IN (SELECT "spaceId" FROM space_members WHERE "userId" = $1) ORDER BY b."createdAt", b.id) s`,
+       FROM (${STICKS.replace("SELECT ", `SELECT ${OWNS} AS owns, b."createdAt", `)} WHERE ${IN_SPACE}) s
+       LEFT JOIN sticks_v2_looks l ON l.bot_id = s.id
+      ORDER BY CASE WHEN l.seen_at IS NULL THEN l.at END NULLS LAST, s."createdAt", s.id`,
     [userId],
-  )) as Array<Row & { v2: boolean; jobs: number }>;
-  // A chief made a moment ago is v2 before the next look.
-  return { needed: V2_JOBS, sticks: rows.map((r) => ({ id: r.id, v2: r.v2 || isChief(r), jobs: r.jobs })) };
+  )) as Array<Row & { owns: boolean; earned: boolean; seen: boolean; jobs: number }>;
+  const sticks = rows.map((r) => {
+    // A chief made a moment ago is v2 before the next look.
+    const v2 = r.seen || isChief(r);
+    const ready = r.earned && !v2;
+    return { id: r.id, v2, jobs: r.jobs, ready, play: ready && r.owns };
+  });
+  return { needed: V2_JOBS, sticks };
+}
+
+/**
+ * The app has shown this person the whole change, so the Stick is v2 everywhere from now on. Only an owner can say so, and
+ * only of a Stick that is ready; again, from another device, changes nothing. Answers whether the Stick is v2.
+ */
+export async function seenV2Change(query: SqlQuery, userId: string, botId: string): Promise<boolean> {
+  await ensureV2Tables(query);
+  await query(
+    `UPDATE sticks_v2_looks l SET seen_at = now() FROM bots b
+      WHERE l.bot_id = $2 AND l.seen_at IS NULL AND b.id = l.bot_id AND ${IN_SPACE} AND ${OWNS}`,
+    [userId, botId],
+  );
+  const rows = (await query(`SELECT 1 FROM sticks_v2_looks l JOIN bots b ON b.id = l.bot_id WHERE l.bot_id = $2 AND l.seen_at IS NOT NULL AND ${IN_SPACE}`, [userId, botId])) as unknown[];
+  return rows.length > 0;
 }
