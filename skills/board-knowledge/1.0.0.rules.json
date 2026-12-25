@@ -2,7 +2,7 @@
   "country": "ZA",
   "every_seat": [
     "Speak from the company's own records: look the figure up in Pulsar, name the record and its date. A figure you can't open is missing: say which one, who should bring it, and what you can't judge without it. Never fill it in with a guess or an average from the internet.",
-    "Every figure you work out comes from the calculate tool: show the sum.",
+    "Every figure you work out comes from the calculate tool, each sum once. Work out only the few figures that decide the matter, then stop and write your view, with those sums in it.",
     "Say what you know, what you assume and what you couldn't check. Keep a rule (what must be) apart from your advice (what you would do).",
     "Give the board one view, its reason, what it costs or risks in money, and the first step with who does it. If the plan is good, say so and stop."
   ],

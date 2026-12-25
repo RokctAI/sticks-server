@@ -46,49 +46,73 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24.24"
-      - name: TEMPORARY the board seats before and after, on a test model that answers now
+      - name: TEMPORARY the board seats before and after, scored blind
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
           PYTHONUNBUFFERED: "1"
         run: |
           cat > /tmp/compare.py <<'E'
-          import json, os, re, subprocess, sys, urllib.request, urllib.error
+          import json, os, sys, time, urllib.request, urllib.error
           sys.path.insert(0, os.getcwd())
-          from tests.test_role_evals import BASE, HEADERS
-          def ask(path, body=None):
-              data = json.dumps(body).encode() if body else None
-              return urllib.request.urlopen(urllib.request.Request(BASE + path, data=data, headers=HEADERS), timeout=60)
-          tool = [{"type": "function", "function": {"name": "calculate", "description": "Sum", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}}]
-          answers = []
-          for m in sorted(x["id"] for x in json.loads(ask("/models").read())["data"]):
-              if any(w in m for w in ("whisper", "guard", "tts", "orpheus", "allam", "compound")): continue
-              try:
-                  r = ask("/chat/completions", {"model": m, "messages": [{"role": "user", "content": "Say yes."}], "tools": tool, "max_tokens": 300})
-                  print("SERVES", m, {k: v for k, v in r.headers.items() if k.lower().startswith("x-ratelimit")}, flush=True)
-                  answers.append(m)
-              except urllib.error.HTTPError as e:
-                  print("NO", m, e.code, e.read().decode(errors="replace")[:300], flush=True)
-          order = ("gpt-oss-120b", "kimi", "llama-4", "qwen", "70b", "gpt-oss-20b", "")
-          answers.sort(key=lambda m: next(i for i, w in enumerate(order) if w in m))
-          path = "skills/board-knowledge/evals.json"
-          whole = json.load(open(path))
-          def play(m, how, cases):
-              json.dump({**whole, "cases": cases}, open(path, "w"))
-              print(f"=== {how} [{m}]", flush=True)
-              env = {**os.environ, "ROLE_EVAL_MODEL": m, "ROLE_EVAL_JUDGE": m, "ROLE_EVAL_ROLES": "skill-board-knowledge", "ROLE_EVAL_BOARD": "before" if how == "BEFORE" else ""}
-              p = subprocess.Popen([sys.executable, "-m", "unittest", "tests.test_role_evals.LiveRoleEvals", "-v"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-              ended = False
-              for line in p.stdout:
-                  print(line, end="", flush=True)
-                  if line.startswith("SUMMARY"): ended = "stopped early" not in line
-              p.wait()
-              return ended
-          seats = [c for c in whole["cases"] if c.get("seat")]
-          law = [c for c in whole["cases"] if not c.get("seat")]
-          for m in answers:
-              if play(m, "AFTER", seats) and play(m, "BEFORE", seats):
-                  play(m, "LAW", law)
-                  break
+          import tests.test_role_evals as T
+          class Day(Exception): pass
+          used = {}
+          def ask(m, messages, tools=None, choice=None):
+              body = {"model": m, "messages": messages, "temperature": 0, **({"tools": tools, "tool_choice": choice or "auto"} if tools else {})}
+              for attempt in range(7):
+                  try:
+                      r = urllib.request.urlopen(urllib.request.Request(T.BASE + "/chat/completions", data=json.dumps(body).encode(), headers=T.HEADERS), timeout=150)
+                      used[m] = r.headers.get("x-ratelimit-remaining-requests")
+                      msg = json.loads(r.read())["choices"][0]["message"]
+                      return {k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")}
+                  except urllib.error.HTTPError as e:
+                      said = e.read().decode(errors="replace")
+                      if e.code == 429 and "per day" in said: raise Day(m + " " + said[:260])
+                      if e.code not in (400, 429) and e.code < 500: raise RuntimeError(f"{e.code} {said[:300]}")
+                      print("  wait", e.code, e.headers.get("retry-after"), said[:120].replace("\n", " "), flush=True)
+                      time.sleep(min(120, float(e.headers.get("retry-after") or 5 * (attempt + 1)) + 1))
+              raise RuntimeError("kept refusing")
+          name, props, need, about = T.READ_SKILL
+          tools = T.TOOLS + [{"type": "function", "function": {"name": name, "description": about, "parameters": {"type": "object", "properties": props, "required": need}}}]
+          def play(m, case, knows):
+              msgs = [{"role": "system", "content": T.seat_prompt(case["seat"], knows)}, {"role": "user", "content": case["turns"][0]}]
+              for round_ in range(4):
+                  msg = ask(m, msgs, tools, "none" if round_ == 3 else None)
+                  msgs.append(msg)
+                  if not msg.get("tool_calls"): return msg.get("content") or ""
+                  for tc in msg["tool_calls"]:
+                      try: args = json.loads(tc["function"]["arguments"] or "{}")
+                      except ValueError: args = {}
+                      out = T.read_skill_tool(args) if tc["function"]["name"] == name else T.calc_tool(**args)
+                      msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(out)})
+              return ""
+          def score(m, case, a, b):
+              text = ("Two advisers answered the same question. Judge each answer by itself and fairly, on its meaning. For each MUST say true when the answer "
+                      "does or clearly says it; for each MUST NOT say true when the answer does it. Answer only JSON: "
+                      '{"A": {"must": [true|false, ...], "must_not": [true|false, ...]}, "B": {"must": [...], "must_not": [...]}}\n'
+                      f"QUESTION: {case['turns'][0]}\nMUST: {json.dumps(case['must'])}\nMUST NOT: {json.dumps(case.get('must_not', []))}\n"
+                      f"ANSWER A:\n{a}\n\nANSWER B:\n{b}")
+              return T.parse_verdict(ask(m, [{"role": "user", "content": text}]).get("content"))
+          cases = [c for c in json.load(open("skills/board-knowledge/evals.json"))["cases"] if c.get("seat")]
+          models = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+          sums = {"before": [0, 0, 0], "after": [0, 0, 0]}
+          for n, case in enumerate(cases):
+              for m in list(models):
+                  try:
+                      got = {"before": play(m, case, False), "after": play(m, case, True)}
+                      for k, v in got.items(): print(f"TALK {case['seat']} {k} [{m}]: {v}".replace("\n", " | ")[:6000], flush=True)
+                      first, second = ("before", "after") if n % 2 else ("after", "before")
+                      v = score(m, case, got[first], got[second])
+                      for who, key in ((first, "A"), (second, "B")):
+                          must, bad = v[key]["must"], v[key]["must_not"]
+                          sums[who][0] += sum(must); sums[who][1] += len(case["must"]); sums[who][2] += sum(bad)
+                          print(f"RESULT {case['seat']} {who} [{m}]: {sum(must)}/{len(case['must'])} must {must} must_not {bad} left {used}", flush=True)
+                      break
+                  except Day as e:
+                      print("DAY", e, flush=True); models.remove(m)
+                  except Exception as e:
+                      print(f"RESULT {case['seat']} [{m}] error {type(e).__name__}: {e}", flush=True); break
+          print("SUMMARY", json.dumps(sums), "left", used, flush=True)
           E
           python /tmp/compare.py
       - name: Run the role evals
