@@ -30,7 +30,6 @@ describe("every Stick has a name of its own", () => {
   type Owner = { cookie: string; userId: string; spaceId: string; orgId: string };
   let ray: Owner;
   let other: Owner;
-  let runs = 0;
 
   const rpc = async <T>(who: Owner, procedure: string, json: unknown): Promise<T> => {
     const res = await handles.app.request(`/rpc/${procedure}`, {
@@ -68,12 +67,20 @@ describe("every Stick has a name of its own", () => {
     (await rpc<{ id: string }>(who, "bots/create", { name, title: "", description, instructions: `You are ${name}.` })).id;
   const stick = async (id: string) =>
     ((await handles.sql(`SELECT name, description, instructions FROM bots WHERE id = $1`, [id])) as Array<{ name: string; description: string; instructions: string }>)[0]!;
+  const chiefOf = (who: Owner) => prisma.bot.findFirstOrThrow({ where: { spaceId: who.spaceId, parentBotId: null, name: { startsWith: "First of" } } });
+  /** The run in which a Stick hires. */
+  const runOf = async (botId: string): Promise<string> => {
+    const thread = await prisma.thread.findFirstOrThrow({ where: { botId } });
+    const ids = { spaceId: thread.spaceId, userId: thread.userId, botId, threadId: thread.id };
+    const task = await prisma.task.create({ data: { ...ids, prompt: "Hire.", status: "running" } });
+    return (await prisma.run.create({ data: { ...ids, taskId: task.id, trigger: "user", status: "running", startedAt: new Date() } })).id;
+  };
   /** What a Stick's spawn_bot does, in this person's space. */
   const hire = async (who: Owner, ask: { name: string; description: string; instructions?: string; ownersName?: boolean; runId?: string }) => {
-    const chief = await prisma.bot.findFirstOrThrow({ where: { spaceId: who.spaceId, parentBotId: null } });
+    const chief = await chiefOf(who);
     const made = await spawnBot(
       { prisma, jobs: handles.jobs },
-      { spawnedBy: { id: chief.id, name: chief.name, spaceId: who.spaceId, userId: who.userId }, runId: ask.runId ?? `run-${(runs += 1)}`, ...ask },
+      { spawnedBy: { id: chief.id, name: chief.name, spaceId: who.spaceId, userId: who.userId }, ...ask, runId: ask.runId ?? (await runOf(chief.id)) },
     );
     if ("error" in made) throw new Error(made.error);
     return made;
@@ -160,7 +167,7 @@ describe("every Stick has a name of its own", () => {
   });
 
   it("a hire that is tried again finds the Stick it made", async () => {
-    const ask = { name: "Nomvula", description: "Driver (She/her)", runId: "same-run" };
+    const ask = { name: "Nomvula", description: "Driver (She/her)", runId: await runOf((await chiefOf(ray)).id) };
     const one = await hire(ray, ask);
     const two = await hire(ray, ask);
     expect(two).toMatchObject({ botId: one.botId, name: one.name, duplicate: true });
