@@ -24,6 +24,7 @@ import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { grantMessageEditsToRuntime, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
+import { lastResults } from "./last-results.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
 import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, prismaNoteReader, routineOfferBot } from "./routine-offers.js";
@@ -2037,6 +2038,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const { id } = (await c.req.json().catch(() => ({}))) as { id?: unknown };
       if (typeof id !== "string" || !id) return c.json({ error: "id is needed" }, 400);
       return c.json({ v2: await seenV2Change(sql, user, id) });
+    });
+    // GET /internal/last-results: what each Stick the signed-in person sees finished last, for the app's home (last-results.ts).
+    handles.app.get("/internal/last-results", async (c) => {
+      const { user } = await ownerOrgOfSession(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ results: await lastResults(sql, user) });
     });
     // What each board sitting cost, in credits (Ray 2026-12-12), for the Usage page. Owner or member of the space.
     // Instruction offers (instruction-offers.ts, Ray 2026-12-12): the open card for one Stick, and the owner's answer.
