@@ -126,14 +126,14 @@ describe("the chief of staff of a business made without the onboarding chat", ()
     await signIn("cortex", RAY, "Sticks Admin", PLATFORM);
     const team = (await sticks("cortex")) as Array<Awaited<ReturnType<typeof sticks>>[number] & { parentBotId: string | null }>;
     const role = (r: string) => team.find((b) => b.description.startsWith(`${r}\n`))!;
-    expect(team.map((b) => b.description.split("\n")[0]).sort()).toEqual(["Chief of staff", "Designer", "Dev lead", "Developer", "Portfolio and content", "Reliability engineer"]);
+    expect(team.map((b) => b.description.split("\n")[0]).sort()).toEqual(["Chief of staff", "Designer", "Dev lead", "Developer", "Marketer", "Portfolio and content", "Reliability engineer"]);
     const chief = role("Chief of staff");
     expect(await isChiefOfStaff(handles.sql, chief.id)).toBe(true);
     expect(chief.instructions).toContain("Cortex Agency");
     expect(chief.instructions).not.toContain(WORKING_HOURS_ASK);
     expect(role("Developer").parentBotId).toBe(role("Dev lead").id);
-    for (const r of ["Dev lead", "Designer", "Reliability engineer", "Portfolio and content"]) expect(role(r).parentBotId).toBe(chief.id);
-    expect(new Set(team.map((b) => b.name)).size).toBe(6);
+    for (const r of ["Dev lead", "Designer", "Marketer", "Reliability engineer", "Portfolio and content"]) expect(role(r).parentBotId).toBe(chief.id);
+    expect(new Set(team.map((b) => b.name)).size).toBe(7);
     const duty = new DutyStore(handles.sql);
     for (const b of team) {
       expect(b.userId).toBe(`cortex/${RAY}`);
@@ -148,7 +148,7 @@ describe("the chief of staff of a business made without the onboarding chat", ()
     await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [role("Portfolio and content").id]);
     await handles.sql(`DELETE FROM bots WHERE id = $1`, [role("Developer").id]);
     await signIn("cortex", RAY, "Sticks Admin", PLATFORM);
-    expect(await sticks("cortex")).toHaveLength(5);
+    expect(await sticks("cortex")).toHaveLength(6);
     // A member the plan gets later joins the team that stands.
     await handles.sql(`DELETE FROM sticks_preset_made WHERE key = 'developer'`);
     await signIn("cortex", RAY, "Sticks Admin", PLATFORM);
@@ -164,6 +164,8 @@ describe("the chief of staff of a business made without the onboarding chat", ()
       const team = await sticks(tenant);
       expect(team.map((b) => b.description.split("\n")[0]).sort()).toEqual(roles);
       expect(team.find((b) => b.description.startsWith("Chief of staff"))!.instructions).toContain(WORKING_HOURS_ASK);
+      // Cortex does the marketing, and the chief is the one who briefs it.
+      expect(team.find((b) => b.description.startsWith("Chief of staff"))!.instructions).toContain("Cortex Agency");
       const duty = new DutyStore(handles.sql);
       for (const b of team.filter((x) => !x.description.startsWith("Chief of staff"))) expect((await duty.get(b.id)).source).toBe("company");
     }
