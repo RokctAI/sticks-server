@@ -134,6 +134,7 @@ export const KEEP_GOING_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_keep_goin
   enabled boolean NOT NULL DEFAULT true,
   state jsonb NOT NULL DEFAULT '{}'::jsonb,
   last_outcome text,
+  helper_waits jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at timestamptz NOT NULL DEFAULT now()
 )`;
 

@@ -167,9 +167,8 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     await start();
     expect(await settleTenderAsks(deps())).toBe(2);
     expect(await onHome("hub", "senior")).toEqual({ words: "", dot: false, waiting: false });
-    expect(await onHome("hub", "lead")).toEqual({ words: expect.stringContaining("I found a tender"), dot: true, waiting: true });
+    expect(await onHome("hub", "lead")).toEqual({ words: "2 opportunities for you", dot: true, waiting: true });
     expect(await cards()).toEqual(["lead:bridge:null", "lead:road:null"]);
-    expect((await onHome("hub", "lead")).words).toContain("bridge");
     // A tap on a phone that still showed the old card does nothing here and is no answer.
     expect(await answerTenderAsk(deps(), { spaceId: sticks.senior!.spaceId, runId: double.runId, messageId: double.messageId, answeredByUserId: sticks.senior!.userId, answer: "accept" })).toBe(false);
     expect(answers).toEqual([]);
@@ -185,7 +184,8 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
   it("the daily round brings what is new to the lead alone, naming the business", async () => {
     expect(await raiseTenderAsks(deps(), { day: "2026-12-24", hour: 9 })).toBe(2);
     expect(await cards()).toEqual(["lead:bridge:null", "lead:fence:null", "lead:road:null", "lead:seed-fund:null"]);
-    expect((await onHome("hub", "lead")).words).toMatch(/^I found a (tender|grant) that fits Sticks Platforms: /);
+    // Ray 2026-12-24: several of them never say which kind; he saw a grant, and then a tender opened.
+    expect((await onHome("hub", "lead")).words).toBe("4 opportunities for you");
     expect((await onHome("hub", "senior")).waiting).toBe(false);
     expect(await raiseTenderAsks(deps(), { day: "2026-12-25", hour: 9 })).toBe(0);
   });
@@ -204,7 +204,7 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     );
     await ensureStickSetup(handles.sql, sticks.acme, now, { SANDBOX_PROVIDER: "fake" });
     expect(await raiseTenderAsks(deps(), { day: "2026-12-27", hour: 9 })).toBe(3);
-    expect((await onHome("acme", "acme")).words).toMatch(/ that fits Acme: /);
+    expect((await onHome("acme", "acme")).words).toBe("3 opportunities for you");
 
     const road = ((await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND slug = 'road'`, [sticks.lead!.id])) as Array<{ run_id: string; message_id: string }>)[0]!;
     await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: road.run_id, messageId: road.message_id, answeredByUserId: sticks.lead!.userId, answer: "decline" });
@@ -224,6 +224,21 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     await ensureStickSetup(handles.sql, sticks.next, now, { SANDBOX_PROVIDER: "fake" });
     expect(await settleTenderAsks(deps())).toBe(3);
     expect((await cards()).filter((c) => !c.startsWith("lead"))).toEqual(["next:fence:null", "next:road:null", "next:seed-fund:null"]);
-    expect(await onHome("acme", "next")).toEqual({ words: expect.stringMatching(/ that fits Acme: /), dot: true, waiting: true });
+    expect(await onHome("acme", "next")).toEqual({ words: "3 opportunities for you", dot: true, waiting: true });
+  });
+
+  it("the home counts down as he answers, and the last one says what it is, also when a newer card is answered", async () => {
+    const decline = async (slug: string) => {
+      const [ask] = (await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND slug = $2`, [sticks.lead!.id, slug])) as Array<{ run_id: string; message_id: string }>;
+      await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: ask!.run_id, messageId: ask!.message_id, answeredByUserId: sticks.lead!.userId, answer: "decline" });
+    };
+    expect((await onHome("hub", "lead")).words).toBe("3 opportunities for you");
+    await decline("seed-fund");
+    expect((await onHome("hub", "lead")).words).toBe("2 opportunities for you");
+    await decline("fence");
+    expect(await onHome("hub", "lead")).toMatchObject({ words: expect.stringMatching(/^I found a tender .*bridge/), waiting: true });
+    // What the Stick says after it keeps its place, though one still waits.
+    await deps().postNote(sticks.lead!, "Your invoice was paid.");
+    expect((await onHome("hub", "lead")).words).toBe("Your invoice was paid.");
   });
 });

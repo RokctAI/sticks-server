@@ -331,6 +331,8 @@ export async function collectRoutineOffers(
 type OfferRow = { id: string; bot_id: string; app: string; jobs: Job[] | string; timezone: string; created_at: Date | string };
 const jobsOf = (r: Pick<OfferRow, "jobs">): Job[] => (typeof r.jobs === "string" ? (JSON.parse(r.jobs) as Job[]) : r.jobs);
 
+const offerOf = (r: OfferRow, label: (app: string) => string): RoutineOffer => ({ id: r.id, botId: r.bot_id, app: r.app, label: label(r.app), jobs: jobsOf(r), at: new Date(r.created_at).toISOString() });
+
 /** The oldest open offer of one Stick, if any; the next one shows once it is answered. */
 export async function openRoutineOffer(query: SqlQuery, botId: string, label: (app: string) => string): Promise<RoutineOffer | null> {
   await ensureTables(query);
@@ -338,8 +340,18 @@ export async function openRoutineOffer(query: SqlQuery, botId: string, label: (a
     `SELECT id, bot_id, app, jobs, timezone, created_at FROM sticks_routine_offers WHERE bot_id = $1 AND decision IS NULL ORDER BY created_at ASC, id ASC LIMIT 1`,
     [botId],
   )) as OfferRow[];
-  const r = rows[0];
-  return r ? { id: r.id, botId: r.bot_id, app: r.app, label: label(r.app), jobs: jobsOf(r), at: new Date(r.created_at).toISOString() } : null;
+  return rows[0] ? offerOf(rows[0], label) : null;
+}
+
+/** The oldest open offer of each Stick in a space, as `openRoutineOffer` gives it, the oldest first. */
+export async function openRoutineOffers(query: SqlQuery, spaceId: string, label: (app: string) => string): Promise<RoutineOffer[]> {
+  await ensureTables(query);
+  const rows = (await query(
+    `SELECT DISTINCT ON (o.bot_id) o.id, o.bot_id, o.app, o.jobs, o.timezone, o.created_at FROM sticks_routine_offers o JOIN bots b ON b.id = o.bot_id
+      WHERE b."spaceId" = $1 AND b."archivedAt" IS NULL AND o.decision IS NULL ORDER BY o.bot_id, o.created_at ASC, o.id ASC`,
+    [spaceId],
+  )) as OfferRow[];
+  return rows.map((r) => offerOf(r, label)).sort((a, b) => a.at.localeCompare(b.at));
 }
 
 /** Which Stick an offer belongs to, for the route's ownership check. */
