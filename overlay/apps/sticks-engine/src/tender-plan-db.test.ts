@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { asSystem } from "../../../packages/db/src/database/row-security.ts";
+import { asSystem, runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
@@ -106,7 +106,7 @@ describe("a Stick's plan reaches the project of a tender its owner accepted", ()
     const store = tenderAskStore({ prisma: handles.prisma, realtime: { publish: async () => {} } as never, enqueue: async () => {} });
     const { text, detail, tender } = tenderAskText(kind, { slug, title: "Fix the road", closing_date: "2027-01-28" });
     const lead = { id: b.stick, spaceId: b.tenant.spaceId, userId: b.owner };
-    const card = (await store.postAsk(lead, text, detail, tender))!;
+    const card = (await runAsSystem("test", () => store.postAsk(lead, text, detail, tender)))!;
     await handles.sql(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1, $2, $3, $4, $5)`, [b.stick, kind, slug, card.runId, card.messageId]);
     const input = { spaceId: b.tenant.spaceId, runId: card.runId, messageId: card.messageId, answeredByUserId: b.owner, answer: "accept" };
     let taken = false;
