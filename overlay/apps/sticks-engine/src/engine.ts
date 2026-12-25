@@ -67,7 +67,7 @@ import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } f
 import { PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
-import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, LOOK_EVERY_MS, missingNeeds, missingNote, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
+import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingNeeds, missingNote, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -2702,7 +2702,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
         askAnswerHooks.push((input) => answerConnectCard(connectDeps, input));
         const connectLook = once(() => connectPass(connectDeps).then(() => undefined, (error) => logger.error("connect card pass failed", error)));
-        setInterval(() => void connectLook(), LOOK_EVERY_MS).unref();
+        setInterval(() => void connectLook(), CONNECT_LOOK_MS).unref();
         /** Who asked, when it is a person's own ask: not a check or a brief the engine scheduled, which opens less. */
         const ownAsk = async (stick: string, runId: unknown, someoneElse: boolean) => {
           const asked = typeof runId === "string" && runId ? await askerOfRun(askerDeps, stick, runId, someoneElse) : undefined;

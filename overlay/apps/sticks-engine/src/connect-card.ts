@@ -27,7 +27,7 @@ export const SIGN_IN: readonly string[] = [...MAIL_APPS, "google_calendar", "goo
 export const CONNECT_TASK = "An app isn't connected (posted without a model turn)";
 export const GO_ON = { id: "go_on", label: "Go on without it" } as const;
 export const NOT_NOW = { id: "not_now", label: "Not now" } as const;
-export const LOOK_EVERY_MS = 60_000;
+export const CONNECT_LOOK_MS = 60_000;
 /** How long a no holds in a chat, and how long a routine leaves the same card alone. */
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
