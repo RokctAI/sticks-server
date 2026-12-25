@@ -60,8 +60,7 @@ describe("what a notification may do with a question", () => {
     const args = { to: mail.to, subject: mail.subject, body: mail.body };
     const plain = real("gmail_send", args);
     const withFile = real("email_send", { ...args, attachments: ["quote.pdf"], cc: "boss@example.com" });
-    console.log("REAL", JSON.stringify([plain, withFile, real("pulsar_submit", { area: "accounts", doctype: "Payment Entry", name: "PE-1" })]));
-    expect(may(plain)).toEqual([true, false]);
+    expect(may(plain), JSON.stringify(plain)).toEqual([true, false]);
     expect(may(withFile)).toEqual([false, false]);
     expect(may(real("pulsar_submit", { area: "accounts", doctype: "Payment Entry", name: "PE-1" }))).toEqual([false, false]);
   });

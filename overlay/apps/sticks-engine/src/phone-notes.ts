@@ -39,6 +39,9 @@ const has = (b: Block, id: string) => Array.isArray(b.actions) && b.actions.some
 const KNOWN = new Set(["kind", "text", "detail", "detailFormat", "status", "approvalEffectId", "outgoingDraft", "app", "about", "actions"]);
 const PLAIN = new Set(["kind", "to", "subject", "body"]);
 
+/** Nothing to show: no words, no list, no file. */
+const empty = (v: unknown) => v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
+
 /** A detail that only repeats the draft: its values and their names, with nothing left over (a file, a copy to somebody). */
 function onlyTheDraft(detail: string, values: Block): boolean {
   let rest = detail;
@@ -61,7 +64,7 @@ export function phoneAsk(row: Pick<WaitingRow, "waiting" | "block">): PhoneAsk {
   };
   const v = isMap(b.outgoingDraft) ? b.outgoingDraft.values : undefined;
   if (!isMap(v) || (v.kind !== "email" && v.kind !== "message") || !has(b, "allow") || !has(b, "deny")) return ask;
-  if (Object.keys(b).some((k) => !KNOWN.has(k) && b[k] !== null && b[k] !== undefined) || Object.keys(v).some((k) => !PLAIN.has(k) && words(v[k]) !== "")) return ask;
+  if (Object.keys(b).some((k) => !KNOWN.has(k) && !empty(b[k])) || Object.keys(v).some((k) => !PLAIN.has(k) && !empty(v[k]))) return ask;
   const draft = { kind: v.kind, to: words(v.to), subject: words(v.subject), body: words(v.body) } as NonNullable<PhoneAsk["draft"]>;
   if (!draft.to || !draft.body || !onlyTheDraft(words(b.detail), v)) return ask;
   const all = [draft.to, draft.subject, draft.body].filter(Boolean).join("\n");

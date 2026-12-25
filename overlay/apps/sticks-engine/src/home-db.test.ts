@@ -239,9 +239,12 @@ describe("the website's home (agent queue item 480)", () => {
     const { space_id } = await org("epsilon");
     const mine = "epsilon/owner@example.com";
     const notes = async (bearer: string, query = "") => (await (await handles.app.request(`/internal/phone-notes${query}`, { headers: { authorization: `Bearer ${bearer}` } })).json()) as PhoneNotes;
+    const reasons: string[] = [];
     const tap = async (bearer: string, body: unknown) => {
       const res = await handles.app.request("/internal/phone-notes", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) });
-      return [res.status, ((await res.json()) as { error?: string }).error ?? "sent"];
+      const said = (await res.json()) as { error?: string; reason?: string };
+      if (said.reason) reasons.push(said.reason);
+      return [res.status, said.error ?? "sent"];
     };
     const [thandi, naledi] = [await stick(space_id, mine, "Thandi", "Sales"), await stick(space_id, mine, "Naledi", "Chief of staff")];
     const draft = { kind: "email", to: "orders@mokoena.example", subject: "Your quote", body: "Paving: R18,400." };
@@ -255,7 +258,7 @@ describe("the website's home (agent queue item 480)", () => {
     expect(await tap(admin, yes)).toEqual([409, "not_waiting"]);
     expect(await tap(owner, { ...yes, seal: "another" })).toEqual([409, "changed"]);
     // Two phones at the same moment: it goes out once.
-    expect((await Promise.all([tap(owner, yes), tap(owner, yes)])).map(([, said]) => said).sort()).toEqual(["not_waiting", "sent"]);
+    expect((await Promise.all([tap(owner, yes), tap(owner, yes)])).map(([, said]) => said).sort(), reasons.join(" | ")).toEqual(["not_waiting", "sent"]);
     expect(await tap(owner, yes)).toEqual([409, "not_waiting"]);
 
     // The morning brief: whose it is, and its words once it is there.
