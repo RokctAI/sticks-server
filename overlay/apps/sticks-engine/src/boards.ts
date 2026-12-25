@@ -77,8 +77,8 @@ export const ADVISORY_SEATS: Seat[] = [
     key: "funding",
     name: "Funding",
     card:
-      "You look for money the company could win or raise: grants, equity funders and tenders that fit it, and what the " +
-      "company needs ready to win them (compliance documents, track record). Say which one to go for and why.",
+      "You look for money the company could win or borrow: grants, tenders and loans that fit it, and what the company " +
+      "needs ready to get them (compliance documents, track record). Say which one to go for and why.",
   },
   {
     key: "sector",
@@ -88,6 +88,17 @@ export const ADVISORY_SEATS: Seat[] = [
       "sector run, what this company does differently, and the one change that would matter most.",
   },
 ];
+
+/**
+ * What the Funding seat may say about investors (Ray 2026-12-24: only rarely, and only to an owner who is open to them).
+ * The platform decides whether the owner is asked (tenders_equity, equity-asks.ts); the board never does.
+ */
+export const INVESTORS_CLOSED = "The owner is not looking for investors: never bring up investors, equity or selling a share of the company.";
+export const INVESTORS_OPEN =
+  "The owner is open to investors, but they are the last resort, because an investor gets a share of the company. Only when " +
+  "one named need is more than tenders, grants and a loan together can bring, ask the chair to give the chief of staff the " +
+  "action 'check investors with tenders_equity', with the need, the amount in rand and what each of the other three could " +
+  "bring. Name no funder and promise nothing.";
 
 export const DIRECTOR_SEATS: Seat[] = [
   {
@@ -301,6 +312,8 @@ export type BoardDeps = {
   /** Whether this board looks for money to win (grants, funders, tenders). Not in the hub team's space: what fits a
    *  business is brought by that business's chief alone, never the senior chief of staff (Ray 2026-12-23). */
   opportunities: (lead: Lead) => Promise<boolean>;
+  /** Whether the owner has switched on "open to investors"; false when Pulsar can't say. */
+  investors: (lead: Lead) => Promise<boolean>;
   timezone: string;
 };
 
@@ -330,12 +343,12 @@ async function permanentId(query: SqlQuery, lead: Lead, of: Permanent, now: Date
 }
 
 /** Makes the seat Sticks for a sitting, owned by the space's owner. Proxies carry their permanent Stick's brief. */
-async function seatSticks(query: SqlQuery, lead: Lead, sittingId: string, board: BoardKind, now: Date, opportunities: boolean): Promise<Array<{ id: string; seat: Seat; permanent?: string }>> {
+async function seatSticks(query: SqlQuery, lead: Lead, sittingId: string, board: BoardKind, now: Date, opportunities: boolean, investors: boolean): Promise<Array<{ id: string; seat: Seat; permanent?: string }>> {
   const out: Array<{ id: string; seat: Seat; permanent?: string }> = [];
   for (const seat of SEATS[board]) {
     if (seat.key === FUNDING_SEAT && !opportunities) continue;
     const id = randomUUID();
-    let card = seat.card;
+    let card = seat.key === FUNDING_SEAT ? `${seat.card} ${investors ? INVESTORS_OPEN : INVESTORS_CLOSED}` : seat.card;
     let permanent: string | undefined;
     if (seat.proxyOf) {
       permanent = await permanentId(query, lead, seat.proxyOf, now);
@@ -431,7 +444,9 @@ export async function seatSitting(deps: BoardDeps, lead: Lead, s: SittingRow, no
     `SELECT minutes FROM sticks_board_sittings WHERE space_id = $1 AND board = $2 AND minutes IS NOT NULL ORDER BY opened_at DESC LIMIT 1`,
     [lead.spaceId, s.board],
   )) as Array<{ minutes: string }>;
-  const members = await seatSticks(query, lead, s.id, s.board, now, await deps.opportunities(lead));
+  const opportunities = await deps.opportunities(lead);
+  const investors = s.board === "advisory" && opportunities && (await deps.investors(lead).catch(() => false));
+  const members = await seatSticks(query, lead, s.id, s.board, now, opportunities, investors);
   const seats = Object.fromEntries(members.map((m) => [m.seat.key, m.id]));
   const proxies = Object.fromEntries(members.filter((m) => m.permanent).map((m) => [m.seat.key, m.permanent]));
   await query(`UPDATE sticks_board_sittings SET seats = $2, proxies = $3, phase = 'sitting', seated_at = $4 WHERE id = $1`, [s.id, JSON.stringify(seats), JSON.stringify(proxies), now]);
