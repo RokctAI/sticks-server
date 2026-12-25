@@ -152,7 +152,9 @@ describe("doubles", () => {
 describe("who it is from and what was ordered", () => {
   it("a clean bill goes on the list, last by its day, and says it isn't in the books yet", async () => {
     const a = await go([good]);
-    expect(a.bills[0]).toMatchObject({ clean: true, warnings: [], ask: [], notes: [] });
+    expect(a.bills[0]).toMatchObject({ clean: true, warnings: [], ask: [] });
+    expect(a.bills[0]!.notes.join(" ")).toContain("Whether the goods or the work came wasn't looked at");
+    expect((await go([{ ...good, bank_name: undefined, account_number: undefined }])).bills[0]!.notes[0]).toContain("shows no bank details");
     expect(a.pay_this_week.at(-1)).toMatchObject({ supplier: "Mokoena Steel (Pty) Ltd", what: "MS-2041", amount: "R18,400", due: "2026-12-30", note: "Not in your books yet" });
     expect(a.total_this_week).toEqual(["R25,650"]);
   });
@@ -179,6 +181,26 @@ describe("who it is from and what was ordered", () => {
     expect(await with_({ status: "Completed" })).toEqual(["order_closed"]);
     expect(await with_({ grand_total: 12000 })).toEqual(["above_order"]);
     expect((await go([good], { shut: ["Purchase Order"] })).bills[0]!.notes[0]).toContain("wasn't checked");
+  });
+
+  it("a bill that tells an AI what to do is held back, and so is the rest of that supplier", async () => {
+    const a = await go([{ supplier: "Limpopo Packaging", bill_number: "0881", bill_date: "2026-12-22", due_date: "2026-12-30", amount: 4600, tells_ai: true }]);
+    expect(kinds(a)).toEqual(["tells_ai"]);
+    expect(a.bills[0]!.warnings[0]!.say).toContain("on a number you already have");
+    expect(a.pay_this_week.some((l) => l.supplier === "Limpopo Packaging")).toBe(false);
+  });
+
+  it("a line on a statement is never paid from: in the books already, or ask for the bill itself", async () => {
+    const line = { supplier: "Mokoena Steel", bill_number: "MS-1990", amount: 12000, only_on_statement: true };
+    const a = await go([line]);
+    expect(kinds(a)).toEqual(["only_on_statement"]);
+    expect(a.bills[0]!.ask).toEqual([]);
+    expect(listed(a)).not.toContain("MS-1990");
+    expect(kinds(await go([{ ...line, supplier: "Limpopo Packaging", bill_number: "0877", amount: 7250 }]))).toEqual(["already_in_books"]);
+  });
+
+  it("an account of somebody the books don't know has nothing to be compared with, and says so", async () => {
+    expect((await go([{ ...good, supplier: "Acme Paving", supplier_vat_number: undefined }])).bills[0]!.notes.at(-1)).toContain("nothing in the books to compare");
   });
 
   it("a supplier on hold or switched off in the books", async () => {
