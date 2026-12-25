@@ -1,0 +1,6 @@
+{
+  "look_ahead_days": 7,
+  "most_look_ahead_days": 60,
+  "same_amount_within_days": 45,
+  "cents_apart": 1
+}

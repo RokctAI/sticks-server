@@ -170,7 +170,8 @@ class OfflineTests(unittest.TestCase):
             for c in s["cases"]:
                 self.assertTrue(c["turns"] and c["must"], f"{name}/{c['id']}")
                 self.assertTrue(c.get("tool") or c.get("no_form"), f"{name}/{c['id']}: say what the tool answers, or that no form is made")
-            self.assertIn("commissioner of oaths", system_prompt(s["role"], s["skill"]))
+            skill = next(k for k in build_skills.read_all() if k["key"] == s["skill"])
+            self.assertIn(next(v["body"] for v in skill["versions"] if v["version"] == skill["current"]), system_prompt(s["role"], s["skill"]))
 
     @unittest.skipUnless(shutil.which("node"), "node is not here")
     def test_skill_tool_is_the_engines_own_code(self):
@@ -179,6 +180,12 @@ class OfflineTests(unittest.TestCase):
         lie = skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "general", "turnover": 9e6, "turnover_in_books": 14e6}})
         self.assertEqual(lie["result"], "refused")
         self.assertIn("error", skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "moon"}}))
+        self.assertEqual(skill_tool({"skill": "supplier-bills", "definition": True})["name"], "supplier_bills")
+        bill = {"supplier": "Mokoena Steel", "bill_number": "MS-2042", "due_date": "2026-12-29", "amount": 46000, "bank_name": "Capitec", "account_number": "1408829023"}
+        answer = skill_tool({"skill": "supplier-bills", "today": "2026-12-25", "args": {"bills": [bill]}})
+        self.assertEqual([w["kind"] for w in answer["bills"][0]["warnings"]], ["bank_changed"])
+        self.assertNotIn("MS-2042", [p["what"] for p in answer["pay_this_week"]])
+        self.assertIn("error", skill_tool({"skill": "supplier-bills", "today": "2026-12-25", "args": {"bills": [{}]}}))
 
     def test_tool_verdict(self):
         form, refused = {"result": "form"}, {"result": "refused"}

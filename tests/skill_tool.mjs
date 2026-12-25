@@ -35,8 +35,45 @@ const TOOLS = {
   },
 };
 
+// A made-up business's books, for the supplier bills cases. "today" there is 25 December 2026.
+const BOOKS = {
+  Supplier: [
+    { name: "Mokoena Steel", supplier_name: "Mokoena Steel (Pty) Ltd", tax_id: "4123456789", mobile_no: "015 534 0000" },
+    { name: "Limpopo Packaging", supplier_name: "Limpopo Packaging" },
+    { name: "Musina Fuel", supplier_name: "Musina Fuel CC" },
+  ],
+  "Purchase Invoice": [
+    { name: "ACC-PINV-2026-00031", supplier: "Limpopo Packaging", supplier_name: "Limpopo Packaging", bill_no: "INV-0877", bill_date: "2026-12-10", due_date: "2026-12-27", grand_total: 7250, outstanding_amount: 7250, docstatus: 1, currency: "ZAR" },
+    { name: "ACC-PINV-2026-00029", supplier: "Musina Fuel", supplier_name: "Musina Fuel CC", bill_no: "F-551", bill_date: "2026-12-01", due_date: "2026-12-20", grand_total: 3980.5, outstanding_amount: 3980.5, docstatus: 1, currency: "ZAR" },
+    { name: "ACC-PINV-2026-00012", supplier: "Mokoena Steel", supplier_name: "Mokoena Steel (Pty) Ltd", bill_no: "MS-1987", bill_date: "2026-10-22", due_date: "2026-11-21", grand_total: 21000, outstanding_amount: 0, docstatus: 1, currency: "ZAR" },
+  ],
+  "Purchase Order": [{ name: "PUR-ORD-2026-00012", supplier: "Mokoena Steel", supplier_name: "Mokoena Steel (Pty) Ltd", grand_total: 18400, docstatus: 1, status: "To Receive and Bill", currency: "ZAR" }],
+};
+const MEETS = { "=": (a, b) => a == b, "<": (a, b) => a < b, "<=": (a, b) => a <= b, ">": (a, b) => a > b, like: (a, b) => String(a ?? "").toLowerCase().includes(b.replaceAll("%", "").toLowerCase()) };
+TOOLS["supplier-bills"] = async () => {
+  const { SUPPLIER_BILLS_TOOL, BillsError, readBills, workOut } = await import(`${src}/supplier-bills.ts`);
+  const books = {
+    find: async (doctype, filters) => BOOKS[doctype].filter((r) => filters.every(([f, op, v]) => MEETS[op](r[f], v))),
+    bank: async (supplier, account) =>
+      supplier === "Mokoena Steel"
+        ? { result: account.replace(/\D/g, "") === "62001234471" ? "same" : "different", on_file: [{ bank: "FNB", ending: "4471", branch: "250655" }], branch_differs: false }
+        : { result: "none_on_file", on_file: [], branch_differs: false },
+  };
+  return {
+    definition: SUPPLIER_BILLS_TOOL,
+    async run(args, today, rules) {
+      try {
+        return await workOut(readBills(args, rules), books, rules, today);
+      } catch (error) {
+        if (error instanceof BillsError) return { error: `${error.message} Nothing was checked.` };
+        throw error;
+      }
+    },
+  };
+};
+
 const request = JSON.parse(readFileSync(0, "utf8"));
 const tool = await TOOLS[request.skill]();
 const skill = PLATFORM_SKILLS.find((s) => s.key === request.skill);
 const rules = skill.versions.find((v) => v.version === skill.current).rules;
-process.stdout.write(JSON.stringify(request.definition ? tool.definition : tool.run(request.args, request.today, rules)));
+process.stdout.write(JSON.stringify(request.definition ? tool.definition : await tool.run(request.args, request.today, rules)));

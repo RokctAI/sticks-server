@@ -12,8 +12,12 @@
 // - Not now opens nothing. The card comes back only when the Stick's work needs those records, a day later at the soonest.
 // - A new job title is a new question: what the new job does not need is taken away, what it adds is asked for.
 //
-// Kept as they are: Sticks hired before this was switched on, and the Sticks the platform makes with a set-up of their
-// own (the hub's team, onboarding, board seats, Market watch, the owner's PA, lesson hosts).
+// Sticks hired before this was switched on are asked about too, one card each (queue item 432, Ray 2026-12-25: "Yes, with
+// the card"). Until the owner says yes, and after a "Not now", they keep what they open today; a yes gives them their job's
+// records in its place. One whose job we do not know is not asked about and stays as it is.
+//
+// Kept as they are: the Sticks the platform makes with a set-up of their own (the hub's team, onboarding, board seats,
+// Market watch, the owner's PA, lesson hosts).
 // Off until STICKS_ACCESS_APPROVAL=1.
 import { ACCESS_START_TABLE_SQL, ACCESS_TABLE_SQL } from "./record-access-tables.js";
 import { effectiveKind } from "./hiring.js";
@@ -167,16 +171,16 @@ export const ACCESS_TASK = "What this Stick may open (posted without a model tur
 const list = (access: Access, level: Level) => GROUPS.filter((g) => access[g] === level).map((g) => GROUP_AREAS[g].name);
 
 /** The card: the words any app shows, and the same facts for the app that draws them as a list. Pure; tested. */
-export function accessCard(name: string, job: string, access: Access): { text: string; detail: string } {
+export function accessCard(name: string, job: string, access: Access, earlier = false): { text: string; detail: string } {
   const change = list(access, "change");
   const look = list(access, "look");
   const text = [
     `May ${name}${job ? ` (${job})` : ""} open these records?`,
     ...(change.length ? [`Look at and change: ${change.join("; ")}.`] : []),
     ...(look.length ? [`Look at only: ${look.join("; ")}.`] : []),
-    `Until you say yes, ${name} can't open them.`,
+    earlier ? `Until you say yes, nothing changes for ${name}. After it, ${name} opens these records only.` : `Until you say yes, ${name} can't open them.`,
   ].join("\n");
-  return { text, detail: JSON.stringify({ record_access: { name, job, access: itemsOf(access) } }) };
+  return { text, detail: JSON.stringify({ record_access: { name, job, access: itemsOf(access), ...(earlier ? { earlier } : {}) } }) };
 }
 
 /** The list the app draws, in one order everywhere. */
@@ -214,6 +218,8 @@ export type AccessRow = Job & {
   name: string;
   createdAt: Date;
   hubTeam: boolean;
+  /** Hired before the approval was switched on, and its owner has not said yes yet: it keeps the rights it was made with. */
+  earlier: boolean;
   granted: Access;
   approvedBy: string | null;
   declined: Access;
@@ -241,19 +247,19 @@ export async function startAccessApproval(query: SqlQuery, now: Date = new Date(
 
 const parsed = (v: unknown): Access => readAccess(typeof v === "string" ? JSON.parse(v) : v);
 
-/** The Sticks that wait for, or have, their owner's yes: made since the switch, and not with a set-up of their own. */
-async function newSticks(query: SqlQuery, only?: string): Promise<AccessRow[]> {
+/** The Sticks whose owner is asked: every one but those with a set-up of their own. */
+async function askedAbout(query: SqlQuery, only?: string): Promise<AccessRow[]> {
   await ensureTables(query);
   const rows = (await query(
     `SELECT b.id, b."spaceId", b."userId", s."organizationId" AS org, b.name, b.description, b."spawnKey", b."parentBotId", b."createdAt",
             p."spawnKey" AS "parentKey", p.description AS "parentDescription", (h.space_id IS NOT NULL) AS hub,
+            (b."createdAt" < st.since AND a.approved_by IS NULL) AS earlier,
             a.granted, a.approved_by, a.declined, a.declined_at, a.wanted, a.asked, a.run_id, a.message_id, a.synced
-       FROM bots b JOIN spaces s ON s.id = b."spaceId"
+       FROM bots b JOIN spaces s ON s.id = b."spaceId" CROSS JOIN sticks_record_access_start st
        LEFT JOIN bots p ON p.id = b."parentBotId"
        LEFT JOIN sticks_hub_team_space h ON h.space_id = b."spaceId"
        LEFT JOIN sticks_record_access a ON a.bot_id = b.id
       WHERE b."archivedAt" IS NULL AND ($1::text IS NULL OR b.id = $1)
-        AND (a.bot_id IS NOT NULL OR b."createdAt" >= (SELECT since FROM sticks_record_access_start))
       ORDER BY b."createdAt" ASC`,
     [only ?? null],
   )) as Array<Record<string, unknown>>;
@@ -270,6 +276,7 @@ async function newSticks(query: SqlQuery, only?: string): Promise<AccessRow[]> {
       ...(r.parentBotId ? { parent: { spawnKey: (r.parentKey as string) ?? null, description: (r.parentDescription as string) ?? null } } : {}),
       createdAt: new Date(r.createdAt as string),
       hubTeam: r.hub === true,
+      earlier: r.earlier === true,
       granted: parsed(r.granted),
       approvedBy: (r.approved_by as string) ?? null,
       declined: parsed(r.declined),
@@ -284,7 +291,10 @@ async function newSticks(query: SqlQuery, only?: string): Promise<AccessRow[]> {
 }
 
 /** Whether this Stick's account is made with nothing open (stick-account-ensure.ts). */
-export const waitsForOwner = async (query: SqlQuery, stick: string): Promise<boolean> => (await newSticks(query, stick)).length > 0;
+export const waitsForOwner = async (query: SqlQuery, stick: string): Promise<boolean> => (await askedAbout(query, stick)).some((r) => !r.earlier);
+
+/** What a Stick hired earlier opens in Pulsar (core stick_accounts.py DEFAULT_RIGHTS). */
+const OPENS_TODAY: Readonly<Record<string, Level>> = { Contact: "change", Lead: "change", Customer: "change", Quotation: "look", "Sales Invoice": "look" };
 
 /** What the Stick may open now: the owner's yes, as far as its job (or, with no known job, its work) still needs it. */
 const openNow = (r: AccessRow): Access => meet(r.granted, jobAccess(r) ?? join(r.wanted, r.granted));
@@ -295,9 +305,17 @@ export type Verdict = { ok: true } | { ok: false; message: string };
 export async function mayOpen(query: SqlQuery, stick: string, doctype: string, op: string, now: Date = new Date()): Promise<Verdict> {
   const group = groupOf(doctype);
   if (!group) return { ok: true };
-  const row = (await newSticks(query, stick))[0];
-  if (!row) return { ok: true }; // hired before, or a set-up of its own: Pulsar decides, as it did
+  const row = (await askedAbout(query, stick))[0];
+  if (!row) return { ok: true }; // a set-up of its own: Pulsar decides, as it did
   const level: Level = op === "find" || op === "get" ? "look" : "change";
+  if (row.earlier) {
+    // Pulsar decides here too, until its owner says yes. A "Not now" is asked again when its job needs more than it opens today.
+    const needs = rank(jobAccess(row)?.[group]) >= RANK[level] && rank(OPENS_TODAY[doctype]) < RANK[level];
+    if (needs && row.declined[group] && row.declinedAt && now.getTime() - row.declinedAt.getTime() >= ASK_AGAIN_MS) {
+      await query(`UPDATE sticks_record_access SET declined = '{}'::jsonb, declined_at = NULL WHERE bot_id = $1`, [stick]);
+    }
+    return { ok: true };
+  }
   if (rank(openNow(row)[group]) >= RANK[level]) return { ok: true };
   const job = jobAccess(row);
   if (job && rank(job[group]) < RANK[level]) return { ok: false, message: refusals.notYourJob(group) };
@@ -355,14 +373,17 @@ async function sync(deps: AccessDeps, row: AccessRow): Promise<"open" | "refused
   return "open";
 }
 
-/** One pass: Pulsar holds what each new Stick may open, and each question that is still open is on a card. */
+/** One pass: Pulsar holds what each Stick may open, and each question that is still open is on a card. */
 export async function accessPass(deps: AccessDeps, now: Date = new Date()): Promise<{ asked: string[] }> {
   const { query } = deps;
   const asked: string[] = [];
-  for (const row of await newSticks(query)) {
+  for (const row of await askedAbout(query)) {
     await query(`INSERT INTO sticks_record_access (bot_id) VALUES ($1) ON CONFLICT (bot_id) DO NOTHING`, [row.id]);
-    // Nothing is asked before Pulsar has the account and holds it closed.
-    if (!row.synced || !same(row.synced, openNow(row))) {
+    // Nothing is asked before Pulsar has the account and holds it closed. One hired earlier keeps its rights: Pulsar hears
+    // nothing about it before the owner's yes.
+    if (row.earlier) {
+      if (!jobAccess(row)) continue;
+    } else if (!row.synced || !same(row.synced, openNow(row))) {
       if ((await sync(deps, row)) !== "open") continue;
     }
     const need = inPlan(jobAccess(row) ?? row.wanted, await deps.allowed(row.id));
@@ -374,7 +395,7 @@ export async function accessPass(deps: AccessDeps, now: Date = new Date()): Prom
       await query(`UPDATE sticks_record_access SET asked = NULL, run_id = NULL, message_id = NULL WHERE bot_id = $1`, [row.id]);
     }
     if (none(missing) || now.getTime() - row.createdAt.getTime() < CARD_AFTER_MS) continue;
-    const { text, detail } = accessCard(row.name, jobTitle(row.description), missing);
+    const { text, detail } = accessCard(row.name, jobTitle(row.description), missing, row.earlier);
     const ask = await deps.postAsk({ id: row.id, spaceId: row.spaceId, userId: row.userId }, text, detail);
     if (!ask) continue;
     await query(`UPDATE sticks_record_access SET asked = $2::jsonb, run_id = $3, message_id = $4 WHERE bot_id = $1`, [
@@ -403,8 +424,8 @@ async function grant(deps: AccessDeps, row: AccessRow, access: Access, by: strin
  * what was on it, and only what the job needs, is opened. Undefined when this Stick does not wait for a yes.
  */
 export async function allowAtHire(deps: AccessDeps, stick: string, by: string, shown: Access, now: Date = new Date()): Promise<Access | undefined> {
-  const row = (await newSticks(deps.query, stick))[0];
-  if (!row) return undefined;
+  const row = (await askedAbout(deps.query, stick))[0];
+  if (!row || row.earlier) return undefined;
   await deps.query(`INSERT INTO sticks_record_access (bot_id) VALUES ($1) ON CONFLICT (bot_id) DO NOTHING`, [stick]);
   const access = meet(shown, inPlan(jobAccess(row) ?? {}, await deps.allowed(stick)));
   if (none(access)) return {};
@@ -419,7 +440,7 @@ export async function answerAccessCard(deps: AccessDeps, input: AccessAnswer, no
   await ensureTables(query);
   const held = (await query(`SELECT bot_id FROM sticks_record_access WHERE run_id = $1 AND message_id = $2`, [input.runId, input.messageId])) as Array<{ bot_id: string }>;
   if (!held[0]) return false;
-  const row = (await newSticks(query, held[0].bot_id))[0];
+  const row = (await askedAbout(query, held[0].bot_id))[0];
   if (!row?.asked || row.spaceId !== input.spaceId) return true;
   const yes = input.answer === ACCESS_ACTIONS[0].id;
   if (!yes && input.answer !== ACCESS_ACTIONS[1].id) return true;

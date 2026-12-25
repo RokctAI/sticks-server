@@ -23,7 +23,7 @@ describe("which records a Stick's job needs (queue item 332)", () => {
     expect(Object.fromEntries(GROUPS.map((g) => [g, recordTypesOf(g).sort()]))).toEqual({
       customers: ["Appointment", "Campaign", "Contact", "Contract", "Customer", "Lead", "Opportunity", "Prospect"],
       sales: ["Quotation", "Sales Order"],
-      invoices: ["Payment Entry", "Purchase Invoice", "Sales Invoice"],
+      invoices: ["Payment Entry", "Purchase Invoice", "Purchase Order", "Sales Invoice", "Supplier"],
       stock: ["Delivery Note", "Item", "Purchase Receipt", "Stock Entry"],
       staff: ["Attendance", "Employee", "Leave Application"],
       projects: ["Project", "Task", "Timesheet"],
@@ -117,6 +117,11 @@ describe("the card", () => {
       { group: "sales", level: "look" },
       { group: "invoices", level: "change" },
     ]);
+  });
+  it("tells the owner of a Stick hired earlier that nothing changes until the yes, and what is left after it", () => {
+    const { text, detail } = accessCard("Thandi", "Bookkeeper", JOBS["Accounts User"]!, true);
+    expect(text).toContain("Until you say yes, nothing changes for Thandi. After it, Thandi opens these records only.");
+    expect(JSON.parse(detail).record_access.earlier).toBe(true);
   });
 });
 

@@ -199,6 +199,7 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
 
   it("changes nothing while the approval is off", async () => {
     await hireInApp("thabo", "earlier", "Bookkeeper");
+    await hireInApp("thabo", "earlier keeper", "Beekeeper");
     await ensureStickAccounts(handles.sql, ENGINE_SECRET);
     expect(accounts[`${ACME} ${sticks.earlier}`]).toEqual({ waiting: false });
     expect((await find("earlier", "accounts", "Sales Invoice")).status).toBe(200);
@@ -239,7 +240,9 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
 
   it("asks once per Stick, on a card in its own chat, for what its job needs; a job we do not know asks for nothing", async () => {
     const first = await accessPass(deps(), soon());
-    expect(first.asked.sort()).toEqual([sticks.chief, sticks.hr, sticks.bookkeeper].sort());
+    // The one hired earlier is asked about too (item 432), but for a job we do not know it is left alone.
+    expect(first.asked.sort()).toEqual([sticks.chief, sticks.hr, sticks.bookkeeper, sticks.earlier].sort());
+    expect(await cardOf("earlier keeper")).toBeUndefined();
     expect((await accessPass(deps(), soon())).asked).toEqual([]);
     expect((await cardOf("chief"))!.asked).toEqual(CHIEF);
     expect((await cardOf("hr"))!.asked).toEqual(JOBS["HR User"]);
@@ -319,6 +322,38 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
     expect(accounts[`${ACME} ${sticks.earlier}`]!.access).toBeUndefined();
   }, 60_000);
 
+  it("one hired earlier keeps what it opens today until its owner says yes, and after a not now (queue item 432)", async () => {
+    const card = (await cardOf("earlier"))!;
+    expect(card.asked).toEqual(JOBS["Accounts User"]);
+    const held = () => accounts[`${ACME} ${sticks.earlier}`]!.access;
+    // Pulsar heard nothing about it, so nothing was taken away, and the engine refuses it nothing.
+    expect(held()).toBeUndefined();
+    expect(await asks("earlier", "Customer", "update")).toEqual({ ok: true });
+
+    const said = new Date();
+    const later = new Date(said.getTime() + ASK_AGAIN_MS + 60_000);
+    expect(await answer("earlier", "thabo", "not_now", said)).toBe(true);
+    expect(held()).toBeUndefined();
+    expect(await asks("earlier", "Customer", "update", said)).toEqual({ ok: true });
+    // Asked again only when its job needs what it can't open today, a day later at the soonest.
+    await asks("earlier", "Purchase Invoice", "find", said);
+    await asks("earlier", "Sales Invoice", "find", later);
+    await asks("earlier", "Employee", "find", later);
+    // Others may be due in the same pass: the Stock Manager above still lacks what its job needs.
+    expect((await accessPass(deps(), later)).asked).not.toContain(sticks.earlier);
+    await asks("earlier", "Purchase Invoice", "find", later);
+    expect((await accessPass(deps(), later)).asked).toEqual([sticks.earlier]);
+
+    expect(await answer("earlier", "gugu", "open_records")).toBe(true);
+    expect(held()).toBeUndefined();
+    expect(await answer("earlier", "thabo", "open_records")).toBe(true);
+    expect(accounts[`${ACME} ${sticks.earlier}`]).toMatchObject({ access: JOBS["Accounts User"], by: "thabo@acme.co" });
+    expect(await asks("earlier", "Purchase Invoice")).toEqual({ ok: true });
+    expect((await asks("earlier", "Employee")).ok).toBe(false);
+    expect(accounts[`${ACME} ${sticks["earlier keeper"]}`]!.access).toBeUndefined();
+    expect(await asks("earlier keeper", "Customer", "update")).toEqual({ ok: true });
+  }, 60_000);
+
   describe("with the approval switched on in the engine", () => {
     beforeAll(async () => {
       await handles.stop();
@@ -353,7 +388,7 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
       await hireInApp("pat", "clerk", "Bookkeeper");
       // The card waits a minute for a yes on the setup screen; made a little earlier here.
       await handles.sql(`UPDATE sticks_record_access_start SET since = since - interval '1 hour'`);
-      await handles.sql(`UPDATE bots SET "createdAt" = "createdAt" - interval '2 hours' WHERE id = $1`, [sticks.earlier]);
+      await handles.sql(`UPDATE bots SET "createdAt" = "createdAt" - interval '2 hours' WHERE id IN ($1, $2)`, [sticks.earlier, sticks["earlier keeper"]]);
       await handles.sql(`UPDATE bots SET "createdAt" = "createdAt" - interval '5 minutes' WHERE id = $1`, [sticks.clerk]);
       let card: Card | undefined;
       for (let i = 0; i < 150 && !(card = await cardOf("clerk")); i++) await new Promise((done) => setTimeout(done, 1_000));

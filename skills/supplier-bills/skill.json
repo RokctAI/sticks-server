@@ -1,0 +1,23 @@
+{
+  "name": "Supplier bills",
+  "description": "A supplier's bill by email or photo: read it, spot doubles and changed bank details, and list what to pay this week. Never pays",
+  "current": "1.0.0",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-25",
+      "rules_checked": "2026-12-25",
+      "check_every_days": 180,
+      "changed": "First version.",
+      "sources": [
+        "https://www.sanews.gov.za/node/24017",
+        "https://www.standardbank.co.za/southafrica/personal/learn/how-to-avoid-the-change-of-banking-details-scam",
+        "https://www.sars.gov.za/businesses-and-employers/government/tax-invoices/"
+      ],
+      "watch": [
+        "Whether a bank or BankservAfrica offers a check of the account holder's name that businesses can use before they pay.",
+        "Whether SARS changed what a tax invoice must show, such as with electronic invoicing."
+      ]
+    }
+  ]
+}

@@ -17,6 +17,7 @@ import { platformSkillHooks, skillUseHooks } from "../../../packages/adapters/sr
 import { BUILTIN_AGENT_SKILLS } from "../../../packages/adapters/src/tools/builtin-skills.prompt.ts";
 import { affidavitFileName, affidavitPdf, BBBEE_PATH, BBBEE_SKILL, BbbeeError, type BbbeeRules, readFacts, workOut } from "./bbbee.js";
 import { PlatformSkills, SkillVersionError } from "./platform-skills.js";
+import { type BankAnswer, BillsError, type BillRules, COMPARE_CMD, PAGE as BILLS_PAGE, readBills, type Row as BillRow, SUPPLIER_BILLS_PATH, SUPPLIER_BILLS_SKILL, workOut as checkBills } from "./supplier-bills.js";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
 import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
@@ -3187,6 +3188,46 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
         const r = await setVatNumber({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
+      });
+      // Supplier bills (supplier-bills.ts, skill Supplier bills): a bill against the books, and what to pay this week. Read
+      // only. The books are read through the Stick's own pulsar_find, so its rights, the owner's yes and the plan all count.
+      handles.app.post(SUPPLIER_BILLS_PATH, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const requestedBy = c.req.header("x-sticks-requested-by");
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const headers = Object.fromEntries(["authorization", "x-sticks-stick", "x-sticks-thread", "x-sticks-requested-by"].flatMap((h) => (c.req.header(h) ? [[h, c.req.header(h)!]] : [])));
+        const rules = platformSkills.active(SUPPLIER_BILLS_SKILL).rules as BillRules;
+        try {
+          const asked = readBills((await c.req.json().catch(() => ({}))) as Record<string, unknown>, rules);
+          const zone = (await readLocale(sql, stick).catch(() => undefined))?.timeZone || "Africa/Johannesburg";
+          const today = new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(new Date());
+          const answer = await checkBills(
+            asked,
+            {
+              find: async (doctype, filters) => {
+                const q = new URLSearchParams({ doctype, filters: JSON.stringify(filters), limit: String(BILLS_PAGE) });
+                const res = await handles.app.request(`/internal/pulsar/accounts/find?${q}`, { headers });
+                if (!res.ok) return undefined;
+                const rows = ((await res.json().catch(() => undefined)) as { data?: unknown } | undefined)?.data;
+                return Array.isArray(rows) ? (rows as BillRow[]) : undefined;
+              },
+              bank: async (supplier, account, branch) => {
+                const call = await stickGateway(stick, requestedBy);
+                const r = (await call?.(COMPARE_CMD, { supplier, account_no: account, branch_code: branch }).catch(() => undefined)) as Partial<BankAnswer> | undefined;
+                return r && Array.isArray(r.on_file) && typeof r.result === "string" ? (r as BankAnswer) : undefined;
+              },
+            },
+            rules,
+            today,
+          );
+          return c.json(answer);
+        } catch (error) {
+          if (error instanceof BillsError) return c.json({ error: `${error.message} Nothing was checked.` }, 400);
+          throw error;
+        }
       });
       // The messages a business sends its customers by itself (automations.ts): the chief of staff only, for the owner.
       for (const action of AUTOMATION_ACTIONS) {
