@@ -3,7 +3,7 @@
 import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
 import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
-import { orgCreditsTransport, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
+import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
@@ -13,7 +13,10 @@ import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/sr
 import { databaseUrlWithPassword, readSecret, runtimeDatabaseUrl, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
 import { SkillCurator } from "./skill-curator.js";
-import { skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
+import { platformSkillHooks, skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
+import { BUILTIN_AGENT_SKILLS } from "../../../packages/adapters/src/tools/builtin-skills.prompt.ts";
+import { affidavitFileName, affidavitPdf, BBBEE_PATH, BBBEE_SKILL, BbbeeError, type BbbeeRules, readFacts, workOut } from "./bbbee.js";
+import { PlatformSkills, SkillVersionError } from "./platform-skills.js";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
 import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
@@ -139,6 +142,7 @@ import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, 
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
+import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
@@ -1285,6 +1289,42 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   const curate = () => void curator.pass().then((r) => (r.stale || r.archived) && console.log("skill curator", r)).catch((err) => console.error("skill curator", err));
   setInterval(curate, 24 * 60 * 60 * 1000).unref();
   curate();
+  // Platform skills with versions (platform-skills.ts, Ray 2026-12-25): the version in use goes into the built-in list, a
+  // run that reads one is noted with its version (patch 0108), and an older version can be switched back on at once.
+  // All three calls are for whoever runs the platform (engine secret); owners never see versions.
+  const platformSkills = new PlatformSkills(sql, BUILTIN_AGENT_SKILLS);
+  await platformSkills.start();
+  platformSkillHooks.push((use) => void platformSkills.used(use).catch((err) => console.error("skill version", err)));
+  const skillsOperator = (header: string | undefined) => {
+    const secret = engineSecretFrom(dir);
+    return secret !== undefined && bearerMatches(header, secret);
+  };
+  handles.app.get("/internal/skills/versions", (c) => {
+    if (!skillsOperator(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+    return c.json({ skills: platformSkills.overview(new Date().toISOString().slice(0, 10)) });
+  });
+  handles.app.get("/internal/skills/made", async (c) => {
+    if (!skillsOperator(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+    try {
+      return c.json({ work: await platformSkills.work(c.req.query("skill") ?? "", c.req.query("version") ?? "") });
+    } catch (error) {
+      if (error instanceof SkillVersionError) return c.json({ error: error.message }, 404);
+      throw error;
+    }
+  });
+  handles.app.post("/internal/skills/version", async (c) => {
+    if (!skillsOperator(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { skill?: unknown; version?: unknown; why?: unknown };
+    if (typeof body.skill !== "string" || (body.version !== null && typeof body.version !== "string")) return c.json({ error: "send skill, and version or null" }, 400);
+    try {
+      const version = await platformSkills.use(body.skill, body.version, typeof body.why === "string" ? body.why : "");
+      console.log(JSON.stringify({ msg: "skill version switched", skill: body.skill, version }));
+      return c.json({ skill: body.skill, version });
+    } catch (error) {
+      if (error instanceof SkillVersionError) return c.json({ error: error.message }, 404);
+      throw error;
+    }
+  });
   const memberSpace = async (raw: string | undefined, spaceId: string) => {
     if (!raw || !spaceId) return false;
     const org = await sessionOrg(sql, raw);
@@ -1829,6 +1869,42 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         return c.json(calculate(body.expression, body.places, { country: locale?.country, timeZone: locale?.timeZone }));
       } catch (error) {
         if (error instanceof CalcError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
+    });
+    // The B-BBEE affidavit (bbbee.ts, skill B-BBEE): level, refusals and the filled form in plain code, never signed. The
+    // file goes onto the Stick's own computer, so the wording never passes through a model; the Stick attaches it.
+    handles.app.post(BBBEE_PATH, async (c) => {
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const bot = await botOf(body.stick_id, body.thread_id);
+      if (!bot) return c.json({ error: "unknown Stick" }, 404);
+      if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
+      const version = platformSkills.active(BBBEE_SKILL);
+      const rules = version.rules as BbbeeRules;
+      const locale = await readLocale(sql, bot.id).catch(() => undefined);
+      if (locale?.country && locale.country !== rules.country) return c.json({ error: "B-BBEE is South African law, and this business is in another country. Nothing was done." }, 400);
+      try {
+        const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg" }).format(new Date());
+        const answer = workOut(readFacts(body, rules), rules, today);
+        if (answer.result !== "form") return c.json(answer);
+        const space = ((await sql(`SELECT "spaceId" FROM bots WHERE id = $1`, [bot.id])) as { spaceId?: string }[])[0]?.spaceId ?? "";
+        const by = { spaceId: space, botId: bot.id, threadId: String(body.thread_id) };
+        if (!answer.own_form) {
+          await platformSkills.made(BBBEE_SKILL, version.version, by, "B-BBEE answers for a sector's own form");
+          return c.json(answer);
+        }
+        const path = affidavitFileName(answer.fill_in["Enterprise Name"]!, today);
+        const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
+        try {
+          await sendToHelper(socket, { op: "writeBytes", stickId: bot.id, path, base64: Buffer.from(affidavitPdf(answer)).toString("base64") });
+        } catch (error) {
+          console.error("bbbee form", error);
+          return c.json({ error: "The form could not be saved on your computer. Try again in a minute. Nothing was made." }, 503);
+        }
+        await platformSkills.made(BBBEE_SKILL, version.version, by, path);
+        return c.json({ ...answer, file: path, next: "Attach the file with attach_file. It is not signed: the person swears it in front of a commissioner of oaths." });
+      } catch (error) {
+        if (error instanceof BbbeeError) return c.json({ error: `${error.message} Nothing was made.` }, 400);
         throw error;
       }
     });
@@ -2618,6 +2694,46 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const lookOnce = once(look);
         setTimeout(() => void lookOnce(), 60_000).unref();
         setInterval(() => void lookOnce(), TENDER_ASK_EVERY_MS).unref();
+      }
+      // Projects whose date has passed (project-offers.ts, Ray 2026-12-23): the chief of staff of each business asks on
+      // a card whether to delete, keep or archive one. Plain code, no model; Pulsar checks that the tap was the owner's.
+      {
+        const offerSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks project offers", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+        const offerDeps: ProjectOfferDeps = {
+          query: sql,
+          chiefs: () => businessChiefs(sql),
+          pulsar: async (org, path, body) => {
+            const target = await targetForOrg(sql, org);
+            if (!target) return { ok: false, reason: "no_pulsar" };
+            return pulsarCall(target, path, secret, body);
+          },
+          bidSent: async (botId, kind, slug) => {
+            const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
+            const res = await fetchForSite(await pulsarSiteForStick(sql, botId))(`${pulsarUrl}${GATEWAY_PATH}`, {
+              method: "POST",
+              headers: { authorization: `token ${token}`, "content-type": "application/json" },
+              body: JSON.stringify({ cmd: "api.sticks.tenders.submitted", payload: { kind, slug, how: "owner" } }),
+            });
+            if (!res.ok) throw new Error(`Pulsar answered ${res.status}`);
+          },
+          ownerName: (org, userId) => ownerName(sql, org, userId),
+          postCard: (lead, blocks, task) => offerSys(() => store.postBlocks(lead, blocks, task)),
+          postNote: (lead, words) => offerSys(() => store.postNote(lead, words)),
+          closeAsk: (a) => offerSys(() => store.closeAsk(a)),
+          withdrawAsk: (a) => offerSys(() => store.withdrawAsk(a)),
+          log: (msg, f) => logger.warn(msg, f),
+        };
+        const localNow = () => new Date(Date.now() + offset * 60_000);
+        askAnswerHooks.push((input) => answerProjectOffer(offerDeps, input, localNow().toISOString().slice(0, 10)));
+        const lookOnce = once(() => {
+          const local = localNow();
+          return raiseProjectOffers(offerDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() })
+            .then((n) => n && logger.info("project offers: posted", { cards: n }))
+            .catch((error) => logger.error("project offers failed", error));
+        });
+        setTimeout(() => void lookOnce(), 90_000).unref();
+        setInterval(() => void lookOnce(), PROJECT_OFFERS_EVERY_MS).unref();
       }
       // The two boards (boards.ts, Ray 2026-12-11): plain code decides when each board sits, seats fresh members from
       // their role cards, closes the sitting when the minutes are written, and archives the members. Model turns run
@@ -3449,6 +3565,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (person) extra.push(...NEW_WORK_TOOLS.filter((tool) => !person.covers(tool)));
     // Nobody's mailbox can be waited in: Gmail is not connected and the other mailboxes are not switched on here.
     if (extra.includes("gmail_search") && !approved.has(EMAIL_PLUGIN_NAME)) extra.push("track_email");
+    // B-BBEE is South African law: a business whose country is known to be another one never sees the tool.
+    const country = valid ? (await readLocale(sql, stick).catch(() => undefined))?.country : undefined;
+    if (country && country !== "ZA") extra.push("bbbee_affidavit");
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];

@@ -12,6 +12,8 @@ export const TENDERS_PLUGIN_NAME = "tenders";
 export const TENDERS_OPS = ["prefs", "submit", "submitted", "plan"] as const;
 
 const KINDS = ["tender", "grant"] as const;
+/** How a Stick can send a bid. That the owner sent one is said on a card, never by a Stick (project-offers.ts). */
+const SENT_BY = ["portal", "email"] as const;
 /** The most tasks one plan call may add (Pulsar's api.sticks.tenders.plan keeps the same cap). */
 export const MAX_PLAN_TASKS = 30;
 
@@ -99,8 +101,13 @@ export function tendersPluginDocument(engineUrl: string): unknown {
       "/internal/tenders/submitted": {
         get: {
           operationId: "tenders_submitted",
-          summary: "After the portal took the bid, record its reference number on the accepted tender",
-          parameters: [slug, { name: "reference", in: "query", required: true, schema: { type: "string" }, description: "The portal's reference number" }, kind],
+          summary: "Record that the bid went in, right after it did: with the portal's reference number, or with how=email when you sent it from the owner's own mailbox",
+          parameters: [
+            slug,
+            { name: "reference", in: "query", required: false, schema: { type: "string" }, description: "The portal's reference number; leave it out for a bid sent by email" },
+            { name: "how", in: "query", required: false, schema: { type: "string", enum: [...SENT_BY] }, description: "portal (default) or email" },
+            kind,
+          ],
           responses: { "200": { description: "Recorded" } },
         },
       },
@@ -126,7 +133,7 @@ export class TendersProxyError extends Error {
 
 const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit">, "GET" | "POST"> = { prefs: "GET", submitted: "GET", plan: "POST" };
 
-/** Maps one plugin call to the single Pulsar gateway call. Only kind, slug, reference and a plan's tasks pass. */
+/** Maps one plugin call to the single Pulsar gateway call. Only kind, slug, reference, how and a plan's tasks pass. */
 export function tendersGatewayRequest(op: string, method: string, q: URLSearchParams, body: Record<string, unknown>): { cmd: string; payload: Record<string, unknown> } {
   const want = (METHOD as Record<string, "GET" | "POST">)[op];
   if (!want) throw new TendersProxyError("unknown operation", 404);
@@ -152,7 +159,10 @@ export function tendersGatewayRequest(op: string, method: string, q: URLSearchPa
   }
   if (op === "submitted") {
     const reference = get("reference");
-    if (!reference) throw new TendersProxyError("reference is required", 400);
+    const how = get("how") ?? "portal";
+    if (!(SENT_BY as readonly string[]).includes(how)) throw new TendersProxyError("how is portal or email", 400);
+    if (how === "email") return { cmd: "api.sticks.tenders.submitted", payload: { ...payload, slug, how } };
+    if (!reference) throw new TendersProxyError("reference is required for a bid on a portal", 400);
     return { cmd: "api.sticks.tenders.submitted", payload: { ...payload, slug, reference } };
   }
   throw new TendersProxyError("unknown operation", 404);
