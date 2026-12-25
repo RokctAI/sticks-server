@@ -28,6 +28,7 @@ import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { grantMessageEditsToRuntime, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { boardsPass, meetingCosts } from "./boards.js";
+import { lastResults } from "./last-results.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
 import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, prismaNoteReader, routineOfferBot } from "./routine-offers.js";
@@ -74,6 +75,7 @@ import { connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, un
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
+import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay } from "./credits-look.js";
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
@@ -142,6 +144,9 @@ import { answerWaiting, waitingCards } from "./waiting.js";
 import { handoff, markWrong, WrongMarkError } from "./wrong-marks.js";
 import { calculate, CalcError, calculatorPluginDocument } from "./calculator.js";
 import { ensureStickGenders } from "./stick-genders.js";
+import { nameNewStick } from "./hire-names.js";
+import { NAMES_TOKENS, namesKeeper } from "./names-stick.js";
+import { renameSecondEthan } from "./two-ethans.js";
 import { ensureV2Looks, jobMoved, stickLooks } from "./stick-v2.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale } from "./company-locale.js";
@@ -152,6 +157,7 @@ import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from 
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
 import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours } from "./duty.js";
 import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
+import { newBotHooks } from "../../../packages/adapters/src/bots/new-bot-names.ts";
 import { ticketMovedHooks } from "../../../packages/adapters/src/tasks/ticket-changes.ts";
 import { ticketWakeHooks } from "../../../packages/adapters/src/tasks/ticket-wake.ts";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
@@ -472,6 +478,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   ticketWakeHooks.push((woke) => keepTicketRun(sql, woke.runId, woke.writtenByRunId).catch((error) => logger.error("who wrote a ticket was not kept", error)));
   // A finished job that is opened again does not count for the Stick's v2 look (stick-v2.ts).
   ticketMovedHooks.push((move) => jobMoved(sql, move).catch((error) => logger.error("a job sent back was not kept", error)));
+  // A Stick that another Stick makes gets a name of its own, and is a man or a woman (hire-names.ts).
+  newBotHooks.push((bot) => nameNewStick(sql, bot));
+  // The Names Stick (names-stick.ts): the cheapest Auto model, on the platform's own key.
+  const namesTier = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
+  const namesGateway = env.STICKS_GATEWAY_URL?.trim();
+  const keepNames =
+    namesTier && namesGateway
+      ? namesKeeper(
+          sql,
+          (prompt) =>
+            gatewayAsk({
+              baseFor: (p) => gatewayUrlFor(namesGateway, p),
+              headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)),
+              maxTokens: NAMES_TOKENS,
+              timeoutMs: 30_000,
+            })(namesTier, prompt),
+          (msg, f) => logger.info(msg, f as never),
+        )
+      : undefined;
   /** Who a call is made for: their Pulsar name, and which tools it covers. Undefined: nobody, so no person's apps open. */
   type For = { name: string; covers: (tool: string) => boolean };
   const madeFor = async (stick: string, asked: Asked | undefined): Promise<For | undefined> => {
@@ -521,14 +546,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         .catch((error) => logger.error("space names failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
-      // Every Stick we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
+      // Every Stick is a man or a woman, and one we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
       ensureStickGenders(sql)
         .then(({ mended, differ, chance }) => {
           const seen = JSON.stringify([differ, chance]);
           if (mended.length || seen !== gendersSeen) logger.info("stick names and drawings", { mended, differ, chance } as never);
           gendersSeen = seen;
         })
-        .catch((error) => logger.error("stick genders failed", error)),
+        .catch((error) => logger.error("stick genders failed", error))
+        // The business's Ethan gets a name of its own, once (two-ethans.ts).
+        .then(() => renameSecondEthan(sql))
+        .then((sticks) => sticks.length && logger.info("Sticks that got a name of their own", { sticks } as never))
+        .catch((error) => logger.error("a second name failed", error)),
+      // Few free names left: a Names Stick adds more. Not waited for, so a slow answer holds nothing up.
+      Promise.resolve(void keepNames?.().catch((error) => logger.error("names list check failed", error))),
       // A Stick with enough good jobs gets its v2 look for good (stick-v2.ts).
       ensureV2Looks(sql)
         .then((sticks) => sticks.length && logger.info("Sticks that are v2 now", { sticks } as never))
@@ -700,6 +731,24 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           { percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT) },
         )
       : undefined;
+  // A Stick looks up its business's credits (credits-look.ts, Ray 2026-12-24): check_credits, and the figures at the
+  // start of a turn that needs them. ownDay is set with the day limit below.
+  let ownDay: ((botId: string, now: Date) => Promise<OwnDay>) | undefined;
+  const creditsLook = new CreditsLook({
+    query: sql,
+    transport: (org) => (meterRuns ? orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket) : undefined),
+    day: async (botId, now) => ownDay?.(botId, now),
+    percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT),
+    somebodyAsked: async (botId, runId) => (await askerFor(botId, runId, false))?.covers(CREDITS_LOOK_TOOL) === true,
+  });
+  sticksRunNotes.push(creditsLook.note);
+  handles.app.get(CREDITS_LOOK_PATH, async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const stick = c.req.header("x-sticks-stick") ?? "";
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+    return c.json(await creditsLook.answer(stick, c.req.header("x-sticks-thread") ?? "", stepsOf(c.req.query("steps")), Boolean(c.req.header("x-sticks-requested-by"))));
+  });
   // Auto is a router (Ray 2026-12-06): when a run starts on the cheapest model, that model reads the user's task and
   // names the family to use (STICKS_AUTO_MODELS, cheapest first, provider/id). Off unless 2+ models and the gateway.
   {
@@ -1610,6 +1659,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       },
       env,
     });
+    ownDay = async (botId, now) => {
+      const s = await dayLimit.standing(botId, now, true);
+      const { state } = await kgStore.get(botId);
+      const max = settings.get().keepGoing.maxPerDay;
+      const counts = state.day === s.today && !(s.wentOnAt && s.wentOnAt.getTime() / 1000 > state.lastContinueAt);
+      return { limitUsd: DEFAULT_POLICY.maxSpendPerDay, spentUsd: s.spent, today: s.today, ...(max > 0 ? { rounds: { had: counts ? state.continuesToday : 0, max } } : {}) };
+    };
     askAnswerHooks.push((input) => dayLimit.answer(input));
     sticksTurnSteers.push((run) => dayLimit.steer(run));
     runFinishedHooks.push(dayLimit.finished);
@@ -1773,7 +1829,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!shouldGuard(prompt, lastUser ? blocksText(lastUser.blocks) : "")) return;
       const reply = blocksText(last.blocks);
       const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const sources = [instructions, prompt, ...recent.slice(Math.max(own, 0) + 1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
+      const sources = [instructions, prompt, creditsLook.toldIn(e.threadId), ...recent.slice(Math.max(own, 0) + 1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
       const bad = uncalculatedNumbers(reply, sources);
       if (!bad.length) return;
       await queueFollowUp(e, run.userId, numberGuardPrompt(bad), 0);
@@ -2108,6 +2164,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const { user } = await ownerOrgOfSession(c);
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json(await stickLooks(sql, user));
+    });
+    // GET /internal/last-results: what each Stick the signed-in person sees finished last, for the app's home (last-results.ts).
+    handles.app.get("/internal/last-results", async (c) => {
+      const { user } = await ownerOrgOfSession(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ results: await lastResults(sql, user) });
     });
     // What each board sitting cost, in credits (Ray 2026-12-12), for the Usage page. Owner or member of the space.
     // Instruction offers (instruction-offers.ts, Ray 2026-12-12): the open card for one Stick, and the owner's answer.
@@ -3099,7 +3161,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const decision = jobApproval(est, { operator, buyLimit: (limits as { buy?: number }).buy, allowedCard });
           await sql(HARNESS_EVENTS_TABLE_SQL, []);
           void safeRecorder(sql)({ kind: "big_job", stick: stickId, thread: threadId, tool, reason: decision.ok ? `allowed by ${decision.by}` : `asking ${decision.ask}`, detail: { ...est } });
-          if (!decision.ok) return c.json({ error: decision.reply, estimate: est }, 409);
+          if (!decision.ok) {
+            const asked = (await askerFor(stickId, body.run_id, body.someone_else !== false))?.covers(CREDITS_LOOK_TOOL) === true;
+            return c.json({ error: decision.reply + (await creditsLook.bigJobWords(stickId, threadId, est.calls, asked)), estimate: est }, 409);
+          }
         }
       }
       const r = stickToolRequest(String(body.tool ?? ""), body.args, { stickId, threadId }, await approvedPlugins(sql));
@@ -3253,6 +3318,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // B-BBEE and the labour papers are South African law: a business whose country is known to be another one never sees them.
     const country = valid ? (await readLocale(sql, stick).catch(() => undefined))?.country : undefined;
     if (country && country !== "ZA") extra.push("bbbee_affidavit", "labour_paper");
+    // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
+    if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
     return c.json({ hidden });
   });

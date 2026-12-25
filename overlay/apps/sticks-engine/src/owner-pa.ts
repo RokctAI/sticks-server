@@ -46,7 +46,7 @@ export async function ensureOwnerPa(query: SqlQuery, spaceId: string, ownerUserI
     return found[0].id;
   }
   const id = randomUUID();
-  const named = namedStick(OWNER_PA_ROLE, OWNER_PA_PURPOSE, OWNER_PA_INSTRUCTIONS);
+  const named = await namedStick(query, ownerUserId, OWNER_PA_ROLE, OWNER_PA_PURPOSE, OWNER_PA_INSTRUCTIONS);
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
