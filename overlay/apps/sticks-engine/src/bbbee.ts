@@ -94,10 +94,10 @@ export const BBBEE_TOOL = {
         "transport",
         "legal",
       ],
-      description: "The sector the business earns most of its income in; general when none fits",
+      description: "The sector the business earns most of its income in. tourism: also restaurants, catering, accommodation and travel. agriculture: also farm inputs and services, first processing of farm products and trading in them. marketing: advertising, public relations, communication. general only when none fits: the general form is worth nothing to a business that has a sector of its own",
     },
     turnover: { type: "number", description: "Total income of the last finished financial year in rand, as the owner gives it" },
-    turnover_in_books: { type: "number", description: "The same figure as the financial statements or Pulsar's report show it. Only from there, never the owner's word" },
+    turnover_in_books: { type: "number", description: "The same figure as the financial statements or Pulsar's report show it. Where Pulsar keeps the books, look there; otherwise you saw the statements, or the owner says that this is what they show" },
     turnover_basis: { type: "string", enum: ["audited", "financial_statements", "management_accounts"] },
     net_assets: { type: "number", description: "Only for property_owner, from the financial statements" },
     year_end: str("Last day of that financial year, YYYY-MM-DD"),
@@ -332,7 +332,7 @@ export function workOut(f: BbbeeFacts, rules: BbbeeRules, today: string): BbbeeA
     }
     if (f.owners.some((o) => (o.black ?? 0) > 0 && o.black_women === undefined)) ask.push("Which of the black owners are women? The form asks for that percentage.");
   } else if (nonprofit && f.black_women_beneficiaries === undefined) ask.push("What percentage of the people the organisation helps are black women?");
-  if (!f.first_year && !assets && f.turnover_in_books === undefined) ask.push("What turnover do the financial statements or Pulsar's own report show for that year? Look there, don't take it from the owner's word, and send it as turnover_in_books.");
+  if (!f.first_year && !assets && f.turnover_in_books === undefined) ask.push("What turnover do the financial statements or Pulsar's own report show for that year? Look in Pulsar if the books are there, or have the owner read it out from the statements, and send it as turnover_in_books.");
   if (!f.first_year && f.turnover_basis === undefined) ask.push("Which accounts does the turnover come from: audited, financial statements or management accounts?");
   if (f.first_year) {
     const registered = Number(/^\d{4}/.exec(f.business.registration_number ?? "")?.[0]);

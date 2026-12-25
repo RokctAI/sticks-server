@@ -77,7 +77,7 @@
       "middle": {"up_to": 35000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Property-QSE-Affidavit-Template.pdf"}
     },
     "tourism": {
-      "label": "Tourism (accommodation, restaurants, travel, tours)", "levels": "general", "prints_more_than_51": true,
+      "label": "Tourism (accommodation, restaurants, catering, travel, tours)", "levels": "general", "prints_more_than_51": true,
       "small": {"up_to": 5000000, "including": true, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Tourism-EME-Affidavit-Template.pdf"},
       "middle": {"up_to": 45000000, "form": "https://www.bbbeecommission.co.za/wp-content/uploads/2026/06/Tourism-QSE-Affidavit-Template.pdf"}
     },
