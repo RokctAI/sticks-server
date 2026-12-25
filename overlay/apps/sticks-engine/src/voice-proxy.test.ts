@@ -6,17 +6,30 @@ const secret = "s3cret";
 const now = new Date("2026-12-11T10:00:00Z");
 const auth = { authorization: `Bearer ${voiceProxyToken(secret, { org: "org-a", user: "acme/Thandi" }).token}` };
 
-function deps(reserve: { ok: boolean; block_micros?: number; reason?: string } = { ok: true, block_micros: 100_000 }) {
+function deps(
+  reserve: { ok: boolean; block_micros?: number; reason?: string } = { ok: true, block_micros: 100_000 },
+  extend: { ok: boolean; block_micros?: number } = { ok: true, block_micros: 50_000 },
+) {
   const calls: string[] = [];
   const sent: Array<[string, RequestInit]> = [];
+  const settles: number[] = [];
   return {
     calls,
     sent,
+    settles,
     d: {
       gatewayUrl: "https://gw.example",
       gatewayKey: "gk",
       engineSecret: secret,
-      credits: { call: async (p: string) => (calls.push(p), p === "/credits/reserve" ? reserve : { ok: true }) },
+      credits: {
+        call: async (p: string, b?: Record<string, unknown>) => {
+          calls.push(p);
+          if (p === "/credits/reserve") return reserve;
+          if (p === "/credits/extend") return extend;
+          if (p === "/credits/settle") settles.push(Number(b?.used_micros));
+          return { ok: true };
+        },
+      },
       fetch: (async (u: string, i: RequestInit) => (sent.push([u, i]), new Response("audio"))) as unknown as typeof fetch,
     },
   };
@@ -81,5 +94,34 @@ describe("voice proxy tokens (per tenant, per person, short-lived)", () => {
     const r = await forwardVoice(t.d, "audio/speech", new Request("http://e/x", { method: "POST", headers: { authorization: "Bearer nope" }, body: "{}" }));
     expect(r.status).toBe(401);
     expect(t.calls).toEqual([]);
+  });
+});
+
+describe("voice proxy charges by length (Ray, 2026-12-25)", () => {
+  const speech = (input: string) =>
+    new Request("http://e/x", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ input }) });
+
+  it("a longer spoken input costs more than a short one, never below one credit", async () => {
+    const short = deps();
+    await forwardVoice(short.d, "audio/speech", speech("hi"));
+    expect(short.settles).toEqual([10_000]); // 2 chars would be 30 micros, floored to one credit
+
+    const long = deps();
+    await forwardVoice(long.d, "audio/speech", speech("x".repeat(1000)));
+    expect(long.settles).toEqual([15_000]); // 1000 chars * 15 micros
+  });
+
+  it("charges transcription by the audio's size, and holds more than one block when needed", async () => {
+    const t = deps({ ok: true, block_micros: 50_000 }, { ok: true, block_micros: 50_000 });
+    const audio = new Uint8Array(20 * 1024 * 1024); // 20 MB
+    await forwardVoice(t.d, "audio/transcriptions", new Request("http://e/x", { method: "POST", headers: { ...auth, "content-type": "audio/mpeg" }, body: audio }));
+    expect(t.settles).toEqual([81_920]); // 20480 KB * 4 micros
+    expect(t.calls.filter((c) => c === "/credits/extend").length).toBeGreaterThan(0); // one block (50k) could not cover it
+  });
+
+  it("a flat tiny charge for long speech is gone: 5000 characters cost far more than one credit", async () => {
+    const t = deps();
+    await forwardVoice(t.d, "audio/speech", speech("x".repeat(5000)));
+    expect(t.settles).toEqual([75_000]); // 5000 * 15 micros = 7.5 credits, not 1
   });
 });
