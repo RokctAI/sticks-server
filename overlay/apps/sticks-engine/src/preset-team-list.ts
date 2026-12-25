@@ -7,7 +7,7 @@
 //   .rokct/sessions/2026-12-25-supacharge-polaris-teams.md. None of his other businesses gets a marketer: Cortex is
 //   the marketing agency for all of them, and each one's chief of staff briefs it (Ray 2026-12-25: "We plan to have cortex
 //   as agency for digital marketing for our businesses", then "Decide"). A Stick can't reach another business yet, so the
-//   owner carries the brief over (agent queue item 994). Polaris's bookkeeper, loan officer and collections join once lending opens.
+//   owner carries the brief over (agent queue item 1004). Polaris's bookkeeper, loan officer and collections join once lending opens.
 import type { Access } from "./record-access.js";
 
 export type PresetMember = {

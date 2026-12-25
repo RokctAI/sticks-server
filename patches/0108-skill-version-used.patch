@@ -1,0 +1,119 @@
+From 1dc1aaff7a24e9ed5eb414ceca6a53339b5a2261 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 16:23:48 +0000
+Subject: [PATCH 108/109] Sticks: the version of a platform skill is noted with
+ the run that read it
+
+The Sticks engine gives its own skills a version (platform-skills.ts). A run
+that reads one, by skill_read or because a person or a routine named it, tells
+the engine, which notes the version beside the run. Built by Claude Duet.
+---
+ .../src/runs/assembly/run-assembly-context.ts | 15 +++++++++-
+ .../src/runs/tools/run-tools-tasks.ts         | 10 +++++++
+ packages/adapters/src/tools/skill-tools.ts    | 29 +++++++++++++++++++
+ 3 files changed, 53 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-context.ts b/packages/adapters/src/runs/assembly/run-assembly-context.ts
+index e558242..2671b67 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-context.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-context.ts
+@@ -26,7 +26,11 @@ import {
+ import { inferScript } from "../../runtime/scripted-runtime.js";
+ import { partitionTools } from "../../tools/builtin-tool-bridge.js";
+ import type { FleetRun } from "../../tools/fleet-tools.js";
+-import { builtinAgentSkillRecords } from "../../tools/skill-tools.js";
++import {
++  builtinAgentSkillRecords,
++  builtinSkillsInPrompt,
++  tellPlatformSkillUse,
++} from "../../tools/skill-tools.js";
+ import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
+ import { buildApprovalContinuation } from "../lifecycle/run-effects.js";
+ import { createReplyState } from "../lifecycle/run-progress.js";
+@@ -375,6 +379,15 @@ export async function buildTurnPrompt(
+     .join("\n\n");
+   const taskPrompt =
+     routinePrompt === undefined ? expandSkillReferencesInPrompt(input, runAgentSkills) : input;
++  // Sticks (patch 0108): a skill a person or a routine named is in the prompt itself, with no skill_read.
++  for (const name of builtinSkillsInPrompt(taskPrompt))
++    tellPlatformSkillUse({
++      name,
++      spaceId: run.spaceId,
++      botId: run.botId,
++      threadId: thread.id,
++      runId: run.id,
++    });
+   const invokedSkill =
+     !task.routinePromptSnapshot &&
+     runSavedSkills.find(
+diff --git a/packages/adapters/src/runs/tools/run-tools-tasks.ts b/packages/adapters/src/runs/tools/run-tools-tasks.ts
+index 459e86e..0eee7ca 100644
+--- a/packages/adapters/src/runs/tools/run-tools-tasks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-tasks.ts
+@@ -49,6 +49,7 @@ import {
+   skillDeleteFromTool,
+   skillReadFromTool,
+   skillUpdateFromTool,
++  tellPlatformSkillUse,
+ } from "../../tools/skill-tools.js";
+ import type { RunContext } from "../assembly/run-context.js";
+ import type { ToolHandlers } from "./run-tool-gate.js";
+@@ -326,6 +327,15 @@ export const taskTools: ToolHandlers = {
+         file: args.file ? String(args.file) : undefined,
+       },
+     );
++    // Sticks (patch 0108): the version of a platform skill is noted with the run that read it.
++    if (skill.source === "builtin")
++      tellPlatformSkillUse({
++        name: String(skill.name),
++        spaceId: run.spaceId,
++        botId: ctx.bot.id,
++        threadId: ctx.thread.id,
++        runId: run.id,
++      });
+     if (skill.source !== "builtin" || skill.name !== "Rakazo") return skill;
+     const kind = ctx.computer.kind;
+     return {
+diff --git a/packages/adapters/src/tools/skill-tools.ts b/packages/adapters/src/tools/skill-tools.ts
+index e8652df..f03046e 100644
+--- a/packages/adapters/src/tools/skill-tools.ts
++++ b/packages/adapters/src/tools/skill-tools.ts
+@@ -293,6 +293,35 @@ function tellSkillUse(event: { kind: "read" | "create"; skillId: string; spaceId
+   for (const hook of skillUseHooks) void Promise.resolve().then(() => hook(event)).catch(() => {});
+ }
+ 
++/** One run that had a built-in skill's text in front of it. */
++export type PlatformSkillUse = {
++  name: string;
++  spaceId: string;
++  botId: string;
++  threadId?: string;
++  runId: string;
++};
++
++/**
++ * Sticks (patch 0108): told which built-in skill a run read, so the engine can note the skill's version beside the
++ * work done with it (platform-skills.ts). A failing hook never affects the run.
++ */
++export const platformSkillHooks: Array<(use: PlatformSkillUse) => unknown> = [];
++
++export function tellPlatformSkillUse(use: PlatformSkillUse): void {
++  for (const hook of platformSkillHooks)
++    void Promise.resolve()
++      .then(() => hook(use))
++      .catch(() => {});
++}
++
++/** Built-in skills whose whole text stands in a prompt, because a person wrote /Name or a routine @Name. */
++export function builtinSkillsInPrompt(prompt: string): string[] {
++  return BUILTIN_AGENT_SKILLS.filter((skill) => prompt.includes(skill.content.trim())).map(
++    (skill) => skill.name,
++  );
++}
++
+ export async function skillReadFromTool(
+   prisma: PrismaClient,
+   owner: SkillOwner,
+-- 
+2.43.0
+

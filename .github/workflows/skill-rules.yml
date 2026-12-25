@@ -1,0 +1,55 @@
+# Every Monday: a platform skill whose rules were last read at the source too long ago (skills/README.md) becomes an
+# item on the agent repo's work queue, once. The queue is private and this repo's logs are public, so nothing of the
+# queue is printed here: only the skill's name.
+name: skill-rules
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: skill-rules
+jobs:
+  due:
+    name: Skills whose rules are due for a check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: What is due
+        id: due
+        run: |
+          set +e
+          python3 scripts/skills_due.py | tee -a "$GITHUB_STEP_SUMMARY"
+          code=${PIPESTATUS[0]}
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          [ "$code" = 0 ] || [ "$code" = 10 ]
+      - name: Put it on the work queue
+        if: steps.due.outputs.code == '10'
+        env:
+          # Git reads the token from the environment only, so no address and no log holds it.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.MONOREPO_PAT }}@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          # Somebody else may write to the queue at the same moment: then take the newest one and try again.
+          for try in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/agent"
+            git clone --quiet --depth 1 --filter=blob:none --sparse "https://github.com/${GITHUB_REPOSITORY%%/*}/agent" "$RUNNER_TEMP/agent"
+            git -C "$RUNNER_TEMP/agent" sparse-checkout set --no-cone /.rokct/sessions/queue.md
+            code=0
+            python3 scripts/skills_due.py --queue "$RUNNER_TEMP/agent/.rokct/sessions/queue.md" || code=$?
+            if [ "$code" = 0 ]; then echo "The queue has it already."; exit 0; fi
+            [ "$code" = 10 ] || exit "$code"
+            git -C "$RUNNER_TEMP/agent" -c user.name="Sticks" -c user.email="sticks@usesticks.com" commit --quiet -m "Queue: a skill's rules are due for a check [skip ci]" -- .rokct/sessions/queue.md
+            if git -C "$RUNNER_TEMP/agent" push --quiet origin HEAD:main; then echo "Added to the queue."; exit 0; fi
+            sleep $((try * 10))
+          done
+          echo "::error::The queue could not be written"
+          exit 1
