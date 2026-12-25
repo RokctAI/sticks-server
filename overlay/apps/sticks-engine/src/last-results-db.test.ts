@@ -161,7 +161,12 @@ describe("what a Stick finished last", () => {
 
     const { organizationId } = await prisma.space.findUniqueOrThrow({ where: { id: spaceId } });
     await prisma.member.create({ data: { id: `m-${id}`, organizationId, userId: staff!.id, role: "member", createdAt: new Date() } });
-    await prisma.spaceMember.create({ data: { id: `s-${id}`, spaceId, organizationId, userId: staff!.id, role: "member", createdAt: new Date() } });
+    // Whoever joins the business may already have been put in its spaces by the database.
+    await prisma.spaceMember.upsert({
+      where: { spaceId_userId: { spaceId, userId: staff!.id } },
+      update: { role: "member" },
+      create: { id: `s-${id}`, spaceId, organizationId, userId: staff!.id, role: "member", createdAt: new Date() },
+    });
     expect(await result(id, cook)).toBeUndefined(); // in the space, but the Stick isn't assigned to them
     await handles.sql(`INSERT INTO sticks_assignments (bot_id, space_id, person, person_name, kind) VALUES ($1, $2, $3, 'Staff', 'pa')`, [id, spaceId, staff!.id]);
     expect(await result(id, cook)).toEqual(["chat", "", false]);
