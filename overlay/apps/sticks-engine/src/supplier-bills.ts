@@ -101,7 +101,7 @@ export const SUPPLIER_BILLS_TOOL = {
         ["supplier"],
       ),
     },
-    days_ahead: { type: "number", description: "How far to look; leave out for this week" },
+    days_ahead: { type: "number", description: "Only when they ask for longer than a week, such as 30; otherwise leave it out" },
   }),
 } as const;
 
