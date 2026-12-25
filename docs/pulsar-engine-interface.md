@@ -228,3 +228,25 @@ has no timer of its own. Implementation: `overlay/apps/sticks-engine/src/end-of-
 **Still open:** the summariser step. Upstream's `compactHistory` needs the agent runtime, which the engine
 does not expose at v0.11.0, so compaction fails with a clear message and every chat keeps its context. This is to be
 done with the run hooks on the v0.13.0 repin.
+
+### Rooms with other businesses
+
+Two businesses with different owners can ask each other for a price, a delivery time or stock (agent queue item 299). Core
+`pulsar/business_rooms.py` holds the rooms; code here: `rooms.ts`. Two businesses of one
+owner have a room for jobs instead (`pulsar/business_jobs.py`, code here `room-jobs.ts`, agent queue item 1004). The calls take
+the engine secret or the site's caller key.
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /internal/rooms/question` | `{site, question, try, stick, user, task}` | `{status}`: `woken` (that Stick has a run for it; the same `question` and `try` again starts nothing), `later` (an update, Claude is down, or the Stick is outside its hours), `nobody` (that Stick is gone or isn't that `user`'s or an owner's). Pulsar asks again every five minutes. |
+| `POST /internal/rooms/job` | `{site, job, try, user, task}` | `{status}`: `woken` (the chief of staff that belongs to `user` has a run for it, once for each `job` and `try`: a change is the next try), `later`, `nobody` (that person has no chief of staff there). |
+| `POST /internal/rooms/note` | `{site, note, user, text}` | `{status}`: `told` (once, in the chat of that owner's most senior Stick, with no model turn), `later`, `nobody`. |
+
+The Stick hands its answer in with `hand_in_answer` (patch 0098); the engine calls `api.rooms.hand_in {question, text, note}` as
+that Stick, and Pulsar keeps it in that Stick's own business. The owner reads and sends it in the app, straight to Pulsar
+(`api.rooms.answer`). Nothing in the engine can send an answer.
+
+The chiefs of staff use one tool for jobs, `business_job` (patch 0098): `brief` keeps a brief for the owner to read and send
+(`api.rooms.write_brief`), `hand_in` gives the work back (`api.rooms.hand_in_work`), and `list` and `read` show what was sent and
+came back (`api.rooms.read_jobs`), only while the owner is the one who asked. Sending a brief, asking for a change and saying yes
+are the owner's own presses in the app, straight to Pulsar.

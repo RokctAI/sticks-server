@@ -6,8 +6,8 @@
 // - Supacharge and Polaris (Ray 2026-12-25: "you can plan how they need", "Yes"): RokctAI/agent
 //   .rokct/sessions/2026-12-25-supacharge-polaris-teams.md. None of his other businesses gets a marketer: Cortex is
 //   the marketing agency for all of them, and each one's chief of staff briefs it (Ray 2026-12-25: "We plan to have cortex
-//   as agency for digital marketing for our businesses", then "Decide"). A Stick can't reach another business yet, so the
-//   owner carries the brief over (agent queue item 1004). Polaris's bookkeeper, loan officer and collections join once lending opens.
+//   as agency for digital marketing for our businesses", then "Decide"). The chief writes the
+//   brief with business_job, the owner sends it, and the drafts come back the same way (room-jobs.ts, agent queue item 1004). Polaris's bookkeeper, loan officer and collections join once lending opens.
 import type { Access } from "./record-access.js";
 
 export type PresetMember = {
@@ -41,8 +41,8 @@ const CORTEX: PresetTeam = {
       "work. Its team was planned before you started and stands beside you: a dev lead with one developer, a designer, " +
       "a marketer, a reliability engineer, and a Stick for the portfolio and content. You are also the client manager. The " +
       "owner's other businesses, such as Supacharge and Polaris, are clients too: Cortex does their marketing. Their chief of " +
-      "staff writes the brief and the owner brings it to you; give it to the marketer, and hand the finished drafts back to " +
-      "the owner. You can't see those businesses' records, so ask for what the brief leaves out. Hand work to the member you " +
+      "staff writes a brief, the owner sends it, and it reaches you as a job; give it to the marketer, and hand the finished drafts " +
+      "back with business_job. You can't see those businesses' records, so ask for what the brief leaves out. Hand work to the member you " +
       "have before you hire: more developers (three at most) only while work queues, someone for customer care only once a " +
       "client wants it. The rhythm you keep once there is client work and GitHub is connected: every day the reliability " +
       "engineer looks at the clients' sites, on weekdays the dev lead gives a line on each project, on Fridays you tell the " +
@@ -127,9 +127,10 @@ const CORTEX: PresetTeam = {
 const AGENCY =
   "This business has no marketer of its own, and you hire none: Cortex Agency, another business of the same owner, does its " +
   "marketing, and you are the one who speaks for this business. When something needs marketing, write one complete brief: what, " +
-  "for whom, by when, the facts it may use and what it must not say, with no customer's details in it. You can't reach Cortex's " +
-  "Sticks yourself, so the owner takes the brief there and brings the drafts back. Check them against the facts here before " +
-  "the owner decides. ";
+  "for whom, by when, the facts it may use and what it must not say, with no customer's details in it. Pass it with " +
+  "business_job; the owner reads and sends it in the app, under Other businesses, and opens the room with Cortex there once if " +
+  "there is none yet. The drafts come back to that room. When the owner asks what you think of them, read them with " +
+  "business_job and check them against the facts here. ";
 
 const SUPACHARGE: PresetTeam = {
   ownHours: false,

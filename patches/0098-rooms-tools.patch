@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 25 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: hand_in_answer and business_job tools
+
+Two new Sticks built-in tools. hand_in_answer: the Stick an owner picked
+for a room with another business hands in the answer that business asked
+for (agent queue item 299, rooms.ts). business_job: a chief of staff
+writes a brief for another business of the same owner, hands work back,
+or reads what came back (agent queue item 1004, room-jobs.ts). The
+business's own site keeps both until the owner reads and sends them in
+the app, so neither tool asks an approval of its own. What business_job
+reads counts as text from outside. Built by Claude Duet.
+---
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index a88d94b..48853e4 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -62,6 +62,35 @@ export const sticksTools: ConnectorTool[] = [
+       company_hours: weeklyHours("Chief of staff only: the business's working hours for every Stick that has none of its own"),
+     }),
+   },
++  {
++    name: "hand_in_answer",
++    description:
++      "Only for a task that gives you a question from another business: hand in your answer to it. Your owner reads it in the app and sends it from there; nothing goes out from this call. Pass the question exactly as the task gives it, the whole answer as the other business will read it, and a note for your owner that says where you have it from. Never put what the business pays, its other customers, links, email addresses, phone or account numbers in the answer. Handing in again before the owner sent it replaces the first one.",
++    inputSchema: obj(
++      {
++        question: str("The question your task gives"),
++        answer: str("The whole answer, as the other business will read it"),
++        note: str("For your owner only: where you have it from"),
++      },
++      ["question", "answer"],
++    ),
++  },
++  {
++    name: "business_job",
++    description:
++      'Chief of staff only: work between this business and another one of the same owner. do "brief" writes a brief for the other business (to, title, text, needed); the owner reads it in the app and sends it, nothing goes over from this call. Put in it what is wanted, for whom, the facts that may be used and what must not be said, and no customer\'s details. do "hand_in" is only for a task that gives you a job from the other business: it gives the whole work back (job, text). do "list" and "read" (job) show the jobs and what was said in one, only when the owner asks you. Never use it for a business that somebody else owns.',
++    inputSchema: obj(
++      {
++        do: { type: "string", enum: ["list", "read", "brief", "hand_in"] },
++        job: str("read and hand_in: the job, exactly as your task or the list gives it"),
++        to: str("brief: the other business's name"),
++        title: str("brief: a few words that say what it is"),
++        text: str("brief: the whole brief. hand_in: the whole work"),
++        needed: str("brief: the day it is needed by, YYYY-MM-DD"),
++      },
++      ["do"],
++    ),
++  },
+   {
+     name: "set_vat_number",
+     description:
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 415114e..0a7e0b9 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -63,6 +63,8 @@
+   "calculate",
+   "check_credits",
+   "set_duty",
++  "hand_in_answer",
++  "business_job",
+   "set_vat_number",
+   "bbbee_affidavit",
+   "list_automations",
+@@ -242,6 +244,8 @@
+   "calculate",
+   "check_credits",
+   "set_duty",
++  "hand_in_answer",
++  "business_job",
+   "set_vat_number",
+   "bbbee_affidavit",
+   "list_automations",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index a1e59d3..fc46d9b 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -395,6 +395,8 @@
+   "calculate",
+   "check_credits",
+   "set_duty",
++  // Sticks (patch 0098): hands an answer in; the owner sends it from the app, and nothing goes out here.
++  "hand_in_answer",
+   // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
+   "bbbee_affidavit",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+-- 
+2.43.0

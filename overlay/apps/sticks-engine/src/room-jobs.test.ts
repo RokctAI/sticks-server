@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+import { toolRequiresApproval, toolResultTaintsRun } from "../../../packages/core/src/runs/action-approval.ts";
+import type { DutyState } from "./duty.js";
+import { askChief, BUSINESS_JOB_PATH, businessJob, type BusinessJobDeps, jobPrompt, NOT_THE_CHIEF, ONLY_WHEN_ASKED, readJob } from "./room-jobs.js";
+import type { RoomDeps } from "./rooms.js";
+import { hiddenStickTools, stickToolRequest } from "./stick-tools.js";
+
+const JOB = { site: "cortex.usesticks.com", job: "J-1", try: 1, user: "Ray@Hub.test", task: "Supacharge has a job for this one.\nTitle: Posts for the opening" };
+type Bot = { id: string; userId: string; description?: string; spawnKey?: string };
+const CHIEF: Bot = { id: "chief", userId: "ray", description: "Chief of Staff" };
+const MARKETER: Bot = { id: "marketer", userId: "ray", description: "Marketer" };
+const working: DutyState = { on_duty: true, state: "working", reason: null, until: null };
+
+function world(team: Bot[], more: Partial<RoomDeps> = {}) {
+  const calls: Array<{ org: unknown; call: unknown }> = [];
+  const started: Array<{ id: string; prompt: string }> = [];
+  const deps: RoomDeps = {
+    query: async (text: string, v: unknown[] = []) => {
+      if (text.startsWith("CREATE TABLE") || text.includes("interval '120 days'")) return [];
+      if (text.includes("FROM bots b JOIN spaces"))
+        return team.map((b) => ({ spaceId: "s", spawnKey: null, description: null, parentBotId: null, parentKey: null, parentDescription: null, ...b }));
+      const same = (c: (typeof calls)[number]) => c.org === v[0] && c.call === v[1];
+      if (text.startsWith("SELECT bot_id FROM sticks_room_calls")) return calls.filter(same);
+      if (text.startsWith("INSERT INTO sticks_room_calls")) {
+        if (calls.some(same)) return [];
+        calls.push({ org: v[0], call: v[1] });
+        return [{ bot_id: v[2] }];
+      }
+      if (text.startsWith("DELETE FROM sticks_room_calls WHERE org_id")) return calls.splice(calls.findIndex(same), 1);
+      throw new Error(`unexpected query: ${text}`);
+    },
+    isOwner: async () => false, // an administrator of the platform's own businesses is no owner in them
+    held: () => false,
+    duty: async () => working,
+    personName: async (_stick, userId) => `${userId}@hub.test`,
+    hasAccount: async () => true,
+    startStick: async (s, prompt) => void started.push({ id: s.id, prompt }),
+    postNote: async () => undefined,
+    ...more,
+  };
+  return { deps, started };
+}
+const give = (deps: RoomDeps, more: Record<string, unknown> = {}) => askChief(deps, "cortex", readJob({ ...JOB, ...more })!);
+
+describe("a job from another business of the same owner (queue item 1004)", () => {
+  it("is read only when it is whole", () => {
+    expect(readJob(JOB)).toEqual({ job: "J-1", try: 1, user: "ray@hub.test", task: JOB.task });
+    expect(readJob({ ...JOB, task: "x".repeat(19_000) })).toBeDefined(); // a long brief with the last work and the change
+    for (const wrong of [{ job: "" }, { job: 'x"y' }, { user: " " }, { try: 0 }, { try: "1" }, { task: " " }, { task: "x".repeat(20_001) }]) {
+      expect(readJob({ ...JOB, ...wrong }), JSON.stringify(wrong).slice(0, 40)).toBeUndefined();
+    }
+  });
+
+  it("goes to that person's chief of staff, once for each try", async () => {
+    const { deps, started } = world([MARKETER, { id: "somebody-elses", userId: "ann", description: "Chief of Staff" }, CHIEF]);
+    expect(await Promise.all([give(deps), give(deps)])).toEqual([{ status: "woken" }, { status: "woken" }]);
+    expect(started.map((s) => s.id)).toEqual(["chief"]);
+    await give(deps, { try: 2 });
+    expect(started.map((s) => s.id)).toEqual(["chief", "chief"]);
+  });
+
+  it("nobody without a chief of staff of theirs, later while nothing may start", async () => {
+    expect(await give(world([MARKETER]).deps)).toEqual({ status: "nobody" });
+    expect(await give(world([{ ...CHIEF, userId: "ann" }]).deps)).toEqual({ status: "nobody" });
+    for (const more of [{ held: () => true }, { hasAccount: async () => false }, { duty: async () => ({ ...working, on_duty: false }) }]) {
+      const w = world([CHIEF], more);
+      expect(await give(w.deps)).toEqual({ status: "later" });
+      expect(w.started).toEqual([]);
+    }
+  });
+
+  it("is tried again when the Stick did not start", async () => {
+    let fail = true;
+    const w = world([CHIEF], { startStick: async () => { if (fail) throw new Error("no"); } });
+    await expect(give(w.deps)).rejects.toThrow("no");
+    fail = false;
+    expect(await give(w.deps)).toEqual({ status: "woken" });
+  });
+
+  it("asks for a draft, handed in whole, and for nothing to go out", () => {
+    const prompt = jobPrompt(readJob(JOB)!);
+    for (const part of [JOB.task, 'do "hand_in", job "J-1"', "nobody posts, publishes, sends or pays", "make up none"]) expect(prompt).toContain(part);
+  });
+});
+
+describe("business_job", () => {
+  const asked: Array<{ stick: string; who: string | undefined; cmd: string; payload: unknown }> = [];
+  const deps = (answer: unknown, more: Partial<BusinessJobDeps> = {}): BusinessJobDeps => ({
+    isChief: async (s) => s === "chief",
+    gateway: async (stick, who) => async (cmd, payload) => {
+      asked.push({ stick, who, cmd, payload });
+      return answer;
+    },
+    ...more,
+  });
+  const last = () => asked.at(-1);
+  const BRIEF = { do: "brief", to: "Cortex Agency", title: "Posts", text: "Three posts." };
+
+  it("keeps a brief for the owner, and says nothing went over", async () => {
+    const r = await businessJob(deps({ draft: "D-1", title: "Posts" }), "chief", undefined, { ...BRIEF, needed: "2026-12-30", job: "x" });
+    expect(r).toMatchObject({ status: 200, body: { written: true, note: expect.stringContaining("Nothing went over yet") } });
+    expect(last()).toEqual({ stick: "chief", who: undefined, cmd: "api.rooms.write_brief", payload: { to: "Cortex Agency", title: "Posts", text: "Three posts.", needed: "2026-12-30" } });
+  });
+
+  it("hands the work in", async () => {
+    expect(await businessJob(deps({ job: "J-1" }), "chief", undefined, { do: "hand_in", job: "J-1", text: "1. We open." })).toMatchObject({ status: 200, body: { handed_in: true } });
+    expect(last()).toMatchObject({ cmd: "api.rooms.hand_in_work", payload: { job: "J-1", text: "1. We open." } });
+  });
+
+  it("reads only on somebody's word, and passes on who asked", async () => {
+    const before = asked.length;
+    for (const body of [{ do: "list" }, { do: "read", job: "J-1" }]) expect(await businessJob(deps({ jobs: [] }), "chief", "", body)).toEqual({ status: 403, body: { error: ONLY_WHEN_ASKED } });
+    expect(asked).toHaveLength(before);
+    expect((await businessJob(deps({ jobs: [], businesses: [] }), "chief", "ray@hub.test", { do: "list" })).status).toBe(200);
+    expect(last()).toMatchObject({ who: "ray@hub.test", cmd: "api.rooms.read_jobs", payload: {} });
+    expect((await businessJob(deps({ job: "J-1", said: [] }), "chief", "ray@hub.test", { do: "read", job: "J-1" })).status).toBe(200);
+    expect(last()).toMatchObject({ payload: { job: "J-1" } });
+  });
+
+  it("is the chief of staff's alone, and wants every part", async () => {
+    const before = asked.length;
+    expect(await businessJob(deps({}), "marketer", "ray@hub.test", BRIEF)).toEqual({ status: 403, body: { error: NOT_THE_CHIEF } });
+    for (const body of [{}, { do: "send" }, { ...BRIEF, to: "" }, { ...BRIEF, text: " " }, { do: "hand_in", job: "J-1" }, { do: "hand_in", text: "x" }]) {
+      expect((await businessJob(deps({}), "chief", "ray@hub.test", body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await businessJob(deps({}, { gateway: async () => undefined }), "chief", undefined, BRIEF)).status).toBe(503);
+    expect(asked).toHaveLength(before);
+  });
+
+  it("passes a refusal on in the business's own words", async () => {
+    expect(await businessJob(deps({ message: "There is no open room with that business." }), "chief", undefined, BRIEF)).toEqual({ status: 400, body: { error: "There is no open room with that business." } });
+    const dead = deps({}, { gateway: async () => async () => { throw new Error("down"); } });
+    expect((await businessJob(dead, "chief", undefined, BRIEF)).status).toBe(400);
+  });
+
+  it("is always there, asks no card of its own, and what it reads counts as from outside", () => {
+    expect(hiddenStickTools(new Set())).not.toContain("business_job");
+    expect(stickToolRequest("business_job", BRIEF, { stickId: "chief", threadId: "t" }, new Set())).toMatchObject({ method: "POST", path: BUSINESS_JOB_PATH });
+    expect(toolRequiresApproval("business_job", false)).toBe(false);
+    expect(toolResultTaintsRun("business_job")).toBe(true);
+  });
+});
