@@ -2608,6 +2608,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
         return new Uint8Array(Buffer.from(got.base64, "base64"));
       };
+      const putOnComputer = async (stick: string, path: string, bytes: Uint8Array) => {
+        const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
+        await sendToHelper(socket, { op: "writeBytes", stickId: stick, path, base64: Buffer.from(bytes).toString("base64") });
+      };
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -3064,7 +3068,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             return c.json(r.body, r.status);
           });
         fromStick(ROOM_ANSWER_PATH, (stick, _asked, body) => handInAnswer((id) => stickGateway(id, undefined), stick, body));
-        fromStick(BUSINESS_JOB_PATH, (stick, asked, body) => businessJob({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, asked, body));
+        fromStick(BUSINESS_JOB_PATH, (stick, asked, body) => businessJob({
+          isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway,
+          readFile: (s, path) => readOnComputer(s)(path), writeFile: putOnComputer,
+        }, stick, asked, body));
       }
       // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
       // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.

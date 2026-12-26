@@ -10,13 +10,41 @@ writes a brief for another business of the same owner, hands work back,
 or reads what came back (agent queue item 1004, room-jobs.ts). The
 business's own site keeps both until the owner reads and sends them in
 the app, so neither tool asks an approval of its own. What business_job
-reads counts as text from outside. Built by Claude Duet.
+reads counts as text from outside. Files go along by their path on the
+Stick's own computer, which is started first (run-tools-sticks.ts).
+Built by Claude Duet.
 ---
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+index 3f12265..b504a63 100644
+--- a/packages/adapters/src/runs/tools/run-tools-sticks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+@@ -41,7 +41,7 @@ export async function hiddenSticksTools(stickId: string, runId: string, someoneE
+ }
+ 
+ /** Sticks (patch 0120): the argument of a tool in which the Stick names files on its own computer. */
+-const OWN_FILES: Readonly<Record<string, string>> = { documents_parse: "file", email_send: "attachments" };
++const OWN_FILES: Readonly<Record<string, string>> = { documents_parse: "file", email_send: "attachments", business_job: "files" };
+ 
+ /**
+  * Sticks (patch 0120): what a person attached to the chat is copied to the Stick's computer only when a tool first needs
+@@ -49,6 +49,12 @@ const OWN_FILES: Readonly<Record<string, string>> = { documents_parse: "file", e
+  * made what every other file tool makes of them.
+  */
+ async function withOwnFiles(ctx: RunContext, name: string, args: unknown): Promise<{ args: unknown } | { error: string }> {
++  // Sticks (patch 0098): files that came with a job from the owner's other business go in a folder of the Stick's own.
++  if (name === "business_job" && args && typeof args === "object" && (args as Record<string, unknown>).do === "files") {
++    if (!ctx.computer.available) return { error: "You have no computer here to put the files on. Nothing was done." };
++    await ctx.computer.get("tool", name);
++    return { args: { ...(args as Record<string, unknown>), into: resolveBotWorkspacePath(ctx.computer.mode, ctx.bot.id, "from-other-businesses") } };
++  }
+   const field = OWN_FILES[name];
+   const named = field && args && typeof args === "object" ? (args as Record<string, unknown>)[field] : undefined;
+   if (!field || !named || (Array.isArray(named) && !named.length)) return { args };
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index e7ddb19..b04cdc5 100644
+index e7ddb19..409f15a 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -62,6 +62,35 @@ export const sticksTools: ConnectorTool[] = [
+@@ -62,6 +62,36 @@ export const sticksTools: ConnectorTool[] = [
        company_hours: weeklyHours("Chief of staff only: the business's working hours for every Stick that has none of its own"),
      }),
    },
@@ -36,15 +64,16 @@ index e7ddb19..b04cdc5 100644
 +  {
 +    name: "business_job",
 +    description:
-+      'Chief of staff only: work between this business and another one of the same owner. do "brief" writes a brief for the other business (to, title, text, needed); the owner reads it in the app and sends it, nothing goes over from this call. Put in it what is wanted, for whom, the facts that may be used and what must not be said, and no customer\'s details. do "hand_in" is only for a task that gives you a job from the other business: it gives the whole work back (job, text). do "list" and "read" (job) show the jobs and what was said in one, only when the owner asks you. Never use it for a business that somebody else owns.',
++      'Chief of staff only: work between this business and another one of the same owner. do "brief" writes a brief for the other business (to, title, text, needed); the owner reads it in the app and sends it, nothing goes over from this call. Put in it what is wanted, for whom, the facts that may be used and what must not be said, and no customer\'s details. do "hand_in" is only for a task that gives you a job from the other business: it gives the whole work back (job, text). With both, files names what goes along from your computer: pictures, PDF, Word, Excel, PowerPoint or text, five at most, 7 MB each. do "files" (job) puts the files that came with a job on your computer. do "list" and "read" (job) show the jobs and what was said in one, only when the owner asks you. Never use it for a business that somebody else owns.',
 +    inputSchema: obj(
 +      {
-+        do: { type: "string", enum: ["list", "read", "brief", "hand_in"] },
-+        job: str("read and hand_in: the job, exactly as your task or the list gives it"),
++        do: { type: "string", enum: ["list", "read", "brief", "hand_in", "files"] },
++        job: str("read, hand_in and files: the job, exactly as your task or the list gives it"),
 +        to: str("brief: the other business's name"),
 +        title: str("brief: a few words that say what it is"),
 +        text: str("brief: the whole brief. hand_in: the whole work"),
 +        needed: str("brief: the day it is needed by, YYYY-MM-DD"),
++        files: { type: "array", items: { type: "string" }, description: "brief and hand_in: the paths of the files on your computer" },
 +      },
 +      ["do"],
 +    ),

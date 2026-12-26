@@ -79,21 +79,28 @@ describe("a job from another business of the same owner (queue item 1004)", () =
 
   it("asks for a draft, handed in whole, and for nothing to go out", () => {
     const prompt = jobPrompt(readJob(JOB)!);
-    for (const part of [JOB.task, 'do "hand_in", job "J-1"', "nobody posts, publishes, sends or pays", "make up none"]) expect(prompt).toContain(part);
+    for (const part of [JOB.task, 'do "hand_in", job "J-1"', "nobody posts, publishes, sends or pays", "make up none", "name their paths in files"]) expect(prompt).toContain(part);
   });
 });
 
 describe("business_job", () => {
   const asked: Array<{ stick: string; who: string | undefined; cmd: string; payload: unknown }> = [];
+  const written: Array<[string, string]> = [];
   const deps = (answer: unknown, more: Partial<BusinessJobDeps> = {}): BusinessJobDeps => ({
     isChief: async (s) => s === "chief",
     gateway: async (stick, who) => async (cmd, payload) => {
       asked.push({ stick, who, cmd, payload });
-      return answer;
+      return typeof answer === "function" ? answer(cmd, payload) : answer;
     },
+    readFile: async (_stick, path) => {
+      if (!path.startsWith("work/")) throw new Error("no such file");
+      return path.includes("big") ? new Uint8Array(8 * 1024 * 1024) : new TextEncoder().encode(path);
+    },
+    writeFile: async (_stick, path, bytes) => void written.push([path, new TextDecoder().decode(bytes)]),
     ...more,
   });
   const last = () => asked.at(-1);
+  const all = (n: number) => asked.slice(-n).map((a) => a.cmd.replace("api.rooms.", ""));
   const BRIEF = { do: "brief", to: "Cortex Agency", title: "Posts", text: "Three posts." };
 
   it("keeps a brief for the owner, and says nothing went over", async () => {
@@ -105,6 +112,43 @@ describe("business_job", () => {
   it("hands the work in", async () => {
     expect(await businessJob(deps({ job: "J-1" }), "chief", undefined, { do: "hand_in", job: "J-1", text: "1. We open." })).toMatchObject({ status: 200, body: { handed_in: true } });
     expect(last()).toMatchObject({ cmd: "api.rooms.hand_in_work", payload: { job: "J-1", text: "1. We open." } });
+  });
+
+  it("files go along by their path: each is put ready, then named", async () => {
+    let n = 0;
+    const pulsar = (cmd: string) => (cmd.endsWith("add_work_file") ? { file: `F-${++n}`, name: "x" } : { job: "J-1", draft: "D-1" });
+    expect((await businessJob(deps(pulsar), "chief", undefined, { do: "hand_in", job: "J-1", text: "Done.", files: ["work/a.png", "work/b.pdf"] })).status).toBe(200);
+    expect(all(3)).toEqual(["add_work_file", "add_work_file", "hand_in_work"]);
+    expect(asked.at(-3)!.payload).toEqual({ name: "a.png", data: Buffer.from("work/a.png").toString("base64") });
+    expect(last()!.payload).toEqual({ job: "J-1", text: "Done.", files: ["F-1", "F-2"] });
+    expect((await businessJob(deps(pulsar), "chief", undefined, { ...BRIEF, files: ["work/logo.png"] })).status).toBe(200);
+    expect(last()).toMatchObject({ cmd: "api.rooms.write_brief", payload: { files: ["F-3"] } });
+  });
+
+  it("a file that can't go along stops the work and says which", async () => {
+    const pulsar = (cmd: string) => (cmd.endsWith("add_work_file") ? { status: "error", message: "Only pictures and PDF." } : { job: "J-1" });
+    const say = async (files: string[]) => (await businessJob(deps(pulsar), "chief", undefined, { do: "hand_in", job: "J-1", text: "Done.", files })).body.error;
+    expect(await say(["other/a.png"])).toContain("no file a.png");
+    expect(await say(["work/big.png"])).toContain("over 7 MB");
+    expect(await say(["work/a.exe"])).toBe("a.exe: Only pictures and PDF. Nothing was done.");
+    expect(await say(Array(6).fill("work/a.png"))).toContain("5 files");
+    expect(asked.some((a) => a.cmd.endsWith("hand_in_work") && (a.payload as { files?: unknown[] }).files?.length === 0)).toBe(false);
+    expect(last()!.cmd).toBe("api.rooms.add_work_file");
+  });
+
+  it("puts the files of a job in a folder of its own, under plain names", async () => {
+    const list = [{ file: "F-1" }, { file: "F-2" }, { file: "F-3" }];
+    const names: Record<string, string> = { "F-1": "logo.png", "F-2": "../../logo.png", "F-3": "logo.png" };
+    const pulsar = (_cmd: string, p: { file?: string }) => (p.file ? { name: names[p.file], data: Buffer.from(p.file).toString("base64") } : { files: list });
+    written.length = 0;
+    const r = await businessJob(deps(pulsar), "chief", undefined, { do: "files", job: "20261226-0011aabb", into: "bots/chief/from-other-businesses" });
+    expect(r.status).toBe(200);
+    expect(written.map(([p]) => p)).toEqual(["logo.png", "2 logo.png", "3 logo.png"].map((n) => `bots/chief/from-other-businesses/0011aabb/${n}`));
+    expect((r.body.files as string[])[0]).toBe("from-other-businesses/0011aabb/logo.png");
+    written.length = 0;
+    for (const into of [undefined, "../from-other-businesses", "home"]) expect((await businessJob(deps(pulsar), "chief", undefined, { do: "files", job: "J-1", into })).status).toBe(400);
+    expect((await businessJob(deps({ status: "error", message: "Only when asked." }), "chief", undefined, { do: "files", job: "J-1", into: "from-other-businesses" })).body.error).toBe("Only when asked.");
+    expect(written).toEqual([]);
   });
 
   it("reads only on somebody's word, and passes on who asked", async () => {
