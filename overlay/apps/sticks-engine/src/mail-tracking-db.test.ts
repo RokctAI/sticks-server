@@ -171,7 +171,6 @@ describe("the emails Sticks wait for", () => {
     await saveStickToken(handles.sql, stick, stickUserName(stick), `stk_${stick}`, ENGINE_SECRET);
     // The days these tests run on are not always working days.
     await handles.sql(`INSERT INTO sticks_duty (bot_id, always_on) VALUES ($1, true) ON CONFLICT (bot_id) DO UPDATE SET always_on = true`, [stick]);
-    await handles.sql(`UPDATE plugin_draft SET status = 'approved' WHERE name = 'email'`, []);
   }, 600_000);
 
   afterAll(async () => {
