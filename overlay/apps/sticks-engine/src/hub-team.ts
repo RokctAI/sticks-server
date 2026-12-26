@@ -52,7 +52,9 @@ export async function hubTeamSpace(query: SqlQuery): Promise<string | undefined>
   return rows[0]?.space_id;
 }
 
-/** Makes the hub team's space once in the hub's organization, with the owner as its only member; returns its id. */
+/** Makes the hub team's space once in the hub's organization, with the owner as its only owner; returns its id. Until
+ * agent queue item 385 every owner of the platform's business was let in at their sign-in: the owner's next one here puts
+ * such a person out again. */
 export async function ensureHubTeamSpace(query: SqlQuery, orgId: string, ownerUserId: string, now: Date = new Date()): Promise<string> {
   await query(HUB_TEAM_SPACE_TABLE_SQL, []);
   const held = (await query(`SELECT space_id FROM sticks_hub_team_space WHERE org_id = $1`, [orgId])) as Array<{ space_id: string }>;
@@ -70,6 +72,7 @@ export async function ensureHubTeamSpace(query: SqlQuery, orgId: string, ownerUs
      ON CONFLICT ("spaceId", "userId") DO NOTHING`,
     [randomUUID(), spaceId, orgId, ownerUserId, now],
   );
+  await query(`DELETE FROM space_members WHERE "spaceId" = $1 AND role = 'owner' AND "userId" <> $2`, [spaceId, ownerUserId]);
   return spaceId;
 }
 

@@ -119,6 +119,8 @@ describe("the website's home (agent queue item 480)", () => {
     expect((await home(platform)).waiting.count).toBe(0);
     expect(mine).not.toHaveProperty("platform");
     expect(await home(platform)).toHaveProperty("platform");
+    // Another owner of the platform's own business isn't the platform's owner (agent queue item 385).
+    expect(await home(await signIn("hub", "platform.usesticks.com", "second@example.com", "Sticks Owner"))).not.toHaveProperty("platform");
 
     // Credits: 5 on a Claude model for the owner, 2 on another model for the admin.
     await handles.sql(CREDIT_RUNS_TABLE_SQL);
