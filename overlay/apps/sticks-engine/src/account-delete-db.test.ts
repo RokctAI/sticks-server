@@ -203,16 +203,11 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
     await signIn("acme", "dudu@x.co"); // let in again
     expect(await directors()).toContain("dudu@x.co");
 
-    // PROBE, taken out again in the next commit: what the database does with rows that name a deleted person.
-    const rules = await handles.sql(
-      `SELECT c.conrelid::regclass::text AS t, c.confdeltype::text AS d, a.attname AS col FROM pg_constraint c
-         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
-        WHERE c.contype = 'f' AND c.confrelid = '"user"'::regclass ORDER BY 1`,
-      [],
-    ) as Array<{ t: string; d: string; col: string }>;
-    const gone = await deleteAccount("acme.usesticks.com", "dudu@x.co");
-    const left = await prisma.bot.count({ where: { id: stick } });
-    throw new Error("PROBE " + JSON.stringify({ gone, left, rules: rules.map((r) => `${r.t}.${r.col}:${r.d}`) }));
+    // A deleted account's row goes and their Stick stays with the business, so nobody is named for them.
+    expect(await deleteAccount("acme.usesticks.com", "dudu@x.co")).toEqual({ deleted: true, emptied: false });
+    expect(await prisma.bot.count({ where: { id: stick } })).toBe(1);
+    expect(await directors()).not.toContain("dudu@x.co");
+    expect(await directors()).toContain("ben@acme.co");
   });
 
   it("the platform's own administrator, Ray, is never put out of Sticks Platforms", async () => {
