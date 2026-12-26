@@ -1,0 +1,62 @@
+From 4719039887921c73fea1d64d4fedb52f00d375f6 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 11:50:07 +0000
+Subject: [PATCH] Sticks: a merge on GitHub asks a person each time
+
+A merge can put code live. In "Never ask", or after "Always allow", a Stick could merge a pull request without anybody
+saying yes. Now a person says yes to each merge, in every approval mode, and its card never offers "Always allow" (Ray
+2026-12-26: going live always asks again). Built by Claude Duet.
+---
+ packages/core/src/runs/action-approval.ts     |  2 ++
+ .../src/runs/github-merge-approval.test.ts    | 26 +++++++++++++++++++
+ 2 files changed, 28 insertions(+)
+ create mode 100644 packages/core/src/runs/github-merge-approval.test.ts
+
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index a1e59d3..9960007 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -141,6 +141,8 @@ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set([
+   "send_mac_message",
+   // Sticks (patch 0088): the owner's one yes to a message that then goes to customers by itself.
+   "switch_on_automation",
++  // Sticks (patch 0125): a merge can put code live, so a person says yes to each one.
++  "github_merge_pull_request",
+ ]);
+ const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
+   // Permanent: the owner sees the exact address before it is theirs for good.
+diff --git a/packages/core/src/runs/github-merge-approval.test.ts b/packages/core/src/runs/github-merge-approval.test.ts
+new file mode 100644
+index 0000000..6bf09ae
+--- /dev/null
++++ b/packages/core/src/runs/github-merge-approval.test.ts
+@@ -0,0 +1,26 @@
++// Sticks (patch 0125): a merge can put code live, so a person says yes to each one.
++import { describe, expect, it } from "vitest";
++import { planActionGate, toolAllowsStandingApproval, toolAsksInEveryMode } from "./action-approval.js";
++
++describe("merging a pull request on GitHub", () => {
++  const name = "github_merge_pull_request";
++
++  it("asks in every mode, also after an Always allow", () => {
++    for (const mode of ["ask", "auto", "never"] as const) {
++      expect(
++        planActionGate({
++          resolved: { decision: "allow", source: "always_allow", matchingRules: [] } as never,
++          mode,
++          everyMode: toolAsksInEveryMode(name),
++          consequential: true,
++          checkerConfigured: true,
++        }),
++        mode,
++      ).toBe("ask");
++    }
++  });
++
++  it("never offers Always allow", () => {
++    expect(toolAllowsStandingApproval(name)).toBe(false);
++  });
++});
+-- 
+2.43.0
+

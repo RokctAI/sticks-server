@@ -295,6 +295,8 @@ export function holdsKeys(path: string): boolean {
 }
 const KEYS_CLOSED = "That file usually holds passwords or keys, so a Stick does not open it. Nothing was read. An example file, such as .env.example, is fine.";
 
+const OWN_BRANCH = "A Stick writes only on a branch of its own, never on the main one. Nothing was written. Make a branch with github_create_branch and give its name as branch, then open a pull request.";
+
 function need(args: Record<string, unknown>, key: string, re: RegExp): string {
   const v = String(args[key] ?? "").trim();
   if (!re.test(v)) throw new GithubError(`${key} is required`, 400);
@@ -413,6 +415,8 @@ export async function runGithubTool(
   }
   const installations = await installationsForStick(deps.query, stickId);
   if (!installations.length) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
+  const get = async (installation: string, path: string) =>
+    deps.fetcher(`${API}${path}`, { headers: { ...ghHeaders(), authorization: `Bearer ${await deps.tokens!.token(installation)}` } });
   const send = async (installation: string) => {
     const token = await deps.tokens!.token(installation);
     return deps.fetcher(`${API}${call.path}`, {
@@ -435,6 +439,13 @@ export async function runGithubTool(
   // The installation on the repo's owner; the first one when none matches by name.
   const owner = String(args.owner ?? "").trim().toLowerCase();
   const installation = (installations.find((i) => i.account.toLowerCase() === owner) ?? installations[0]!).id;
+  // A Stick writes on a branch of its own, never on the main one: what is there may go live by itself.
+  if (op === "write_file") {
+    const branch = opt(args, "branch");
+    const about = branch ? await get(installation, `/repos/${String(args.owner).trim()}/${String(args.repo).trim()}`) : undefined;
+    const main = about?.ok ? ((await about.json()) as { default_branch?: string }).default_branch : undefined;
+    if (!branch || !main || branch.replace(/^refs\/heads\//, "").toLowerCase() === main.toLowerCase()) throw new GithubError(OWN_BRANCH, 403);
+  }
   const res = await send(installation);
   const text = await res.text();
   let body: unknown = text;
