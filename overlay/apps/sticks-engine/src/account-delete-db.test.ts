@@ -207,7 +207,8 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
     expect([await directors(stick), await chats(first)]).toEqual([false, 1]); // what they made stays with the business
     const bearer = await signIn("acme", DINA, "member"); // an owner directs every Stick
     const next = engineUserId(tenants.acme!, DINA);
-    expect([next === first, pulsarNameOf(next), await asks(bearer)]).toEqual([false, DINA, 200]);
+    // Signed in (401 otherwise), and a member whom nobody has given a Stick yet is told so with 403.
+    expect([next === first, pulsarNameOf(next), await asks(bearer)]).toEqual([false, DINA, 403]);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: next } })).name).toBe(DINA);
     const own = await hire(next);
     expect([await directors(stick), await directors(own), await chats(next)]).toEqual([false, true, 1]);
