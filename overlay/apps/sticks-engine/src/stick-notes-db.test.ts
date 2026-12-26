@@ -70,7 +70,7 @@ describe("what Sticks write to their notes, on a real database (queue item 338)"
     await system(() =>
       new MarkdownMemoryStore(handles.prisma).commit(
         { scope: "bot", botId: stick.id, path, content },
-        { operationId: randomUUID(), traceId: randomUUID(), spaceId: stick.spaceId, userId: stick.userId, botId: stick.id },
+        { operationId: randomUUID(), traceId: randomUUID(), spaceId: stick.spaceId, userId: stick.userId, botId: stick.id, signal: new AbortController().signal },
       ),
     );
     const raw = await stored(stick, path);
