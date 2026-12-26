@@ -232,8 +232,17 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     expect((await onHome("acme", "acme")).words).toBe("3 opportunities for you");
 
     const road = ((await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND slug = 'road'`, [sticks.lead!.id])) as Array<{ run_id: string; message_id: string }>)[0]!;
+    const before = Date.now();
     await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: road.run_id, messageId: road.message_id, answeredByUserId: sticks.lead!.userId, answer: "decline" });
     expect(answers).toEqual([["hub", "road", "decline"]]);
+    // The chat keeps when he answered, not only when the card came: that is where every phone puts the answer (Ray 2026-12-26).
+    const chat = await rpc<{ messages: Array<{ id: string; createdAt: string; blocks: Array<{ kind: string; answer?: string; answeredAt?: string }> }> }>("hub", sticks.lead!.spaceId, "threads/messages", { botId: sticks.lead!.id });
+    const card = chat.messages.find((m) => m.id === road.message_id)!;
+    const answered = card.blocks.find((b) => b.kind === "ask")!;
+    expect(answered.answer).toBe("decline");
+    expect(Date.parse(answered.answeredAt!)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(answered.answeredAt!)).toBeGreaterThan(Date.parse(card.createdAt));
+    expect(chat.messages.flatMap((m) => m.blocks).filter((b) => b.answeredAt)).toHaveLength(1);
     expect((await cards()).filter((c) => c.includes("road")).sort()).toEqual(["acme:road:null", "lead:road:decline"]);
     expect(started).toEqual([]);
   });
