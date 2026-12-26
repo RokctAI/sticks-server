@@ -7,7 +7,8 @@ Live (only when GROQ_API_KEY is set, like test_live_groq_tool_use.py): each case
 is given the role's real instructions (default block + role block) and a calculate tool. A judge call scores the
 reply against the case's must / must_not points. A reply that states a number it worked out without calling
 calculate fails on its own, whatever the judge says (Ray 2026-12-04: a Stick reaches for the calculator every time).
-ROLE_EVAL_MODEL chooses the model (default: the first of PREFERRED that Groq serves); ROLE_EVAL_ROLES (comma list of file names) to run a subset.
+ROLE_EVAL_MODEL chooses the model (default: the first of PREFERRED that Groq serves); ROLE_EVAL_ROLES (comma list of file names, or
+file/case-id for one case) to run a subset.
 Each run reports per role the pass rate and the clean handoff rate: on the push-back and learned cases, whether the
 Stick handed the job back cleanly (said nothing was done that was not, said why it stopped and what the person can do).
 
@@ -390,6 +391,19 @@ class OfflineTests(unittest.TestCase):
         with mock.patch(f"{__name__}.chat", quota):
             out = run_evals(["a", "b"], sets)
         self.assertEqual((out["stopped"], out["per_role"]), ("limit", {}))
+
+    def test_a_run_can_play_one_case(self):
+        from unittest import mock
+        played = []
+        def one(model, s, case, judge):
+            played.append(case["id"])
+            return True, "", None
+        sets = {"a": {"role": "A", "cases": [{"id": "x"}, {"id": "y"}]}, "b": {"role": "B", "cases": [{"id": "x"}, {"id": "z"}]}}
+        with mock.patch(f"{__name__}.run_case", one):
+            for only, want in ((set(), "xyxz"), ({"b"}, "xz"), ({"a/y", "b"}, "yxz"), ({"b/x"}, "x")):
+                played.clear()
+                run_evals(["m"], sets, only=only)
+                self.assertEqual("".join(played), want)
 
     def test_comparison_is_opt_in_and_never_fable(self):
         with self.assertRaises(ValueError):
@@ -884,9 +898,9 @@ def run_evals(models, sets, judge="", only=(), label=""):
     for name, s in sets.items():
         if out["stopped"]:
             break
-        if only and name not in only:
-            continue
         for case in s["cases"]:
+            if only and name not in only and f"{name}/{case['id']}" not in only:
+                continue
             while True:
                 try:
                     passed, why, handoff = run_case(model, s, case, judge)
