@@ -8,12 +8,13 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import { spawnBot } from "../../../packages/adapters/src/bots/child-bots.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
+import { saveLocale, UNKNOWN_LOCALE } from "./company-locale.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { ensureHubTeamSpace, ensureSeniorChiefOfStaff } from "./hub-team.js";
 import { namesStick } from "./names-stick.js";
 import { ensureOwnerPa } from "./owner-pa.js";
 import { ensureStickGenders } from "./stick-genders.js";
-import { addNames, freeNames, type Gender, genderIn, gendersOf, ourNames, takeName } from "./stick-names.js";
+import { addNames, businessCountry, freeNames, type Gender, genderIn, gendersOf, ourNames, takeName } from "./stick-names.js";
 import { renameSecondEthan } from "./two-ethans.js";
 
 // Ray 2026-12-24: no two Sticks share a name in any business; a name an owner types is theirs; a name can fit a man and a
@@ -164,6 +165,20 @@ describe("every Stick has a name of its own", () => {
     expect(job.name).not.toBe("HR");
     expect((await stick(job.botId)).instructions).toBe(`You are ${job.name}. Ask before you hire.`);
     expect(await shared()).toEqual([]);
+  });
+
+  it("a Stick made for a business in the United States gets a name from that list, the others as before", async () => {
+    // Only names that stand in one country's list are free now.
+    await handles.sql(`UPDATE sticks_names SET given_at = now() WHERE 'US' = ANY(countries) AND 'ZA' = ANY(countries)`, []);
+    const country = async (name: string) =>
+      ((await handles.sql(`SELECT countries FROM sticks_names WHERE key = $1`, [name.toLowerCase()])) as Array<{ countries: string[] }>)[0]?.countries;
+    await saveLocale(handles.sql, (await chiefOf(other)).id, { ...UNKNOWN_LOCALE, country: "US" });
+    expect(await businessCountry(handles.sql, other.spaceId)).toBe("US");
+    expect(await businessCountry(handles.sql, ray.spaceId)).toBeNull();
+    expect(await country((await hire(other, { name: "Driver", description: "Driver\nDrives" })).name)).toEqual(["US"]);
+    expect(await country((await hire(ray, { name: "Driver", description: "Driver\nDrives" })).name)).toEqual(["ZA"]);
+    await handles.sql(`UPDATE sticks_names SET given_at = NULL`, []);
+    await handles.sql(`DELETE FROM sticks_locale`, []);
   });
 
   it("a hire that is tried again finds the Stick it made", async () => {
