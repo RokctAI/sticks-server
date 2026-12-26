@@ -3899,7 +3899,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           {
             chat: () =>
               runAsSystem("as shown: this run's cards", async () =>
-                (await handles.prisma.message.findMany({ where: { threadId, runId: run, role: "bot" }, orderBy: { seq: "desc" }, take: 50, select: { blocks: true } })).map((m) => m.blocks),
+                (await handles.prisma.message.findMany({ where: { threadId, runId: run, role: "bot" }, orderBy: { seq: "desc" }, select: { blocks: true } })).map((m) => m.blocks),
               ),
             look: readFor({ stick: stickId, thread: threadId, run, someoneElse: body.someone_else !== false }),
           },
