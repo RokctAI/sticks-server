@@ -54,6 +54,8 @@ export class LessonHelp {
   private readonly last = new Map<string, string>();
   /** One pupil's news goes out in order. */
   private readonly busy = new Map<string, Promise<unknown>>();
+  /** Whom the chief of staff spoke of already: one note for a pupil, a lesson and a kind, however much they write. */
+  private readonly spokenOf = new Set<string>();
 
   constructor(private readonly deps: LessonHelpDeps) {}
 
@@ -101,10 +103,12 @@ export class LessonHelp {
     if (answer.ok === true) await this.deps.query(`DELETE FROM sticks_lesson_help WHERE id = $1`, [row.id]);
     else if (!row.noted) this.deps.log("the school couldn't be told about a pupil yet", { kind: body.kind, reason: String(answer.reason) });
     if (answer.ok === true && answer.mailed === true) return true;
-    if (row.noted) return true; // the chief of staff said so already
+    const whom = [row.org, body.lesson_run_id, body.student, body.kind].join(" ");
+    if (row.noted || this.spokenOf.has(whom)) return true; // the chief of staff said so already
     const chief = (await this.deps.chiefs()).find((c) => c.org === row.org);
     if (!chief) return false;
     await this.deps.postNote(chief, chiefsNote(body.kind, answer.ok === true && typeof answer.page === "string" ? answer.page : undefined));
+    this.spokenOf.add(whom);
     await this.deps.query(`UPDATE sticks_lesson_help SET noted = true WHERE id = $1`, [row.id]);
     return true;
   }

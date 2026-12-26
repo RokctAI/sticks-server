@@ -58,6 +58,9 @@ describe("a pupil who asks for help in a live lesson", () => {
     expect(s.notes).toEqual([`chief: ${chiefsNote("danger", PAGE)}`]);
     expect(s.notes[0]).toContain(PAGE);
     expect(s.notes[0]).not.toContain("uncle");
+    await s.help.said(LINDI, "please help, he hits me");
+    expect(s.asked).toHaveLength(2);
+    expect(s.notes).toHaveLength(1);
     expect(s.waiting()).toEqual([]);
   });
 
