@@ -85,29 +85,50 @@ export function draftNote(bad: { figures: string[]; talk: string[] }): string {
 }
 
 type Draft = { runId: string; draft: string; asked: string; told: string[]; pictures?: boolean };
-type Kept = { draft: string; figures: string[] };
+/** The kinds of fault this look finds. */
+export type Fault = "figure" | "tool" | "sum" | "setup";
+type Kept = { draft: string; figures: string[]; asked: string; at: Date; kinds: Fault[]; second?: { text: string; right: boolean } };
+/** A reply that was sent back, and how the second try came out (corrections.ts). */
+export type Mended = { at: Date; kinds: Fault[]; right: boolean; first: string; second: string };
+
+/** Which kinds of fault a reply has. Never the words themselves: this is what is counted. */
+export function faultsOf(bad: { figures: string[]; talk: string[] }, tools: ReadonlySet<string>): Fault[] {
+  const kinds = bad.talk.map((t): Fault => (tools.has(t) ? "tool" : SUM.test(t) ? "sum" : "setup"));
+  return [...new Set<Fault>([...(bad.figures.length ? (["figure"] as const) : []), ...kinds])];
+}
+
 const MAX_RUNS = 2000;
 
-/** Looks at each run's reply once. `after` tells the look after the run which figures the Stick was already asked about. */
+/** Looks at each run's reply, and sends it back once at most. `after` tells the look after the run which figures the Stick was already asked about. */
 export class PlainAnswer {
   private runs = new Map<string, Kept>();
 
   constructor(
     private tools: ReadonlySet<string>,
-    private record: (e: { kind: "draft_check"; run: string; reason: string }) => unknown = () => {},
+    private now: () => Date = () => new Date(),
   ) {}
+
+  private look(draft: string, asked: string, told: string[], pictures: boolean | undefined) {
+    // A picture may hold the figure, and nobody can read it here.
+    const figures = pictures ? [] : uncalculatedNumbers(draft, told);
+    return { figures, talk: shopTalk(draft, asked, this.tools) };
+  }
 
   check = ({ runId, draft, asked, told, pictures }: Draft): string | undefined => {
     // The check's own follow-up talks about figures and tools; its answer goes in the place of the last reply.
-    if (!runId || this.runs.has(runId) || asked.includes(NUMBER_GUARD_MARKER)) return undefined;
-    // A picture may hold the figure, and nobody can read it here.
-    const figures = pictures ? [] : uncalculatedNumbers(draft, told);
-    const talk = shopTalk(draft, asked, this.tools);
-    if (!figures.length && !talk.length) return undefined;
+    if (!runId || asked.includes(NUMBER_GUARD_MARKER)) return undefined;
+    const kept = this.runs.get(runId);
+    if (kept) {
+      // The second try goes out as it is. The note that asked for it names the figures, so it allows none of them.
+      const { figures, talk } = this.look(draft, kept.asked, told.filter((t) => !t.startsWith(DRAFT_NOTE_START)), pictures);
+      kept.second = { text: draft.trim(), right: !figures.length && !talk.length };
+      return undefined;
+    }
+    const bad = this.look(draft, asked, told, pictures);
+    if (!bad.figures.length && !bad.talk.length) return undefined;
     if (this.runs.size >= MAX_RUNS) this.runs.delete(this.runs.keys().next().value!);
-    this.runs.set(runId, { draft: draft.trim(), figures });
-    void this.record({ kind: "draft_check", run: runId, reason: [...figures.slice(0, 10), ...talk.slice(0, 5)].join(",") });
-    return draftNote({ figures, talk });
+    this.runs.set(runId, { draft: draft.trim(), figures: bad.figures, asked, at: this.now(), kinds: faultsOf(bad, this.tools) });
+    return draftNote(bad);
   };
 
   /** Of these figures, the ones the Stick was not asked about yet. When the draft went out after all, that is all of them. */
@@ -117,7 +138,10 @@ export class PlainAnswer {
     return figures.filter((f) => !kept.figures.includes(f));
   }
 
-  finished = ({ runId }: { runId: string }): void => {
+  /** The run is over: what became of the reply that was sent back, if one was. */
+  finished({ runId }: { runId: string }): Mended | undefined {
+    const kept = this.runs.get(runId);
     this.runs.delete(runId);
-  };
+    return kept && { at: kept.at, kinds: kept.kinds, right: kept.second?.right ?? false, first: kept.draft, second: kept.second?.text ?? "" };
+  }
 }

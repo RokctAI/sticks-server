@@ -40,8 +40,9 @@ export const HARNESS_EVENTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_harne
  *  how it went (second-look.ts). think_harder: the model call after a hard step got more thinking (shadow: it could
  *  not, because the model does not think or already thinks that hard). unchecked_end: a run ended with a change no
  *  check followed (checked-before-done.ts, queue item 88); tool names the tools that made the change. draft_check: a
- *  reply was sent back before the person had it, to be written again (plain-answer.ts). */
-export type HarnessKind = "route" | "tool_failure" | "unverified_write" | "would_escalate" | "big_job" | "number_guard" | "second_look" | "think_harder" | "unchecked_end" | "draft_check";
+ *  reply was sent back before the person had it, to be written again (plain-answer.ts). own_correction: a Stick changed its answer after it was sent, without a check
+ *  asking for it. How draft_check, number_guard and own_correction ended stands in their detail (corrections.ts). */
+export type HarnessKind = "route" | "tool_failure" | "unverified_write" | "would_escalate" | "big_job" | "number_guard" | "second_look" | "think_harder" | "unchecked_end" | "draft_check" | "own_correction";
 
 export type HarnessEvent = {
   kind: HarnessKind;

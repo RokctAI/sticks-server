@@ -25,7 +25,7 @@ import { createBrowserProvider } from "../../../packages/adapters/src/browser/br
 import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
-import { grantMessageEditsToRuntime, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
+import { grantMessageEditsToRuntime, MESSAGE_EDITS_INDEX_SQL, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { BOARD_KNOWLEDGE, type BoardRules, seatKnowledge } from "./board-knowledge.js";
 import { boardsPass, meetingCosts } from "./boards.js";
@@ -100,6 +100,8 @@ import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js
 import { figuresOf } from "./figure-sources.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
+import { isPlatformOwner } from "./new-business-chief.js";
+import { Corrections, CORRECTIONS_PATH, correctionsReport, correctionWords, ensureCorrections, standsOutLine } from "./corrections.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, triesLeft, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
 import { answerStuckCard, raiseStuckCard, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
@@ -187,7 +189,7 @@ import { newBotHooks } from "../../../packages/adapters/src/bots/new-bot-names.t
 import { ticketMovedHooks } from "../../../packages/adapters/src/tasks/ticket-changes.ts";
 import { ticketWakeHooks } from "../../../packages/adapters/src/tasks/ticket-wake.ts";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
-import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
+import { type RunFinishedEvent, runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
@@ -341,6 +343,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   await ownerSql(PLATFORM_CALLERS_TABLE_SQL);
   // Corrected replies keep an audit row here (the runtime login cannot create it): see message-edits-table.ts.
   await ownerSql(MESSAGE_EDITS_TABLE_SQL);
+  await ownerSql(MESSAGE_EDITS_INDEX_SQL);
   await grantMessageEditsToRuntime(ownerSql);
 
   // First boot (brief task 10): the tenant's one organization and space, named after the company, and the
@@ -934,8 +937,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // One finished answer (plain-answer.ts, patch 0130): a reply with a figure that nobody gave, a tool's name or talk
   // about the Stick's own rules is written again before the person has it, and dates read as people write them. The
   // check after the run (number-guard.ts) ends without a message once the reply is put right in its place.
-  const plainAnswer = new PlainAnswer(new Set<string>([...ALL_STICK_TOOL_NAMES, ...BUILTIN_TOOL_NAMES]), harnessEvent);
+  const plainAnswer = new PlainAnswer(new Set<string>([...ALL_STICK_TOOL_NAMES, ...BUILTIN_TOOL_NAMES]));
   if (env.STICKS_DRAFT_CHECK !== "off") sticksDraftChecks.push(plainAnswer.check);
+  // Each time a Stick puts itself right is counted, by the kind of fault and the role (corrections.ts).
+  await ensureCorrections(sql).catch((error) => console.log(JSON.stringify({ msg: "correction tables not made", error: String(error) })));
+  const corrections = new Corrections({
+    query: sql, prisma: handles.prisma, record: harnessEvent, secret: engineSecretFrom(dir),
+    isOwner: (user) => isPlatformOwner(user, env),
+    asSystem: (fn) => runAsSystem("a Stick's own corrections", fn),
+  });
   sticksReplyWords.push(plainDates);
   sticksQuietFollowUps.push((prompt) => prompt.startsWith(NUMBER_GUARD_MARKER));
   // Set once the follow-up deps exist (below): continues a paused Stick in the chat where it stopped.
@@ -1317,6 +1327,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!signals.length) return c.json({ error: "no signals" }, 400);
     const run = await wakeReliabilityEngineer(sql, signals, briefZone, wakeRoutine);
     return c.json({ woken: run !== undefined, run: run ?? null });
+  });
+  // How often Sticks put themselves right, and at what (corrections.ts). `words=1` adds the kept words of the platform
+  // owner's own chats: Pulsar asks for those only when that owner is looking.
+  handles.app.get(CORRECTIONS_PATH, async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const report = await correctionsReport(sql, Math.min(daysFrom(c.req.query("days")), 30));
+    return c.json(c.req.query("words") === "1" ? { ...report, words: await correctionWords(sql, secret) } : report);
   });
   // How often Sticks fail, per day (reliability.ts), and the background jobs that gave up (durable-jobs.ts), for the
   // hub admin. Engine secret only. Replay sends jobs that gave up once more: one by id, a kind by name, or all.
@@ -1920,7 +1938,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     });
     // Number guard (number-guard.ts): a run that told its person figures nothing allowed gets one follow-up to redo them
     // with the calculator. What may allow a figure: figure-sources.ts.
-    runFinishedHooks.push(async (e) => {
+    const numberGuard = async (e: RunFinishedEvent) => {
       if (e.outcome !== "completed") return;
       // A helper's result is on its way to the Stick already, so a second try in the helper's chat would reach nobody.
       // Its figures are looked at when the Stick passes them on. The same goes for an answer to another Stick.
@@ -1934,11 +1952,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!bad.length) return;
       const others = numbersIn(run.passedOn.map((p) => p.text).join(" "));
       await queueFollowUp(e, run.userId, numberGuardPrompt({ inReply, onTheWay, passedOn: bad.filter((n) => others.has(Number(n))) }), 0);
-      await safeRecorder(sql)({ kind: "number_guard", stick: e.botId, thread: e.threadId, run: e.runId, reason: bad.slice(0, 10).join(",") });
+      await safeRecorder(sql)({ kind: "number_guard", stick: e.botId, thread: e.threadId, run: e.runId, reason: "figure", detail: { kinds: ["figure"] } });
       // A reply sent back to redo its figures is no example to learn from (run-examples.ts).
       await dropExample(sql, e.runId).catch(() => {});
+    };
+    runFinishedHooks.push(async (e) => {
+      // First the number guard, which asks plainAnswer what the Stick was sent back for already. The hooks of a run all
+      // start together, so what follows it has to stand here.
+      await numberGuard(e).catch((error) => logger.error("number guard failed", error));
+      const mended = plainAnswer.finished(e);
+      if (mended) await corrections.mended(e, mended);
+      await corrections.finished(e);
     });
-    runFinishedHooks.push(plainAnswer.finished);
     // Calculator (Ray 2026-12-04: a Stick never does maths in its head; calculator.ts). Stateless and exact; the
     // caller must still belong to the Stick's organization, like the duty plugin.
     const calcUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
@@ -3148,7 +3173,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         });
         fromPulsar(BRIEFING_READ_PATH, (org, body) => {
           const read = readBriefingRead(body);
-          return read && makeRead(roomDeps, org, read);
+          // The platform's owner also hears where Sticks go wrong most, when one kind stands out (corrections.ts).
+          return read && makeRead(roomDeps, org, read, () => (isPlatformOwner(read.user, env) ? correctionsReport(sql, 7).then(standsOutLine) : undefined));
         });
         const fromStick = (path: string, answer: (stick: string, asked: string | undefined, body: Record<string, unknown>) => Promise<HandInReply>) =>
           handles.app.post(path, async (c) => {

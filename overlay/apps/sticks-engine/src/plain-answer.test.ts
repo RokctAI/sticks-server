@@ -43,14 +43,12 @@ describe("one finished answer in plain words (Ray 2026-12-26)", () => {
   });
 
   it("sends a draft back once, before the person has it, and never the check's own follow-up", () => {
-    const seen: unknown[] = [];
-    const p = new PlainAnswer(TOOLS, (e) => seen.push(e));
+    const p = new PlainAnswer(TOOLS);
     const draft = { runId: "r1", draft: "The total is R57,310.", asked: "what is the total?", told: ["R1,000 and 3 boxes"] };
     const note = p.check(draft)!;
     expect(note.startsWith(DRAFT_NOTE_START)).toBe(true);
     expect(note).toContain("57310");
     expect(p.check(draft)).toBeUndefined();
-    expect(seen).toEqual([{ kind: "draft_check", run: "r1", reason: "57310" }]);
     expect(p.check({ ...draft, runId: "r2", told: ['{"result":"57310"}'] })).toBeUndefined();
     expect(p.check({ ...draft, runId: "r3", asked: `${NUMBER_GUARD_MARKER} Your last reply has figures` })).toBeUndefined();
     expect(p.check({ ...draft, runId: "r4", pictures: true })).toBeUndefined();
@@ -63,5 +61,22 @@ describe("one finished answer in plain words (Ray 2026-12-26)", () => {
     expect(p.after("r1", "The total is R57,310.", ["57310"])).toEqual(["57310"]);
     p.finished({ runId: "r1" });
     expect(p.after("r1", "It is about R57,310.", ["57310"])).toEqual(["57310"]);
+  });
+
+  it("tells how the second try came out, by the kind of fault", () => {
+    const at = new Date("2026-12-26T12:00:00Z");
+    const p = new PlainAnswer(TOOLS, () => at);
+    const first = { runId: "r1", draft: "The total is R57,310, from tenders_plan. My rules say so.", asked: "what is it?", told: ["R1,000"] };
+    const note = p.check(first)!;
+    // The note names 57310 itself, and is the newest message now: neither makes the figure right.
+    expect(p.check({ ...first, draft: "It is R57,310.", asked: note, told: ["R1,000", note] })).toBeUndefined();
+    expect(p.finished({ runId: "r1" })).toEqual({ at, kinds: ["figure", "tool", "setup"], right: false, first: first.draft, second: "It is R57,310." });
+    expect(p.finished({ runId: "r1" })).toBeUndefined();
+    p.check({ ...first, runId: "r2" });
+    p.check({ ...first, runId: "r2", draft: "It is R57,310.", asked: note, told: ["R1,000", note, '{"result":"57310"}'] });
+    expect(p.finished({ runId: "r2" })).toMatchObject({ right: true });
+    // The second try never came, so the first one went out.
+    p.check({ ...first, runId: "r3" });
+    expect(p.finished({ runId: "r3" })).toMatchObject({ right: false, second: "" });
   });
 });
