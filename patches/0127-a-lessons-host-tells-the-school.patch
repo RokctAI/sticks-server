@@ -1,0 +1,114 @@
+From 46c1e1e610b10a8c0a10331d4bcaf95bd1ad75db Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 12:22:20 +0000
+Subject: [PATCH] Sticks: a live lesson's host tells the school that a pupil
+ needs a person
+
+Sticks: a new built-in tool, tell_the_school, for the host of a live lesson only. When a pupil asks for a person, or may be in
+danger, the engine finds out whose chat it is and tells the school's Pulsar, which emails the school's owner
+(lesson-help.ts, agent queue item 1045).
+---
+ .../runs/assembly/run-assembly-capabilities.ts  |  5 +++--
+ .../src/runs/tools/run-tools-messaging.ts       | 17 +++++++++++++++++
+ .../builtin-conversation.tool-definition.ts     | 11 +++++++++++
+ packages/contracts/src/bots/builtin-tools.ts    |  4 ++++
+ 4 files changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+index e9d27af..5880c91 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+@@ -7,6 +7,7 @@ import {
+   disabledBuiltinToolSet,
+   ONBOARDING_SPAWN_PREFIX,
+   LESSON_HOST_SPAWN_PREFIX,
++  LESSON_HOST_TOOL_NAMES,
+   ONBOARDING_TOOL_NAMES,
+ } from "@rakazo/contracts";
+ import {
+@@ -635,8 +636,8 @@ export async function resolveRunCapabilities(
+   const disabledBuiltinTools = disabledBuiltinToolSet(bot.disabledBuiltinTools);
+   // Sticks (patch 0025): the onboarding tools belong to onboarding Sticks only.
+   if (!bot.spawnKey?.startsWith(ONBOARDING_SPAWN_PREFIX)) for (const name of ONBOARDING_TOOL_NAMES) disabledBuiltinTools.add(name);
+-  // Sticks (patch 0026): the lesson script tool belongs to live lesson hosts only.
+-  if (!bot.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) disabledBuiltinTools.add("lesson_script_so_far");
++  // Sticks (patches 0026 and 0127): the lesson tools belong to live lesson hosts only.
++  if (!bot.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) for (const name of LESSON_HOST_TOOL_NAMES) disabledBuiltinTools.add(name);
+   // Sticks (patch 0027): the engine's plugin tools (only STICKS_TOOL_NAMES; never the onboarding or lesson tools), less the plugins nobody switched on.
+   // Sticks (patch 0055): and the apps the person who asked for the run never connected, so the Stick never calls them.
+   for (const name of await hiddenSticksTools(bot.id, runId, nonOwnerChatRun)) disabledBuiltinTools.add(name);
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index 9751d99..48b9996 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -332,6 +332,23 @@ export const messagingTools: ToolHandlers = {
+       return call.finish({ error: "The lesson script could not be read." });
+     }
+   },
++  // Sticks (patch 0127): the engine looks up whose chat this is and tells the school (lesson-help.ts).
++  async tell_the_school(ctx, call) {
++    const failed = { told: false, say: "The school could not be told. Say so honestly, and ask the student to go to an adult they trust themselves." };
++    try {
++      const secret = (await readFile(join(process.env.STICKS_SECRETS_DIR || "/run/secrets", "engine_secret"), "utf8")).trim();
++      const res = await fetch(`http://127.0.0.1:${process.env.API_PORT || "3100"}/internal/lessons/stick/help`, {
++        method: "POST",
++        headers: { authorization: `Bearer ${secret}`, "content-type": "application/json" },
++        body: JSON.stringify({ stick_id: ctx.bot.id, thread_id: ctx.thread.id, kind: call.args.kind === "person" ? "person" : "danger" }),
++        signal: AbortSignal.timeout(30_000),
++      });
++      const body = (await res.json().catch(() => ({}))) as { result?: unknown };
++      return call.finish(res.ok && body.result ? body.result : failed);
++    } catch {
++      return call.finish(failed);
++    }
++  },
+   // Sticks (patch 0021): one emoji on the person's message (the newest one unless message_id names another).
+   async react(ctx, call) {
+     const emoji = String(call.args.emoji ?? "").trim();
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index 6f13526..35ebb34 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -194,6 +194,17 @@ export const conversationTools: ConnectorTool[] = [
+       "Live lesson: the parts of the lesson script taught so far, and how many minutes into the lesson it is. Call it before every answer and answer only from what it returns.",
+     inputSchema: { type: "object", properties: {} },
+   },
++  // Sticks (patch 0127): shown only to lesson hosts.
++  {
++    name: "tell_the_school",
++    description:
++      "Live lesson: tells the school's owner that the student in this chat asks for a person, or may be in danger, and shows them what the student wrote. Use it before you answer such a message, then tell the student what its answer says, and nothing more hopeful.",
++    inputSchema: {
++      type: "object",
++      properties: { kind: { type: "string", enum: ["danger", "person"], description: "danger: the student may be in danger, is being hurt or may hurt themselves; person: they only ask for a person" } },
++      required: ["kind"],
++    },
++  },
+   // Sticks (patch 0028): earlier pictures are not re-sent each turn; this fetches one again by its id.
+   {
+     name: "view_image",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index f9a7e12..0439d19 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -49,6 +49,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "message_user",
+   // Sticks (patch 0026): a live lesson's host reads the script taught so far. Hidden from every other Stick.
+   "lesson_script_so_far",
++  // Sticks (patch 0127): a live lesson's host tells the school that a pupil needs a person. Hidden from every other Stick.
++  "tell_the_school",
+   // Sticks (patch 0021): a Stick reacts to the owner's message with one emoji.
+   "react",
+   // Sticks (patch 0077): a Stick shows the steps of the work under way in the person's chat.
+@@ -247,6 +249,8 @@ export const ONBOARDING_TOOL_NAMES = ["onboarding_state", "onboarding_save_answe
+ 
+ /** Sticks (patch 0026): only Sticks whose spawn key starts with this get lesson_script_so_far. */
+ export const LESSON_HOST_SPAWN_PREFIX = "lesson-host:";
++/** Sticks (patches 0026 and 0127): the tools of a live lesson's host, and of no other Stick. */
++export const LESSON_HOST_TOOL_NAMES = ["lesson_script_so_far", "tell_the_school"] as const;
+ /** Sticks (patch 0027): the tools the Sticks engine answers (run-tools-sticks.ts). */
+ export const STICKS_TOOL_NAMES = [
+   "calculate",
+-- 
+2.43.0
+

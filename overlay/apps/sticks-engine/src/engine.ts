@@ -123,10 +123,11 @@ import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/ru
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { createLessonHost, destroyLessonHost, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
 import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
+import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
@@ -220,7 +221,11 @@ export type EngineStartOptions = {
 export const SCHEMA_STATEMENT = /^\s*(CREATE|ALTER|DROP|COMMENT|GRANT|REVOKE)\b/i;
 
 /** Upstream's handles, plus `sql`: the engine's own SQL on the owner login (setup tables and platform reads). */
-export type EngineHandles = AppHandles & { sql: (text: string, values?: unknown[]) => Promise<unknown[]> };
+export type EngineHandles = AppHandles & {
+  sql: (text: string, values?: unknown[]) => Promise<unknown[]>;
+  /** Reads what a pupil of a live lesson just wrote to its host (lesson-help.ts). */
+  pupilSaid: (userId: string, text: string) => Promise<void>;
+};
 
 export async function startEngine(options: EngineStartOptions = {}): Promise<EngineHandles> {
   const env = options.env ?? process.env;
@@ -1124,6 +1129,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
   }
 
+  // A pupil of a live lesson who asks for a person or may be in danger: the school hears of it (lesson-help.ts).
+  const lessonHelp = new LessonHelp({
+    query: sql,
+    secret: () => engineSecretFrom(dir),
+    pulsar: async (org, body) => {
+      const target = await targetForOrg(sql, org, pulsarSocket);
+      if (!target) return { ok: false, reason: "no_pulsar" };
+      return pulsarCall(target, "/lessons/help", engineSecretFrom(dir) ?? "", body);
+    },
+    chiefs: () => businessChiefs(sql),
+    postNote: (chief, words) =>
+      runAsSystem("sticks lesson help", () => tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} }).postNote(chief, words)),
+    log: (msg, f) => logger.warn(msg, f),
+  });
+
   // Live lesson hosts (Ray, 4 Dec; lesson-runs.ts). The tenant's Pulsar starts and ends a run with the engine secret,
   // naming its site; the host Stick reads the taught script through patch 0026's tool, which lands on /stick/script.
   {
@@ -1224,6 +1244,22 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!now) return c.json({ error: "this Stick hosts no live lesson" }, 404);
       return c.json({ result: { minutes_in: now.elapsedMinutes, taught: now.taught.map((p) => p.text) } });
     });
+    // The host noticed that a pupil asks for a person or may be in danger (patch 0127). It names the chat it is in; whose
+    // chat that is, is looked up here.
+    handles.app.post("/internal/lessons/stick/help", async (c) => {
+      if (!engineAuth(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; kind?: unknown };
+      if (body.kind !== "danger" && body.kind !== "person") return c.json({ error: "kind must be danger or person" }, 400);
+      const [chat] = (await sql(`SELECT "memberUserId" AS pupil FROM threads WHERE id = $1 AND "memberBotId" = $2`, [String(body.thread_id ?? ""), String(body.stick_id ?? "")])) as Array<{ pupil: string }>;
+      if (!isLessonStudent(chat?.pupil)) return c.json({ error: "this is no pupil's chat" }, 404);
+      const told = await lessonHelp.tell(chat!.pupil, body.kind).catch((error) => {
+        logger.error("telling the school about a pupil failed", error);
+        return false;
+      });
+      return c.json({ result: hostAnswer(told) });
+    });
+    const again = once(() => lessonHelp.tryAgain().catch((error) => logger.error("telling the school about a pupil again failed", error)));
+    setInterval(() => void again(), TRY_AGAIN_EVERY_MS).unref();
   }
 
   // Hub feature switches (Ray 11-22). Pulsar posts the hub's resolved switches with the engine secret whenever they
@@ -3845,6 +3881,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   return {
     ...handles,
     sql,
+    pupilSaid: (userId, text) => lessonHelp.said(userId, text),
     stop: async () => {
       scheduler.stop();
       clearInterval(defaultsTimer);
