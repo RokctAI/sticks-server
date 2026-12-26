@@ -102,7 +102,8 @@ Both calls need the engine secret or the docker's own caller key, and Pulsar rep
 (core `pulsar.engine_forget`).
 
 - `POST /internal/users/delete` with `{site, user}`: the account was deleted. The engine erases the person and the apps
-  they connected.
+  they connected. What they made stays under their old id, and the next account with that name gets an id of its own
+  (`<user_prefix>/#<times>/<user>`, `sticks_former_people`).
 - `POST /internal/users/leave` with `{site, user, apps}`: the person was taken off the business, or their account there is
   switched off, or their Sticks role is gone or weaker. The engine ends their sessions, open chats, place in the space,
   teach links and "Use this computer". The Sticks they made and the chats stay with the business. With `apps: true` what

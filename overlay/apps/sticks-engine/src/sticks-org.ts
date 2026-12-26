@@ -21,7 +21,7 @@ import { createPool } from "../../../packages/db/src/database/client.ts";
 import { databaseUrlWithPassword, readSecret, SECRETS_DIR } from "./config.js";
 import { exportOrg, importOrg } from "./org-move.js";
 import { exportEngineRows, importEngineRows, type EngineRows } from "./engine-rows.js";
-import { ensureTenantsTable, TENANTS_TABLE_SQL } from "./tenants.js";
+import { ensureTenantsTable, FORMER_PEOPLE_TABLE_SQL, TENANTS_TABLE_SQL } from "./tenants.js";
 import { renameTenant } from "./tenant-rename.js";
 import { V2_JOBS_TABLE_SQL, V2_LOOKS_TABLE_SQL } from "./stick-v2.js";
 import { STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
@@ -57,6 +57,7 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_record_requests: RECORD_REQUESTS_TABLE_SQL,
   sticks_v2_jobs: V2_JOBS_TABLE_SQL,
   sticks_v2_looks: V2_LOOKS_TABLE_SQL,
+  sticks_former_people: FORMER_PEOPLE_TABLE_SQL,
   sticks_guest: GUEST_TABLE_SQL,
   sticks_job_feedback_staff: JOB_FEEDBACK_STAFF_TABLE_SQL,
   sticks_room_calls: ROOM_CALLS_TABLE_SQL,
