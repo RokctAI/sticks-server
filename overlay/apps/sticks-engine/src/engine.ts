@@ -99,6 +99,7 @@ import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { figuresOf } from "./figure-sources.js";
+import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
@@ -3319,6 +3320,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
+        // When the owner who asks is free, over all their businesses (owner-time.ts, patch 0132, queue item 782).
+        const freeDeps = { isChief: briefDeps.isChief, gateway: stickGateway, facts: (s: string) => timeFacts(sql, s, tenantTimezone(env, offset)) };
+        fromStick(OWNER_TIME_PATH, (stick, asked, body) => ownerFreeTime(freeDeps, stick, asked, body));
         // A new business of the platform's owner and its team: their senior chief of staff says so once (new-business-news.ts).
         const newsOnce = once(() =>
           drainFlag.draining
