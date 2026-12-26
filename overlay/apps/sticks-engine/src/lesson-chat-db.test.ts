@@ -120,6 +120,13 @@ describe("the chat of a live lesson, on a real database (agent queue item 451)",
     expect(await prisma.message.count({ where: { thread: { memberBotId: other.stickId } } })).toBe(0);
   });
 
+  it("a pupil who signs in many times at the same moment gets in every time", async () => {
+    for (const letter of ["c", "d", "e", "f"]) {
+      const all = await Promise.all(Array.from({ length: 6 }, () => lesson("signin", "maths", { student: letter.repeat(32) })));
+      expect(all.map((r) => r.status)).toEqual([200, 200, 200, 200, 200, 200]);
+    }
+  });
+
   it("a pupil can do nothing else in the engine: no Sticks, no groups, no list of who is there", async () => {
     const lindi = await signIn("maths", LINDI);
     const sticks = await prisma.bot.count();
