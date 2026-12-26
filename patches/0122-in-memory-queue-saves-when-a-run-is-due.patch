@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 03:41:56 +0000
+Subject: [PATCH] Sticks: the in-memory job queue saves when a run is due
+
+Upstream's own queue writes on a queued run when it is due (wakeAt) each time
+the run is woken; the in-memory queue that Sticks run on did not. A run that
+waits for its busy chat (a scheduled task in the chat, or a message from
+another Stick) is found by that time when the chat gets free, so in Sticks it
+was never found and only started when its five minutes were over. The queue
+now saves the time the same way (agent queue item 1040).
+---
+ apps/api/src/app.ts                           |  7 ++-
+ .../wakeups/in-memory-job-queue-wake.test.ts  | 55 +++++++++++++++++++
+ .../src/runs/wakeups/in-memory-job-queue.ts   | 24 +++++++-
+ .../adapters/src/runs/wakeups/run-wakeup.ts   | 32 +++++++----
+ 4 files changed, 105 insertions(+), 13 deletions(-)
+ create mode 100644 packages/adapters/src/runs/wakeups/in-memory-job-queue-wake.test.ts
+
+diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
+index ef3bdab..6b40188 100644
+--- a/apps/api/src/app.ts
++++ b/apps/api/src/app.ts
+@@ -62,6 +62,7 @@ import {
+   ScriptedAgentRuntime,
+   SpaceMemoryProviderResolver,
+   StripeBillingProvider,
++  saveRunWake,
+   startServerFoundation,
+   stripeBillingConfigFromEnv,
+   UserDevices,
+@@ -297,7 +298,11 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+   const { prisma, realtime, secrets, analytics, experiments, events } = foundation;
+   const partnerProgram = env.dubApiKey ? createDubPartnerProgram(env.dubApiKey) : undefined;
+   const boardEvents = createBoardEvents(realtime);
+-  const inMemoryJobs = env.wakeupDriver === "memory" ? new InMemoryJobQueue() : undefined;
++  const inMemoryJobs = env.wakeupDriver === "memory"
++      ? new InMemoryJobQueue((runId, at, keepExisting) =>
++          runAsSystem("run wake time", () => saveRunWake(prisma, runId, at, keepExisting)),
++        )
++      : undefined;
+   // prismaOverride skips createDb, so there is no shared pool; keep a bounded one for jobs.
+   let ownedJobPool: Pool | undefined;
+   if (!inMemoryJobs && !created.pool) {
+diff --git a/packages/adapters/src/runs/wakeups/in-memory-job-queue-wake.test.ts b/packages/adapters/src/runs/wakeups/in-memory-job-queue-wake.test.ts
+new file mode 100644
+index 0000000..cac58b6
+--- /dev/null
++++ b/packages/adapters/src/runs/wakeups/in-memory-job-queue-wake.test.ts
+@@ -0,0 +1,55 @@
++import { runContinueJob } from "@rakazo/adapter-kit";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { InMemoryJobQueue } from "./in-memory-job-queue.js";
++
++// Sticks (patch 0122): the in-memory queue saves when a queued run is due, as upstream's own queue does.
++describe("InMemoryJobQueue saves when a run is due", () => {
++  afterEach(() => vi.useRealTimers());
++
++  it("before the run is woken: now, or the time asked for", async () => {
++    vi.useFakeTimers({ now: new Date("2026-12-26T06:00:00Z") });
++    const steps: string[] = [];
++    const queue = new InMemoryJobQueue(async (runId, at, keepExisting) => {
++      steps.push(`${runId} due ${at.toISOString()}${keepExisting ? " unless it has a time" : ""}`);
++    });
++    await queue.start({
++      "run.continue": async ({ runId }: { runId: string }) => void steps.push(`${runId} woken`),
++    } as never);
++    await queue.enqueue(runContinueJob("a"));
++    await vi.advanceTimersByTimeAsync(0);
++    await queue.enqueue({
++      ...runContinueJob("b"),
++      availableAt: new Date("2026-12-26T06:05:00Z"),
++      keepExisting: true,
++    });
++    await vi.advanceTimersByTimeAsync(5 * 60_000);
++    expect(steps).toEqual([
++      "a due 2026-12-26T06:00:00.000Z",
++      "a woken",
++      "b due 2026-12-26T06:05:00.000Z unless it has a time",
++      "b woken",
++    ]);
++    await queue.close();
++  });
++
++  it("not for other jobs, nor inside a transaction, and a time that can't be saved keeps no run from starting", async () => {
++    vi.useFakeTimers();
++    const save = vi.fn(async () => {
++      throw new Error("fixture failure");
++    });
++    const woken: string[] = [];
++    const queue = new InMemoryJobQueue(save);
++    await queue.start({
++      "history.compact": async () => undefined,
++      "run.continue": async ({ runId }: { runId: string }) => void woken.push(runId),
++    } as never);
++    await queue.enqueue({ name: "history.compact", payload: { threadId: "t1" } });
++    await queue.enqueueIn({} as never, runContinueJob("a"));
++    expect(save).not.toHaveBeenCalled();
++    await queue.enqueue(runContinueJob("b"));
++    await vi.advanceTimersByTimeAsync(0);
++    expect(save).toHaveBeenCalledTimes(1);
++    expect(woken).toEqual(["a", "b"]);
++    await queue.close();
++  });
++});
+diff --git a/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts b/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
+index 114dbfc..2cf1c14 100644
+--- a/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
++++ b/packages/adapters/src/runs/wakeups/in-memory-job-queue.ts
+@@ -130,6 +130,15 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+   private closeRequested = false;
+   private journalTail: Promise<void> = Promise.resolve();
+ 
++  /**
++   * Sticks (patch 0122): `saveRunWake` writes the time a queued run is due on its row, as RunJobPublisher does for
++   * upstream's own queue. Without it a run woken before its saved time is refused, and one that waits for its busy
++   * chat is not found when that chat gets free, so it only starts when its five minutes are over.
++   */
++  constructor(
++    private readonly saveRunWake?: (runId: string, at: Date, keepExisting: boolean) => Promise<void>,
++  ) {}
++
+   /** Tells every registered journal (patch 0081), in order, without holding up the queue. */
+   private journal(op: (journal: JobJournal) => Promise<void>): void {
+     if (jobJournals.length === 0) return;
+@@ -202,6 +211,17 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+   }
+ 
+   async enqueue(job: BackgroundJob): Promise<void> {
++    if (job.name === "run.continue" && this.saveRunWake) {
++      const at = job.availableAt ?? new Date();
++      await this.saveRunWake(job.payload.runId, at, job.keepExisting === true).catch((error) => {
++        // The job itself is still worth queueing: a run with no saved time starts whenever it is woken.
++        getLogger().error("run wake time", error, { "run.id": job.payload.runId });
++      });
++    }
++    await this.add(job);
++  }
++
++  private async add(job: BackgroundJob): Promise<void> {
+     const stored = toQueuedJob(job);
+     if (this.closed) throw new Error("Background job publisher is closed");
+     if (this.stopped) throw new Error("Background job publisher is stopped");
+@@ -267,11 +287,11 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
+ 
+   /** Not transactional: a job whose transaction rolls back still runs, and finds nothing to do. */
+   async enqueueIn(_tx: JobTransaction, job: BackgroundJob): Promise<void> {
+-    await this.enqueue(job);
++    await this.add(job);
+   }
+ 
+   async enqueueManyIn(_tx: JobTransaction, jobs: readonly BackgroundJob[]): Promise<void> {
+-    for (const job of jobs) await this.enqueue(job);
++    for (const job of jobs) await this.add(job);
+   }
+ 
+   /**
+diff --git a/packages/adapters/src/runs/wakeups/run-wakeup.ts b/packages/adapters/src/runs/wakeups/run-wakeup.ts
+index 5b79b6f..0a6c22e 100644
+--- a/packages/adapters/src/runs/wakeups/run-wakeup.ts
++++ b/packages/adapters/src/runs/wakeups/run-wakeup.ts
+@@ -172,6 +172,22 @@ export class RunStarter {
+   }
+ }
+ 
++/**
++ * Only stamp wakeAt on queued runs; unanswered waiting_input / waiting_takeover rows must
++ * transition to queued (or carry their own retry wakeAt) before resuming.
++ */
++export async function saveRunWake(
++  prisma: PrismaClient,
++  runId: string,
++  at: Date,
++  keepExisting: boolean,
++): Promise<void> {
++  await prisma.run.updateMany({
++    where: { id: runId, status: "queued", ...(keepExisting ? { wakeAt: null } : {}) },
++    data: { wakeAt: at },
++  });
++}
++
+ /** Runs are durable in Postgres and start in the process that makes them due. */
+ export class RunJobPublisher implements JobPublisher, JobQueueOrder {
+   constructor(
+@@ -182,16 +198,12 @@ export class RunJobPublisher implements JobPublisher, JobQueueOrder {
+ 
+   async enqueue(job: BackgroundJob): Promise<void> {
+     if (job.name !== "run.continue") return this.background.enqueue(job);
+-    // Only stamp wakeAt on queued runs; unanswered waiting_input / waiting_takeover rows must
+-    // transition to queued (or carry their own retry wakeAt) before resuming.
+-    await this.prisma.run.updateMany({
+-      where: {
+-        id: job.payload.runId,
+-        status: "queued",
+-        ...(job.keepExisting ? { wakeAt: null } : {}),
+-      },
+-      data: { wakeAt: job.availableAt ?? new Date() },
+-    });
++    await saveRunWake(
++      this.prisma,
++      job.payload.runId,
++      job.availableAt ?? new Date(),
++      job.keepExisting === true,
++    );
+     this.starter.start(job.payload.runId, job.availableAt);
+   }
+ 
+-- 
+2.43.0
+

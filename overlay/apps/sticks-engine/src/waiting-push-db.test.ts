@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
+import { runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 
@@ -152,4 +153,33 @@ describe("a message in the minute before a Stick carries on by itself (queue ite
     expect((await prisma.run.findUniqueOrThrow({ where: { id: first } })).status).toBe("cancelled");
     expect((await prisma.run.findUniqueOrThrow({ where: { id: second } })).status).toBe("queued");
   }, 180_000);
+
+  // Agent queue item 1040 (patch 0122): before, both started five minutes after they came in.
+  it("a scheduled task and another Stick's message start as soon as the busy chat is free", async () => {
+    const make = async (name: string) => (await rpc<{ id: string }>("bots/create", { name, title: name, description: "", instructions: "" })).id;
+    const [asks, busy] = [await make("Naledi"), await make("Lerato")];
+    const bot = await prisma.bot.findUniqueOrThrow({ where: { id: busy } });
+    const { id: threadId } = await prisma.thread.findFirstOrThrow({ where: { botId: busy } });
+    await rpc("threads/send", { botId: busy, text: "Work for 8 seconds on the price list" });
+    const long = await until("the chat to be busy", () => prisma.run.findFirst({ where: { botId: busy, trigger: "user", status: "running" } }), 20);
+    await rpc("threads/send", { botId: asks, text: "message the bot named Lerato saying hello" });
+    const at = { spaceId: bot.spaceId, botId: busy, threadId, userId: bot.userId };
+    const routine = await prisma.routine.create({ data: { ...at, name: "Digest", prompt: "Say good morning", crons: [], inChat: true } });
+    const task = await prisma.task.create({ data: { ...at, prompt: "Say good morning", status: "queued" } });
+    const timed = await prisma.run.create({ data: { ...at, taskId: task.id, routineId: routine.id, trigger: "routine", status: "queued" } });
+    await handles.jobs.enqueue(runContinueJob(timed.id));
+    await until("the other Stick's message to come in", () => prisma.run.findFirst({ where: { botId: busy, trigger: "bot_message", status: "queued" } }), 20);
+    expect((await prisma.run.findUniqueOrThrow({ where: { id: long.id } })).status).toBe("running");
+    const waited = await until(
+      "both to be done",
+      async () => {
+        const runs = await prisma.run.findMany({ where: { botId: busy, trigger: { in: ["routine", "bot_message"] }, status: "completed" } });
+        return runs.length === 2 ? runs : undefined;
+      },
+      40,
+    );
+    const free = (await prisma.run.findUniqueOrThrow({ where: { id: long.id } })).completedAt!;
+    // After the chat got free, never beside it.
+    for (const run of waited) expect(run.startedAt!.getTime()).toBeGreaterThanOrEqual(free.getTime());
+  }, 120_000);
 });
