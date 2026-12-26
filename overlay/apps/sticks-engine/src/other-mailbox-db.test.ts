@@ -121,7 +121,7 @@ describe("another mailbox and an uploaded receipt, with nothing switched on by h
         }
         if (cmd === "api.documents.parse") {
           if (!books) return reply("Reading documents is for finance and lending roles.", 403);
-          return reply({ type: payload.type, ok: payload.file_base64 === RECEIPT.toString("base64"), fields: [{ key: "total", value: "115.00" }], rows: [] });
+          return reply({ type: payload.type, ok: payload.file_base64 === RECEIPT.toString("base64"), fields: [{ key: "total", value: "115.00" }], rows: [{ description: "Pine" }], record: { checks_failed: [] } });
         }
         reply({});
       });
@@ -194,7 +194,7 @@ describe("another mailbox and an uploaded receipt, with nothing switched on by h
   it("a receipt a person uploaded is read by its path, and its bytes go to the business's own Pulsar only", async () => {
     expect(await offered(at.acme!, "ben@acme.co", DOCUMENTS)).toEqual(DOCUMENTS);
     const out = await call(at.acme!, "ann@acme.co", "documents_parse", { type: "receipt", file: "attachments/r1.pdf" });
-    expect(out.result?.message).toMatchObject({ ok: true, fields: [{ key: "total", value: "115.00" }] });
+    expect(out.result?.message).toEqual({ type: "receipt", ok: true, fields: [{ key: "total", value: "115.00" }], rows: [{ description: "Pine" }], rows_in_all: 1, checks_failed: [] });
     expect(asked).toEqual([{ business: "acme", cmd: "api.documents.parse", who: "ann@acme.co", payload: { type: "receipt", file_base64: RECEIPT.toString("base64"), kind: "pdf" } }]);
   });
 

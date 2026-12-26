@@ -1,4 +1,4 @@
-From eaa5f8040643b1656f5d26990b3bee92e39d3e29 Mon Sep 17 00:00:00 2001
+From 843feb5860b780f14d81d4fed3e310677a6de591 Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Sat, 26 Dec 2026 00:11:29 +0000
 Subject: [PATCH] Sticks: a Stick reads an uploaded receipt, and another
@@ -15,9 +15,9 @@ never given to a Stick (agent queue item 1011). They come with this change, so t
   Stick could not do any of this before, and gets it with a person's yes each time.
 ---
  .../src/runs/tools/run-tools-sticks.ts        | 27 ++++++++++++++++++-
- .../tools/builtin-sticks.tool-definition.ts   |  6 ++---
+ .../tools/builtin-sticks.tool-definition.ts   |  9 +++----
  packages/core/src/runs/action-approval.ts     |  4 +++
- 3 files changed, 32 insertions(+), 5 deletions(-)
+ 3 files changed, 34 insertions(+), 6 deletions(-)
 
 diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
 index c7cd2b2..3f12265 100644
@@ -77,15 +77,15 @@ index c7cd2b2..3f12265 100644
          signal: AbortSignal.timeout(60_000),
        });
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 8f18a1f..018cb09 100644
+index 8f18a1f..7ea1f1b 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -374,14 +374,12 @@ export const sticksTools: ConnectorTool[] = [
+@@ -374,14 +374,13 @@ export const sticksTools: ConnectorTool[] = [
    {
      name: "documents_parse",
      description:
 -      "Read a document the person uploaded (a bank statement PDF, or a receipt or supplier invoice as a PDF or photo) and return the fields and rows found, for them to check. error \"queued\" with read_id: tell the person and ask documents_result later. retake true with hints: say the hint in your own friendly words and ask for a new photo.",
-+      "Read a document the person uploaded (a bank statement PDF, or a receipt or supplier invoice as a PDF or photo) and return the fields and rows found, for them to check. Nothing is saved. error \"queued\" with read_id: tell the person and ask documents_result later. retake true with hints: say the hint in your own friendly words and ask for a new photo.",
++      "Read a document the person uploaded (a bank statement PDF, or a receipt or supplier invoice as a PDF or photo) and return the fields and rows found, for them to check. Nothing is saved. A long statement comes in pieces: with read_on_from_row, read on before you add anything up. error \"queued\" with read_id: tell the person and ask documents_result later. retake true with hints: say the hint in your own friendly words and ask for a new photo.",
      inputSchema: obj(
        {
          type: { type: "string", enum: ["statement", "receipt", "invoice"] },
@@ -94,9 +94,19 @@ index 8f18a1f..018cb09 100644
 +        file: str("The file's path on your computer, as the chat gave it"),
          text: str("Text already read from the document, instead of a file"),
 -        file_name: str(),
++        start_row: { type: "integer", description: "For a long document: the row to read on from, as read_on_from_row said" },
        },
        ["type"],
      ),
+@@ -389,7 +388,7 @@ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "documents_result",
+     description: "Fetch a queued photo read by its read_id: status \"queued\" (still waiting), \"done\" with the result, or \"failed\" (ask the person to send it again).",
+-    inputSchema: obj({ read_id: str() }, ["read_id"]),
++    inputSchema: obj({ read_id: str(), start_row: { type: "integer", description: "For a long document: the row to read on from, as read_on_from_row said" } }, ["read_id"]),
+     readOnly: true,
+   },
+   {
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
 index 334ecf6..d168bc2 100644
 --- a/packages/core/src/runs/action-approval.ts

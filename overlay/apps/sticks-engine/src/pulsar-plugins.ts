@@ -36,3 +36,34 @@ export async function withDocument(body: Record<string, unknown>, read: (path: s
   if (!kind) throw new PulsarProxyError("Only a PDF or a photo (JPG or PNG) can be read this way. Open any other file with your file tools. Nothing was read.", 400);
   return { type, file_base64: Buffer.from(data).toString("base64"), kind };
 }
+
+/** Of one answer, written as JSON. The engine cuts a tool's answer at 12,000 characters, in the middle of it. */
+const ANSWER_CHARS = 10_000;
+/** What Pulsar's own record says that the fields and rows don't: whether it adds up, and whether the file was changed. */
+const CHECKS = ["needs_review", "checks_failed", "authenticity", "period", "mismatches", "balance_checked"];
+
+/**
+ * What the Stick gets of a document that was read: the fields, and as many rows as fit in one answer, from `startRow` on.
+ * A bank statement of one month is longer than that, and Pulsar sends its rows twice (`rows`, and in `record`).
+ */
+export function documentAnswer(answer: unknown, startRow: unknown): unknown {
+  const a = answer as { result?: unknown; rows?: unknown; record?: unknown } | null;
+  if (!a || typeof a !== "object") return answer;
+  if (a.result && typeof a.result === "object") return { ...a, result: documentAnswer(a.result, startRow) };
+  if (!Array.isArray(a.rows)) return answer;
+  const { rows, record, ...rest } = a as { rows: unknown[]; record?: Record<string, unknown> };
+  const said = { ...((record?.parsed as object | undefined) ?? {}), ...record } as Record<string, unknown>;
+  const checks = Object.fromEntries(CHECKS.filter((k) => said[k] !== undefined && said[k] !== null).map((k) => [k, said[k]]));
+  const from = Math.min(Math.max(0, Math.floor(Number(startRow) || 0)), rows.length);
+  let room = ANSWER_CHARS - JSON.stringify({ ...rest, ...checks }).length;
+  let end = from;
+  while (end < rows.length && (room -= JSON.stringify(rows[end]).length + 1) >= 0) end++;
+  if (end === from && from < rows.length) end++; // one row at least, so reading on always gets further
+  return {
+    ...rest,
+    ...checks,
+    rows: rows.slice(from, end),
+    rows_in_all: rows.length,
+    ...(end < rows.length ? { read_on_from_row: end } : {}),
+  };
+}

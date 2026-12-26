@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { draftFromOpenApi } from "./plugin-builder.js";
-import { areaPluginDocument, MAX_DOCUMENT_BYTES, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
+import { areaPluginDocument, documentAnswer, MAX_DOCUMENT_BYTES, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 
 describe("Pulsar plugins", () => {
   it("makes one plugin per area with reads free and writes asking", () => {
@@ -69,6 +69,26 @@ describe("Document reader plugin", () => {
       [{ file_base64: base64("attachments/a.pdf") }, "Say which file"],
       [{}, "Say which file"],
     ] as const) await expect(withDocument({ type: "receipt", ...body }, read)).rejects.toThrow(why);
+  });
+
+  it("a long statement comes in pieces that fit in one answer, and no row is lost or said twice", () => {
+    const rows = Array.from({ length: 300 }, (_, i) => ({ date: "2026-11-03", description: `POS PURCHASE SHOP ${i} MUSINA`, amount: -100 - i, balance: 50_000 - i }));
+    const read = { type: "statement", ok: true, error: null, fields: [{ key: "bank", label: "Bank", value: "Made-up Bank" }], rows, record: { authenticity: "original", file_name: null, parsed: { transactions: rows, mismatches: 0 } } };
+    const got: unknown[] = [];
+    let start: number | undefined = 0;
+    for (let turn = 0; start !== undefined; turn++) {
+      expect(turn).toBeLessThan(20);
+      const piece = documentAnswer(read, String(start)) as { rows: unknown[]; rows_in_all: number; read_on_from_row?: number };
+      expect(JSON.stringify(piece).length).toBeLessThan(11_000);
+      expect(piece).toMatchObject({ type: "statement", fields: read.fields, authenticity: "original", mismatches: 0, rows_in_all: 300 });
+      expect(piece).not.toHaveProperty("record");
+      got.push(...piece.rows);
+      start = piece.read_on_from_row;
+    }
+    expect(got).toEqual(rows);
+    // A photo that waited: the same, inside its result. Anything else goes on as it is.
+    expect(documentAnswer({ read_id: "x", status: "done", result: read }, 299)).toMatchObject({ status: "done", result: { rows: [rows[299]], rows_in_all: 300 } });
+    for (const other of [{ read_id: "x", status: "queued" }, [{ type: "receipt" }], null, "no"]) expect(documentAnswer(other, 0)).toEqual(other);
   });
 
   it("refuses unknown types and operations", () => {

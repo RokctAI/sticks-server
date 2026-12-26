@@ -58,6 +58,7 @@ export function documentsPluginDocument(engineUrl: string): unknown {
                     type: { type: "string", enum: [...DOCUMENT_TYPES] },
                     file: { type: "string", description: "The file's path on the Stick's own computer" },
                     text: { type: "string", description: "Text already read from the document, instead of a file" },
+                    start_row: { type: "integer", description: "For a long document: the row to read on from, as read_on_from_row said" },
                   },
                 },
               },
@@ -70,7 +71,10 @@ export function documentsPluginDocument(engineUrl: string): unknown {
         get: {
           operationId: "documents_result",
           summary: "Fetch a queued photo read by its read_id: status \"queued\" (still waiting), \"done\" with the result, or \"failed\" (it could not be read; tell the person and ask them to send it again)",
-          parameters: [{ name: "read_id", in: "query", required: true, schema: { type: "string" } }],
+          parameters: [
+            { name: "read_id", in: "query", required: true, schema: { type: "string" } },
+            { name: "start_row", in: "query", schema: { type: "integer" }, description: "For a long document: the row to read on from, as read_on_from_row said" },
+          ],
           responses: { "200": { description: "read_id, status, result" } },
         },
       },

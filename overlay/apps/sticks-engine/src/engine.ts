@@ -129,7 +129,7 @@ import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
-import { DOCUMENTS_AREA, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
+import { DOCUMENTS_AREA, documentAnswer, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
@@ -3369,6 +3369,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const raw = said.error ?? said.message ?? (text.slice(0, 300) || `HTTP ${res.status}`);
             const why = typeof raw === "string" ? raw : JSON.stringify(raw).slice(0, 300);
             return c.json({ error: `${why} ${STUCK_TELL}` }, res.status as 403);
+          }
+          if (res.ok && c.req.param("area") === DOCUMENTS_AREA && parsed && typeof parsed === "object") {
+            return c.json({ ...parsed, message: documentAnswer((parsed as { message?: unknown }).message, body.start_row ?? q.get("start_row")) });
           }
           return new Response(text, { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
