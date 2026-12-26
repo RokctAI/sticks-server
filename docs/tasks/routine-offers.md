@@ -4,7 +4,7 @@ Ray 2026-12-21 ("Yes" to the idea): right after the owner connects an app, each 
 
 ## How (`overlay/apps/sticks-engine/src/routine-offers.ts`)
 
-1. Every 5 minutes the engine asks Pulsar, with the lead Stick's account, which plugin apps each owner of the business has connected (`api.connectors.<id>.status`) and keeps the answer in `sticks_app_connections`, one row per owner and app. The first look at an owner only writes down what is there; a space under a day old is the exception.
+1. Every 5 minutes the engine asks Pulsar, with the lead Stick's account, which plugin apps each owner of the business has connected (`api.connectors.<id>.status`) and keeps the answer in `sticks_owner_apps`, one row per owner and app. The first look at an owner only writes down what is there; a space under a day old is the exception.
 2. When an app turns connected, up to three Sticks whose role suits it (`SUITS`) are asked once for an offer; when no role suits it, the chief of staff is. The platform's own Sticks and Sticks assigned to a person are not asked. The same app is asked about again after 30 days at the earliest. Each ask is one model turn.
 3. The Stick writes `- name | when | what` lines to its memory note `routine-offer-<app>-<owner>.md`. Every minute plain code turns a note into one open card (`sticks_routine_offers`), at most two jobs, each moved inside the Stick's working hours. A line that does not read, or is too long to show whole, is left out.
 4. The app shows the card in that Stick's chat, to the owner whose app it is and nobody else: `GET /internal/routine-offers?bot=ID` → `{offer: {id, botId, app, label, jobs: [{name, days, time, what}], at} | null}`.

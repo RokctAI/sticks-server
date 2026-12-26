@@ -21,7 +21,7 @@ import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
 import { ROLE_END, ROLE_START } from "./role-training.js";
-import { APP_CONNECTIONS_TABLE_SQL, OFFERED_ROUTINES_TABLE_SQL, ROUTINE_OFFERS_TABLE_SQL } from "./routine-offers-tables.js";
+import { OFFERED_ROUTINES_TABLE_SQL, OWNER_APPS_TABLE_SQL, ROUTINE_OFFERS_TABLE_SQL } from "./routine-offers-tables.js";
 import { clearNote, type StickNotes } from "./stick-notes.js";
 
 /** The memory note a Stick writes its offer to, one per app and owner, so two connected together never share a note. */
@@ -209,7 +209,7 @@ export type OfferDeps = {
 };
 
 async function ensureTables(query: SqlQuery): Promise<void> {
-  await ensureTable(query, APP_CONNECTIONS_TABLE_SQL);
+  await ensureTable(query, OWNER_APPS_TABLE_SQL);
   await ensureTable(query, ROUTINE_OFFERS_TABLE_SQL);
   await ensureTable(query, OFFERED_ROUTINES_TABLE_SQL);
 }
@@ -236,8 +236,8 @@ export async function askOnConnect(deps: OfferDeps, now: Date = new Date()): Pro
     const owners = await deps.owners(lead);
     // Somebody who owns the business no more: their open cards go, and what was written down of their apps.
     const ids = owners.map((o) => o.userId);
-    await query(`DELETE FROM sticks_routine_offers o USING bots b WHERE b.id = o.bot_id AND b."spaceId" = $1 AND o.decision IS NULL AND NOT (o.user_id = ANY($2))`, [lead.spaceId, ids]);
-    await query(`DELETE FROM sticks_app_connections WHERE space_id = $1 AND NOT (user_id = ANY($2))`, [lead.spaceId, ids]);
+    await query(`DELETE FROM sticks_routine_offers o USING bots b WHERE b.id = o.bot_id AND b."spaceId" = $1 AND o.decision IS NULL AND NOT (COALESCE(o.user_id, '') = ANY($2))`, [lead.spaceId, ids]);
+    await query(`DELETE FROM sticks_owner_apps WHERE space_id = $1 AND NOT (user_id = ANY($2))`, [lead.spaceId, ids]);
     for (const owner of owners) asked += await askForOwner(deps, lead, { userId: owner.userId, ...(owners.length > 1 ? { called: owner.name } : {}) }, now);
   }
   return asked;
@@ -248,7 +248,7 @@ async function askForOwner(deps: OfferDeps, lead: Stick, owner: { userId: string
   const of = [lead.spaceId, owner.userId];
   let asked = 0;
   const known = new Map(
-    ((await query(`SELECT app, connected, due, asked_at FROM sticks_app_connections WHERE space_id = $1 AND user_id = $2`, of)) as Array<{
+    ((await query(`SELECT app, connected, due, asked_at FROM sticks_owner_apps WHERE space_id = $1 AND user_id = $2`, of)) as Array<{
       app: string;
       connected: boolean;
       due: boolean;
@@ -268,7 +268,7 @@ async function askForOwner(deps: OfferDeps, lead: Stick, owner: { userId: string
     const due = is && !askedLately && (turnedOn || was?.due === true);
     if (!was || was.connected !== is || was.due !== due) {
       await query(
-        `INSERT INTO sticks_app_connections (space_id, user_id, app, connected, due, updated_at) VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO sticks_owner_apps (space_id, user_id, app, connected, due, updated_at) VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (space_id, user_id, app) DO UPDATE SET connected = EXCLUDED.connected, due = EXCLUDED.due, updated_at = EXCLUDED.updated_at`,
         [...of, app, is, due, now],
       );
@@ -284,7 +284,7 @@ async function askForOwner(deps: OfferDeps, lead: Stick, owner: { userId: string
     const sticks = sticksFor(app, lead.id, await teamOf(query, lead.spaceId), owner.userId);
     if (!sticks.length) continue;
     // Marked before the runs start, so a failure never asks (and bills) the same Sticks again every pass.
-    await query(`UPDATE sticks_app_connections SET due = false, asked_at = $4 WHERE space_id = $1 AND user_id = $2 AND app = $3`, [...of, app, now]);
+    await query(`UPDATE sticks_owner_apps SET due = false, asked_at = $4 WHERE space_id = $1 AND user_id = $2 AND app = $3`, [...of, app, now]);
     deps.forget?.();
     for (const s of sticks) {
       // What it does for another owner may be offered to this one too.
@@ -312,7 +312,7 @@ export async function collectRoutineOffers(
   for (const n of await notes.written({ startsWith: ROUTINE_OFFER_PREFIX })) {
     await clearNote(query, n, now);
     const there = (await query(
-      `SELECT c.app, c.user_id FROM bots b JOIN sticks_app_connections c ON c.space_id = b."spaceId" WHERE b.id = $1 AND c.connected`,
+      `SELECT c.app, c.user_id FROM bots b JOIN sticks_owner_apps c ON c.space_id = b."spaceId" WHERE b.id = $1 AND c.connected`,
       [n.botId],
     )) as Array<{ app: string; user_id: string }>;
     const of = there.find((c) => offerPath(c.app, c.user_id) === n.path);

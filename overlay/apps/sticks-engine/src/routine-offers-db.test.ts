@@ -124,7 +124,7 @@ describe("regular work offered on connect, on a real database (queue item 298)",
 
   it("an app connected long before the first look raises nothing", async () => {
     const quiet = await prisma.space.findUniqueOrThrow({ where: { id: chief.spaceId } });
-    await handles.sql(`DELETE FROM sticks_app_connections WHERE space_id = $1`, [chief.spaceId]);
+    await handles.sql(`DELETE FROM sticks_owner_apps WHERE space_id = $1`, [chief.spaceId]);
     expect(await askOnConnect(deps(), new Date(quiet.createdAt.getTime() + 3 * 86_400_000))).toBe(0);
   });
 

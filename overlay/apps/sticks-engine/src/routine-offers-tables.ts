@@ -3,9 +3,9 @@
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
 
-/** What each owner had connected at the last look. Before item 827 a row was of the space; those go, and the next look is a first one. */
-export const APP_CONNECTIONS_TABLE_SQL = `DO $$ BEGIN
-  CREATE TABLE IF NOT EXISTS sticks_app_connections (
+/** What each owner had connected at the last look. It takes the place of a table by space, whose rows were of nobody's apps in a business that signed up. */
+export const OWNER_APPS_TABLE_SQL = `DO $$ BEGIN
+  CREATE TABLE IF NOT EXISTS sticks_owner_apps (
     space_id text NOT NULL,
     user_id text NOT NULL,
     app text NOT NULL,
@@ -15,20 +15,15 @@ export const APP_CONNECTIONS_TABLE_SQL = `DO $$ BEGIN
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (space_id, user_id, app)
   );
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'sticks_app_connections' AND column_name = 'user_id') THEN
-    DELETE FROM sticks_app_connections;
-    ALTER TABLE sticks_app_connections ADD COLUMN user_id text NOT NULL;
-    ALTER TABLE sticks_app_connections DROP CONSTRAINT IF EXISTS sticks_app_connections_pkey;
-    ALTER TABLE sticks_app_connections ADD PRIMARY KEY (space_id, user_id, app);
-  END IF;
+  DROP TABLE IF EXISTS sticks_app_connections;
 END $$`;
 
-/** The cards. An offer from before item 827 was made on the apps of the Stick's own user, so it is that person's. */
+/** The cards. An offer without an owner is from before item 827: made on the apps of the Stick's own user, so it is that person's. */
 export const ROUTINE_OFFERS_TABLE_SQL = `DO $$ BEGIN
   CREATE TABLE IF NOT EXISTS sticks_routine_offers (
     id text PRIMARY KEY,
     bot_id text NOT NULL,
-    user_id text NOT NULL,
+    user_id text,
     app text NOT NULL,
     jobs jsonb NOT NULL,
     timezone text NOT NULL,
@@ -36,12 +31,8 @@ export const ROUTINE_OFFERS_TABLE_SQL = `DO $$ BEGIN
     created_at timestamptz NOT NULL DEFAULT now(),
     answered_at timestamptz
   );
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'sticks_routine_offers' AND column_name = 'user_id') THEN
-    ALTER TABLE sticks_routine_offers ADD COLUMN user_id text;
-    UPDATE sticks_routine_offers o SET user_id = b."userId" FROM bots b WHERE b.id = o.bot_id;
-    DELETE FROM sticks_routine_offers WHERE user_id IS NULL;
-    ALTER TABLE sticks_routine_offers ALTER COLUMN user_id SET NOT NULL;
-  END IF;
+  ALTER TABLE sticks_routine_offers ADD COLUMN IF NOT EXISTS user_id text;
+  UPDATE sticks_routine_offers o SET user_id = b."userId" FROM bots b WHERE b.id = o.bot_id AND o.user_id IS NULL;
 END $$`;
 
 /** The owner who pressed Start on a routine, and the words they said yes to. */

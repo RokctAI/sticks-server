@@ -198,14 +198,15 @@ describe("regular work offered in a business that signed up (agent queue item 82
   it("the tables of before: an open card stays with the person whose app it was, and the look starts anew", async () => {
     // Its own query, so the tables are looked at again however far the engine's own timers are.
     const query = (text: string, values?: unknown[]) => handles.sql(text, values);
-    for (const table of ["sticks_app_connections", "sticks_routine_offers"]) await query(`DROP TABLE IF EXISTS ${table}`, []);
+    await query(`DROP TABLE IF EXISTS sticks_routine_offers`, []);
     await query(`CREATE TABLE sticks_app_connections (space_id text NOT NULL, app text NOT NULL, connected boolean NOT NULL, due boolean NOT NULL DEFAULT false, asked_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (space_id, app))`, []);
     await query(`CREATE TABLE sticks_routine_offers (id text PRIMARY KEY, bot_id text NOT NULL, app text NOT NULL, jobs jsonb NOT NULL, timezone text NOT NULL, decision text, created_at timestamptz NOT NULL DEFAULT now(), answered_at timestamptz)`, []);
     await query(`INSERT INTO sticks_app_connections (space_id, app, connected) VALUES ($1, 'gmail', false)`, [tenants.acme!.spaceId]);
     await query(`INSERT INTO sticks_routine_offers (id, bot_id, app, jobs, timezone) VALUES ('old', $1, 'gmail', '[]', $2), ('gone', 'no-such-stick', 'gmail', '[]', $2)`, [care.acme, TZ]);
     expect(await openRoutineOffer(query, care.acme!, await standIn("acme"), label)).toMatchObject({ id: "old" });
-    expect(await query(`SELECT id FROM sticks_routine_offers`, [])).toEqual([{ id: "old" }]);
-    expect(await query(`SELECT * FROM sticks_app_connections`, [])).toEqual([]);
+    await askOnConnect({ ...deps(), query, leads: async () => [] });
+    expect(await query(`SELECT to_regclass('sticks_app_connections')::text AS there`, [])).toEqual([{ there: null }]);
+    expect(await query(`SELECT * FROM sticks_owner_apps`, [])).toEqual([]);
     await query(`DELETE FROM sticks_routine_offers`, []);
     // Every later call goes through the engine's own query.
     expect(await openRoutineOffer(handles.sql, care.acme!, people["acme ann@acme.co"]!.id, label)).toBeNull();
@@ -293,7 +294,7 @@ describe("regular work offered in a business that signed up (agent queue item 82
     expect(await reaches(care.acme!, run)).toEqual({ offered: false, opened: [] });
     await pass();
     expect(await handles.sql(`SELECT 1 FROM sticks_routine_offers WHERE user_id = $1 AND decision IS NULL`, [people["acme ann@acme.co"]!.id])).toEqual([]);
-    expect(await handles.sql(`SELECT 1 FROM sticks_app_connections WHERE user_id = $1`, [people["acme ann@acme.co"]!.id])).toEqual([]);
+    expect(await handles.sql(`SELECT 1 FROM sticks_owner_apps WHERE user_id = $1`, [people["acme ann@acme.co"]!.id])).toEqual([]);
   });
 
   it("another business can't look at it, and a routine that is gone is forgotten", async () => {
