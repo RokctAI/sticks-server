@@ -1748,9 +1748,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       schedule: (fn, ms) => setTimeout(fn, ms).unref(),
       now: () => new Date(),
     };
-    const queueFollowUp = async (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => {
-      await queueFollowUpDurable(followUps, e, userId, prompt, delaySeconds);
-    };
+    const queueFollowUp = (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => queueFollowUpDurable(followUps, e, userId, prompt, delaySeconds);
     startInChat = async (chat, prompt) => {
       const e = { runId: chat.fromRun ?? "", outcome: "mail came", spaceId: chat.space, threadId: chat.thread, botId: chat.bot };
       await learnOrg(e.spaceId);
@@ -1834,6 +1832,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           atDayLimit: (ev, userId, standing, title, rounds) =>
             dayLimit.stopped({ botId: ev.botId, threadId: ev.threadId, spaceId: ev.spaceId, userId }, standing, title, rounds),
           queueFollowUp,
+          takenBack: async (runId) =>
+            ((await sql(`SELECT 1 FROM runs WHERE id = $1 AND status = 'cancelled' AND "startedAt" IS NULL`, [runId])) as unknown[]).length > 0,
         },
         e,
       ).then((outcome) => console.log(JSON.stringify({ msg: "keep-going", bot: e.botId, run: e.runId, outcome })));
