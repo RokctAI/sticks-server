@@ -1,7 +1,8 @@
 // Calm replies step 2 (docs/upset-owner-plan.md slice 3). The app's "That was wrong" pill marks one Stick answer
 // wrong. We count marks per Stick (all chats) and per chat; after HANDOFF_AT marks in one chat the app offers
-// "Try another Stick" or "Ask a person". Counts live here, not in the app. Keyed on upstream's events.id.
+// "Try another Stick" or "Ask a person". Counts live here, not in the app. Keyed on upstream's events.id (answerOf).
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { answerOf } from "./reply-feedback.js";
 
 export const HANDOFF_AT = 3;
 
@@ -23,18 +24,15 @@ export type Handoff = { threadId: string; stickId: string | null; wrongInChat: n
 /** Marks a Stick answer wrong. The same answer twice counts once. Returns the chat's hand-off state. */
 export async function markWrong(query: SqlQuery, messageId: unknown): Promise<Handoff> {
   if (typeof messageId !== "string" || !messageId) throw new WrongMarkError("message_id is required", 400);
-  const ev = (await query(
-    `SELECT e."threadId", t."botId" FROM events e JOIN threads t ON t.id = e."threadId" WHERE e.id = $1`,
-    [messageId],
-  )) as Array<{ threadId: string; botId: string }>;
-  if (!ev[0]) throw new WrongMarkError("no such message", 404);
+  const answer = await answerOf(query, messageId);
+  if (!answer) throw new WrongMarkError("no such message", 404);
   await query(WRONG_MARKS_TABLE_SQL, []);
   await query(`INSERT INTO sticks_wrong_marks (event_id, thread_id, bot_id) VALUES ($1, $2, $3) ON CONFLICT (event_id) DO NOTHING`, [
-    messageId,
-    ev[0].threadId,
-    ev[0].botId,
+    answer.eventId,
+    answer.threadId,
+    answer.botId,
   ]);
-  return handoff(query, ev[0].threadId);
+  return handoff(query, answer.threadId);
 }
 
 /** The chat's wrong count, the Stick's wrong count, and whether the app should offer a hand-off. */

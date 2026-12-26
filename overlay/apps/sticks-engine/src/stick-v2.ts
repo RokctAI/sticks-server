@@ -71,7 +71,8 @@ export async function jobMoved(query: SqlQuery, move: { ticketId: string; botId:
 
 /** Sticks that can still earn it. */
 const LEARNING = `(SELECT b.id FROM bots b WHERE b."archivedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM sticks_v2_looks l WHERE l.bot_id = b.id))`;
-const WORKED = `EXISTS (SELECT 1 FROM messages m WHERE m."runId" = r.id AND m.role = 'bot' AND jsonb_path_exists(m.blocks, '$[*] ? (@.kind == "steps")'))`;
+/** Whether run `r` used any tool, so that its reply is work and no small talk. */
+export const WORKED = `EXISTS (SELECT 1 FROM messages m WHERE m."runId" = r.id AND m.role = 'bot' AND jsonb_path_exists(m.blocks, '$[*] ? (@.kind == "steps")'))`;
 
 const BOARD_JOBS_SQL = `INSERT INTO sticks_v2_jobs (job_id, bot_id, at)
   SELECT 'ticket:' || t.id, t."assigneeBotId", COALESCE(t."completedAt", t."updatedAt") FROM tickets t
