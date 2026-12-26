@@ -27,6 +27,18 @@ describe("number guard", () => {
     expect(numberGuardPrompt({ inReply: ["42"] })).toContain("correct_last_reply");
   });
 
+  it("ends without a message once the reply is right, and never asks to show the sum (Ray 2026-12-26)", () => {
+    for (const p of [numberGuardPrompt({ inReply: ["42"] }), numberGuardPrompt({ inReply: [], onTheWay: ["42"] })]) {
+      expect(p).toContain("answer with only NO_RESPONSE");
+      expect(p).not.toContain("show the expression");
+    }
+  });
+
+  it("leaves a time of day alone, and nothing that only looks like one (Ray 2026-12-26)", () => {
+    expect(uncalculatedNumbers("As of 15:53, or 14h45, or 9:42 PM; the backup ran at 02:47:38.", [])).toEqual([]);
+    expect(uncalculatedNumbers("Ratio 57:310 and R15:530.", [])).not.toEqual([]);
+  });
+
   it("skips figures quoted as code, like an error message", () => {
     expect(uncalculatedNumbers("The error is `A RenderFlex overflowed by 42 pixels`.", [])).toEqual([]);
     expect(uncalculatedNumbers("Overflow of 42 pixels.", [])).toEqual(["42"]);
