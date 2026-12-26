@@ -64,5 +64,6 @@ ones it needs with `github_attach_repo` (and `github_detach_repo`). Every other 
 `github_list_repos`, `github_get_repo`, `github_read_file` (files come back as text, folders as lists),
 `github_list_issues`, `github_get_issue`, `github_list_pull_requests` and `github_get_pull_request` run free.
 `github_write_file`, `github_create_issue`, `github_comment_on_issue`, `github_create_pull_request` and
-`github_merge_pull_request` ask the owner each time. `github_read_file` does not open files that usually hold
+`github_merge_pull_request` ask the owner each time. A merge asks in "Never ask" too, and its card has no "Always
+allow" (patch 0125). `github_write_file` writes only on a branch of its own, never on the repository's main one. `github_read_file` does not open files that usually hold
 passwords or keys (`.env`, `.pem` and the like; `holdsKeys`); example files are fine. Stick runs can only reach the repos the company picked.
