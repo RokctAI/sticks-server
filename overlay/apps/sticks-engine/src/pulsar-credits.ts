@@ -335,9 +335,14 @@ export type CreditsView = { state: "ok" | "out" | "back" | "low"; renews_at?: st
 /** Micro-dollars to whole credits (10,000 micros make one credit). */
 export const microsToCredits = (m: number): number => Math.floor(m / 10_000);
 
+/** Fewer credits than this and no Stick can start: the smallest block Pulsar holds for a run (core credits_wallet.py). */
+const LEAST_USABLE_MICROS = 5 * MICROS_PER_CREDIT;
+
 /**
  * The state for the app with the balance from Pulsar (`/credits/balance`): "low" when nothing is paused and Pulsar
- * says the balance is low, plus `renews_at` when Pulsar gives it. Pulsar being unreachable only drops those two:
+ * says the balance is low, plus `renews_at` when Pulsar gives it. "out" only while the credits really are used up: a
+ * Stick is also stopped when the runs of others hold the last of them, and what those did not use comes back (Claude
+ * Duet, 2026-12-26, queue item 720: "You have used all your credits" stood there until the renewal with some left). Pulsar being unreachable only drops those two:
  * the paused/renewed state still answers.
  */
 export async function creditsView(query: SqlQuery, t?: CreditsTransport, org?: string): Promise<CreditsView> {
@@ -346,8 +351,9 @@ export async function creditsView(query: SqlQuery, t?: CreditsTransport, org?: s
   try {
     const r = await t.call("/credits/balance", {});
     if (!r.ok) return view;
+    const left = view.state === "out" && (r.balance_micros ?? 0) >= LEAST_USABLE_MICROS;
     return {
-      state: view.state === "ok" && r.low === true ? "low" : view.state,
+      state: (left || view.state === "ok") && r.low === true ? "low" : left ? "ok" : view.state,
       ...(r.renews_at ? { renews_at: r.renews_at } : {}),
       ...(typeof r.balance_micros === "number" ? { balance: microsToCredits(r.balance_micros) } : {}),
       // How much of the plan's pool is used, for the app's battery fill (Ray 2026-12-11).
