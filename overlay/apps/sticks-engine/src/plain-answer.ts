@@ -102,11 +102,14 @@ const MAX_RUNS = 2000;
 /** Looks at each run's reply, and sends it back once at most. `after` tells the look after the run which figures the Stick was already asked about. */
 export class PlainAnswer {
   private runs = new Map<string, Kept>();
+  private tools: ReadonlySet<string>;
+  private now: () => Date;
 
-  constructor(
-    private tools: ReadonlySet<string>,
-    private now: () => Date = () => new Date(),
-  ) {}
+  // Written out, so that the live evals can load this file as it is (tests/skill_tool.mjs).
+  constructor(tools: ReadonlySet<string>, now: () => Date = () => new Date()) {
+    this.tools = tools;
+    this.now = now;
+  }
 
   private look(draft: string, asked: string, told: string[], pictures: boolean | undefined) {
     // A picture may hold the figure, and nobody can read it here.
