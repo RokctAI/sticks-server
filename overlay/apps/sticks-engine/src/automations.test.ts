@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { buildApprovalAskBlock } from "../../../packages/adapters/src/approvals/approval-ask.ts";
-import { planActionGate, toolAllowsStandingApproval, toolAsksInEveryMode, toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
-import { AUTOMATIONS_PATH, AUTOMATIONS_PLUGIN, automationsCall, NO_OWNER_WORD, NOT_CHIEF_OF_STAFF } from "./automations.js";
+import { sticksTools } from "../../../packages/adapters/src/tools/builtin-sticks.tool-definition.ts";
+import { toolAsksInEveryMode, toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
+import { AUTOMATIONS_PATH, AUTOMATIONS_PLUGIN, automationsCall, NO_OWNER_WORD, NOT_CHIEF_OF_STAFF, SWITCH_ON_IN_APP } from "./automations.js";
 import type { VatDeps } from "./company-vat.js";
 import { CHIEF_OF_STAFF_INSTRUCTIONS } from "./onboarding-sessions.js";
 import { hiddenStickTools, pluginOn, stickToolRequest } from "./stick-tools.js";
@@ -28,7 +28,7 @@ function deps(answer: unknown, chief = true): VatDeps & { sent: Sent[] } {
   };
 }
 
-describe("the chief of staff switches messages to customers on for the owner (queue item 468)", () => {
+describe("the chief of staff looks after the messages to customers for the owner (queue items 468 and 759)", () => {
   it("are tools every run has, always on, with the Stick taken from the run", () => {
     expect(pluginOn(AUTOMATIONS_PLUGIN, new Set())).toBe(true);
     for (const tool of ["list_automations", "switch_on_automation", "switch_off_automation", "leave_out_of_automations"]) expect(hiddenStickTools(new Set())).not.toContain(tool);
@@ -36,37 +36,21 @@ describe("the chief of staff switches messages to customers on for the owner (qu
     expect(r).toEqual({ plugin: AUTOMATIONS_PLUGIN, method: "POST", path: `${AUTOMATIONS_PATH}/switch-on`, body: { ...WORDS, stick_id: "cos", thread_id: "t1" } });
   });
 
-  it("asks the owner in every approval mode, whatever rule or reviewer there is; looking and switching off don't", () => {
-    expect(toolRequiresApproval("switch_on_automation", false)).toBe(true);
-    expect(toolAllowsStandingApproval("switch_on_automation")).toBe(false);
-    for (const mode of ["ask", "auto", "never"] as const) {
-      const plan = planActionGate({
-        resolved: { decision: "allow", source: "always_allow", matchingRules: [] } as never,
-        mode,
-        mandatory: true,
-        everyMode: toolAsksInEveryMode("switch_on_automation"),
-        consequential: true,
-        checkerConfigured: true,
-      });
-      expect(plan).toBe("ask");
-    }
-    expect(toolRequiresApproval("list_automations", false)).toBe(false);
-    expect(toolRequiresApproval("switch_off_automation", false)).toBe(false);
-  });
-
-  it("shows the owner the whole message on the card, and offers no standing yes", () => {
-    const message = `Hi {name},\n\n${"word ".repeat(390)}the end`;
-    const card = buildApprovalAskBlock("e1", "switch_on_automation", { ...WORDS, message, days: 3 }, []) as unknown as { text: string; detail: string; actions: { id: string }[] };
-    expect(card.text).toBe("Send this to customers from now on? (booking made)");
-    expect(card.detail).toBe(`Subject: ${WORDS.subject}\n\n${message}\n\nDays: 3`);
-    expect(card.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
-  });
-
-  it("sends the approved words to the business's site with the person who asked", async () => {
+  it("switches nothing on and raises no card: in the app a card shows its question, not the words under it", async () => {
+    for (const tool of ["list_automations", "switch_on_automation", "switch_off_automation"]) expect(toolRequiresApproval(tool, false)).toBe(false);
+    expect(toolAsksInEveryMode("switch_on_automation")).toBe(false);
     const d = deps(PAGE);
-    const r = await automationsCall(d, "switch-on", "cos", OWNER, { ...WORDS, days: 2, thread_id: "t1" });
-    expect(d.sent).toEqual([{ stick: "cos", who: OWNER, cmd: "api.automations.switch_on", payload: { ...WORDS, days: 2 } }]);
-    expect(r).toEqual({
+    // The same answer for a yes to a card from before this change, which still carries the words.
+    for (const args of [{ key: "booking-made" }, { ...WORDS, days: 2, thread_id: "t1" }])
+      expect(await automationsCall(d, "switch-on", "cos", OWNER, args)).toEqual({ status: 400, body: { error: SWITCH_ON_IN_APP } });
+    expect(d.sent).toEqual([]);
+    expect(SWITCH_ON_IN_APP).toContain("Profile, More, Automations");
+    expect(SWITCH_ON_IN_APP).toMatch(/Nothing was changed\.$/);
+    expect(sticksTools.find((t) => t.name === "switch_on_automation")?.description).toContain("It switches nothing on by itself");
+  });
+
+  it("shows the Stick what it needs of the page", async () => {
+    expect(await automationsCall(deps(PAGE), "list", "cos", OWNER, {})).toEqual({
       status: 200,
       body: { automations: [{ key: "booking-made", title: "Booking made", on: true, approved: true, subject: "S", message: "M" }], sent_as: "Acme", answers_go_to: "hello@acme.co" },
     });
@@ -94,26 +78,24 @@ describe("the chief of staff switches messages to customers on for the owner (qu
     expect(toolRequiresApproval("leave_out_of_automations", false)).toBe(false);
   });
 
-  it("refuses a call without the words, any other Stick, and a call nobody asked for, before Pulsar is asked", async () => {
+  it("refuses a call that names none, any other Stick, and a call nobody asked for, before Pulsar is asked", async () => {
     const d = deps(PAGE);
-    expect((await automationsCall(d, "switch-on", "cos", OWNER, { key: "booking-made" })).status).toBe(400);
-    expect((await automationsCall(d, "switch-on", "cos", OWNER, { ...WORDS, message: "  " })).status).toBe(400);
     expect((await automationsCall(d, "switch-off", "cos", OWNER, {})).status).toBe(400);
-    expect(await automationsCall(d, "switch-on", "cos", undefined, WORDS)).toEqual({ status: 403, body: { error: NO_OWNER_WORD } });
+    expect(await automationsCall(d, "switch-off", "cos", undefined, WORDS)).toEqual({ status: 403, body: { error: NO_OWNER_WORD } });
     const other = deps(PAGE, false);
     expect(await automationsCall(other, "list", "clerk", OWNER, {})).toEqual({ status: 403, body: { error: NOT_CHIEF_OF_STAFF } });
     expect([...d.sent, ...other.sent]).toEqual([]);
   });
 
   it("passes on what the site refuses", async () => {
-    const r = await automationsCall(deps({ status: "error", message: "Only the owner can change the automations. Nothing was changed." }), "switch-on", "cos", "clerk@acme.co", WORDS);
+    const r = await automationsCall(deps({ status: "error", message: "Only the owner can change the automations. Nothing was changed." }), "switch-off", "cos", "clerk@acme.co", WORDS);
     expect(r).toEqual({ status: 400, body: { error: "Only the owner can change the automations. Nothing was changed." } });
     const none: VatDeps = { isChief: async () => true, gateway: async () => undefined };
     expect((await automationsCall(none, "list", "cos", OWNER, {})).status).toBe(503);
   });
 
   it("tells the chief of staff how", () => {
-    expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain("switch_on_automation");
-    expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain("All are off until the owner switches them on");
+    expect(CHIEF_OF_STAFF_INSTRUCTIONS).toContain("All are off until the owner switches them on in the app (Profile, More, Automations)");
+    expect(CHIEF_OF_STAFF_INSTRUCTIONS).not.toContain("switch_on_automation");
   });
 });

@@ -222,6 +222,49 @@ Pulsar reads what came in with the engine secret, for the platform's owner alone
 business; `POST /internal/job-feedback/open {id, by}` gives one chat and writes down who opened it. After 30 days a chat is
 erased and only the count stays. Older sides: an engine without these answers 404, and card, switch and row stay away.
 
+## 5e. Pulsar wakes a Stick (agent queue item 492; built)
+
+Pulsar sees that a customer needs one letter (a booking they missed, an invoice still unpaid after its last reminder) and
+asks for a Stick to write it. Code: `wakes.ts`; Pulsar's side: core `pulsar/stick_wakes.py`.
+
+`POST /internal/wakes` with the engine secret or the site's caller key: `{site, wake, try, job, title, task}`. `job` is
+`diary`, `books` or `sales`; `task` is the Stick's whole brief in Pulsar's own words.
+
+| Answer | Meaning |
+|---|---|
+| `{status: "woken", stick}` | That Stick has a run for it. The same `wake` and `try` again starts nothing and names the same Stick. |
+| `{status: "later"}` | Nothing can start now: an update, a move, Claude is down, or the Stick is outside its hours. |
+| `{status: "nobody"}` | No Stick of one of the business's owners can do it. |
+| 400, 401, 404 | Not a wake; not Pulsar; a site this engine doesn't know. |
+
+Anything but `woken` leaves the wake with Pulsar, which asks again every five minutes. The Stick whose job title fits is
+asked first, then the chief of staff, else the business's first Stick.
+
+The Stick hands the letter in with `hand_in_draft` (patch 0092), and the engine calls Pulsar as that Stick:
+`api.wakes.hand_in {wake, subject, message}` gives back the whole letter as it will go, `{question, to, subject, message,
+words}`; `api.wakes.leave {wake, why}` when no letter should go. The engine shows the letter on a card in that Stick's chat,
+as an outgoing email draft, which the apps draw as their Email card and the website as its draft. The owner's answer goes to
+`api.wakes.answer {wake, yes, words, to, subject, message}` in the name of the person who pressed (section 1's signed
+requester), the last three as they left the letter on the card: `{sent, why}` closes the card, anything else leaves it open.
+A yes that sent nothing is refused to the app, so that it never shows the letter as sent. `words` marks the letter that was on the card, so a
+yes never reaches a newer one. The engine keeps the mark, not the letter.
+
+## 5f. What a Stick's question is for (agent queue item 759; built)
+
+A step that asks first is put in plain words by the engine (`ask-words.ts`, patch 0094), and the whole of it stands in the
+question's text, because the apps draw nothing under a question. For a record in Pulsar the engine reads it first, with the
+Stick's own reading call for its area, as the person who asked: `customer`, `supplier` or `party`, the total with `currency`, and
+the due date are shown as Pulsar has them; nothing is added up. When Pulsar doesn't answer within eight seconds the question
+says so, and making a record final has no yes then. A new tool that asks first needs a sentence there; the test fails without.
+
+The ask block also has `about`: what the answer is for, on one line ("Make sales invoice INV-0142 final: for Sipho Nkosi,
+R2,450.00"). Once the person picked, the app keeps the pick in the chat with that line on it, as it does for an answered
+tender, and draws it from the block's own `answer` on every device. An app that doesn't know `about` shows the question.
+
+A rule a Stick offers has the block field `rule` too: `{change: ask | allow | block | remove, kind, value}`, with the rule's own
+kind and value, so the app can take it off again. `POST /internal/approval-rules/words` with a person's own sign-in and
+`{rules: [{kind, value}]}` answers `{words: [...]}` in the same order: the rules in plain words, for the app's list.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.
