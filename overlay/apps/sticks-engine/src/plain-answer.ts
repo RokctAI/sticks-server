@@ -2,7 +2,7 @@
 // "Corrected: ...", and then two more about the check itself, with tool names, "my rules" and sums as the calculator
 // takes them). The number check looked only after the person had the reply, so every fault cost a message of its own.
 //
-// The engine now looks at a reply once before the person has it (patch 0128): a figure that nobody gave or worked out
+// The engine now looks at a reply once before the person has it (patch 0130): a figure that nobody gave or worked out
 // (number-guard.ts), a tool's name, a sum as the calculator takes it, or talk about the Stick's rules and checks takes
 // the draft back, and the Stick writes the whole reply again in the same turn. The look after the run stays, for what
 // only it can see (a figure from a helper or another Stick, or said on the way).

@@ -1,6 +1,6 @@
-From c52c005b87eecda38afd6dc081215be35c293654 Mon Sep 17 00:00:00 2001
+From 2b876794f35cc0dddf71200e40300d0bb5c10cc9 Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
-Date: Sat, 26 Dec 2026 13:57:43 +0000
+Date: Sat, 26 Dec 2026 14:01:32 +0000
 Subject: [PATCH 2/2] Sticks: our own web search says when it could not look
 
 SearXNG answers "nothing found" also when its sources turned it away, and the engine told the Stick that there is nothing
@@ -8,12 +8,13 @@ on the web. When it was off, the search ended there. Both now count as busy: the
 that one can't look either the Stick is told so.
 ---
  .../providers/web/searxng/searxng-web.test.ts | 42 +++++++++++++++++++
- 1 file changed, 42 insertions(+)
+ .../src/providers/web/searxng/searxng-web.ts  |  6 +--
+ 2 files changed, 45 insertions(+), 3 deletions(-)
  create mode 100644 packages/adapters/src/providers/web/searxng/searxng-web.test.ts
 
 diff --git a/packages/adapters/src/providers/web/searxng/searxng-web.test.ts b/packages/adapters/src/providers/web/searxng/searxng-web.test.ts
 new file mode 100644
-index 0000000..73ba756
+index 0000000..efc5d47
 --- /dev/null
 +++ b/packages/adapters/src/providers/web/searxng/searxng-web.test.ts
 @@ -0,0 +1,42 @@
@@ -38,7 +39,7 @@ index 0000000..73ba756
 +const hit = { url: "https://example.org/", title: "A", content: "B", publishedDate: null };
 +const refused = [["duckduckgo", "CAPTCHA"]];
 +
-+describe("Sticks: our own web search (patch 0129)", () => {
++describe("Sticks: our own web search (patch 0131)", () => {
 +  afterEach(() => vi.unstubAllEnvs());
 +
 +  it("gives what it found, also when some sources did not answer", async () => {
@@ -59,6 +60,35 @@ index 0000000..73ba756
 +    expect(await search({ results: [], unresponsive_engines: [] }).found).toEqual([]);
 +  });
 +});
+diff --git a/packages/adapters/src/providers/web/searxng/searxng-web.ts b/packages/adapters/src/providers/web/searxng/searxng-web.ts
+index 38f44f3..7a6a2aa 100644
+--- a/packages/adapters/src/providers/web/searxng/searxng-web.ts
++++ b/packages/adapters/src/providers/web/searxng/searxng-web.ts
+@@ -10,7 +10,7 @@ const responseSchema = z.object({
+       publishedDate: z.unknown().optional(),
+     }),
+   ),
+-  /** Sticks (patch 0129): its sources that did not answer, each with the reason. */
++  /** Sticks (patch 0131): its sources that did not answer, each with the reason. */
+   unresponsive_engines: z.array(z.unknown()).nullish(),
+ });
+ 
+@@ -29,13 +29,13 @@ export const searxngSearch: JsonWebSearch = async (query, _maxResults, request)
+   endpoint.searchParams.set("q", query);
+   endpoint.searchParams.set("format", "json");
+   const answer = await request(endpoint).catch((error: unknown) => {
+-    // Sticks (patch 0129): it is switched off or starting. That passes, so the next service is asked, or the bot is told.
++    // Sticks (patch 0131): it is switched off or starting. That passes, so the next service is asked, or the bot is told.
+     if (error instanceof TypeError) throw new WebProviderBusyError("Our own web search does not answer. Try again later.", { cause: error });
+     throw error;
+   });
+   const result = responseSchema.safeParse(answer);
+   if (!result.success) throw new Error("Invalid SearXNG search response");
+-  // Sticks (patch 0129): it answers "nothing found" also when its sources turned it away, which says nothing about the web.
++  // Sticks (patch 0131): it answers "nothing found" also when its sources turned it away, which says nothing about the web.
+   if (!result.data.results.length && result.data.unresponsive_engines?.length)
+     throw new WebProviderBusyError("The web search found nothing, and some of its sources did not answer. Try again later.");
+   return result.data.results.map((hit) => ({
 -- 
 2.43.0
 

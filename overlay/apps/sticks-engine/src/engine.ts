@@ -931,7 +931,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     sticksTurnSteers.push(checked.steer);
     runFinishedHooks.push(checked.finished);
   }
-  // One finished answer (plain-answer.ts, patch 0128): a reply with a figure that nobody gave, a tool's name or talk
+  // One finished answer (plain-answer.ts, patch 0130): a reply with a figure that nobody gave, a tool's name or talk
   // about the Stick's own rules is written again before the person has it, and dates read as people write them. The
   // check after the run (number-guard.ts) ends without a message once the reply is put right in its place.
   const plainAnswer = new PlainAnswer(new Set<string>([...ALL_STICK_TOOL_NAMES, ...BUILTIN_TOOL_NAMES]), harnessEvent);

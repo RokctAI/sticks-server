@@ -1,4 +1,4 @@
-From 44efec313ca8f0598befc983701f008419604da3 Mon Sep 17 00:00:00 2001
+From 26838d32a35aa972067444482989a3809c365afe Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Sat, 26 Dec 2026 13:48:33 +0000
 Subject: [PATCH 1/2] Sticks: one finished answer, looked at before the person
@@ -39,14 +39,14 @@ once more in the same turn. When nothing comes in its place the first one still 
  create mode 100644 packages/adapters/src/runtime/pi/sticks-draft.ts
 
 diff --git a/packages/adapter-kit/src/agent-runtime.ts b/packages/adapter-kit/src/agent-runtime.ts
-index 638dfa6..3d5a6bd 100644
+index 638dfa6..21f4bf7 100644
 --- a/packages/adapter-kit/src/agent-runtime.ts
 +++ b/packages/adapter-kit/src/agent-runtime.ts
 @@ -272,6 +272,8 @@ export interface AgentRunRequest {
     * When set, skip synthetic empty-turn fallbacks (including after tools).
     */
    allowSilentEmpty?: boolean;
-+  /** Sticks (patch 0128): the engine may look at the reply before the person has it. Not on a call: it is spoken as it comes. */
++  /** Sticks (patch 0130): the engine may look at the reply before the person has it. Not on a call: it is spoken as it comes. */
 +  checksDraft?: boolean;
    /** Contextual fallback when a non-silent run produces no written response. */
    emptyResponseText?: string;
@@ -55,7 +55,7 @@ index 638dfa6..3d5a6bd 100644
    | { type: "thinking_delta"; text: string }
    /** A new assistant message starts; its text does not continue the previous text. */
    | { type: "turn" }
-+  /** Sticks (patch 0128): the reply written since the last step is taken back; the model writes it again. */
++  /** Sticks (patch 0130): the reply written since the last step is taken back; the model writes it again. */
 +  | { type: "redraft" }
    /** Messages sent while the bot worked were handed to the model before this turn. */
    | {
@@ -97,22 +97,22 @@ index 58d56b6..38f44f3 100644
      ...hit,
      snippet: hit.content,
 diff --git a/packages/adapters/src/runs/assembly/run-context.ts b/packages/adapters/src/runs/assembly/run-context.ts
-index 250f2a5..5bf80c2 100644
+index 250f2a5..499b012 100644
 --- a/packages/adapters/src/runs/assembly/run-context.ts
 +++ b/packages/adapters/src/runs/assembly/run-context.ts
 @@ -178,6 +178,10 @@ export interface ReplyState {
    assistantTurnBreakPending: boolean;
    /** Replaced whenever a secret is added, so streamed progress hides it too. */
    redactor: ReturnType<typeof createStreamingRedactor>;
-+  /** Sticks (patch 0128): this run put its last reply right in its place. */
++  /** Sticks (patch 0130): this run put its last reply right in its place. */
 +  correctedLastReply?: boolean;
-+  /** Sticks (patch 0128): this run is the engine's own look at a reply; it may end without a message. */
++  /** Sticks (patch 0130): this run is the engine's own look at a reply; it may end without a message. */
 +  mayEndQuietly?: boolean;
    /** The runtime's record of the turn as sent, stored with the final reply. */
    transcript?: string;
  }
 diff --git a/packages/adapters/src/runs/lifecycle/run-complete.ts b/packages/adapters/src/runs/lifecycle/run-complete.ts
-index 56b8896..c38ac86 100644
+index 56b8896..88461b7 100644
 --- a/packages/adapters/src/runs/lifecycle/run-complete.ts
 +++ b/packages/adapters/src/runs/lifecycle/run-complete.ts
 @@ -35,6 +35,7 @@ import {
@@ -128,7 +128,7 @@ index 56b8896..c38ac86 100644
      reply.messageSegments.every((block) => block.kind === "text") &&
      !(await hasEarlierBotMessage(ctx));
 -  const silentEnd = groupSilentEnd || peerSilentEnd;
-+  // Sticks (patch 0128): the engine's own look at a reply that was sent already. When that reply was put right in its
++  // Sticks (patch 0130): the engine's own look at a reply that was sent already. When that reply was put right in its
 +  // place, or there was nothing to put right, a message about it would only be noise.
 +  const checkedQuietly =
 +    Boolean(reply.mayEndQuietly) &&
@@ -142,7 +142,7 @@ index 56b8896..c38ac86 100644
          reply.publishedTerminalSubagent || reply.publishedMidTurnUserMessage || answeredByBroadcast,
      });
    }
-+  // Sticks (patch 0128): the words of a reply that a person reads; another Stick gets them as they were written.
++  // Sticks (patch 0130): the words of a reply that a person reads; another Stick gets them as they were written.
 +  const words =
 +    run.trigger === "bot_message" || isBackgroundRunTrigger(run.trigger) ? (t: string) => t : sticksWords;
    const blocks = ctx.state.handedOff
@@ -162,7 +162,7 @@ index 56b8896..c38ac86 100644
      throw new Error("refusing to persist a secret in the thread");
    }
 diff --git a/packages/adapters/src/runs/lifecycle/run-progress.ts b/packages/adapters/src/runs/lifecycle/run-progress.ts
-index f2d2be5..9d12520 100644
+index f2d2be5..bc421f1 100644
 --- a/packages/adapters/src/runs/lifecycle/run-progress.ts
 +++ b/packages/adapters/src/runs/lifecycle/run-progress.ts
 @@ -29,6 +29,7 @@ import {
@@ -187,7 +187,7 @@ index f2d2be5..9d12520 100644
  }
  
 +/**
-+ * Sticks (patch 0128): drops what the bot wrote since its last step. The person saw it being written at most, so the
++ * Sticks (patch 0130): drops what the bot wrote since its last step. The person saw it being written at most, so the
 + * live line starts again; nothing was saved.
 + */
 +export async function takeBackReply(ctx: RunContext) {
@@ -232,7 +232,7 @@ index 49a367f..ddbd755 100644
      explicitApproval;
    // Outside text may have asked for these, so an Always allow rule saved for calls the owner asked
 diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.test.ts b/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
-index 0c9d9c0..4fccc42 100644
+index 0c9d9c0..de11d82 100644
 --- a/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
 @@ -465,3 +465,42 @@ describe("a member's private chat", () => {
@@ -240,7 +240,7 @@ index 0c9d9c0..4fccc42 100644
    });
  });
 +
-+describe("Sticks: putting its own last reply right (patches 0056 and 0128)", () => {
++describe("Sticks: putting its own last reply right (patches 0056 and 0130)", () => {
 +  type Row = { id: string; role: string; botId?: string; blocks: unknown[] };
 +  const said = (id: string, text: string): Row => ({ id, role: "bot", botId: "bot-coder", blocks: [{ kind: "text", text }] });
 +  const card = (id: string): Row => ({ id, role: "bot", botId: "bot-coder", blocks: [{ kind: "ask", question: "Allow?" }] });
@@ -279,7 +279,7 @@ index 0c9d9c0..4fccc42 100644
 +  });
 +});
 diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
-index 25c5612..6b6a166 100644
+index 25c5612..64d57a3 100644
 --- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
 @@ -21,6 +21,7 @@ import {
@@ -304,7 +304,7 @@ index 25c5612..6b6a166 100644
      // pointing out the mistake (a turn always starts with the person writing, so their message is usually newest;
      // Ray 2026-12-14: "stick failed to use correct last reply tool"). Any more and the reply is locked as proof.
 +    // A card in the Stick's name (a question, a permission, an opportunity) is no reply and holds no text to correct, so
-+    // it is passed over: before patch 0128 the very card that asked for this correction stood in its way (Ray 2026-12-26).
++    // it is passed over: before patch 0130 the very card that asked for this correction stood in its way (Ray 2026-12-26).
      const recent = await ctx.deps.prisma.message.findMany({
        where: { threadId: ctx.thread.id },
        orderBy: { seq: "desc" },
@@ -348,7 +348,7 @@ index 25c5612..6b6a166 100644
    },
    // Sticks (patch 0025): the onboarding Stick's hub tools. The engine finds this Stick's onboarding session by
 diff --git a/packages/adapters/src/runs/turn/run-model-turn.ts b/packages/adapters/src/runs/turn/run-model-turn.ts
-index 377b0bd..598e0e7 100644
+index 377b0bd..2f4bf4c 100644
 --- a/packages/adapters/src/runs/turn/run-model-turn.ts
 +++ b/packages/adapters/src/runs/turn/run-model-turn.ts
 @@ -12,6 +12,7 @@ import { buildAgentMemoryPrompt } from "../../memory/memory-context.prompt.js";
@@ -363,7 +363,7 @@ index 377b0bd..598e0e7 100644
    const { ctx } = turn;
    const { script, state } = turn.ctx;
    const { effects } = turn.ctx.state;
-+  // Sticks (patch 0128)
++  // Sticks (patch 0130)
 +  ctx.state.reply.mayEndQuietly = ctx.run.trigger === "follow_up" && sticksEndsQuietly(taskPrompt);
    // The scripted runtime interprets the prompt as fixture commands.
    const currentTurnDataInPrompt =
@@ -408,14 +408,14 @@ index f41273f..55472bb 100644
          settleHeldTurn(ctx, heldTurn, true);
          await onSteered(ctx, event);
 diff --git a/packages/adapters/src/runtime/pi/pi-runtime-output.ts b/packages/adapters/src/runtime/pi/pi-runtime-output.ts
-index 6e8a131..dbb69bf 100644
+index 6e8a131..890066b 100644
 --- a/packages/adapters/src/runtime/pi/pi-runtime-output.ts
 +++ b/packages/adapters/src/runtime/pi/pi-runtime-output.ts
 @@ -97,6 +97,10 @@ export function createTurnOutput(host: ToolHost) {
    // Text streamed before this point is tool-turn narration. Only text after
    // it counts as the final reply, including when the completed message omits it.
    let streamedBeforePendingFinal = 0;
-+  // Sticks (patch 0128): a reply that was taken back before the person had it, to be written again. It is still the
++  // Sticks (patch 0130): a reply that was taken back before the person had it, to be written again. It is still the
 +  // answer when nothing comes in its place.
 +  let takenBack: { text: string; at: number; turnEnds: boolean } | undefined;
 +  let keptDraft = false;
@@ -452,7 +452,7 @@ index 6e8a131..dbb69bf 100644
      get terminatedReply() {
        return terminatedReply;
      },
-+    /** Sticks (patch 0128): takes the reply back when it is all that was said since the last step. */
++    /** Sticks (patch 0130): takes the reply back when it is all that was said since the last step. */
 +    takeBackDraft(text: string) {
 +      const since = streamed.slice(streamedBeforePendingFinal);
 +      if (!since.trim() || since.trim() !== text.trim()) return false;
@@ -470,7 +470,7 @@ index 6e8a131..dbb69bf 100644
        return Boolean(joinCutReply);
      },
 diff --git a/packages/adapters/src/runtime/pi/pi-runtime.ts b/packages/adapters/src/runtime/pi/pi-runtime.ts
-index 96c1d9f..1573bc7 100644
+index 96c1d9f..cfecd77 100644
 --- a/packages/adapters/src/runtime/pi/pi-runtime.ts
 +++ b/packages/adapters/src/runtime/pi/pi-runtime.ts
 @@ -29,7 +29,7 @@ import {
@@ -494,7 +494,7 @@ index 96c1d9f..1573bc7 100644
              // follow-up waits until the model stops and then costs one model turn each.
              if (finishedShells)
                agent.steer({ role: "user", content: finishedShells, timestamp: Date.now() });
-+            // Sticks (patch 0128): the model has stopped with its reply. The engine looks at it before it goes out; a
++            // Sticks (patch 0130): the model has stopped with its reply. The engine looks at it before it goes out; a
 +            // note takes it back, and the model writes it again in the same turn.
 +            else if (
 +              request.checksDraft &&
@@ -529,7 +529,7 @@ index 96c1d9f..1573bc7 100644
          ) {
 diff --git a/packages/adapters/src/runtime/pi/sticks-draft.test.ts b/packages/adapters/src/runtime/pi/sticks-draft.test.ts
 new file mode 100644
-index 0000000..a68ce4f
+index 0000000..c072383
 --- /dev/null
 +++ b/packages/adapters/src/runtime/pi/sticks-draft.test.ts
 @@ -0,0 +1,265 @@
@@ -698,7 +698,7 @@ index 0000000..a68ce4f
 +  sticksReplyWords.length = 0;
 +});
 +
-+describe("Sticks: one finished answer (patch 0128)", () => {
++describe("Sticks: one finished answer (patch 0130)", () => {
 +  const once = (seen: SticksDraft[] = []) => {
 +    sticksDraftChecks.push((d) => {
 +      seen.push(d);
@@ -800,12 +800,12 @@ index 0000000..a68ce4f
 +});
 diff --git a/packages/adapters/src/runtime/pi/sticks-draft.ts b/packages/adapters/src/runtime/pi/sticks-draft.ts
 new file mode 100644
-index 0000000..e68fa59
+index 0000000..b6fa468
 --- /dev/null
 +++ b/packages/adapters/src/runtime/pi/sticks-draft.ts
 @@ -0,0 +1,46 @@
 +/**
-+ * Sticks (patch 0128): one finished answer. The engine looks at a reply once before the person has it, and again at its
++ * Sticks (patch 0130): one finished answer. The engine looks at a reply once before the person has it, and again at its
 + * words when it is saved (overlay/apps/sticks-engine/src/plain-answer.ts).
 + */
 +
@@ -851,14 +851,14 @@ index 0000000..e68fa59
 +  return { told: [systemPrompt, ...heard].filter(Boolean), asked: asked ? textOf(asked.content) : "", pictures };
 +}
 diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
-index d8928be..4597cc8 100644
+index d8928be..67a107a 100644
 --- a/packages/adapters/src/tools/builtin-tool-bridge.ts
 +++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
 @@ -70,6 +70,11 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
    "calculate",
    // Sticks (patch 0106): small, and a Stick needs it before it starts big work, so it is always listed.
    "check_credits",
-+  // Sticks (patch 0128): a Stick's instructions name these three for every update on its work. Behind find_tool a Stick
++  // Sticks (patch 0130): a Stick's instructions name these three for every update on its work. Behind find_tool a Stick
 +  // called them by name, was told there is no such tool, and said that it couldn't open its own board (Ray 2026-12-26).
 +  "task_catalog",
 +  "scratchpad_list",
@@ -867,14 +867,14 @@ index d8928be..4597cc8 100644
  
  const FLEET_NAMES: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
 diff --git a/packages/core/src/hidden-text.test.ts b/packages/core/src/hidden-text.test.ts
-index ee58fda..1507572 100644
+index ee58fda..e4ed946 100644
 --- a/packages/core/src/hidden-text.test.ts
 +++ b/packages/core/src/hidden-text.test.ts
 @@ -41,6 +41,11 @@ describe("Sticks: links from outside content", () => {
      expect(taintedRunNeedsPerson("GMAIL_DELETE_MESSAGE", true)).toBe(true);
      expect(taintedRunNeedsPerson("send_email", false)).toBe(false);
      expect(taintedRunNeedsPerson("web_search", true)).toBe(false);
-+    // Sticks (patch 0128): its own last reply, in this same chat (Ray 2026-12-26: "Allow Correct last reply?").
++    // Sticks (patch 0130): its own last reply, in this same chat (Ray 2026-12-26: "Allow Correct last reply?").
 +    expect(taintedRunNeedsPerson("correct_last_reply", true)).toBe(false);
 +    expect(taintedRunNeedsPerson("correct_last_reply", true, true)).toBe(true); // a connector that borrows the name
 +    for (const outward of ["email_send", "delete_email", "cloud_agent_reply", "broadcast_team_chat_reply", "send_mac_message"])
@@ -883,7 +883,7 @@ index ee58fda..1507572 100644
    });
  });
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index fd443bf..d01d425 100644
+index fd443bf..e446d5b 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
 @@ -293,12 +293,19 @@ function innerToolSlugs(args: unknown): string[] {
@@ -891,7 +891,7 @@ index fd443bf..d01d425 100644
    /(^|[_-])(send|forward|reply|delete|trash|share|publish|pay|transfer|purchase|checkout)([_-]|$)/i;
  
 +/**
-+ * Sticks (patch 0128): "reply" stands in the name, but nothing is sent. It puts right the Stick's own newest reply to
++ * Sticks (patch 0130): "reply" stands in the name, but nothing is sent. It puts right the Stick's own newest reply to
 + * this same person, once, marked "Edited", and they can still read what it said before.
 + */
 +const OWN_REPLY_TOOL = "correct_last_reply";
