@@ -26,7 +26,9 @@ import { renameTenant } from "./tenant-rename.js";
 import { V2_JOBS_TABLE_SQL, V2_LOOKS_TABLE_SQL } from "./stick-v2.js";
 import { STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
 import { ACCESS_TABLE_SQL } from "./record-access-tables.js";
+import { MAIL_LOOKS_TABLE_SQL, MAIL_TRACKING_TABLE_SQL } from "./mail-tracking-tables.js";
 import { MAILBOX_CHECK_TABLE_SQL } from "./mailbox-check-tables.js";
+import { CONNECT_CARD_TABLE_SQL } from "./connect-card-tables.js";
 import { RUN_FROM_TABLE_SQL } from "./run-from.js";
 import { KEEP_GOING_TABLE_SQL } from "./keep-going.js";
 import { CREDIT_PAUSED_TABLE_SQL } from "./pulsar-credits.js";
@@ -34,10 +36,13 @@ import { RECORD_REQUESTS_TABLE_SQL } from "./record-requests.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 
 const ENGINE_TABLES: Record<string, string> = {
+  sticks_connect_card: CONNECT_CARD_TABLE_SQL,
   sticks_tenants: TENANTS_TABLE_SQL,
   sticks_pulsar_tokens: STICK_TOKENS_TABLE_SQL,
   sticks_record_access: ACCESS_TABLE_SQL,
   sticks_mailbox_check: MAILBOX_CHECK_TABLE_SQL,
+  sticks_mail_tracking: MAIL_TRACKING_TABLE_SQL,
+  sticks_mail_looks: MAIL_LOOKS_TABLE_SQL,
   sticks_run_from: RUN_FROM_TABLE_SQL,
   sticks_keep_going: KEEP_GOING_TABLE_SQL,
   sticks_credit_paused: CREDIT_PAUSED_TABLE_SQL,

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import {
   ADVISORY_SEATS, BBBEE_SKILL_NAME, BOARD_CALLS_PATH, CHIEF_PROXY_SEAT, DIRECTOR_SEATS,
-  FAILED_PAUSE_MS, MINUTES_PATH, NO_MINUTES, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls,
+  FAILED_PAUSE_MS, INVESTORS_CLOSED, INVESTORS_OPEN, MINUTES_PATH, NO_MINUTES, PROXY_REPORT_PATH, SEATS, boardCallRule, boardsPass, buildAgenda, parseCalls,
   pausedUntil, proxyCard, regularDue, sittingFailed, sittingPrompt, SITTING_MAX_MS, type BoardDeps,
 } from "./boards.js";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH } from "./board-notes.js";
@@ -15,7 +15,7 @@ const TZ = "Africa/Johannesburg";
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 type Row = Record<string, unknown>;
 
-function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean } = {}) {
+function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onboarding?: OnboardingState; opportunities?: boolean; investors?: boolean | Error } = {}) {
   const notes: Record<string, { content: string; at: Date }> = {};
   const setNote = (k: string, content: string, at = new Date("2026-01-01T00:00:00Z")) => { notes[k] = { content, at }; };
   for (const [k, v] of Object.entries(opts.notes ?? {})) setNote(k, v);
@@ -34,7 +34,6 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     if (text.startsWith("SELECT space_id FROM sticks_onboarding_wait")) return waitNoted.has(String(v[0])) ? [{ space_id: v[0] }] : [];
     if (text.startsWith("INSERT INTO sticks_onboarding_wait")) { waitNoted.add(String(v[0])); return []; }
     if (text.startsWith("DELETE FROM sticks_onboarding_wait")) { waitNoted.delete(String(v[0])); return []; }
-    if (text.startsWith("SELECT content FROM memory_documents")) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ content: n.content }] : []; }
     if (text.startsWith(`SELECT "updatedAt" FROM memory_documents`)) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ updatedAt: n.at }] : []; }
     if (text.startsWith("UPDATE memory_documents SET content = ''")) { setNote(`${v[0]}:${v[2]}`, ""); return []; }
     if (text.startsWith("INSERT INTO memory_documents")) { setNote(`${v[3]}:${v[4]}`, String(v[5])); return []; }
@@ -51,11 +50,15 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     return [];
   };
   const deps: BoardDeps = {
-    query, leads: async () => [lead], isOperator: async () => true,
+    query, readNote: async (bot, path) => notes[`${bot}:${path}`]?.content ?? "", leads: async () => [lead], isOperator: async () => true,
     startStick: async (s, prompt) => { started.push({ id: s.id, prompt }); },
     postNote: async (_s, text) => { posted.push(text); },
     onboarding: async () => onboarding,
     opportunities: async () => opportunities,
+    investors: async () => {
+      if (opts.investors instanceof Error) throw opts.investors;
+      return opts.investors ?? false;
+    },
     timezone: TZ,
   };
   return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes, setOnboarding: (x: OnboardingState) => { onboarding = x; } };
@@ -131,6 +134,18 @@ describe("two boards (Ray 2026-12-11)", () => {
       await boardsPass(f.deps, later(3_700_000));
       expect(f.bots.some((b) => b.name === "Funding")).toBe(opportunities);
       expect(f.bots.some((b) => b.name === "Sector expert")).toBe(true);
+    }
+  });
+
+  it("the Funding seat keeps quiet about investors unless the owner is open to them (Ray 2026-12-24)", async () => {
+    for (const [investors, says] of [[false, INVESTORS_CLOSED], [new Error("Pulsar is away"), INVESTORS_CLOSED], [true, INVESTORS_OPEN]] as const) {
+      const f = fakeDeps({ investors, notes: { [`cos:${BOARD_CALLS_PATH}`]: "advisory: revenue down 18%" } });
+      await boardsPass(f.deps, WED);
+      await boardsPass(f.deps, later(3_700_000));
+      const funding = String(f.bots.find((b) => b.name === "Funding")?.instructions);
+      expect(funding).toContain(says);
+      expect(funding).not.toContain(says === INVESTORS_OPEN ? INVESTORS_CLOSED : INVESTORS_OPEN);
+      expect(f.bots.filter((b) => /investor/.test(String(b.instructions)))).toHaveLength(1);
     }
   });
 

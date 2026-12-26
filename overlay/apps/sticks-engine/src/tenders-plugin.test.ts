@@ -11,11 +11,17 @@ describe("tenders plugin", () => {
     expect(d.info.description).toContain("Tenders and grants in the profile");
     expect(d.info.description).toContain("you already find opportunities for them and show them from time to time when available");
   });
-  it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit, submitted and plan", () => {
+  it("the Stick has no find or answer tools (Ray 2026-12-11): only prefs, submit, submitted, plan and equity", () => {
     const d = draftFromOpenApi("tenders", tendersPluginDocument("https://e.example"));
     expect(d.status).toBe("draft");
-    expect(d.operations.map((o) => o.operationId).sort()).toEqual(["tenders_plan", "tenders_prefs", "tenders_submit", "tenders_submitted"]);
-    expect(d.operations.filter((o) => o.method === "POST").map((o) => o.operationId).sort()).toEqual(["tenders_plan", "tenders_submit"]);
+    expect(d.operations.map((o) => o.operationId).sort()).toEqual(["tenders_equity", "tenders_plan", "tenders_prefs", "tenders_submit", "tenders_submitted"]);
+    expect(d.operations.filter((o) => o.method === "POST").map((o) => o.operationId).sort()).toEqual(["tenders_equity", "tenders_plan", "tenders_submit"]);
+  });
+
+  it("investors are never the Stick's own idea to bring up, and only the engine answers that call (Ray 2026-12-24)", () => {
+    const d = tendersPluginDocument("http://engine") as { info: { description: string } };
+    expect(d.info.description).toContain("never suggest them yourself");
+    expect(() => tendersGatewayRequest("equity", "POST", new URLSearchParams(), { purpose: "x" })).toThrow(TendersProxyError);
   });
 
   it("plan passes the Stick's tasks to Pulsar, capped (Ray 2026-12-18)", () => {
@@ -30,13 +36,17 @@ describe("tenders plugin", () => {
     expect(() => tendersGatewayRequest("plan", "GET", new URLSearchParams({ slug: "t1" }), {})).toThrow(TendersProxyError);
   });
 
-  it("seeds once and keeps an approved copy approved", async () => {
+  it("is on from the start, for no screen could switch it on, and an older copy is brought up to date (agent queue item 963)", async () => {
     const store = new Map<string, any>();
     expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(true);
-    expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(false);
-    store.set("tenders", { name: "tenders", status: "approved", operations: [{ operationId: "tenders_matches" }] });
-    expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(true);
     expect(store.get("tenders").status).toBe("approved");
+    expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(false);
+    const fresh = store.get("tenders");
+    for (const old of [{ ...fresh, status: "draft" }, { ...fresh, operations: [{ operationId: "tenders_matches" }] }]) {
+      store.set("tenders", old);
+      expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(true);
+      expect(store.get("tenders")).toEqual(fresh);
+    }
   });
 
   it("maps prefs to the gateway and passes only kind", () => {
@@ -54,5 +64,12 @@ describe("tenders plugin", () => {
     const q = new URLSearchParams({ slug: "dpwi-24", reference: "ETR-123" });
     expect(tendersGatewayRequest("submitted", "GET", q, {})).toEqual({ cmd: "api.sticks.tenders.submitted", payload: { slug: "dpwi-24", reference: "ETR-123" } });
     expect(() => tendersGatewayRequest("submitted", "GET", new URLSearchParams({ slug: "x" }), {})).toThrow(/reference/);
+  });
+
+  it("a bid sent by email is recorded without a reference, and a Stick can't speak for its owner", () => {
+    const by = (how: string) => tendersGatewayRequest("submitted", "GET", new URLSearchParams({ slug: "x", how }), {});
+    expect(by("email")).toEqual({ cmd: "api.sticks.tenders.submitted", payload: { slug: "x", how: "email" } });
+    expect(() => by("portal")).toThrow(/reference/);
+    expect(() => by("owner")).toThrow(/portal or email/);
   });
 });

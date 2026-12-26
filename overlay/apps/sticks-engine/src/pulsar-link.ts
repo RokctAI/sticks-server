@@ -219,20 +219,26 @@ export async function siteWebOrigin(query: SqlQuery, site: string, webPort = 800
   return rows[0].url.replace(/:\d+$/, `:${webPort}`);
 }
 
-/** Engram (end-of-day memory) for each chat's own tenant: the chat's organization picks the tenant's Pulsar. */
+/**
+ * Engram (end-of-day memory) for each chat's own tenant: the chat's organization picks the tenant's Pulsar. `round` is how
+ * often the chat was emptied, so Pulsar drops what it kept from before. A chat that was deleted or emptied while it was being
+ * summarised has no summary any more, and nothing is written of it.
+ */
 export function tenantEngram(query: SqlQuery, secret: string, fallback?: { socketPath: string; tenant: string }) {
   return {
     remember: async ({ chatId, day, facts }: { chatId: string; day: string; facts: string }) => {
       const rows = (await query(
-        `SELECT s."organizationId" AS org, t.tenant FROM threads th JOIN spaces s ON s.id = th."spaceId"
+        `SELECT s."organizationId" AS org, t.tenant, th."historyCompactionGeneration" AS round, th."historyCompactionSummary" IS NOT NULL AS summarised
+           FROM threads th JOIN spaces s ON s.id = th."spaceId"
            LEFT JOIN sticks_tenants t ON t.org_id = s."organizationId" WHERE th.id = $1`,
         [chatId],
-      )) as Array<{ org: string; tenant: string | null }>;
-      const org = rows[0]?.org;
-      const target = await targetForOrg(query, org, fallback?.socketPath);
-      const tenant = rows[0]?.tenant ?? fallback?.tenant ?? "";
+      )) as Array<{ org: string; tenant: string | null; round: number; summarised: boolean }>;
+      const chat = rows[0];
+      if (!chat?.summarised) throw new Error("end of day: this chat was deleted or emptied meanwhile");
+      const target = await targetForOrg(query, chat.org, fallback?.socketPath);
+      const tenant = chat.tenant ?? fallback?.tenant ?? "";
       if (!target) throw new Error("end of day: this chat's tenant has no Pulsar");
-      const r = await pulsarCall(target, "/engram/remember", secret, { tenant, chat: chatId, day, facts });
+      const r = await pulsarCall(target, "/engram/remember", secret, { tenant, chat: chatId, day, facts, round: Number(chat.round) });
       if (r.ok !== true) throw new Error(`end of day: Engram refused the write: ${String(r.reason ?? "no reason")}`);
     },
   };

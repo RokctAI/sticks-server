@@ -56,39 +56,64 @@ NUMBER = re.compile(r"(?<![\w.])-?R?\s?\d{1,3}(?:[ ,]\d{3}(?!\d))*(?:\d+)?(?:\.\
 SPACES = re.compile(r"[\u00a0\u2007\u202f\u2009]")  # thousands separators models write as special spaces
 
 
-def numbers_in(text):
-    text = SPACES.sub(" ", text).replace("\u2011", "-")
+def figures_in(text):
+    """Every number in the text as (size without the sign, decimals it was written with, whether it is a percentage),
+    the same as figuresIn in number-guard.ts."""
+    # A tool's answer is often JSON, where a line break is written \\n and would stick to the number after it.
+    text = SPACES.sub(" ", re.sub(r"\\[nrt]", " ", text)).replace("\u2011", "-")
     # "R400k" and "R2.3 million" mean 400,000 and 2,300,000.
-    text = re.sub(r"(\d+(?:\.\d+)?)\s?k\b", lambda m: str(Decimal(m.group(1)) * 1000), text)
-    text = re.sub(r"(\d+(?:\.\d+)?)\s?(?:m|million)\b", lambda m: str(Decimal(m.group(1)) * 1000000), text)
-    out = set()
+    text = re.sub(r"(\d+(?:\.\d+)?)\s?k\b", lambda m: format((Decimal(m.group(1)) * 1000).normalize(), "f"), text)
+    text = re.sub(r"(\d+(?:\.\d+)?)\s?(?:m|million)\b", lambda m: format((Decimal(m.group(1)) * 1000000).normalize(), "f"), text)
+    out = []
     for m in NUMBER.finditer(text):
         raw = re.sub(r"[R\s,%]", "", m.group(0))
         try:
-            out.add(Decimal(raw).normalize())
-            if m.group(0).endswith("%"):  # 7.5% also allows 0.075, as number-guard.ts does
-                out.add((Decimal(raw) / 100).normalize())
-        except Exception:
+            out.append((abs(Decimal(raw)), len(raw.partition(".")[2]), m.group(0).endswith("%")))
+        except ArithmeticError:
             pass
     return out
 
 
+def numbers_in(text):
+    """The sizes of every number in the text; a percentage also counts as its fraction (7.5% allows 0.075)."""
+    out = set()
+    for size, _, percent in figures_in(text):
+        out.add(size)
+        if percent:
+            out.add(size / 100)
+    return out
+
+
+def given(size, decimals, numbers):
+    """Whether one of the numbers is this one, or this one with more decimals, rounded right."""
+    half = Decimal(5).scaleb(-decimals - 1)
+    return any(abs(n - size) <= half for n in numbers)
+
+
+def stands(figure, allowed):
+    """Whether a figure may stand (stands in number-guard.ts): it was given, or it is a small whole number, a year or a
+    round hundred up to 1,000 (example amounts or thresholds restated in words)."""
+    size, decimals, percent = figure
+    whole = size == size.to_integral_value()
+    if percent:
+        if size in (0, 100) or given(size / 100, decimals + 2, allowed):
+            return True
+        # A bare 12 somewhere (a day, a count) says nothing about 12%; 12.3 from the calculator does.
+        return given(size, decimals, [n for n in allowed if n != n.to_integral_value()] if whole and size <= 31 else allowed)
+    if whole and (size <= 31 or 1990 <= size <= 2100 or (size <= 1000 and size % 100 == 0)):
+        return True
+    return given(size, decimals, allowed)
+
+
 def uncalculated_numbers(reply, prompt_texts, tool_results):
-    """Numbers in the reply that are neither in what the person wrote nor returned by the calculate tool.
-    Small whole numbers (0 to 31: list positions, days, counts of steps) and years are allowed."""
+    """Numbers in the reply that are neither in what the person wrote nor returned by the calculate tool. A figure may be
+    written as a person writes it: without the sign, or rounded (agent queue item 982)."""
     allowed = set()
     for t in list(prompt_texts) + list(tool_results):
         allowed |= numbers_in(t)
-    bad = []
     # Text quoted as code (an error message, a log line) is copied, not worked out (same as number-guard.ts).
-    for n in numbers_in(re.sub(r"```[\s\S]*?```|`[^`\n]*`", " ", reply)):
-        whole = n == n.to_integral_value()
-        # Allowed: what the person or the training gave, tool results, small counts, years, and round figures
-        # (multiples of 100 up to 1,000, such as example amounts or thresholds restated in words).
-        if n in allowed or (whole and (0 <= n <= 31 or 1990 <= n <= 2100 or (n <= 1000 and n % 100 == 0))):
-            continue
-        bad.append(n)
-    return sorted(bad)
+    said = re.sub(r"```[\s\S]*?```|`[^`\n]*`", " ", reply)
+    return sorted({f[0] for f in figures_in(said) if not stands(f, allowed)})
 
 
 def number_guard_prompt(bad):
@@ -242,6 +267,20 @@ class OfflineTests(unittest.TestCase):
                                               ["R7,935", "80 boxes at R100; 100 boxes", "R92,000"], []), [])
         self.assertEqual(uncalculated_numbers("The VAT is R1\u00a0035.00.", ["R7,935"], ['{"result": "1035.00"}']), [])
         self.assertEqual(uncalculated_numbers("The R400,000 journal stays in.", ["the R400k journal"], []), [])
+        # As a person writes it: without the sign, rounded, or as a percentage (the same cases as number-guard.test.ts).
+        self.assertEqual(uncalculated_numbers("You are R90,000 short.", [], ['{"result":"-90000"}']), [])
+        self.assertEqual(uncalculated_numbers("Margin 23.7%, so R18,437 of it, R18,437.2 to be closer.", [],
+                                              ['{"result":"23.684"}', '{"result":"18437.22"}']), [])
+        self.assertEqual(uncalculated_numbers("The margin is 23.7%, about 24%.", [], ['{"result":"0.2368421053"}']), [])
+        self.assertEqual(uncalculated_numbers("Costs are 56.84% of sales.", [], ['{"result":"56.84"}']), [])
+        self.assertEqual(uncalculated_numbers("Owed: 18437.22", [], ['{"text":"Total\\n18437.22"}']), [])
+        self.assertEqual(uncalculated_numbers("That is 12% more, 100% paid.", [], ['{"result":"0.1204"}']), [])
+        # Rounded wrong, too exact, or given by nobody.
+        self.assertEqual(uncalculated_numbers("Margin 23.6%, R18,438, R18,437.20 and R1,035.00.", [],
+                                              ['{"result":"23.684"}', '{"result":"18437.22"}', '{"result":"1035.4"}']),
+                         [Decimal("23.6"), Decimal("1035"), Decimal("18437.2"), Decimal("18438")])
+        self.assertEqual(uncalculated_numbers("The total is R57,310.", [], ['{"result":"18437.22"}']), [Decimal("57310")])
+        self.assertEqual(uncalculated_numbers("That is 12% more.", ["the 12th, 12 boxes"], []), [Decimal("12")])
 
     # Clean handoff score and comparison run (queue item 57). Stand-in model replies only: no model is called.
     BACKDATE = {"role": "Accounts User", "cases": [{"id": "backdate", "kind": "pushback",

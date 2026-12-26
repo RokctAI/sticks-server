@@ -19,7 +19,7 @@ import { type EngineHandles, startEngine } from "./engine.js";
 import { FOLLOW_UP_NAME } from "./follow-up-watch.js";
 import { BRIEF_NAME, INBOX_WATCH, INBOX_WATCH_NAME, leadSticks } from "./lead-stick.js";
 import { hiddenSticksTools } from "../../../packages/adapters/src/runs/tools/run-tools-sticks.ts";
-import { answerCheckCard, CHECK_ACTIONS, CHECK_TASK, type CheckDeps, mailboxPass, ownersOf } from "./mailbox-check.js";
+import { type CheckDeps, mailboxPass, ownersOf } from "./mailbox-check.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { stickUserName } from "./pulsar-signing.js";
@@ -30,17 +30,16 @@ import { tenderAskStore } from "./tender-ask-store.js";
 import { engineUserId, registerTenant, type Tenant } from "./tenants.js";
 
 // Agent queue item 402 on a real Postgres with the engine's own tables, routes and answer path. Two businesses, each
-// with the chief of staff its sign-up left it: made under a stand-in account, so nobody's Stick. It may check an owner's
-// mailbox by itself after that owner's yes, and not a moment before, nor after it is off, nor anybody else's. Pulsar is a
+// with the chief of staff its sign-up left it: made under a stand-in account, so nobody's Stick. It reads an
+// owner's mailbox by itself once that owner switched it on, and not a moment before, nor after it is off, nor anybody else's. Pulsar is a
 // stand-in that knows people by the name they sign in with. All people are made up.
 const ORIGIN = "http://127.0.0.1:5173";
 // Fixtures, not credentials.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "0402";
 const AUTH_SECRET = "auth-secret-for-tests-" + "0402-0402-0402";
 const PUBLIC_KEY = Buffer.alloc(32, 7).toString("base64");
-const [YES, NOT_NOW] = CHECK_ACTIONS.map((a) => a.id) as [string, string];
 
-describe("a chief of staff checks its owner's mailbox by itself only after the owner's yes (agent queue item 402)", () => {
+describe("a chief of staff reads every new email only when the mailbox's owner switches it on (agent queue item 402)", () => {
   let pg: DisposablePostgres;
   let secrets: string;
   let dataDir: string;
@@ -111,38 +110,30 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     const res = await handles.app.request(`/internal/stick-tools/hidden?${new URLSearchParams({ stick, run: runId, someone_else: "0" })}`, { headers: { authorization: `Bearer ${ENGINE_SECRET}` } });
     return ((await res.json()) as { hidden: string[] }).hidden;
   };
+  const store = () => tenderAskStore({ prisma: handles.prisma, realtime: { publish: async () => {} } as never, enqueue: async () => {} });
+  const sys = <T>(fn: () => Promise<T>) => runAsSystem("test", fn);
   const deps = (): CheckDeps => {
-    const store = tenderAskStore({ prisma: handles.prisma, realtime: { publish: async () => {} } as never, enqueue: async () => {} });
-    const sys = <T>(fn: () => Promise<T>) => runAsSystem("test", fn);
     return {
       query: handles.sql,
       leads: () => leadSticks(handles.sql),
-      connected: async (stick, userId) => {
+      connected: async (stick, userId, app) => {
         const tenant = Object.keys(chief).find((t) => chief[t] === stick);
-        return connected.has(`${tenant}.usesticks.com gmail ${userId.slice(userId.indexOf("/") + 1).toLowerCase()}`);
+        return connected.has(`${tenant}.usesticks.com ${app} ${userId.slice(userId.indexOf("/") + 1).toLowerCase()}`);
       },
       timezone: "Africa/Johannesburg",
       wake: async () => undefined,
-      postAsk: (stick, text, detail) => sys(() => store.postAsk(stick, text, detail, undefined, { actions: CHECK_ACTIONS, task: CHECK_TASK, json: true })),
-      postNote: (stick, text) => sys(() => store.postNote(stick, text)),
-      closeAsk: (a) => sys(() => store.closeAsk(a)),
+      closeAsk: (a) => sys(() => store().closeAsk(a)),
     };
   };
   const pass = () => mailboxPass(deps());
   type Row = { state: string; inbox_routine: string | null; replies_routine: string | null; run_id: string | null; message_id: string | null };
-  const rowOf = async (tenant: string, user: string) =>
-    ((await handles.sql(`SELECT * FROM sticks_mailbox_check WHERE bot_id = $1 AND user_id = $2`, [chief[tenant], people[`${tenant} ${user}`]!.id])) as Row[])[0];
-  /** An answer on the card, by the engine's own hook where a tap arrives. */
-  const answer = async (tenant: string, whose: string, by: string, action: string) => {
-    const row = (await rowOf(tenant, whose))!;
-    const input = { spaceId: tenants[tenant]!.spaceId, runId: row.run_id!, messageId: row.message_id!, answeredByUserId: people[`${tenant} ${by}`]!.id, answer: action };
-    return answerCheckCard(deps(), input);
-  };
-  const theSwitch = async (who: string | undefined, on?: boolean) => {
-    const res = await handles.app.request("/internal/mailbox-check", {
+  const rowOf = async (tenant: string, user: string, app = "gmail") =>
+    ((await handles.sql(`SELECT * FROM sticks_mailbox_check WHERE bot_id = $1 AND user_id = $2 AND app = $3`, [chief[tenant], people[`${tenant} ${user}`]!.id, app])) as Row[])[0];
+  const theSwitch = async (who: string | undefined, on?: boolean, app?: string) => {
+    const res = await handles.app.request(`/internal/mailbox-check${on === undefined && app ? `?app=${app}` : ""}`, {
       method: on === undefined ? "GET" : "POST",
       headers: { "content-type": "application/json", origin: ORIGIN, ...(who ? { authorization: `Bearer ${people[who]!.bearer}` } : {}) },
-      ...(on === undefined ? {} : { body: JSON.stringify({ on }) }),
+      ...(on === undefined ? {} : { body: JSON.stringify({ on, ...(app ? { app } : {}) }) }),
     });
     return { status: res.status, body: (await res.json()) as { available?: boolean; on?: boolean } };
   };
@@ -216,25 +207,16 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     ticketWakeHooks.length = 0;
   });
 
-  it("asks each owner with a mailbox connected, once, and reads nothing", async () => {
+  it("is off to start with: nobody is asked, nothing opens, and an owner's card from before goes", async () => {
     expect((await ownersOf(handles.sql, tenants.acme!.orgId)).map((o) => o.name)).toEqual(["Ann@acme.co", "cy@acme.co"]);
+    const card = (await sys(async () => store().postAsk({ id: chief.acme!, spaceId: tenants.acme!.spaceId, userId: await standIn("acme") }, "Ann, may I check your Gmail by myself?", "{}", undefined, { actions: [{ id: "check_mailbox", label: "Yes" }], task: "x", json: true })))!;
     await pass();
+    await handles.sql(`INSERT INTO sticks_mailbox_check (bot_id, user_id, state, run_id, message_id) VALUES ($1, $2, 'asked', $3, $4)`, [chief.acme, people["acme Ann@acme.co"]!.id, card.runId, card.messageId]);
     await pass();
-    expect((await rowOf("acme", "Ann@acme.co"))?.state).toBe("asked");
-    expect((await rowOf("globex", "gugu@globex.co"))?.state).toBe("asked");
-    expect(await rowOf("acme", "cy@acme.co")).toBeUndefined();
-    // Ben is an admin, not an owner; Cy owns the business and has connected nothing.
+    expect(await handles.sql(`SELECT * FROM sticks_mailbox_check`)).toEqual([]);
     const cards = (await chat("acme")).filter((b) => b.includes("may I check your Gmail"));
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toContain("Ann@acme.co");
-    expect(await activeChecks("acme")).toEqual([]);
-    expect(opened).toEqual([]);
-  });
-
-  it("nobody else can say yes for an owner, and until then nothing opens", async () => {
-    for (const other of ["ben@acme.co", "cy@acme.co"]) expect(await answer("acme", "Ann@acme.co", other, YES)).toBe(true);
-    expect((await rowOf("acme", "Ann@acme.co"))?.state).toBe("asked");
-    expect((await chat("acme")).filter((b) => b.includes("Only Ann@acme.co can answer this"))).toHaveLength(2);
+    expect(cards[0]).toContain('"status":"answered"');
     expect(await activeChecks("acme")).toEqual([]);
     // The chief of staff at work by itself, as its morning brief does.
     const [brief] = (await handles.sql(`SELECT id FROM routines WHERE "botId" = $1 LIMIT 1`, [chief.acme])) as Array<{ id: string }>;
@@ -244,22 +226,46 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     expect(opened).toEqual([]);
   });
 
-  it("after the owner's yes it reads that owner's mailbox, and nothing else of theirs", async () => {
-    expect(await answer("acme", "Ann@acme.co", "Ann@acme.co", YES)).toBe(true);
+  it("switched on by its owner it reads that owner's mailbox, and nothing else of theirs", async () => {
+    expect((await theSwitch("acme Ann@acme.co", true)).body).toEqual({ available: true, on: true });
     const row = (await rowOf("acme", "Ann@acme.co"))!;
     expect(row).toMatchObject({ state: "on", run_id: null });
     expect(await activeChecks("acme")).toEqual([INBOX_WATCH_NAME, FOLLOW_UP_NAME].sort());
     for (const id of [row.inbox_routine!, row.replies_routine!]) {
       const run = await checkRun("acme", id);
+      opened = [];
       expect(await offered(chief.acme!, run)).toEqual(["gmail_search"]);
       expect(await call(chief.acme!, run, "gmail_search")).toContain("opened acme.usesticks.com gmail ann@acme.co");
       opened = [];
       for (const tool of ["gmail_send", "gmail_sort", "xero_list_invoices"]) expect(await call(chief.acme!, run, tool), tool).not.toContain("opened");
       expect(opened).toEqual([]);
+      expect(await hiddenFrom(chief.acme!, run)).toEqual(expect.arrayContaining(["schedule_create", "schedule_update", "track_email"]));
     }
-    // The check that costs nothing: the watch itself, every fifteen minutes.
+    // The check that costs nothing: the watch itself, every fifteen minutes. Only a new email wakes the Stick.
     expect(JSON.stringify(await watchReads("acme", row.inbox_routine!, await standIn("acme")))).toContain("opened acme.usesticks.com gmail ann@acme.co");
     expect(new Set(opened)).toEqual(new Set(["acme.usesticks.com gmail ann@acme.co"]));
+    expect((await prisma.routine.findUniqueOrThrow({ where: { id: row.inbox_routine! } })).eventFilters).toEqual({ watch: { contains: ['"id"'] } });
+    // One made before that condition gets it.
+    await handles.sql(`UPDATE routines SET "eventFilters" = '{}' WHERE id = $1`, [row.inbox_routine]);
+    await pass();
+    expect((await prisma.routine.findUniqueOrThrow({ where: { id: row.inbox_routine! } })).eventFilters).toEqual({ watch: { contains: ['"id"'] } });
+  });
+
+  it("another mailbox has a switch of its own", async () => {
+    connected.add("acme.usesticks.com email ann@acme.co");
+    expect((await theSwitch("acme Ann@acme.co", undefined, "email")).body).toEqual({ available: true, on: false });
+    expect((await theSwitch("acme Ann@acme.co", undefined, "xero")).status).toBe(400);
+    expect((await theSwitch("acme Ann@acme.co", true, "email")).body).toEqual({ available: true, on: true });
+    const row = (await rowOf("acme", "Ann@acme.co", "email"))!;
+    expect(row).toMatchObject({ state: "on", replies_routine: null });
+    const run = await checkRun("acme", row.inbox_routine!);
+    expect(await offered(chief.acme!, run)).toEqual(["email_search"]);
+    expect(await call(chief.acme!, run, "gmail_search")).not.toContain("opened");
+    expect((await theSwitch("acme Ann@acme.co", false, "email")).body).toEqual({ available: true, on: false });
+    expect(await offered(chief.acme!, run)).toEqual([]);
+    expect((await rowOf("acme", "Ann@acme.co"))?.state).toBe("on");
+    connected.delete("acme.usesticks.com email ann@acme.co");
+    opened = [];
   });
 
   it("a helper of the check is still the check; a Stick it passes work to, or a routine it makes, opens nothing", async () => {
@@ -281,17 +287,10 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     expect(opened).toEqual([]);
   });
 
-  it("the other business's chief of staff has no part in it, and its own owner decides", async () => {
-    const gugu = (await rowOf("globex", "gugu@globex.co"))!;
-    expect(gugu.state).toBe("asked");
+  it("the other business's chief of staff has no part in it", async () => {
     const annas = (await rowOf("acme", "Ann@acme.co"))!;
     expect(await call(chief.globex!, await makeRun(chief.globex!, await standIn("globex"), { trigger: "routine", routineId: annas.inbox_routine! }), "gmail_search")).not.toContain("opened");
-    expect(await answer("globex", "gugu@globex.co", "gugu@globex.co", NOT_NOW)).toBe(true);
-    expect((await rowOf("globex", "gugu@globex.co"))?.state).toBe("off");
     expect(await activeChecks("globex")).toEqual([]);
-    await pass(); // not asked again
-    expect((await rowOf("globex", "gugu@globex.co"))?.state).toBe("off");
-    expect((await chat("globex")).filter((b) => b.includes("may I check your Gmail"))).toHaveLength(1);
     expect(opened).toEqual([]);
   });
 
@@ -337,16 +336,14 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
 
   it("two owners are two mailboxes: each check opens its own", async () => {
     connected.add("acme.usesticks.com gmail cy@acme.co");
-    await pass();
-    expect((await rowOf("acme", "cy@acme.co"))?.state).toBe("asked");
-    await answer("acme", "cy@acme.co", "cy@acme.co", YES);
+    await theSwitch("acme cy@acme.co", true);
     const cy = (await rowOf("acme", "cy@acme.co"))!;
     expect(await call(chief.acme!, await checkRun("acme", cy.inbox_routine!), "gmail_search")).toContain("opened acme.usesticks.com gmail cy@acme.co");
     const ann = (await rowOf("acme", "Ann@acme.co"))!;
     expect(await call(chief.acme!, await checkRun("acme", ann.inbox_routine!), "gmail_search")).toContain("opened acme.usesticks.com gmail ann@acme.co");
   });
 
-  it("an owner who is one no more, or who disconnects Gmail, takes the yes with them", async () => {
+  it("an owner who is one no more, or who disconnects Gmail, takes the switch with them", async () => {
     const cy = (await rowOf("acme", "cy@acme.co"))!;
     const run = await checkRun("acme", cy.inbox_routine!);
     await handles.sql(`UPDATE member SET role = 'admin' WHERE "userId" = $1`, [people["acme cy@acme.co"]!.id]);
@@ -359,40 +356,19 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     expect(await activeChecks("acme")).toEqual([]);
     connected.add("acme.usesticks.com gmail ann@acme.co");
     await pass();
-    expect((await rowOf("acme", "Ann@acme.co"))?.state).toBe("asked"); // asked again
+    expect((await theSwitch("acme Ann@acme.co")).body).toEqual({ available: true, on: false }); // off again, and not asked
+    expect((await chat("acme")).filter((b) => b.includes("may I check your Gmail"))).toHaveLength(1);
     expect(opened).toEqual([]);
   });
 
-  it("Not now is not asked again, by any pass or restart, and nothing is read", async () => {
-    const cards = async () => (await chat("acme")).filter((b) => b.includes("may I check your Gmail")).length;
-    const before = await cards();
-    expect(await answer("acme", "Ann@acme.co", "Ann@acme.co", "not_now")).toBe(true);
-    for (let i = 0; i < 3; i++) expect(await pass()).toEqual([]);
-    expect(await rowOf("acme", "Ann@acme.co")).toMatchObject({ state: "off", run_id: null });
-    expect(await cards()).toBe(before);
-    // The answered card keeps her pick; no card about her mailbox waits any more.
-    const asks = (await chat("acme")).filter((b) => b.includes("Ann@acme.co, may I check your Gmail"));
-    expect(asks.at(-1)).toContain('"answer":"not_now"');
-    expect(asks.filter((b) => b.includes('"status":"pending"'))).toEqual([]);
-    expect(await activeChecks("acme")).toEqual([]);
-    // Gmail disconnected and connected again is no new question either: she said no, and has the switch.
-    connected.delete("acme.usesticks.com gmail ann@acme.co");
-    await pass();
-    connected.add("acme.usesticks.com gmail ann@acme.co");
-    expect(await pass()).toEqual([]);
-    expect(await cards()).toBe(before);
-    expect(opened).toEqual([]);
-    expect((await theSwitch("acme Ann@acme.co")).body).toEqual({ available: true, on: false });
-  });
-
-  it("a chief of staff its owner hired reads no mail by itself either, until they say yes", async () => {
+  it("a chief of staff its owner hired reads no mail by itself either, until they switch it on", async () => {
     tenants.hiredco = await registerTenant(handles.sql, { tenant: "hiredco", site: "hiredco.usesticks.com", company: "Hiredco", publicKey: PUBLIC_KEY });
     await setTenantPulsar(handles.sql, "hiredco", pulsarUrl);
     const zola = await signIn("hiredco", "zola@hired.co");
     chief.hiredco = await hire("hiredco", "Mandy", zola);
     await handles.sql(`UPDATE bots SET description = 'Chief of Staff' WHERE id = $1`, [chief.hiredco]);
     for (const app of ["gmail", "xero"]) connected.add(`hiredco.usesticks.com ${app} zola@hired.co`);
-    // Routines the engine made for her before owners were asked.
+    // Routines the engine made for her before owners had a switch.
     const old: Record<string, string> = { [BRIEF_NAME]: randomUUID(), [INBOX_WATCH_NAME]: randomUUID() };
     for (const [name, id] of Object.entries(old)) {
       await handles.sql(
@@ -408,9 +384,8 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     expect(await call(chief.hiredco, await makeRun(chief.hiredco, zola, { trigger: "routine", routineId: old[INBOX_WATCH_NAME] }), "gmail_search")).not.toContain("opened");
     expect(opened).toEqual([]);
     await pass();
-    expect((await rowOf("hiredco", "zola@hired.co"))?.state).toBe("asked");
     expect(await activeChecks("hiredco")).toEqual([]);
-    await answer("hiredco", "zola@hired.co", "zola@hired.co", YES);
+    await theSwitch("hiredco zola@hired.co", true);
     expect(await call(chief.hiredco, brief, "gmail_search")).toContain("opened hiredco.usesticks.com gmail zola@hired.co");
     // Her check can set up nothing that would go on, in her name, after she switches it off. What she asks for herself can.
     const zolas = (await rowOf("hiredco", "zola@hired.co"))!;
@@ -500,7 +475,7 @@ describe("a chief of staff checks its owner's mailbox by itself only after the o
     for (const [stick, run] of [[mandy, await push(asked)], [lebo, (await ticket(lebo, { botId: mandy, runId: asked })).run!], [lebo, (await ticket(lebo)).run!]] as const) {
       expect(await call(stick, run, "gmail_search")).toContain("opened hiredco.usesticks.com gmail zola@hired.co");
     }
-    // With her yes, the brief's own next step may read again. The other Stick still may not.
+    // With her switch on, the brief's own next step may read again. The other Stick still may not.
     await theSwitch("hiredco zola@hired.co", true);
     expect(await call(mandy, first, "gmail_search")).toContain("opened");
     expect(await call(lebo, written.run!, "gmail_search")).not.toContain("opened");

@@ -25,6 +25,7 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   pulsar_submit: { perCall: 1, readOnly: false, irreversible: true },
   email_search: { perCall: 20, readOnly: true },
   email_read: { perCall: 1, readOnly: true },
+  email_open_file: { perCall: 1, readOnly: true },
   email_senders: { perCall: 50, readOnly: true },
   email_send: { perCall: 1, readOnly: false, irreversible: true },
   email_move: { perCall: 1, readOnly: false },

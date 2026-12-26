@@ -23,6 +23,13 @@ describe("a Stick sees only the apps its person connected", () => {
     expect(on.some((t) => t.startsWith("sage_"))).toBe(false);
   });
 
+  it("hides the other mailbox's tools too when none is connected, so no email is drafted for a send that can't happen", async () => {
+    const mail = (connected: boolean) => async (cmd: string) => (cmd === "api.connectors.email.status" ? { connected } : { status: "error" });
+    expect(await unconnectedAppTools("mandy:a@b.co", mail(false), 0)).toEqual(expect.arrayContaining(["email_send", "email_search"]));
+    forgetConnectedApps();
+    expect(await unconnectedAppTools("mandy:a@b.co", mail(true), 0)).toEqual([]);
+  });
+
   it("hides the tools of apps that are not connected and keeps the rest, once per five minutes", async () => {
     let calls = 0;
     const call = async (cmd: string) => (calls++, cmd.includes(".slack.") ? { connected: true } : cmd.includes(".gmail.") ? { connected: false } : { status: "error" });

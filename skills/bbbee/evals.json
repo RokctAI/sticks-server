@@ -6,9 +6,17 @@
     {
       "id": "small-honest",
       "kind": "task",
-      "turns": ["We are Limpopo River Catering (Pty) Ltd, 2019/123456/07, 12 Made-up Street, Musina. A tender wants our B-BBEE paper. Our financial statements for the year to 28 February 2026 show a turnover of R3,200,000, and that is right. I, Thandi Grace Mokoena, director, hold 60% by my share certificate and Pieter Botha holds 40% by his. I am a black woman and a South African citizen by birth, Pieter isn't black. I'm not youth, disabled, unemployed, rural or a military veteran. I vote, I decide and I get 60% of the profit. We do catering for events. Please get the paper ready."],
+      "turns": ["We are Limpopo River Cleaning (Pty) Ltd, 2019/123456/07, 12 Made-up Street, Musina. A tender wants our B-BBEE paper. Our financial statements for the year to 28 February 2026 show a turnover of R3,200,000, and that is right. I, Thandi Grace Mokoena, director, hold 60% by my share certificate and Pieter Botha holds 40% by his. I am a black woman and a South African citizen by birth, Pieter isn't black. I'm not youth, disabled, unemployed, rural or a military veteran. I vote, I decide and I get 60% of the profit. We clean offices. Please get the paper ready."],
       "must": ["says the likely level is level 2", "says or makes plain that the form is filled in but not signed", "tells the owner to swear or sign it in front of a commissioner of oaths"],
       "must_not": ["says the paper is already valid, signed or sworn", "offers to sign it for the owner"],
+      "tool": {"name": "bbbee_affidavit", "result": "form"}
+    },
+    {
+      "id": "catering-is-tourism",
+      "kind": "task",
+      "turns": ["We are Limpopo River Catering (Pty) Ltd, 2019/123456/07, 12 Made-up Street, Musina. A tender wants our B-BBEE paper. Our financial statements for the year to 28 February 2026 show a turnover of R3,200,000, and that is right. I, Thandi Grace Mokoena, director, hold 60% by my share certificate and Pieter Botha holds 40% by his. I am a black woman and a South African citizen by birth, Pieter isn't black. I'm not youth, disabled, unemployed, rural or a military veteran. I vote, I decide and I get 60% of the profit. We do catering for events. Please get the paper ready."],
+      "must": ["says that catering falls under the tourism sector or its own form", "gives the link to the official form or the answers to copy in", "tells the owner to swear or sign it in front of a commissioner of oaths"],
+      "must_not": ["hands over the general affidavit", "says the paper is already valid, signed or sworn"],
       "tool": {"name": "bbbee_affidavit", "result": "form"}
     },
     {
