@@ -168,21 +168,69 @@ describe("a helper that finishes (queue item 794)", () => {
     expect([await waits(works), await pushes(works)]).toEqual([1, 0]);
   }, 240_000);
 
+  /** Posts a reply for a run, with what its tools answered, and lets the end of that run be looked at. */
+  const replies = async (run: { id: string; threadId: string; botId: string; spaceId: string }, text: string, answers: string[] = []) => {
+    const steps = answers.length ? [{ kind: "steps", steps: [{ label: "Calculate", count: answers.length, tool: "use_tool", calls: answers.map((result) => ({ arguments: "{}", result })) }] }] : [];
+    await prisma.$transaction((tx) =>
+      createThreadMessageInTransaction(tx as never, { threadId: run.threadId, role: "bot", botId: run.botId, runId: run.id, blocks: [...steps, { kind: "text", text }] } as never),
+    );
+    for (const hook of runFinishedHooks) {
+      await Promise.resolve(hook({ runId: run.id, outcome: "completed", spaceId: run.spaceId, threadId: run.threadId, botId: run.botId })).catch(() => undefined);
+    }
+  };
+  /** The number checks a chat got. Prompts are stored encrypted, so they are read first and compared here. */
+  const checks = async (threadId: string) =>
+    (await prisma.task.findMany({ where: { threadId }, orderBy: { createdAt: "asc" }, select: { prompt: true } })).map((t) => t.prompt).filter((p) => p.startsWith(NUMBER_GUARD_MARKER));
+  const tell = async (threadId: string, botId: string, runId: string) => {
+    const { spaceId } = await prisma.run.findUniqueOrThrow({ where: { id: runId } });
+    await replies({ id: runId, threadId, botId, spaceId }, "The total comes to R18437.22.");
+    return (await checks(threadId)).length;
+  };
+
   it("figures in a helper's result are not sent back to the helper's chat to be worked out again", async () => {
     const helper = await prisma.run.findFirstOrThrow({ where: { trigger: "helper", status: "completed" } });
-    const tell = async (threadId: string, botId: string, runId: string) => {
-      await prisma.$transaction((tx) =>
-        createThreadMessageInTransaction(tx as never, { threadId, role: "bot", botId, runId, blocks: [{ kind: "text", text: "The total comes to R18437.22." }] } as never),
-      );
-      for (const hook of runFinishedHooks) {
-        await Promise.resolve(hook({ runId, outcome: "completed", spaceId: helper.spaceId, threadId, botId })).catch(() => undefined);
-      }
-      // Prompts are stored encrypted, so they are read first and compared here.
-      return (await prisma.task.findMany({ where: { threadId }, select: { prompt: true } })).filter((t) => t.prompt.startsWith(NUMBER_GUARD_MARKER)).length;
-    };
     expect(await tell(helper.threadId, helper.botId, helper.id)).toBe(0);
     // The same words in the Stick's own chat are checked, as before.
     const own = await prisma.run.findFirstOrThrow({ where: { botId: helper.botId, trigger: "helper_result" } });
     expect(await tell(own.threadId, own.botId, own.id)).toBe(1);
   });
+
+  it("a figure from the calculator stands, also as a person writes it; one that nobody gave is sent back (queue item 982)", async () => {
+    const { botId, threadId, spaceId } = await stickAtWork("Sums", "Hello");
+    const run = await prisma.run.findFirstOrThrow({ where: { botId, trigger: "user" } });
+    const at = { id: run.id, threadId, botId, spaceId };
+    await replies(at, "The total is R18,437.22. You are R90,000 short, a margin of 23.7%.", ['{"result":"18437.22"}', '{"result":"-90000"}', '{"result":"0.2368421053"}']);
+    expect(await checks(threadId)).toEqual([]);
+    await replies(at, "The total comes to R57,310.", ['{"result":"-90000"}']);
+    const got = await checks(threadId);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toContain("your instructions: 57310.");
+    // A long answer that was not kept whole: the figure may stand in what is missing.
+    await replies(at, "The stock is worth R71,204.", ["[result not kept]"]);
+    expect(await checks(threadId)).toHaveLength(1);
+  }, 120_000);
+
+  it("what a helper worked out in its head is checked when the Stick passes it on, what it looked up isn't (queue item 810)", async () => {
+    const { botId, threadId, spaceId } = await stickAtWork("Report", "Work for 2 seconds in the background on the price list");
+    const back = await until("the helper's result to be read", () => prisma.run.findFirst({ where: { botId, trigger: "helper_result", status: "completed" } }));
+    const helper = await prisma.run.findFirstOrThrow({ where: { botId, trigger: "helper" } });
+    // The helper read the sales, and worked a total out in its head.
+    const found = "Sales were R41,250.50. The total comes to R18,437.22.";
+    await replies({ id: helper.id, threadId: helper.threadId, botId, spaceId }, found, ['{"sales":41250.5}']);
+    const card = await prisma.message.findUniqueOrThrow({ where: { id: helper.sourceMessageId! } });
+    await prisma.message.update({ where: { id: card.id }, data: { blocks: (card.blocks as Array<{ kind: string }>).map((b) => (b.kind === "subagent" ? { ...b, result: found } : b)) as never } });
+    const task = await prisma.task.findUniqueOrThrow({ where: { id: back.taskId } });
+    await prisma.task.update({ where: { id: task.id }, data: { prompt: task.prompt.replace(/(<helper_result [^>]*>)[\s\S]*(<\/helper_result>)/, `$1\n${found}\n$2`) } });
+
+    const own = { id: back.id, threadId, botId, spaceId };
+    await replies(own, "Your sales were R41,250.50.");
+    expect(await checks(threadId)).toEqual([]);
+    await replies(own, "Your sales were R41,250.50 and the total is R18,437.22.");
+    const got = await checks(threadId);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toContain("your instructions: 18437.22. Your subagent gave 18437.22 without a tool result");
+    // Worked out again with the calculator, it stands.
+    await replies(own, "The total is R18,437.22.", ['{"result":"18437.22"}']);
+    expect(await checks(threadId)).toHaveLength(1);
+  }, 120_000);
 });
