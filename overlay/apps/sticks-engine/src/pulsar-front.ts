@@ -24,6 +24,7 @@ import { ensureHubTeamSpace, ensureSeniorChiefOfStaff, hubTeamSpaceOn } from "./
 import { drainFlag, drainingOrgs, refusedWhileDraining, sessionOrg } from "./drain.js";
 
 export const SIGN_IN_PATH = "/internal/pulsar/sign-in";
+const SEND_PATH = "/rpc/threads/send";
 export const REVOKE_SESSIONS_PATH = "/internal/sessions/revoke";
 
 export type FrontDeps = {
@@ -39,6 +40,8 @@ export type FrontDeps = {
   engineSecret?: () => string | undefined;
   /** Read for switches such as STICKS_HUB_TEAM_SPACE; process.env when not given. */
   env?: NodeJS.ProcessEnv;
+  /** Reads what a pupil of a live lesson just wrote to its host (lesson-help.ts). */
+  pupilSaid?: (userId: string, text: string) => Promise<void>;
 };
 
 const json = (status: number, body: unknown) =>
@@ -160,6 +163,14 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           const user = raw === presented && who.user ? who.user : (await sessionIdentity(deps.query, raw)).user;
           if (isLessonStudent(user)) return json(403, { error: "only the lesson's chat is open to you" });
         }
+      }
+      if (deps.pupilSaid && url.pathname === SEND_PATH && isLessonStudent(who.user)) {
+        const sent = request.clone().json().catch(() => undefined) as Promise<{ json?: { text?: unknown } } | undefined>;
+        const answer = await inner.fetch(request, env);
+        const text = (await sent)?.json?.text;
+        // Beside the answer, never before it: the pupil's chat doesn't wait for an email.
+        if (answer.ok && typeof text === "string") void deps.pupilSaid(who.user!, text);
+        return countStream(answer, undefined, who.user);
       }
       return countStream(await inner.fetch(request, env), undefined, who.user);
     },

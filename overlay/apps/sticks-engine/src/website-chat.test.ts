@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { answerVisitor, chatCall, instructions, listPrice, micros, readAnswer, readAsk, turns, type WebsiteChatDeps } from "./website-chat.js";
+import { answerVisitor, chatCall, instructions, listPrice, micros, readAnswer, readAsk, tierFor, turns, type WebsiteChatDeps } from "./website-chat.js";
 
 const ASK = { site: "acme.example", stick: "s1", business: "Acme", facts: "A website is R2 500.", rules: ["Print is priced per job."], pupils: false, lines: [{ who: "visitor", text: "What does a website cost?" }] };
 const PRICE = { input: 0.1, output: 0.5 };
-const deps = (said = '{"answer":"R2 500.","person":"no"}', more: Partial<WebsiteChatDeps> = {}) => {
-  const ask = vi.fn(async () => ({ said, spent: { input: 1000, output: 100 } }));
-  return { ask, d: { stick: async (site: string, stick: string) => (site === "acme.example" && stick === "s1" ? "Lerato" : undefined), ask, price: PRICE, ...more } as WebsiteChatDeps };
+const deps = (said = '{"answer":"R2 500.","person":"no"}', fails = false) => {
+  const ask = vi.fn(async () => {
+    if (fails) throw new Error("gateway 529");
+    return { said, spent: { input: 1000, output: 100 } };
+  });
+  return { ask, d: { stick: async (site: string, stick: string) => (site === "acme.example" && stick === "s1" ? "Lerato" : undefined), model: () => ({ ask, price: PRICE }) } as WebsiteChatDeps };
 };
 
 describe("a website visitor's question", () => {
@@ -23,13 +26,32 @@ describe("a website visitor's question", () => {
     expect(await answerVisitor(d, { ...ASK, stick: "gone" })).toEqual({ status: "nobody", used_micros: 0 });
     expect(await answerVisitor(d, { ...ASK, site: "globex.example" })).toEqual({ status: "nobody", used_micros: 0 });
     expect(ask).not.toHaveBeenCalled();
-    expect(await answerVisitor({ ...d, ask: undefined }, ASK)).toEqual({ status: "nobody", used_micros: 0 });
+    expect(await answerVisitor({ ...d, model: () => undefined }, ASK)).toEqual({ status: "nobody", used_micros: 0 });
   });
 
   it("goes to a person when the model is down or says nothing usable, and what was used still counts", async () => {
-    const down = deps("", { ask: async () => { throw new Error("gateway 529"); } });
+    const down = deps("", true);
     expect(await answerVisitor(down.d, ASK)).toEqual({ status: "nobody", used_micros: 0 });
     expect(await answerVisitor(deps('{"answer": "cut o').d, ASK)).toEqual({ status: "nobody", used_micros: 150 });
+  });
+});
+
+describe("who answers", () => {
+  const tier = (provider: string, id: string) => ({ provider, id, family: id });
+  const tiers = [tier("cheapai", "tiny"), tier("groq", "small"), tier("anthropic", "haiku")];
+
+  it("is the cheapest model, and on a site for pupils only a company its privacy policy names", () => {
+    expect(tierFor(tiers, false)?.provider).toBe("cheapai");
+    expect(tierFor(tiers, true)?.provider).toBe("groq");
+    expect(tierFor(tiers.slice(0, 1), true)).toBeUndefined();
+    expect(tierFor([], false)).toBeUndefined();
+  });
+
+  it("is asked for with the site's own word on pupils", async () => {
+    const { d } = deps(), model = vi.fn(d.model);
+    await answerVisitor({ ...d, model }, { ...ASK, pupils: true });
+    await answerVisitor({ ...d, model }, ASK);
+    expect(model.mock.calls).toEqual([[true], [false]]);
   });
 });
 

@@ -96,7 +96,7 @@ import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapte
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
-import { answerVisitor, chatCall, listPrice, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
+import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
 import { figuresOf } from "./figure-sources.js";
 import { numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
@@ -124,10 +124,11 @@ import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/ru
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { createLessonHost, destroyLessonHost, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
 import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
+import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
 import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
@@ -147,6 +148,7 @@ import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
   ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
+import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass } from "./new-business-news.js";
 import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
@@ -220,7 +222,11 @@ export type EngineStartOptions = {
 export const SCHEMA_STATEMENT = /^\s*(CREATE|ALTER|DROP|COMMENT|GRANT|REVOKE)\b/i;
 
 /** Upstream's handles, plus `sql`: the engine's own SQL on the owner login (setup tables and platform reads). */
-export type EngineHandles = AppHandles & { sql: (text: string, values?: unknown[]) => Promise<unknown[]> };
+export type EngineHandles = AppHandles & {
+  sql: (text: string, values?: unknown[]) => Promise<unknown[]>;
+  /** Reads what a pupil of a live lesson just wrote to its host (lesson-help.ts). */
+  pupilSaid: (userId: string, text: string) => Promise<void>;
+};
 
 export async function startEngine(options: EngineStartOptions = {}): Promise<EngineHandles> {
   const env = options.env ?? process.env;
@@ -1127,9 +1133,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // A business's website chat (website-chat.ts, Ray 2026-12-26): Pulsar asks for one answer at a time, with the engine
   // secret. One plain model call, the cheapest Auto model: no run, no tools, no memory. Pulsar charges what it used.
   {
-    const chatTier = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
+    const chatTiers = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "");
     const chatGateway = env.STICKS_GATEWAY_URL?.trim();
-    const call = chatTier && chatGateway ? chatCall({ baseFor: (p) => gatewayUrlFor(chatGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)) }) : undefined;
+    const call = chatGateway ? chatCall({ baseFor: (p) => gatewayUrlFor(chatGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)) }) : undefined;
     const chatDeps: WebsiteChatDeps = {
       stick: async (site, stick) => {
         const t = knownTenant(site) ?? (await tenantBySite(sql, site));
@@ -1137,8 +1143,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const rows = (await sql(`SELECT name FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [stick, t.spaceId])) as Array<{ name: string }>;
         return rows[0]?.name;
       },
-      ask: call && chatTier ? (system, messages) => call(chatTier, system, messages) : undefined,
-      price: listPrice(chatTier && createRuntimeModels().getModel(chatTier.provider, chatTier.id)?.cost),
+      model: (pupils) => {
+        const tier = tierFor(chatTiers, pupils);
+        return call && tier && { ask: (system, messages) => call(tier, system, messages), price: listPrice(createRuntimeModels().getModel(tier.provider, tier.id)?.cost) };
+      },
       log: (msg, f) => logger.warn(msg, f as never),
     };
     handles.app.post("/internal/website-chat/answer", async (c) => {
@@ -1152,6 +1160,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       }
     });
   }
+
+  // A pupil of a live lesson who asks for a person or may be in danger: the school hears of it (lesson-help.ts).
+  const lessonHelp = new LessonHelp({
+    query: sql,
+    secret: () => engineSecretFrom(dir),
+    pulsar: async (org, body) => {
+      const target = await targetForOrg(sql, org, pulsarSocket);
+      if (!target) return { ok: false, reason: "no_pulsar" };
+      return pulsarCall(target, "/lessons/help", engineSecretFrom(dir) ?? "", body);
+    },
+    chiefs: () => businessChiefs(sql),
+    postNote: (chief, words) =>
+      runAsSystem("sticks lesson help", () => tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} }).postNote(chief, words)),
+    log: (msg, f) => logger.warn(msg, f),
+  });
 
   // Live lesson hosts (Ray, 4 Dec; lesson-runs.ts). The tenant's Pulsar starts and ends a run with the engine secret,
   // naming its site; the host Stick reads the taught script through patch 0026's tool, which lands on /stick/script.
@@ -1253,6 +1276,22 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!now) return c.json({ error: "this Stick hosts no live lesson" }, 404);
       return c.json({ result: { minutes_in: now.elapsedMinutes, taught: now.taught.map((p) => p.text) } });
     });
+    // The host noticed that a pupil asks for a person or may be in danger (patch 0127). It names the chat it is in; whose
+    // chat that is, is looked up here.
+    handles.app.post("/internal/lessons/stick/help", async (c) => {
+      if (!engineAuth(c.req.header("authorization"))) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; kind?: unknown };
+      if (body.kind !== "danger" && body.kind !== "person") return c.json({ error: "kind must be danger or person" }, 400);
+      const [chat] = (await sql(`SELECT "memberUserId" AS pupil FROM threads WHERE id = $1 AND "memberBotId" = $2`, [String(body.thread_id ?? ""), String(body.stick_id ?? "")])) as Array<{ pupil: string }>;
+      if (!isLessonStudent(chat?.pupil)) return c.json({ error: "this is no pupil's chat" }, 404);
+      const told = await lessonHelp.tell(chat!.pupil, body.kind).catch((error) => {
+        logger.error("telling the school about a pupil failed", error);
+        return false;
+      });
+      return c.json({ result: hostAnswer(told) });
+    });
+    const again = once(() => lessonHelp.tryAgain().catch((error) => logger.error("telling the school about a pupil again failed", error)));
+    setInterval(() => void again(), TRY_AGAIN_EVERY_MS).unref();
   }
 
   // Hub feature switches (Ray 11-22). Pulsar posts the hub's resolved switches with the engine secret whenever they
@@ -3147,6 +3186,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
+        // A new business of the platform's owner and its team: their senior chief of staff says so once (new-business-news.ts).
+        const newsOnce = once(() =>
+          drainFlag.draining
+            ? Promise.resolve()
+            : newBusinessNewsPass({ query: sql, businessName: (org) => companyName(sql, org, secret), postNote: roomDeps.postNote })
+                .then((n) => n && logger.info("new business: its owner was told", { messages: n }))
+                .catch((error) => logger.error("telling about a new business failed", error)),
+        );
+        setTimeout(() => void newsOnce(), 60_000).unref();
+        setInterval(() => void newsOnce(), NEW_BUSINESS_NEWS_EVERY_MS).unref();
       }
       // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
       // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.
@@ -3837,6 +3886,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   return {
     ...handles,
     sql,
+    pupilSaid: (userId, text) => lessonHelp.said(userId, text),
     stop: async () => {
       scheduler.stop();
       clearInterval(defaultsTimer);

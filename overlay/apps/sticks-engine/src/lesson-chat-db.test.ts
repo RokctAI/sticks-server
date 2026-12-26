@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +10,7 @@ import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { pulsarFront } from "./pulsar-front.js";
+import { setTenantPulsar } from "./pulsar-link.js";
 import { openPulsarSession } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { engineUserId, registerTenant } from "./tenants.js";
@@ -34,6 +37,8 @@ describe("the chat of a live lesson, on a real database (agent queue item 451)",
   let handles: EngineHandles;
   let prisma: PrismaClient;
   let door: ReturnType<typeof pulsarFront>;
+  let owner: { bearer: string };
+  let pulsar: Server | undefined;
 
   const post = async (path: string, bearer: string | undefined, body: unknown, more: Record<string, string> = {}) => {
     const res = await door.fetch(new Request(`http://engine${path}`, {
@@ -72,15 +77,16 @@ describe("the chat of a live lesson, on a real database (agent queue item 451)",
       overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN, authSecret: AUTH_SECRET },
     });
     prisma = asSystem(handles.prisma);
-    door = pulsarFront(handles.app, { query: handles.sql, authSecret: AUTH_SECRET, publicKey: () => undefined, sender: { kind: "site", id: "" }, tenant: "", engineSecret: () => ENGINE_SECRET, env: {} });
+    door = pulsarFront(handles.app, { query: handles.sql, authSecret: AUTH_SECRET, publicKey: () => undefined, sender: { kind: "site", id: "" }, tenant: "", engineSecret: () => ENGINE_SECRET, env: {}, pupilSaid: handles.pupilSaid });
     const school = await registerTenant(handles.sql, { tenant: "school", site: SITE, company: "School", publicKey: PUBLIC_KEY });
     // The school's owner signs in as on any day, so the engine has its tables for assigned Sticks.
-    await openPulsarSession(handles.sql, { user: "dube@school.example", role: "owner", tenant: "school", guest: false }, AUTH_SECRET, new Date(), {
+    owner = await openPulsarSession(handles.sql, { user: "dube@school.example", role: "owner", tenant: "school", guest: false }, AUTH_SECRET, new Date(), {
       orgId: school.orgId, spaceId: school.spaceId, userId: engineUserId(school, "dube@school.example"), userPrefix: school.userPrefix, platform: school.platform,
     });
   }, 600_000);
 
   afterAll(async () => {
+    pulsar?.close();
     await handles?.stop();
     await pg?.stop();
     for (const dir of [secrets, dataDir]) if (dir) await rm(dir, { recursive: true, force: true });
@@ -164,6 +170,54 @@ describe("the chat of a live lesson, on a real database (agent queue item 451)",
     expect(await prisma.user.count({ where: { id: { endsWith: LINDI } } })).toBe(0);
     // The other lesson goes on.
     expect((await say(await signIn("physics", SIPHO), "Hello")).status).toBe(200);
+  });
+
+  it("a pupil who may be in danger or asks for a person: the school is told, by the words and by the host (agent queue item 1045)", async () => {
+    const heard: Array<Record<string, unknown>> = [];
+    let mailed = true;
+    pulsar = createServer((req, res) => {
+      let text = "";
+      req.on("data", (c) => (text += c)).on("end", () => {
+        const help = req.url === "/lessons/help";
+        if (help) heard.push({ site: req.headers["x-sticks-site"], ...JSON.parse(text) });
+        res.end(JSON.stringify(help ? { ok: true, mailed, page: "https://school.example/help" } : { ok: false, reason: "service_unavailable" }));
+      });
+    });
+    await new Promise<void>((done) => pulsar!.listen(0, "127.0.0.1", done));
+    await setTenantPulsar(handles.sql, "school", `http://127.0.0.1:${(pulsar.address() as AddressInfo).port}`);
+    const until = async (ok: () => boolean | Promise<boolean>) => {
+      for (let n = 0; n < 100 && !(await ok()); n += 1) await new Promise((r) => setTimeout(r, 50));
+      expect(await ok()).toBe(true);
+    };
+    const sipho = await signIn("physics", SIPHO);
+    const lindi = await signIn("physics", LINDI);
+    expect((await say(sipho, "What is a force?")).status).toBe(200);
+    expect((await say(sipho, "My uncle hits me and I'm scared")).status).toBe(200);
+    await until(() => heard.length === 1);
+    expect(heard).toEqual([{ site: SITE, lesson_run_id: "physics", student: SIPHO, kind: "danger", said: "My uncle hits me and I'm scared" }]);
+
+    // The host's own call names the chat; whose it is, the engine finds out.
+    expect((await say(lindi, "nobody would notice if I was gone")).status).toBe(200);
+    const chat = await prisma.thread.findFirstOrThrow({ where: { memberBotId: lindi.stickId, memberUserId: { endsWith: LINDI } } });
+    const help = (more: object, bearer = ENGINE_SECRET) => post("/internal/lessons/stick/help", bearer, { stick_id: lindi.stickId, thread_id: chat.id, kind: "danger", ...more });
+    const told = await help({});
+    expect(told.body.result, JSON.stringify(told.body)).toMatchObject({ told: true });
+    expect(heard.at(-1)).toMatchObject({ student: LINDI, said: "nobody would notice if I was gone" });
+    expect((await help({}, lindi.bearer)).status).toBeGreaterThanOrEqual(401);
+    expect((await help({ thread_id: "nowhere" })).status).toBe(404);
+    expect((await help({ stick_id: "another" })).status).toBe(404);
+    expect((await help({ kind: "joke" })).status).toBe(400);
+    expect(heard).toHaveLength(2);
+
+    // The mail server is down: the school's own chief of staff says where to read it, never who or what.
+    mailed = false;
+    const chief = await post("/rpc/bots/create", owner.bearer, { json: { name: "Naledi", description: "Chief of staff", instructions: "" } });
+    expect(chief.status, JSON.stringify(chief.body)).toBe(200);
+    expect((await help({})).body.result).toMatchObject({ told: true });
+    const theirs = async () => JSON.stringify((await post("/rpc/threads/messages", owner.bearer, { json: { botId: chief.body.json.id } })).body);
+    await until(async () => (await theirs()).includes("https://school.example/help"));
+    expect(await theirs()).not.toContain("nobody would notice");
+    expect(await handles.sql("SELECT id FROM sticks_lesson_help", [])).toEqual([]);
   });
 
   it("only the school's own server starts, ends or signs in to a lesson", async () => {
