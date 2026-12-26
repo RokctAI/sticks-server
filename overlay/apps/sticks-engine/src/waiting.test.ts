@@ -19,6 +19,15 @@ describe("answerCard", () => {
     expect(card).toMatchObject({ full: "Send the quote?\n\nIt is for 120 rolls.", said: "They want it by noon.", detail: "R2,150", draft: null, options: actions, typed: false, in_app: false });
   });
 
+  it("draws a step's question as its first paragraph, with everything else the yes is for under it (agent queue item 759)", () => {
+    const step = { kind: "ask", approvalEffectId: "e1", actions };
+    const text = "Send this email to zanele@example.com?\n\nSubject: Your quote\n\nHi Zanele,\n\nHere it is.";
+    // The website's home has a yes of its own only where nothing stands under the question.
+    expect(answerCard(row({ ...step, text }))).toMatchObject({ full: "Send this email to zanele@example.com?", detail: "Subject: Your quote\n\nHi Zanele,\n\nHere it is." });
+    expect(answerCard(row({ ...step, text: "Move 2 emails?" }))).toMatchObject({ full: "Move 2 emails?", detail: "" });
+    expect(answerCard(row({ ...step, text, detail: "x" }))).toMatchObject({ full: text, detail: "x" });
+  });
+
   it("shows the access question in words, without the facts meant for the app (agent queue item 402)", () => {
     const text = "Ann, may Thandi open these?\nShe opens nothing until you say yes.";
     const detail = JSON.stringify({ record_access: { name: "Thandi", access: [] } });

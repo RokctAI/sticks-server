@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Wed, 23 Dec 2026 10:30:44 +0000
+Subject: [PATCH] Sticks: a card's question says what the yes is for
+
+A step that asks first read "Allow Pulsar submit?", with what it was about in
+the lines under it, which the Sticks app doesn't draw. The engine now writes
+the question in plain words (its ask-words.ts): what the step does, to what,
+for whom and for how much, with every value of it in the question itself. A
+step that can't be put in words says so, and has no yes when it sends, pays,
+deletes or submits: its card (`noYes`) takes the refusal alone. A notification
+names the step in plain words too. A drafted message and a tender's final
+Submit keep their own cards (agent queue item 759). Built by Claude Duet.
+---
+ packages/adapters/src/approvals/approval-ask.ts   | 70 +++++++++++++++++++++++
+ packages/adapters/src/runs/tools/run-tool-gate.ts | 43 +++++++++-----
+ packages/contracts/src/threads/message-blocks.ts  |  8 +++
+ packages/core/src/runs/action-approval.ts         |  5 +-
+ 4 files changed, 110 insertions(+), 16 deletions(-)
+
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index 4c27795..1545a1c 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -103,6 +103,76 @@ export function sticksPrintDoc(toolName: string, args: Record<string, unknown>):
+   return name ? { doc_type: docType, name } : { doc_type: docType };
+ }
+ 
++/** Sticks (patch 0094): the engine writes what a step does in plain words (its ask-words.ts). */
++export type SticksAsked = {
++  tool: string;
++  args: Record<string, unknown>;
++  text: string;
++  detail: string;
++  reason: string;
++  stick: string;
++  thread: string;
++  run: string;
++  someoneElse: boolean;
++};
++export const sticksAskWords: {
++  write?: (asked: SticksAsked) => Promise<
++    | {
++        text: string;
++        about: string;
++        action: string;
++        yes: boolean;
++        rule?: { change: string; kind: string; value: string };
++        labels?: { allow: string; deny: string };
++      }
++    | undefined
++  >;
++} = {};
++
++/**
++ * Sticks (patch 0094): apps draw a card's question and not the lines under it, so everything a yes is for stands in the
++ * question itself. A card with a drawing of its own (a drafted message, a tender's final Submit) stays as it is. `yes`
++ * false takes every answer but the refusal off the card. Also the action's name for a notification.
++ */
++export async function sticksPlainAsk(
++  block: MessageBlock,
++  asked: Omit<SticksAsked, "text" | "detail">,
++  secrets: string[],
++): Promise<{ block: MessageBlock; action?: string }> {
++  // Without the engine (upstream's own tests) a card stays as upstream writes it.
++  if (!sticksAskWords.write || block.kind !== "ask" || block.outgoingDraft || asked.tool === "tenders_submit") return { block };
++  const detail = block.detail ?? "";
++  const plain = await sticksAskWords
++    .write({
++      ...asked,
++      args: redactLeaves(asked.args, secrets) as Record<string, unknown>,
++      reason: redactSecrets(asked.reason, secrets),
++      text: block.text,
++      detail,
++    })
++    .catch(() => undefined);
++  const { detail: _detail, detailFormat: _format, ...rest } = block;
++  const actions = block.actions ?? [];
++  return {
++    block: {
++      ...rest,
++      text: plain ? redactSecrets(plain.text, secrets) : [block.text, detail].filter(Boolean).join("\n\n"),
++      ...(plain?.about ? { about: redactSecrets(plain.about, secrets) } : {}),
++      ...(plain?.rule ? { rule: plain.rule } : {}),
++      ...(plain?.yes === false ? { noYes: true as const } : {}),
++      actions:
++        plain?.yes === false
++          ? actions.filter((a) => a.id === "deny").map((a) => ({ ...a, label: "OK, leave it" }))
++          : actions.map((a) => {
++              const label = plain?.labels?.[a.id as "allow" | "deny"];
++              if (label) return { ...a, label };
++              return a.label === "Always allow this tool" ? { ...a, label: "Always allow this kind of step" } : a;
++            }),
++    },
++    ...(plain ? { action: redactSecrets(plain.action, secrets) } : {}),
++  };
++}
++
+ export function buildApprovalAskBlock(
+   effectId: string,
+   toolName: string,
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index ddbd755..b735595 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -39,6 +39,7 @@ import {
+   approvalActionName,
+   buildApprovalAskBlock,
+   MAX_FETCH_URL_LENGTH,
++  sticksPlainAsk,
+ } from "../../approvals/approval-ask.js";
+ import {
+   approvalRequestRoute,
+@@ -962,6 +963,31 @@ function requestApproval(ctx: RunContext, call: ToolCall, card: ApprovalCardOpti
+ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalCardOptions) {
+   const { deps, run, runId, bot, thread } = ctx;
+   const { name, args, executionId, applied } = call;
++  // Sticks (patch 0094): in plain words, before the lease is renewed, because a record may be read for it.
++  const plain = await sticksPlainAsk(
++    buildApprovalAskBlock(
++      applied!.effect.id,
++      name,
++      name === "update_bot" && "previousInstructions" in args ? { ...args, botId: bot.id } : args,
++      ctx.secrets,
++      {
++        ...card,
++        onceOnly:
++          card.onceOnly ||
++          !(await organizationPolicyForSpace(deps.prisma, run.spaceId)).allowPermanentApprovals,
++      },
++    ),
++    {
++      tool: name,
++      args,
++      reason: card.reviewReason ?? "",
++      stick: bot.id,
++      thread: thread.id,
++      run: runId,
++      someoneElse: ctx.source.messagingChannelRun,
++    },
++    ctx.secrets,
++  );
+   if (!(await renewRunLease(deps, runId, ctx.workerId, ctx.fence))) {
+     // Another worker owns the run now; exit without leaving a local pause card.
+     return pauseForApproval(ctx);
+@@ -989,20 +1015,7 @@ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalC
+         effectId: applied!.effect.id,
+       });
+     },
+-    blocks: [
+-      buildApprovalAskBlock(
+-        applied!.effect.id,
+-        name,
+-        name === "update_bot" && "previousInstructions" in args ? { ...args, botId: bot.id } : args,
+-        ctx.secrets,
+-        {
+-          ...card,
+-          onceOnly:
+-            card.onceOnly ||
+-            !(await organizationPolicyForSpace(deps.prisma, run.spaceId)).allowPermanentApprovals,
+-        },
+-      ),
+-    ],
++    blocks: [plain.block],
+   });
+   // pauseRunForInput returning false after a successful renew means the run row no
+   // longer matches this worker. Exiting via pauseForApproval() would leave the run
+@@ -1017,7 +1030,7 @@ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalC
+     title: `${displayName(bot.name, "Bot")} needs approval`,
+     // Only the action, with no verb: the card's title can name a recipient or subject, and a call
+     // can decline rather than allow, so both stay on the card.
+-    body: approvalActionName(name, args, card.batch, ctx.secrets),
++    body: plain.action ?? approvalActionName(name, args, card.batch, ctx.secrets),
+     botId: bot.id,
+     threadId: thread.id,
+   });
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index e14c615..ca2cc0d 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -167,6 +167,14 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     recommend: z.literal(false).optional(),
+     /** Sticks: the ERP document this ask sends, so the app shows and asks for its print template. */
+     print: z.object({ doc_type: z.string().max(140), name: z.string().max(140).optional() }).optional(),
++    /** Sticks (patch 0094): what the answer is for, on one line, for the card an app keeps in the chat once it is picked. */
++    about: z.string().max(400).optional(),
++    /** Sticks (patch 0094): this step can't be put in words, so its card offers the refusal alone. */
++    noYes: z.literal(true).optional(),
++    /** Sticks (patch 0094): the approval rule a Stick offers on this card, so an app can show it and take it off again. */
++    rule: z
++      .object({ change: z.string().max(20), kind: z.string().max(40), value: z.string().max(2_048) })
++      .optional(),
+     /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
+     displayOnly: z.literal(true).optional(),
+     /** Sticks: when it was answered, so the answer stands there in the chat on every phone (Ray 2026-12-26). */
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 158d506..9bfecdc 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -1073,12 +1073,15 @@ export function approvalMenuAnswers(block: {
+ export function isApprovalAskBlock(block: {
+   kind: string;
+   approvalEffectId?: string;
++  noYes?: boolean;
+   actions?: Array<{ id: string; label: string }>;
+ }): boolean {
+   if (block.kind !== "ask" || !block.approvalEffectId || !block.actions?.length) return false;
+   const actionIds = new Set(block.actions.map((action) => action.id));
+   return (
+-    actionIds.has("allow") &&
++    // Sticks (patch 0094): a card with no yes on it is still this step's: its refusal denies the step, and no other
++    // answer is taken. Without this it was a choice, which left the step open and started the run over.
++    (actionIds.has("allow") || block.noYes === true) &&
+     actionIds.has("deny") &&
+     [...actionIds].every((id) => id === "allow" || id === "always" || id === "deny")
+   );
+-- 
+2.43.0
+

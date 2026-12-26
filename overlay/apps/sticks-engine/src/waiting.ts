@@ -16,7 +16,7 @@ const MAX_TYPED = 4_000;
 export type Draft = { kind: string; to: string; subject: string; body: string; reply_to: string; files: string[] };
 
 export type AnswerCard = Waiting & {
-  /** The whole question. */
+  /** The whole question; of a step that needs a yes its first paragraph, with the rest in `detail`. */
   full: string;
   /** What the Stick wrote above the question in the same message. */
   said: string;
@@ -52,6 +52,18 @@ function draftOf(b: Block): Draft | null {
   }
 }
 
+/**
+ * A step's question holds everything the yes is for in its own text (ask-words.ts, agent queue item 759), because the app
+ * draws nothing under a question. The website draws the first paragraph as the question and the rest as the words under
+ * it, and answers with one press on its home only where there are none.
+ */
+function questionOf(b: Block): { full: string; detail: string } {
+  const text = words(b.text);
+  const detail = words(b.detail);
+  const end = b.approvalEffectId !== undefined && !detail ? text.search(/\n\s*\n/) : -1;
+  return end < 0 ? { full: text, detail } : { full: text.slice(0, end), detail: text.slice(end).trim() };
+}
+
 /** Facts for the app's own card (record-access.ts, connect-card.ts), whose question says it all in words already. */
 function factsOnly(b: Block): boolean {
   if (b.detailFormat !== "code") return false;
@@ -77,12 +89,13 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
   // A question with no buttons is answered in the person's own words.
   const typed = !secret && (isMap(b.stuck) || options.length === 0);
   const draft = draftOf(b);
+  const { full, detail } = questionOf(b);
   const above = row.blocks.slice(0, row.blocks.indexOf(b)).filter(isMap);
   return {
     ...row.waiting,
-    full: clip(words(b.text)),
+    full: clip(full),
     said: clip(above.filter((x) => x.kind === "text").map((x) => words(x.text)).filter(Boolean).join("\n\n")),
-    detail: draft || factsOnly(b) ? "" : clip(words(b.detail)),
+    detail: draft || factsOnly(b) ? "" : clip(detail),
     draft,
     options,
     typed,

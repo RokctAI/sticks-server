@@ -38,6 +38,7 @@ describe("caller keys for tenant dockers (shared engine)", () => {
     await authorizeCaller(q, "docker-a", req("POST", "/internal/credits/renewed", { site: "a.usesticks.com" }), stick);
     await authorizeCaller(q, "docker-a", req("POST", "/internal/rooms/question", { site: "a.usesticks.com" }), stick);
     await authorizeCaller(q, "docker-a", req("POST", "/internal/rooms/job", { site: "a.usesticks.com" }), stick);
+    await authorizeCaller(q, "docker-a", req("POST", "/internal/wakes", { site: "a.usesticks.com" }), stick);
     await authorizeCaller(q, "docker-a", req("POST", "/internal/users/leave", { site: "a.usesticks.com", user: "jo" }), stick);
     await authorizeCaller(q, "docker-a", req("POST", "/internal/sticks/s1/pulsar-token"), stick);
     for (const r of [
@@ -46,6 +47,7 @@ describe("caller keys for tenant dockers (shared engine)", () => {
       req("POST", "/internal/rooms/note", { site: "a.usesticks.com" }),
       req("POST", "/internal/rooms/job", { site: "a.usesticks.com" }),
       req("POST", "/internal/users/leave", { site: "a.usesticks.com", user: "jo" }),
+      req("POST", "/internal/wakes", { site: "a.usesticks.com" }),
       req("GET", "/internal/features", {}, { site: "a.usesticks.com" }),
       req("POST", "/internal/sticks/s1/pulsar-token"),
     ]) {
