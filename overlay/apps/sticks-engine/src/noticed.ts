@@ -5,6 +5,7 @@
 // into a task for that Stick (the app gives the task), Dismiss drops it.
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { clearNote, type StickNotes } from "./stick-notes.js";
 
 export const NOTICED_PATH = "noticed.md";
 export const MAX_OPEN_PER_STICK = 10;
@@ -35,21 +36,17 @@ export function parseNoticed(note: string): Array<{ title: string; why: string }
 }
 
 /** Moves every Stick's filled note into open items; a title already open for that Stick is not added twice. */
-export async function collectNoticed(query: SqlQuery, now: Date = new Date()): Promise<number> {
+export async function collectNoticed(query: SqlQuery, notes: Pick<StickNotes, "written">, now: Date = new Date()): Promise<number> {
   await query(NOTICED_TABLE_SQL, []);
-  const notes = (await query(
-    `SELECT "botId" AS bot_id, content FROM memory_documents WHERE scope = 'bot' AND path = $1 AND content <> ''`,
-    [NOTICED_PATH],
-  )) as Array<{ bot_id: string; content: string }>;
   let made = 0;
-  for (const n of notes) {
-    await query(`UPDATE memory_documents SET content = '', "updatedAt" = $3 WHERE "botId" = $1 AND scope = 'bot' AND path = $2`, [n.bot_id, NOTICED_PATH, now]);
-    const open = (await query(`SELECT title FROM sticks_noticed WHERE bot_id = $1 AND decision IS NULL`, [n.bot_id])) as Array<{ title: string }>;
+  for (const n of await notes.written(NOTICED_PATH)) {
+    await clearNote(query, n, now);
+    const open = (await query(`SELECT title FROM sticks_noticed WHERE bot_id = $1 AND decision IS NULL`, [n.botId])) as Array<{ title: string }>;
     const seen = new Set(open.map((o) => o.title.toLowerCase()));
     for (const item of parseNoticed(n.content)) {
       if (seen.has(item.title.toLowerCase()) || seen.size >= MAX_OPEN_PER_STICK) continue;
       seen.add(item.title.toLowerCase());
-      await query(`INSERT INTO sticks_noticed (id, bot_id, title, why, created_at) VALUES ($1, $2, $3, $4, $5)`, [randomUUID(), n.bot_id, item.title, item.why, now]);
+      await query(`INSERT INTO sticks_noticed (id, bot_id, title, why, created_at) VALUES ($1, $2, $3, $4, $5)`, [randomUUID(), n.botId, item.title, item.why, now]);
       made++;
     }
   }

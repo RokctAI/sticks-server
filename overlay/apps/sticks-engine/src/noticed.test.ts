@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerNoticed, collectNoticed, parseNoticed } from "./noticed.js";
+import { answerNoticed, collectNoticed, NOTICED_PATH, parseNoticed } from "./noticed.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 describe("noticed for you (Ray 2026-12-11)", () => {
@@ -14,14 +14,14 @@ describe("noticed for you (Ray 2026-12-11)", () => {
     const inserted: unknown[][] = [];
     let cleared = false;
     const q: SqlQuery = async (sql, args = []) => {
-      if (sql.includes("FROM memory_documents")) return [{ bot_id: "b1", content: "- A | why a\n- B\n- a | dup" }];
       if (sql.startsWith("UPDATE memory_documents")) cleared = true;
       if (sql.startsWith("SELECT title")) return [{ title: "B" }];
       if (sql.startsWith("INSERT INTO sticks_noticed")) inserted.push(args);
       if (sql.startsWith("UPDATE sticks_noticed")) return [{ id: "n1", bot_id: "b1", title: "A", why: "why a", created_at: new Date(0) }];
       return [];
     };
-    expect(await collectNoticed(q)).toBe(1);
+    const written = async () => [{ id: "d1", botId: "b1", path: NOTICED_PATH, revision: 1, content: "- A | why a\n- B\n- a | dup" }];
+    expect(await collectNoticed(q, { written })).toBe(1);
     expect(cleared).toBe(true);
     expect(inserted[0]![2]).toBe("A");
     expect((await answerNoticed(q, "n1", "do")).item?.title).toBe("A");

@@ -31,7 +31,9 @@ import { boardsPass, meetingCosts } from "./boards.js";
 import { lastResults } from "./last-results.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
-import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, prismaNoteReader, routineOfferBot } from "./routine-offers.js";
+import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, routineOfferBot } from "./routine-offers.js";
+import { prismaStickNotes } from "./stick-notes.js";
+import { repairScrambled } from "./stick-notes-repair.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
@@ -2769,6 +2771,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         setTimeout(() => void lookOnce(), 90_000).unref();
         setInterval(() => void lookOnce(), PROJECT_OFFERS_EVERY_MS).unref();
       }
+      // What Sticks write to memory for the code below, decrypted (stick-notes.ts). A note that can't be read is told once.
+      const toldUnreadable = new Set<string>();
+      const stickNotes = prismaStickNotes(handles.prisma, (fn) => runAsSystem("sticks notes", fn), (stick, path, error) => {
+        if (toldUnreadable.has(`${stick}:${path}`)) return;
+        toldUnreadable.add(`${stick}:${path}`);
+        logger.warn("a Stick's note can't be read", { stick, path, error: String(error) });
+      });
+      void repairScrambled(sql, handles.prisma, (fn) => runAsSystem("sticks notes", fn))
+        .then((n) => Object.values(n).some(Boolean) && logger.info("scrambled notes put right", n))
+        .catch((error) => logger.error("putting scrambled notes right failed", error));
       // The two boards (boards.ts, Ray 2026-12-11): plain code decides when each board sits, seats fresh members from
       // their role cards, closes the sitting when the minutes are written, and archives the members. Model turns run
       // only while a board sits.
@@ -2789,6 +2801,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const sit = () =>
           boardsPass({
             query: sql,
+            readNote: stickNotes.read,
             leads: () => leadSticks(sql),
             isOperator: async (lead) => {
               const op = await readOperator(sql, lead.spaceId);
@@ -2812,9 +2825,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
-        const offersOnce = once(() => collectOffers(sql).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
+        const offersOnce = once(() => collectOffers(sql, stickNotes).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
         setInterval(() => void offersOnce(), 60_000).unref();
-        const noticedOnce = once(() => collectNoticed(sql).then(() => undefined).catch((error) => logger.error("noticed failed", error)));
+        const noticedOnce = once(() => collectNoticed(sql, stickNotes).then(() => undefined).catch((error) => logger.error("noticed failed", error)));
         setInterval(() => void noticedOnce(), 60_000).unref();
         const sitOnce = once(sit);
         setTimeout(() => void sitOnce(), 90_000).unref();
@@ -2902,11 +2915,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         setTimeout(() => void connections(), 100_000).unref();
         setInterval(() => void connections(), CONNECTIONS_EVERY_MS).unref();
         const duties = new DutyStore(sql);
-        const notes = prismaNoteReader(handles.prisma, (fn) => runAsSystem("sticks routine offers", fn));
         const cards = once(() =>
           duties
             .ensure()
-            .then(() => collectRoutineOffers(sql, notes, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
+            .then(() => collectRoutineOffers(sql, stickNotes, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
             .catch((error) => logger.error("regular work offers failed", error)),
         );
         setInterval(() => void cards(), 60_000).unref();
