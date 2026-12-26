@@ -77,12 +77,13 @@ import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onb
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
-import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
-import { approvedPlugins, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
+import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
+import { CodeJobs, type Repo } from "./code-jobs.js";
 import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingNeeds, missingNote, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
@@ -124,12 +125,12 @@ import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/ru
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { createLessonHost, destroyLessonHost, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { createLessonHost, END_OLD_LESSONS_EVERY_MS, endLesson, endOldLessons, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError } from "./lesson-host.js";
 import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
-import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
+import { lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
@@ -192,7 +193,7 @@ import { watchToolProviders } from "../../../packages/adapters/src/routines/rout
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { HELPER_LOOK_EVERY_MS, HelperWait } from "./helper-wait.js";
 import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
-import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks } from "./day-limit.js";
+import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks, spentSince } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
@@ -890,8 +891,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     hard: hardSteps,
   };
 
+  let codeJobs: CodeJobs | undefined;
   if (runCredits) {
-    sticksCallObservers.push(runCredits.observer);
+    // A code job ends at the credits a person gave it (code-jobs.ts), before the business's own are looked at.
+    sticksCallObservers.push((scope) => {
+      const observer = runCredits.observer(scope);
+      return { ...observer, beforeCall: async (call) => (await codeJobs?.beforeCall(call.runId), observer.beforeCall(call)) };
+    });
     // Near the limit each run is asked once to wrap up, after its tools (patch 0071).
     sticksTurnSteers.push(runCredits.steer);
     // A Stick that wrapped up waits for the renewal: its routines skip until then (the schedule is kept).
@@ -1232,12 +1238,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown };
         const spaceId = await spaceOf(body.site);
         const run = await lessonRun(sql, spaceId, String(body.lesson_run_id));
-        // Pulsar disables the host's Pulsar account itself when it ends the run, so the engine has nothing to call.
-        // Runs started before hosts had their own space keep the host in the tenant's space.
-        const removed = await destroyLessonHost(sql, async () => {}, run?.hostSpaceId ?? spaceId, body.lesson_run_id);
-        if (run?.hostSpaceId) await removeLessonSpace(sql, run.hostSpaceId);
-        await deleteLessonRun(sql, spaceId, String(body.lesson_run_id));
-        return c.json({ removed });
+        return c.json({ removed: await endLesson(sql, { spaceId, runId: String(body.lesson_run_id), hostSpaceId: run?.hostSpaceId ?? null }) });
       } catch (error) {
         return lessonFail(c as never, error);
       }
@@ -1292,6 +1293,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     });
     const again = once(() => lessonHelp.tryAgain().catch((error) => logger.error("telling the school about a pupil again failed", error)));
     setInterval(() => void again(), TRY_AGAIN_EVERY_MS).unref();
+    // A lesson that Pulsar never ends, because its record was deleted while it was on air (agent queue item 1046).
+    const endOld = once(async () => {
+      try {
+        const ended = await endOldLessons(sql, (run, error) => logger.error(`ending the old lesson ${run.runId} failed, tried again at the next look`, error));
+        if (ended.length > 0) logger.warn("ended live lessons that nobody ended", { runs: ended } as never);
+      } catch (error) {
+        logger.error("looking for lessons nobody ended failed", error);
+      }
+    });
+    setInterval(() => void endOld(), END_OLD_LESSONS_EVERY_MS).unref();
   }
 
   // Hub feature switches (Ray 11-22). Pulsar posts the hub's resolved switches with the engine secret whenever they
@@ -3666,11 +3677,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const r = await trackTool(tracking, { stick: stickId, ...chat, user: requestedBy ? who!.userId : undefined }, (body.args ?? {}) as Record<string, unknown>);
         return c.json(r.status === 200 ? { result: r.body } : { error: r.body.error }, r.status);
       }
+      // A code job starts and ends with the run that asks (code-jobs.ts), so both are answered here too.
+      if (CODE_JOB_TOOL_NAMES.includes(tool)) {
+        if (!codeJobs) return c.json({ error: "GitHub is not set up on this server. Nothing was done." }, 503);
+        const args = (r.body ?? {}) as Record<string, unknown>;
+        try {
+          if (tool === "github_finish_code_job") return c.json({ result: await codeJobs.finish(stickId, args) });
+          const asker = body.someone_else !== false ? undefined : await askerOfRun(askerDeps, stickId, runId, false);
+          if (!asker) return c.json({ error: "Only somebody of your own business can start work on its code, in your own chat. No card was shown. Nothing was done." }, 403);
+          return c.json({ result: await codeJobs.ask(stickId, asker.userId, args) });
+        } catch (error) {
+          if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      }
       const res = await handles.app.request(r.path, {
         method: r.method,
         headers: {
           authorization: `Bearer ${secret}`,
           "x-sticks-stick": stickId,
+          "x-sticks-run": runId,
           "x-sticks-thread": threadId,
           ...(requestedBy ? { "x-sticks-requested-by": requestedBy } : {}),
           ...(r.body ? { "content-type": "application/json" } : {}),
@@ -3721,6 +3747,72 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // A hung GitHub connection must not hold a Stick's run forever.
   const githubFetch: GithubFetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
   const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
+  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: githubConfig ? "The company's owner or an admin connects it under Connect GitHub." : "" };
+  // A Stick asks before it works on a business's code (code-jobs.ts, patch 0126).
+  {
+    const jobSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks code jobs", fn);
+    const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+    const jobs = (codeJobs = new CodeJobs({
+      query: sql,
+      repos: async (stick) => (githubTokens && (await installationsForStick(sql, stick)).length ? ((await runGithubTool(githubDeps, stick, "list_repos", {})) as Repo[]) : undefined),
+      isAdmin: async (stick, userId) => {
+        const [at] = (await sql(`SELECT m.role FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN member m ON m."organizationId" = s."organizationId" WHERE b.id = $1 AND m."userId" = $2`, [stick, userId])) as Array<{ role: string | null }>;
+        return holdsOrgAdminRole(at?.role);
+      },
+      spent: (stick, since) => spentSince(sql, stick, since),
+      postAsk: (stick, text, detail, actions, task) => jobSys(() => store.postAsk(stick, text, detail, undefined, { actions, task, json: detail.startsWith("{") })),
+      postNote: (stick, text) => jobSys(() => store.postNote(stick, text)),
+      closeAsk: (a) => jobSys(() => store.closeAsk(a)),
+      withdrawAsk: (a) => jobSys(() => store.withdrawAsk(a)),
+      startStick: (stick, prompt) => jobSys(() => store.startStick(stick, prompt)),
+      busy: async (stick, run) => ((await sql(`SELECT 1 FROM runs WHERE "botId" = $1 AND id <> $2 AND status::text NOT IN ('completed', 'failed', 'cancelled') AND trigger <> 'routine' LIMIT 1`, [stick, run])) as unknown[]).length > 0,
+      lastWords: (runId) =>
+        jobSys(() => handles.prisma.message.findFirst({ where: { runId, role: "bot" }, orderBy: { seq: "desc" }, select: { blocks: true } })).then((m) => (m ? blocksText(m.blocks) : "")),
+    }));
+    askAnswerHooks.push((input) => jobs.answer(input));
+    sticksTurnSteers.push(jobs.steer);
+    runFinishedHooks.push(jobs.finished);
+    // The card in the app: what the job is doing, the repositories to pick from, Start and Stop.
+    const jobFor = async (c: { req: { param: (name: "id") => string; raw: Request } }) => {
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      const person = raw ? await signedPersonOf(sql, raw) : undefined;
+      const job = person ? await jobs.get(c.req.param("id")) : undefined;
+      const stick = job ? await stickRef(sql, job.bot_id, undefined) : undefined;
+      if (!person || !job || !stick || !(await mayActForStick(sql, raw, stick))) return undefined;
+      return { job, by: { userId: person.userId, admin: person.org === stick.org && holdsOrgAdminRole(person.role) } };
+    };
+    const gone = { error: "This code job is not there any more." };
+    handles.app.get("/internal/code-jobs/:id", async (c) => {
+      const at = await jobFor(c);
+      return at ? c.json(await jobs.view(at.job, at.by)) : c.json(gone, 404);
+    });
+    handles.app.get("/internal/code-jobs/:id/repos", async (c) => {
+      const at = await jobFor(c);
+      if (!at?.by.admin) return c.json(gone, 404);
+      const repos = ((await runGithubTool(githubDeps, at.job.bot_id, "list_repos", {}).catch(() => [])) as Repo[]).map((r) => ({ name: r.full_name, about: r.description ?? "" }));
+      return c.json({ repos });
+    });
+    handles.app.post("/internal/code-jobs/:id/start", async (c) => {
+      const at = await jobFor(c);
+      if (!at) return c.json(gone, 404);
+      const r = await jobs.start(at.job.id, at.by, (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+      return c.json(r.body, r.status);
+    });
+    handles.app.post("/internal/code-jobs/:id/stop", async (c) => {
+      const at = await jobFor(c);
+      if (!at) return c.json(gone, 404);
+      const r = await jobs.stop(at.job.id, at.by);
+      // The chat's own Stop, as this person: it ends the Stick's run and its helpers'.
+      if (r.stick) {
+        const headers = new Headers(c.req.raw.headers);
+        headers.set("content-type", "application/json");
+        headers.delete("content-length");
+        const res = await handles.app.request("/rpc/threads/stop", { method: "POST", headers, body: JSON.stringify({ json: { botId: r.stick } }) });
+        if (!res.ok) logger.error("a stopped code job's run goes on", new Error(`HTTP ${res.status}`));
+      }
+      return c.json(r.body, r.status);
+    });
+  }
   const orgAdminOf = async (headers: Headers): Promise<string | undefined> => {
     const raw = sessionTokenFrom(headers);
     if (!raw) return undefined;
@@ -3753,14 +3845,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
     return c.json({ url: installLink(githubConfig, org, secret) });
   });
-  // The repos a Stick attached, for the chat's "Added owner/repo to this chat" lines (Ray 2026-12-07). Any member
-  // of the Stick's own company, signed in.
-  handles.app.get("/internal/github/attached", async (c) => {
-    const raw = sessionTokenFrom(c.req.raw.headers);
-    const stick = c.req.query("stick") ?? "";
-    if (!raw || !/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "sign in first" }, 401);
-    return c.json({ repos: await attachedForMember(sql, raw, stick) });
-  });
   handles.app.get("/internal/github/setup", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!githubConfig || !secret) return c.text("GitHub is not set up on this server.", 503);
@@ -3783,8 +3867,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     try {
-      const hint = githubConfig ? "The company's owner or an admin connects it under Connect GitHub." : "";
-      return c.json(await runGithubTool({ query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: hint }, stick, c.req.param("op"), body));
+      const op = c.req.param("op");
+      const pass = await codeJobs?.pass(stick, op, body, c.req.header("x-sticks-run") ?? "");
+      const answer = await runGithubTool(githubDeps, stick, op, body, pass);
+      await codeJobs?.did(stick, op, body, answer);
+      return c.json(answer);
     } catch (error) {
       if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
       throw error;
