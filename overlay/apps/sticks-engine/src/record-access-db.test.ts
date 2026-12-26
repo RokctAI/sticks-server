@@ -139,6 +139,14 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
       headers: { authorization: `Bearer ${ENGINE_SECRET}`, "x-sticks-stick": sticks[name]! },
     });
 
+  /** The document reader, as the Stick's own tool calls it. */
+  const readDocument = (name: string) =>
+    handles.app.request("/internal/pulsar/documents/parse", {
+      method: "POST",
+      headers: { authorization: `Bearer ${ENGINE_SECRET}`, "x-sticks-stick": sticks[name]!, "content-type": "application/json" },
+      body: JSON.stringify({ type: "receipt", text: "Total R 10" }),
+    });
+
   beforeAll(async () => {
     pulsar = createServer((req, res) => {
       let raw = "";
@@ -364,6 +372,9 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
       expect(await cardOf("cashier")).toBeUndefined();
 
       const seen = records.length;
+      // Reading a receipt goes by the same yes as changing invoices (agent queue item 1011).
+      const unread = await readDocument("clerk");
+      expect([unread.status, ((await unread.json()) as { error: string }).error]).toEqual([403, refusals.waiting("invoices")]);
       const refused = await find("clerk", "accounts", "Sales Invoice");
       expect(refused.status).toBe(403);
       expect(((await refused.json()) as { error: string }).error).toBe(refusals.waiting("invoices"));
@@ -383,6 +394,7 @@ describe("the owner's yes to what a new Stick opens, on a real database (queue i
       await tap("thabo");
       expect(accounts[`${ACME} ${sticks.clerk}`]).toMatchObject({ access: JOBS["Accounts User"], by: "thabo@acme.co" });
       expect((await find("clerk", "accounts", "Sales Invoice")).status).toBe(200);
+      expect((await readDocument("clerk")).status).toBe(200);
       expect(records.at(-1)).toMatchObject({ site: ACME, path: "/api/resource/Sales Invoice" });
       expect((await find("clerk", "hr", "Employee")).status).toBe(403);
     }, 300_000);

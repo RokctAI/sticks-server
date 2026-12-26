@@ -5,9 +5,10 @@
 // X-Requested-By: Pulsar uses that person's mailbox, and refuses a call nobody asked for. The engine's own look for the
 // emails Sticks wait for goes to Pulsar by itself (mail-tracking.ts, api.connectors.email.incoming), never through here.
 // open_file fetches a file attached to an email for the engine, which opens it (open-file.ts): the Stick gets what it says.
-// search and read are GET (run free); send is POST, a write, so the owner taps Approve or Decline first.
-import { draftFromOpenApi } from "./plugin-builder.js";
+// search and read are GET (run free); send, unsubscribe and move are POST: the person taps Approve or Decline first, each
+// time and in every approval mode (patch 0120).
 import type { DraftRepository } from "./plugin-draft-store.js";
+import { seedOwnPlugin } from "./plugin-seed.js";
 import { cleanOutgoing } from "./swear-filter.js";
 import type { AttachedFile, OpenedFile } from "./open-file.js";
 import { asksToUnsubscribe } from "./plugins/gmail.js";
@@ -163,17 +164,9 @@ export function emailPluginDocument(engineUrl: string): unknown {
   };
 }
 
-/**
- * Seeds the plugin as a draft; an admin switches it on. When the stored copy is missing operations this version
- * adds (the skills of 11-28), it is refreshed and keeps its status, so an approved plugin stays approved.
- */
-export async function seedEmailPlugin(repo: DraftRepository, engineUrl: string): Promise<boolean> {
-  const fresh = draftFromOpenApi(EMAIL_PLUGIN_NAME, emailPluginDocument(engineUrl));
-  const stored = await repo.get(EMAIL_PLUGIN_NAME);
-  if (stored && stored.operations.length >= fresh.operations.length) return false;
-  await repo.put(stored ? { ...fresh, status: stored.status } : fresh);
-  return true;
-}
+/** On from the start (plugin-seed.ts): a Stick sees these tools once the person who asks has connected a mailbox. */
+export const seedEmailPlugin = (repo: DraftRepository, engineUrl: string): Promise<boolean> =>
+  seedOwnPlugin(repo, EMAIL_PLUGIN_NAME, emailPluginDocument(engineUrl));
 
 const ALLOWED: Record<(typeof EMAIL_OPS)[number], { method: "GET" | "POST"; fields: readonly string[] }> = {
   search: { method: "GET", fields: ["query", "folder", "limit", "unread_only"] },

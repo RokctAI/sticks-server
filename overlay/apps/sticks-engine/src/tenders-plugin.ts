@@ -5,8 +5,8 @@
 // Preferences are the owner's own screen: prefs_set is not reachable from here.
 // Ray 2026-12-07: a tender is never sent from our platform email or a relay that uses our email; only from the
 // customer's own connected mailbox (email plugin), or on the portal after the owner's Approve.
-import { draftFromOpenApi, type DraftPlugin } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
+import { seedOwnPlugin } from "./plugin-seed.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
 export const TENDERS_OPS = ["prefs", "submit", "submitted", "plan", "equity"] as const;
@@ -145,19 +145,9 @@ export function tendersPluginDocument(engineUrl: string): unknown {
   };
 }
 
-/**
- * Stores the plugin as approved, as the engine's other own plugins are (plugin-seed.ts), and brings a stored copy up to
- * date. It used to be stored as a draft for an admin to switch on, but no screen or route could, so no Stick ever had a
- * tender tool (agent queue item 963). Who has it is the plan's say (features.ts), and the final Submit waits for the owner.
- */
-export async function seedTendersPlugin(repo: DraftRepository, engineUrl: string): Promise<boolean> {
-  const fresh: DraftPlugin = { ...draftFromOpenApi(TENDERS_PLUGIN_NAME, tendersPluginDocument(engineUrl)), status: "approved" };
-  const stored = await repo.get(TENDERS_PLUGIN_NAME);
-  const ids = (ops: Array<{ operationId?: string }>) => ops.map((o) => o.operationId ?? "").sort().join(",");
-  if (stored?.status === "approved" && ids(stored.operations as never) === ids(fresh.operations)) return false;
-  await repo.put(fresh);
-  return true;
-}
+/** On from the start (plugin-seed.ts); the plan says who has it, and the final Submit waits for the owner. */
+export const seedTendersPlugin = (repo: DraftRepository, engineUrl: string): Promise<boolean> =>
+  seedOwnPlugin(repo, TENDERS_PLUGIN_NAME, tendersPluginDocument(engineUrl));
 
 export class TendersProxyError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 405) {
