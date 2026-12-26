@@ -9,8 +9,10 @@ import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/ru
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
-import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
+import { clearThread, runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
+import { deleteEngineAccount } from "./account-delete.js";
+import { forgetGoneChats } from "./chat-memory-forget.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { openPulsarSession } from "./pulsar-session.js";
@@ -40,6 +42,8 @@ describe("the early summary when a business's credits run low, on a real databas
   const low = new Set<string>();
   let written: Written[] = [];
   let paths: string[] = [];
+  /** What each business's Pulsar keeps, by address: chat -> the round of the chat it is about. */
+  const kept: Record<string, Map<string, number>> = { "acme.usesticks.com": new Map(), "globex.usesticks.com": new Map() };
   /** Stick name -> its ids. */
   const sticks: Record<string, { id: string; threadId: string; spaceId: string; userId: string }> = {};
 
@@ -115,9 +119,15 @@ describe("the early summary when a business's credits run low, on a real databas
         let answer: Record<string, unknown> | undefined;
         if (req.url === "/credits/balance") answer = { ok: true, balance_micros: 5_000_000, used_percent: low.has(site) ? 85 : 14, low: low.has(site) };
         if (req.url === "/engram/remember") {
-          const { tenant, chat, facts } = JSON.parse(raw) as Written;
+          const { tenant, chat, facts, round } = JSON.parse(raw) as Written & { round: number };
           written.push({ site, tenant, chat, facts });
+          kept[site]!.set(chat, round);
           answer = { ok: true };
+        }
+        if (req.url === "/engram/chats") answer = { ok: true, chats: [...kept[site]!].map(([chat, round]) => ({ chat, round })) };
+        if (req.url === "/engram/forget") {
+          const { chats } = JSON.parse(raw) as { chats: string[] };
+          answer = { ok: true, forgotten: chats.filter((c) => kept[site]!.delete(c)).length };
         }
         res.statusCode = answer ? 200 : 404;
         res.setHeader("content-type", "application/json");
@@ -212,5 +222,37 @@ describe("the early summary when a business's credits run low, on a real databas
     low.add("acme.usesticks.com");
     await Promise.all([finishRun("Sam"), finishRun("Sam"), finishRun("Thabo")]);
     expect(written).toEqual([{ site: "acme.usesticks.com", tenant: "acme", chat: sticks.Sam!.threadId, facts: `What was agreed in ${sticks.Sam!.threadId}` }]);
+  });
+
+  // What Pulsar keeps of a chat goes with the chat (chat-memory-forget.ts, agent queue item 1019).
+  const forget = () => forgetGoneChats({ query: handles.sql, secret: ENGINE_SECRET });
+  const keptOf = (tenant: string) =>
+    [...kept[`${tenant}.usesticks.com`]!.keys()].map((c) => Object.keys(sticks).find((s) => sticks[s]!.threadId === c)).sort();
+
+  it("nothing is forgotten while the chats are here, also when the person's account is deleted and the business keeps the chat", async () => {
+    expect([keptOf("acme"), keptOf("globex")]).toEqual([["Sam"], ["Mandy", "Thabo"]]);
+    await deleteEngineAccount(handles.sql, tenants.globex!, "gus@globex.co");
+    expect(await prisma.thread.count({ where: { id: sticks.Thabo!.threadId } })).toBe(1);
+    expect(await forget()).toEqual({ forgotten: 0, failed: [] });
+    expect([keptOf("acme"), keptOf("globex")]).toEqual([["Sam"], ["Mandy", "Thabo"]]);
+  });
+
+  it("a chat that was emptied is forgotten, also when it was summarised again before the next look", async () => {
+    const { id: botId, threadId, spaceId } = sticks.Mandy!;
+    await clearThread(prisma, { spaceId, threadId, botId });
+    expect(await forget()).toEqual({ forgotten: 1, failed: [] });
+    expect([keptOf("acme"), keptOf("globex")]).toEqual([["Sam"], ["Thabo"]]);
+    const thabo = sticks.Thabo!;
+    await clearThread(prisma, { spaceId: thabo.spaceId, threadId: thabo.threadId, botId: thabo.id });
+    await prisma.thread.update({ where: { id: thabo.threadId }, data: { historyCompactionSummary: "A new talk." } });
+    expect(await forget()).toEqual({ forgotten: 1, failed: [] });
+    expect([keptOf("acme"), keptOf("globex")]).toEqual([["Sam"], []]);
+  });
+
+  it("a deleted Stick's chat is forgotten, and another business's stays", async () => {
+    kept["globex.usesticks.com"]!.set(sticks.Thabo!.threadId, 1);
+    await prisma.bot.delete({ where: { id: sticks.Sam!.id } });
+    expect(await forget()).toEqual({ forgotten: 1, failed: [] });
+    expect([keptOf("acme"), keptOf("globex")]).toEqual([[], ["Thabo"]]);
   });
 });
