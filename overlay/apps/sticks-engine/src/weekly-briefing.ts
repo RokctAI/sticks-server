@@ -14,7 +14,7 @@
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import type { BusinessJobDeps } from "./room-jobs.js";
-import { ensureTable, kindOf, lead, NAME, once, teamOf, type HandInReply, type QuestionAnswer, type RoomDeps, type TeamStick } from "./rooms.js";
+import { ensureCalls, kindOf, lead, NAME, once, teamOf, type HandInReply, type QuestionAnswer, type RoomDeps, type TeamStick } from "./rooms.js";
 import { cleanOutgoing } from "./swear-filter.js";
 
 export const WEEKLY_BRIEFING_PLUGIN = "weekly-briefing";
@@ -82,20 +82,9 @@ export function readPrompt(r: BriefingRead): string {
   ].join("\n\n");
 }
 
-/** The rooms' table, made once at a time: two first calls at the same moment must not both make it. */
-const tables = new WeakMap<SqlQuery, Promise<void>>();
-async function tableOf(query: SqlQuery): Promise<void> {
-  const ready = tables.get(query) ?? ensureTable(query);
-  tables.set(query, ready);
-  await ready.catch((error) => {
-    tables.delete(query);
-    throw error;
-  });
-}
-
 async function wake(deps: RoomDeps, org: string, call: string, user: string, isIt: (s: TeamStick) => boolean, prompt: string): Promise<QuestionAnswer> {
   const { query } = deps;
-  await tableOf(query);
+  await ensureCalls(query);
   if (((await query(`SELECT bot_id FROM sticks_room_calls WHERE org_id = $1 AND call = $2`, [org, call])) as unknown[]).length) return { status: "woken" };
   for (const stick of await teamOf(query, org)) {
     if (!isIt(stick) || (await deps.personName(stick.id, stick.userId))?.trim().toLowerCase() !== user) continue;
