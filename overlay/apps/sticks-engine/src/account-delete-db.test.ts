@@ -32,10 +32,10 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
   let prisma: PrismaClient;
   const tenants: Record<string, Tenant> = {};
 
-  const signIn = async (tenant: string, user: string) => {
+  const signIn = async (tenant: string, user: string, role: "owner" | "member" = "owner") => {
     const t = tenants[tenant]!;
     return (
-      await openPulsarSession(handles.sql, { user, role: "owner", tenant, guest: false }, AUTH_SECRET, new Date(), {
+      await openPulsarSession(handles.sql, { user, role, tenant, guest: false }, AUTH_SECRET, new Date(), {
         orgId: t.orgId, spaceId: t.spaceId, userId: engineUserId(t, user), userPrefix: t.userPrefix, platform: t.platform,
       })
     ).bearer;
@@ -205,7 +205,7 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
 
     await deleteAccount("acme.usesticks.com", DINA);
     expect([await directors(stick), await chats(first)]).toEqual([false, 1]); // what they made stays with the business
-    const bearer = await signIn("acme", DINA);
+    const bearer = await signIn("acme", DINA, "member"); // an owner directs every Stick
     const next = engineUserId(tenants.acme!, DINA);
     expect([next === first, pulsarNameOf(next), await asks(bearer)]).toEqual([false, DINA, 200]);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: next } })).name).toBe(DINA);

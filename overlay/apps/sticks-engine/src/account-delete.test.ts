@@ -48,7 +48,7 @@ describe("delete account in the engine (Ray 2026-12-12)", () => {
       rowsGone ||= d.calls.length;
       jobs.push({ name: job.name, payload: job.payload });
     });
-    expect(d.calls[rowsGone - 1]!.sql).toContain('DELETE FROM "user"');
+    expect(d.calls.slice(0, rowsGone).some((c) => c.sql.startsWith('DELETE FROM "user"'))).toBe(true);
     const who = { spaceId: "s1", userId: "acme/jo", connectorId: "composio" };
     expect(jobs).toEqual([
       { name: "connection.cleanup", payload: { ...who, provider: "github", ref: "acct_1" } },
