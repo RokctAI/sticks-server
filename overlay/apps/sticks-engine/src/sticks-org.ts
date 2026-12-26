@@ -32,6 +32,7 @@ import { OFFERED_ROUTINES_TABLE_SQL } from "./routine-offers-tables.js";
 import { CODE_JOBS_TABLE_SQL } from "./code-jobs-tables.js";
 import { CONNECT_CARD_TABLE_SQL } from "./connect-card-tables.js";
 import { RUN_FROM_TABLE_SQL } from "./run-from.js";
+import { WAKE_CARDS_TABLE_SQL } from "./wakes-tables.js";
 import { KEEP_GOING_TABLE_SQL } from "./keep-going.js";
 import { CREDIT_PAUSED_TABLE_SQL } from "./pulsar-credits.js";
 import { RECORD_REQUESTS_TABLE_SQL } from "./record-requests.js";
@@ -50,6 +51,7 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_mail_tracking: MAIL_TRACKING_TABLE_SQL,
   sticks_mail_looks: MAIL_LOOKS_TABLE_SQL,
   sticks_run_from: RUN_FROM_TABLE_SQL,
+  sticks_wake_cards: WAKE_CARDS_TABLE_SQL,
   sticks_keep_going: KEEP_GOING_TABLE_SQL,
   sticks_credit_paused: CREDIT_PAUSED_TABLE_SQL,
   sticks_record_requests: RECORD_REQUESTS_TABLE_SQL,

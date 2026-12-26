@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Wed, 23 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Sticks: hand_in_draft tool
+
+A new Sticks built-in tool: a Stick that Pulsar woke for one letter to a
+customer hands the letter in (agent queue item 492). The Sticks engine
+puts it on a card for the owner (wakes.ts) and the business's site sends
+it after the owner's yes. The tool itself sends nothing, so it asks no
+approval of its own. Built by Claude Duet.
+---
+ .../adapters/src/tools/builtin-sticks.tool-definition.ts   | 14 ++++++++++++++
+ packages/contracts/src/bots/builtin-tools.ts               |  2 ++
+ packages/core/src/runs/action-approval.ts                  |  2 ++
+ 3 files changed, 18 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 41c5dcf..755583b 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -258,6 +258,20 @@ export const sticksTools: ConnectorTool[] = [
+       ["sector"],
+     ),
+   },
++  {
++    name: "hand_in_draft",
++    description:
++      "Only for a task that gives you a wake: hand in the one letter to a customer it asks for. Your owner reads it on a card and says yes or no; nothing goes out from this call. Pass the wake exactly as the task gives it, the whole subject and the whole message, without a signature. If no letter should go, pass the wake and no_letter only. Handing in again before the owner answered replaces the first one.",
++    inputSchema: obj(
++      {
++        wake: str("The wake your task gives"),
++        subject: str("The letter's whole subject"),
++        message: str("The letter's whole text, without a signature"),
++        no_letter: str("Only when no letter should go: why, in one sentence"),
++      },
++      ["wake"],
++    ),
++  },
+   {
+     name: "set_goal",
+     description: "Set the goal for this chat when the owner gives you one to finish. You keep working toward it until you mark it done.",
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index cf55595..8ce0db7 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -77,6 +77,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "switch_on_automation",
+   "switch_off_automation",
+   "leave_out_of_automations",
++  "hand_in_draft",
+   "track_email",
+   "set_goal",
+   "complete_goal",
+@@ -268,6 +269,7 @@ export const STICKS_TOOL_NAMES = [
+   "switch_on_automation",
+   "switch_off_automation",
+   "leave_out_of_automations",
++  "hand_in_draft",
+   "track_email",
+   "set_goal",
+   "complete_goal",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 40cf5fa..1140eb8 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -425,6 +425,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "switch_on_automation",
+   "switch_off_automation",
+   "leave_out_of_automations",
++  // Sticks (patch 0092): hands a letter in; the owner answers it on a card of its own, and nothing goes out here.
++  "hand_in_draft",
+   // Sticks (patch 0113): which emails this Stick waits for, in its own words.
+   "track_email",
+   "set_goal",
+-- 
+2.43.0
+

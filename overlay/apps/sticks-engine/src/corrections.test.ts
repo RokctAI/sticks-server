@@ -55,7 +55,8 @@ describe("each time a Stick puts itself right (Ray 2026-12-26)", () => {
   it("keeps words that only this engine can read", () => {
     const { lock, open } = wordsLock("one secret");
     const locked = lock("The total is R57,310.");
-    expect(locked).not.toContain("57");
+    // With its comma: the locked words are random letters and digits, so "57" alone turns up in them now and then.
+    expect(locked).not.toContain("57,310");
     expect(open(locked)).toBe("The total is R57,310.");
     expect(wordsLock("another").open(locked)).toBeUndefined();
   });

@@ -4,21 +4,24 @@
 // their chief of staff, which has four tools for it (patch 0088):
 //   - list_automations, switch_on_automation, switch_off_automation, leave_out_of_automations: only the chief of staff (hiring.ts rules), and only
 //     for a person who asked.
-//   - Switching on always asks the owner on a card with the exact words, in every approval mode and with no "Always
-//     allow" (action-approval and approval-ask, patch 0088). So the words must come with the call.
-//   - The business's site takes it only when the person who asked is its owner (the engine's signed requester), keeps the
-//     words with that yes, and sends no others.
+//   - Switching on happens only in the app's own page, where the exact words stand beside the yes (queue item 759). The
+//     card this used to raise showed only its question in the app, so an owner could say yes to words they hadn't seen.
+//     The tool answers with the way to that page, and nothing is switched on from here, also not by an older card's yes.
+//   - The business's site takes a change only when the person who asked is its owner (the engine's signed requester).
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { isChiefOfStaff, type VatDeps } from "./company-vat.js";
 
 export const AUTOMATIONS_PLUGIN = "automations";
 export const AUTOMATIONS_PATH = "/internal/automations";
+export const SWITCH_ON_IN_APP =
+  "The owner switches this on in the Sticks app, where they read the exact words before they say yes: Profile, More, " +
+  "Automations. Tell them so. If they want other words, write those out in the chat, so that they can put them in there. " +
+  "Nothing was changed.";
 export const AUTOMATION_ACTIONS = ["list", "switch-on", "switch-off", "leave-out"] as const;
 export type AutomationAction = (typeof AUTOMATION_ACTIONS)[number];
 
-const CMDS: Record<AutomationAction, string> = {
+const CMDS: Record<Exclude<AutomationAction, "switch-on">, string> = {
   list: "api.automations.list",
-  "switch-on": "api.automations.switch_on",
   "switch-off": "api.automations.switch_off",
   "leave-out": "api.automations.leave_out",
 };
@@ -46,9 +49,9 @@ export function automationsPluginDocument(engineUrl: string): unknown {
       [`${AUTOMATIONS_PATH}/list`]: post("list_automations", "Chief of staff only, for the owner: the ready-made messages, their words and switches.", {}, []),
       [`${AUTOMATIONS_PATH}/switch-on`]: post(
         "switch_on_automation",
-        "Chief of staff only, for the owner: switch one on with exactly these words, after the owner's yes to them.",
-        { key, subject: text("The email's whole subject"), message: text("The email's whole text"), days: { type: "integer", description: "Only where the list gives days" } },
-        ["key", "subject", "message"],
+        "Chief of staff only, for the owner: where in the app the owner reads the words and switches one on. Changes nothing.",
+        { key },
+        ["key"],
       ),
       [`${AUTOMATIONS_PATH}/switch-off`]: post("switch_off_automation", "Chief of staff only, for the owner: switch one off at once.", { key }, ["key"]),
       [`${AUTOMATIONS_PATH}/leave-out`]: post(
@@ -78,6 +81,7 @@ export type AutomationsReply = { status: 200 | 400 | 403 | 503; body: Row };
 
 /** One automations call from a Stick's run. Pure apart from deps; tested. */
 export async function automationsCall(deps: VatDeps, action: AutomationAction, stick: string, requestedBy: string | undefined, body: Row): Promise<AutomationsReply> {
+  if (action === "switch-on") return { status: 400, body: { error: SWITCH_ON_IN_APP } };
   const payload: Row = {};
   if (action === "leave-out") {
     for (const field of ["doctype", "name"]) {
@@ -89,14 +93,6 @@ export async function automationsCall(deps: VatDeps, action: AutomationAction, s
   } else if (action !== "list") {
     payload.key = body.key;
     if (typeof body.key !== "string" || !body.key.trim()) return { status: 400, body: { error: "Which one? Pass its key from list_automations. Nothing was changed." } };
-  }
-  if (action === "switch-on") {
-    for (const field of ["subject", "message"]) {
-      if (typeof body[field] !== "string" || !(body[field] as string).trim())
-        return { status: 400, body: { error: `Pass the whole ${field}, so the owner reads it before they say yes. Nothing was changed.` } };
-      payload[field] = body[field];
-    }
-    if (body.days !== undefined && body.days !== null) payload.days = body.days;
   }
   if (!(await deps.isChief(stick))) return { status: 403, body: { error: NOT_CHIEF_OF_STAFF } };
   const who = (requestedBy ?? "").trim();

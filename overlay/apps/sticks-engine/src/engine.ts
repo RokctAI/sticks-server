@@ -47,7 +47,11 @@ import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-sti
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { PLAN_QUESTIONS_PATH, PLAN_SAVE_PATH, planAnswersCall } from "./plan-answers.js";
+import { askWords, wordsForRules } from "./ask-words.js";
 import { AUTOMATION_ACTIONS, AUTOMATIONS_PATH, automationsCall, automationsDeps } from "./automations.js";
+import {
+  answerLetter, DRAFTS_PATH, handInDraft, LETTER_ACTIONS, LETTER_TASK, readWake, WAKES_PATH, wakeStick, type CardDeps, type WakeDeps,
+} from "./wakes.js";
 import { isChiefOfStaff, setVatNumber, VAT_NUMBER_PATH } from "./company-vat.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
 import { secondTryAfterFailure } from "./routine-second-try.js";
@@ -91,6 +95,7 @@ import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay
 import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, earlySummaryDeps, payingOrg, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
+import { sticksAskWords } from "../../../packages/adapters/src/approvals/approval-ask.ts";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { sticksDraftChecks, sticksQuietFollowUps, sticksReplyWords } from "../../../packages/adapters/src/runtime/pi/sticks-draft.ts";
@@ -151,7 +156,7 @@ import { answerTenderAsk, giveBriefings, lookForPerson, openEarlierProjects, pla
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
-  ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
+  maySee, ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
 import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass } from "./new-business-news.js";
 import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
@@ -2396,6 +2401,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       return c.json({ results: await lastResults(sql, user) });
     });
+    // The approval rules' plain words for the app's list (queue item 759): {rules: [{kind, value}]} -> {words}, in order.
+    handles.app.post("/internal/approval-rules/words", async (c) => {
+      if ((await sessionUser(c)) === undefined) return c.json({ error: "unauthorized" }, 401);
+      const body = (await c.req.json().catch(() => ({}))) as { rules?: unknown };
+      return c.json({ words: await wordsForRules(body?.rules) });
+    });
     // What each board sitting cost, in credits (Ray 2026-12-12), for the Usage page. Owner or member of the space.
     // Instruction offers (instruction-offers.ts, Ray 2026-12-12): the open card for one Stick, and the owner's answer.
     const offerSpaceOk = async (org: string | undefined, botId: string) => {
@@ -3602,6 +3613,51 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           return c.json(r.body, r.status);
         });
       }
+      // Pulsar wakes a Stick for one letter to a customer (wakes.ts, queue item 492): the Stick hands it in, the owner
+      // reads it on a card and answers there, and Pulsar sends it.
+      {
+        const wakeSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks wakes", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const duties = new DutyStore(sql);
+        const wakeDeps: WakeDeps = {
+          query: sql,
+          isOwner: async (org, userId) => (await ownerName(sql, org, userId)) !== undefined,
+          held: (org) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(org),
+          duty: async (stick) => dutyState(await duties.get(stick), new Date()),
+          hasAccount: async (stick) => (await stickGateway(stick, undefined)) !== undefined,
+          ...(accessApproval ? { maySee: (stick: string, doctype: string) => maySee(sql, stick, doctype) } : {}),
+          startStick: (stick, prompt) => wakeSys(() => store.startStick(stick, prompt)),
+        };
+        const cardDeps: CardDeps = {
+          query: sql,
+          gateway: stickGateway,
+          postAsk: (stick, question, email) => wakeSys(() => store.postAsk(stick, question, "", undefined, { actions: LETTER_ACTIONS, task: LETTER_TASK, email })),
+          postNote: (stick, text) => wakeSys(() => store.postNote(stick, text)),
+          closeAsk: (a) => wakeSys(() => store.closeAsk(a)),
+          personName: nameFor,
+        };
+        askAnswerHooks.push((input) => answerLetter(cardDeps, input));
+        handles.app.post(WAKES_PATH, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+          const site = typeof body.site === "string" ? body.site.trim() : "";
+          const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+          if (!tenant) return c.json({ error: "unknown site" }, 404);
+          const wake = readWake(body);
+          if (!wake) return c.json({ error: "not a wake" }, 400);
+          await duties.ensure();
+          return c.json(await wakeStick(wakeDeps, tenant.orgId, wake));
+        });
+        handles.app.post(DRAFTS_PATH, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const stick = c.req.header("x-sticks-stick") ?? "";
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+          const site = await pulsarSiteForStick(sql, stick);
+          if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+          const r = await handInDraft(cardDeps, stick, (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+          return c.json(r.body, r.status);
+        });
+      }
       handles.app.post("/internal/plugin-tools/:tool", async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         const stick = c.req.header("x-sticks-stick") ?? "";
@@ -3775,6 +3831,35 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
     return at;
   };
+  // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
+  // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
+  sticksAskWords.write = (asked) =>
+    askWords(asked, async (tool, args) => {
+      if (tool === "own_emails") {
+        const ids = args.ids as string[];
+        return runAsSystem("ask words: a Stick's own emails", async () =>
+          (await handles.prisma.botEmailMessage.findMany({ where: { id: { in: ids }, botId: asked.stick }, select: { subject: true, fromAddress: true } })).map((m) => ({ subject: m.subject, from: m.fromAddress })),
+        );
+      }
+      const secret = engineSecretFrom(dir);
+      if (!secret) return undefined;
+      const r = stickToolRequest(tool, args, { stickId: asked.stick, threadId: asked.thread }, await approvedPlugins(sql));
+      const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
+      const requestedBy = who?.covers(tool) ? who.name : undefined;
+      const res = await handles.app.request(r.path, {
+        method: r.method,
+        headers: {
+          authorization: `Bearer ${secret}`,
+          "x-sticks-stick": asked.stick,
+          "x-sticks-run": asked.run,
+          "x-sticks-thread": asked.thread,
+          ...(requestedBy ? { "x-sticks-requested-by": requestedBy } : {}),
+          ...(r.body ? { "content-type": "application/json" } : {}),
+        },
+        ...(r.body ? { body: JSON.stringify(r.body) } : {}),
+      });
+      return res.ok ? await res.json() : undefined;
+    });
   handles.app.post("/internal/stick-tools/call", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
