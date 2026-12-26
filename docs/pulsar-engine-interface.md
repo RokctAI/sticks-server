@@ -282,3 +282,10 @@ code here: `weekly-briefing.ts`. The calls take the engine secret or the site's 
 
 The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's three lists to Pulsar (`api.briefings.hand_in`);
 `leave_out` and `take_in` are the senior chief's, only while the owner is the one who asked (`api.briefings.choose`).
+
+### A business's website chat
+
+`POST /internal/website-chat/answer` (engine secret), from Pulsar's `website_chat.py`: `{site, stick, business, facts, rules, pupils, lines: [{who, text}]}` gives
+`{status: "answered" | "nobody", answer, person: "no" | "offer" | "now", used_micros}`. One plain call to the cheapest Auto model of Anthropic or Groq, the two that the websites' privacy texts name (`MAY_ANSWER` in `overlay/apps/sticks-engine/src/website-chat.ts`):
+no run, no tools, no memory. Pulsar holds the chat, the limits and the credits, and charges `used_micros`. Without a question in the last line it is a 400, and no model is asked.
+Visitors who push and pretend, with a real model: `tests/test_website_chat_talks.py`, by hand with the workflow "Live tool-use (Groq)" and its field `website_talks`.
