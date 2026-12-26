@@ -21,6 +21,7 @@ import { PlatformSkills, SkillVersionError } from "./platform-skills.js";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
 import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
+import { createRuntimeModels } from "../../../packages/adapters/src/runtime/pi/pi-runtime-models.ts";
 import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
 import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
@@ -95,6 +96,7 @@ import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapte
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { answerVisitor, chatCall, listPrice, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
 import { figuresOf } from "./figure-sources.js";
 import { numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
@@ -1113,6 +1115,35 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       });
     }
+  }
+
+  // A business's website chat (website-chat.ts, Ray 2026-12-26): Pulsar asks for one answer at a time, with the engine
+  // secret. One plain model call, the cheapest Auto model: no run, no tools, no memory. Pulsar charges what it used.
+  {
+    const chatTier = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
+    const chatGateway = env.STICKS_GATEWAY_URL?.trim();
+    const call = chatTier && chatGateway ? chatCall({ baseFor: (p) => gatewayUrlFor(chatGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)) }) : undefined;
+    const chatDeps: WebsiteChatDeps = {
+      stick: async (site, stick) => {
+        const t = knownTenant(site) ?? (await tenantBySite(sql, site));
+        if (!t) return undefined;
+        const rows = (await sql(`SELECT name FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [stick, t.spaceId])) as Array<{ name: string }>;
+        return rows[0]?.name;
+      },
+      ask: call && chatTier ? (system, messages) => call(chatTier, system, messages) : undefined,
+      price: listPrice(chatTier && createRuntimeModels().getModel(chatTier.provider, chatTier.id)?.cost),
+      log: (msg, f) => logger.warn(msg, f as never),
+    };
+    handles.app.post("/internal/website-chat/answer", async (c) => {
+      const secret = engineSecretFrom(dir);
+      if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+      try {
+        return c.json(await answerVisitor(chatDeps, await c.req.json().catch(() => ({}))));
+      } catch (error) {
+        if (error instanceof WebsiteChatError) return c.json({ error: error.message }, error.status);
+        throw error;
+      }
+    });
   }
 
   // Live lesson hosts (Ray, 4 Dec; lesson-runs.ts). The tenant's Pulsar starts and ends a run with the engine secret,

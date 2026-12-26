@@ -236,3 +236,9 @@ stood from an older one.
 **Still open:** the summariser step. Upstream's `compactHistory` needs the agent runtime, which the engine
 does not expose at v0.11.0, so compaction fails with a clear message and every chat keeps its context. This is to be
 done with the run hooks on the v0.13.0 repin.
+
+## A business's website chat
+
+`POST /internal/website-chat/answer` (engine secret), from Pulsar's `website_chat.py`: `{site, stick, business, facts, rules, pupils, lines: [{who, text}]}` gives
+`{status: "answered" | "nobody", answer, person: "no" | "offer" | "now", used_micros}`. One plain call to the cheapest Auto model (`overlay/apps/sticks-engine/src/website-chat.ts`):
+no run, no tools, no memory. Pulsar holds the chat, the limits and the credits, and charges `used_micros`. Without a question in the last line it is a 400, and no model is asked.
