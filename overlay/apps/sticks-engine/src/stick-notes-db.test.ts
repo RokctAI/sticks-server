@@ -181,6 +181,7 @@ describe("what Sticks write to their notes, on a real database (queue item 338)"
       postNote: async (_stick, text) => void posted.push(text),
       onboarding: async () => "done",
       opportunities: async () => true,
+      marketWatch: async () => true,
       investors: async () => false,
       timezone: "Africa/Johannesburg",
     };
