@@ -200,6 +200,14 @@ an answer too) and `in_app` (only the app can take the answer: a password, a cod
 `POST /internal/waiting/answer` with `{message, option}` or `{message, text}` sends one answer as the person: 200 `{answered:
 true}`, 409 `not_waiting`, 400 `not_an_answer`, 502 `not_sent` with a `reason`. Code: `waiting.ts`.
 
+## 5c. A pupil asks for help in a live lesson (Ray, 2026-12-26; built)
+
+The engine calls Pulsar, at the school's own address and with the engine secret, when a pupil asks for a person in a lesson's
+chat or writes about danger (`lesson-help.ts`): `POST /lessons/help {"lesson_run_id", "student", "kind": "danger" | "person",
+"said"}`. `student` is the key the lesson's sign-in gave. The answer is `{"ok": true, "mailed": true | false, "page": address}`:
+kept, whether the owner's email is out, and where the owner reads it. Pulsar takes the same message twice for one. Without
+`ok` the engine keeps it, sealed, and asks again every minute for a day.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.
