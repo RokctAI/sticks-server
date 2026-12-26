@@ -33,6 +33,7 @@ import { RUN_FROM_TABLE_SQL } from "./run-from.js";
 import { KEEP_GOING_TABLE_SQL } from "./keep-going.js";
 import { CREDIT_PAUSED_TABLE_SQL } from "./pulsar-credits.js";
 import { RECORD_REQUESTS_TABLE_SQL } from "./record-requests.js";
+import { ROOM_CALLS_TABLE_SQL } from "./rooms-tables.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 
 const ENGINE_TABLES: Record<string, string> = {
@@ -50,6 +51,7 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_v2_jobs: V2_JOBS_TABLE_SQL,
   sticks_v2_looks: V2_LOOKS_TABLE_SQL,
   sticks_guest: GUEST_TABLE_SQL,
+  sticks_room_calls: ROOM_CALLS_TABLE_SQL,
 };
 
 /** Takes `--move-key <file>` out of the arguments. */
