@@ -101,7 +101,7 @@ export function tenderAskStore(deps: Deps) {
       if (!message || !run) return;
       await keys(run.spaceId);
       const seq = await prisma.$transaction(async (tx) => {
-        const edited = changeMessageBlocks(message as never, (b) => (b.kind === "ask" && b.status !== "answered" ? { ...b, status: "answered", answer: a.answer } : b));
+        const edited = changeMessageBlocks(message as never, (b) => (b.kind === "ask" && b.status !== "answered" ? { ...b, status: "answered", answer: a.answer, answeredAt: new Date().toISOString() } : b));
         await tx.run.updateMany({ where: { id: a.runId, status: "waiting_input" }, data: { status: "completed", completedAt: new Date() } });
         if (!edited) return undefined;
         await tx.message.update({ where: { id: a.messageId }, data: { blocks: edited.stored } });
