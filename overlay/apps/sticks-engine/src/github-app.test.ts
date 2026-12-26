@@ -268,6 +268,31 @@ describe("GitHub through the Sticks GitHub App", () => {
     await expect(read()).rejects.toThrow(/not attached/);
   });
 
+  it("writes only on a branch of its own, never on the main one, which may go live by itself", async () => {
+    const db = installsQuery("77", {}, ["o/site"]);
+    const gh = fakeGithub({
+      "POST /app/installations/77/access_tokens": { body: { token: "ghs_1", expires_at: "2099-01-01T00:00:00Z" } },
+      "GET /repos/o/site": { body: { full_name: "o/site", default_branch: "main" } },
+      "PUT /repos/o/site/contents/a.md": { body: { content: { path: "a.md" } } },
+    });
+    const write = (branch?: string) =>
+      runGithubTool({ query: db.query, fetcher: gh.fetcher, tokens: new InstallationTokens(config, gh.fetcher), installHint: "" }, "s", "write_file", { owner: "o", repo: "site", path: "a.md", content: "x", message: "m", ...(branch ? { branch } : {}) });
+    for (const branch of [undefined, "main", "Main", "refs/heads/main"]) await expect(write(branch), String(branch)).rejects.toThrow(/never on the main one. Nothing was written/);
+    expect(gh.seen.filter((c) => c.method === "PUT")).toHaveLength(0);
+    await write("stick/fix");
+    expect(gh.seen.filter((c) => c.method === "PUT")).toHaveLength(1);
+  });
+
+  it("does not write when GitHub can't say which branch is the main one", async () => {
+    const db = installsQuery("77", {}, ["o/site"]);
+    const gh = fakeGithub({
+      "POST /app/installations/77/access_tokens": { body: { token: "ghs_1", expires_at: "2099-01-01T00:00:00Z" } },
+      "GET /repos/o/site": { status: 500, body: {} },
+    });
+    const deps = { query: db.query, fetcher: gh.fetcher, tokens: new InstallationTokens(config, gh.fetcher), installHint: "" };
+    await expect(runGithubTool(deps, "s", "write_file", { owner: "o", repo: "site", path: "a.md", content: "x", message: "m", branch: "fix" })).rejects.toThrow(/Nothing was written/);
+  });
+
   it("tells the Stick to ask for GitHub to be connected, or that it is not set up", async () => {
     const gh = fakeGithub({});
     const tokens = new InstallationTokens(config, gh.fetcher);
