@@ -11,12 +11,12 @@
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
-import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { DAYS, type Day, type Hours } from "./duty.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ROLE_END, ROLE_START } from "./role-training.js";
+import { clearNote, type StickNotes } from "./stick-notes.js";
 
 /** The memory note a Stick writes its offer to, one per app, so two apps connected together never share a note. */
 export const ROUTINE_OFFER_PREFIX = "routine-offer-";
@@ -287,29 +287,18 @@ export async function askOnConnect(deps: OfferDeps, now: Date = new Date()): Pro
   return asked;
 }
 
-/** The offer notes Sticks wrote. */
-export type NoteReader = () => Promise<Array<{ botId: string; path: string; content: string }>>;
-
-/** Reads the notes through upstream's client: a note a Stick writes is encrypted at rest, so plain SQL reads no words. */
-export function prismaNoteReader(prisma: PrismaClient, asSystem: <T>(fn: () => Promise<T>) => Promise<T>): NoteReader {
-  return async () => {
-    const rows = await asSystem(() => prisma.memoryDocument.findMany({ where: { scope: "bot", path: { startsWith: ROUTINE_OFFER_PREFIX } } }));
-    return rows.flatMap((r) => (r.botId && r.content.trim() ? [{ botId: r.botId, path: r.path, content: r.content }] : []));
-  };
-}
-
 /** Turns every filled offer note into one open card per Stick and app (a newer note replaces an open card). */
 export async function collectRoutineOffers(
   query: SqlQuery,
-  readNotes: NoteReader,
+  notes: Pick<StickNotes, "written">,
   hoursOf: (botId: string) => Promise<Hours | null>,
   timezone: string,
   now: Date = new Date(),
 ): Promise<number> {
   await ensureTables(query);
   let made = 0;
-  for (const n of await readNotes()) {
-    await query(`UPDATE memory_documents SET content = '', "updatedAt" = $3 WHERE "botId" = $1 AND scope = 'bot' AND path = $2`, [n.botId, n.path, now]);
+  for (const n of await notes.written({ startsWith: ROUTINE_OFFER_PREFIX })) {
+    await clearNote(query, n, now);
     const app = n.path.slice(ROUTINE_OFFER_PREFIX.length, -".md".length);
     const there = (await query(
       `SELECT 1 FROM bots b JOIN sticks_app_connections c ON c.space_id = b."spaceId" WHERE b.id = $1 AND c.app = $2 AND c.connected LIMIT 1`,

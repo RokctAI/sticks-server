@@ -9,7 +9,8 @@ import { asSystem, runAsSystem } from "../../../packages/db/src/database/row-sec
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { defaultCompanyHours } from "./duty.js";
 import { type EngineHandles, startEngine } from "./engine.js";
-import { askOnConnect, collectRoutineOffers, offerPath, type OfferDeps, openRoutineOffer, prismaNoteReader, REASK_DAYS, type RoutineOffer, type Stick } from "./routine-offers.js";
+import { askOnConnect, collectRoutineOffers, offerPath, type OfferDeps, openRoutineOffer, REASK_DAYS, type RoutineOffer, type Stick } from "./routine-offers.js";
+import { prismaStickNotes } from "./stick-notes.js";
 
 // Queue item 298 on a real Postgres with the engine's own tables, routes and login: connecting email makes the Stick
 // it suits post one offer, and the routine exists only after the owner says start. Pulsar's answer is a stand-in.
@@ -69,7 +70,7 @@ describe("regular work offered on connect, on a real database (queue item 298)",
     const raw = (await handles.sql(`SELECT content FROM memory_documents WHERE "botId" = $1 AND path = $2`, [stick.id, at.path])) as Array<{ content: string }>;
     expect(raw[0]!.content).not.toBe(content);
   };
-  const collect = () => collectRoutineOffers(handles.sql, prismaNoteReader(handles.prisma, (fn) => runAsSystem("test", fn)), async () => defaultCompanyHours(TZ), TZ);
+  const collect = () => collectRoutineOffers(handles.sql, prismaStickNotes(handles.prisma, (fn) => runAsSystem("test", fn)), async () => defaultCompanyHours(TZ), TZ);
   const routinesOf = (stick: Stick) => prisma.routine.findMany({ where: { botId: stick.id, prompt: { startsWith: "Regular work your owner said yes to" } } });
 
   beforeAll(async () => {

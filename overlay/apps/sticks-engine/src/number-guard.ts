@@ -8,7 +8,8 @@
 //
 // A figure is written as a person writes it, so it doesn't have to match letter by letter (agent queue item 982): a
 // result of -90000 may read "short of R90,000", 23.684 may read "23.7", and 0.23684 may read "23.7%".
-// What a helper reports counts only as far as the helper had it from somewhere itself (item 810; figure-sources.ts).
+// What a helper or another Stick reports counts only as far as they had it from somewhere themselves (items 810 and
+// 1037; figure-sources.ts). What the Stick told the person on the way to its reply is checked as well.
 
 const SPACES = /[\u00a0\u2007\u202f\u2009]/g;
 const NUMBER = /(?<![\w.])-?R?\s?\d{1,3}(?:[ ,]\d{3}(?!\d))*(?:\d+)?(?:\.\d+)?%?/g;
@@ -67,16 +68,16 @@ function stands(f: Figure, allowed: Set<number>): boolean {
   return given(f.size, f.decimals, allowed);
 }
 
-/** What somebody else worked out and passed on (a helper's result), and what they had to go by. */
-export type PassedOn = { text: string; sources: string[] };
+/** What somebody else worked out and passed on (a helper's result, another Stick's message), and what they had to go
+ *  by: their own sources, and what was passed on to them in turn. */
+export type PassedOn = { text: string; sources: string[]; passedOn?: PassedOn[] };
 
-/** Numbers in the reply that nothing allowed, smallest first. What was passed on allows only the figures that its own
- *  sources allowed in turn. */
-export function uncalculatedNumbers(reply: string, sources: string[], passedOn: PassedOn[] = []): string[] {
+/** The figures that these sources give. What was passed on gives only the figures that it had from somewhere itself. */
+function allowedBy(sources: string[], passedOn: PassedOn[] = []): Set<number> {
   const allowed = new Set<number>();
   for (const s of sources) for (const n of numbersIn(s)) allowed.add(n);
   for (const p of passedOn) {
-    const own = new Set<number>(p.sources.flatMap((s) => [...numbersIn(s)]));
+    const own = allowedBy(p.sources, p.passedOn);
     for (const m of p.text.matchAll(CODE)) for (const n of numbersIn(m[0])) allowed.add(n);
     for (const f of figuresIn(p.text)) {
       if (!stands(f, own)) continue;
@@ -84,6 +85,13 @@ export function uncalculatedNumbers(reply: string, sources: string[], passedOn: 
       if (f.percent) allowed.add(exact(f.size / 100));
     }
   }
+  return allowed;
+}
+
+/** Numbers in the reply that nothing allowed, smallest first. What was passed on allows only the figures that its own
+ *  sources allowed in turn. */
+export function uncalculatedNumbers(reply: string, sources: string[], passedOn: PassedOn[] = []): string[] {
+  const allowed = allowedBy(sources, passedOn);
   const bad = new Set<number>();
   for (const f of figuresIn(reply.replace(CODE, " "))) if (!stands(f, allowed)) bad.add(f.size);
   return [...bad].sort((a, b) => a - b).map(String);
@@ -91,13 +99,22 @@ export function uncalculatedNumbers(reply: string, sources: string[], passedOn: 
 
 export const NUMBER_GUARD_MARKER = "[number check]";
 
-/** The one follow-up a Stick gets when its reply holds figures nobody worked out with the calculator. */
-export function numberGuardPrompt(bad: string[], fromHelper: string[] = []): string {
+/** The one follow-up a Stick gets when it gave figures that nobody worked out with the calculator: in its last reply, in
+ *  what it said on the way to it, or both. What it said on the way can't be changed any more (a message the person has
+ *  read stays as proof, Ray 2026-12-12), so its last reply says what it should have been. */
+export function numberGuardPrompt(bad: { inReply: string[]; onTheWay?: string[]; passedOn?: string[] }): string {
+  const { inReply, onTheWay = [], passedOn = [] } = bad;
+  const from = "did not come from the calculate tool, the person, or your instructions";
   return [
-    `${NUMBER_GUARD_MARKER} Your last reply has figures that did not come from the calculate tool, the person, or your instructions: ${bad.join(", ")}.`,
-    ...(fromHelper.length ? [`Your subagent gave ${fromHelper.join(", ")} without a tool result that shows it, so its word is not enough.`] : []),
-    "Work each of them out again with the calculate tool (show the expression), or leave a figure out and describe the method instead.",
-    "Then fix your last reply in place with correct_last_reply: the whole reply with those figures fixed, and what_changed naming the figures.",
+    NUMBER_GUARD_MARKER,
+    ...(inReply.length ? [`Your last reply has figures that ${from}: ${inReply.join(", ")}.`] : []),
+    ...(onTheWay.length ? [`What you told the person while you were working has figures that ${from}: ${onTheWay.join(", ")}.`] : []),
+    ...(passedOn.length ? [`Your subagent or another Stick gave ${passedOn.join(", ")} without a tool result that shows it, so its word is not enough.`] : []),
+    `Work each of them out again with the calculate tool (show the expression)${inReply.length ? ", or leave a figure out and describe the method instead" : ""}.`,
+    inReply.length
+      ? "Then fix your last reply in place with correct_last_reply: the whole reply with those figures fixed, and what_changed naming the figures."
+      : "If they were all right, change nothing and answer with one short line that the figures you gave are right. If one was wrong, fix your last reply in place with correct_last_reply: the whole reply, and what_changed naming the figure.",
+    ...(onTheWay.length ? ["The earlier message can't be changed, so for each figure in it that was wrong the reply gets one line that says what it should have been."] : []),
     "Only if correct_last_reply refuses, send the corrected reply in full, starting with \"Corrected:\". Do not mention this check.",
   ].join(" ");
 }

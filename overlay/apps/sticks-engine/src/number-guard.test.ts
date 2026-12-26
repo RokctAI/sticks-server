@@ -13,18 +13,18 @@ describe("number guard", () => {
   });
 
   it("asks once: a reply to the check is not checked again", () => {
-    const p = numberGuardPrompt(["1500"]);
+    const p = numberGuardPrompt({ inReply: ["1500"] });
     expect(p).toContain("1500");
     expect(shouldGuard(p)).toBe(false);
     expect(shouldGuard("How much VAT?")).toBe(true);
   });
 
   it("is one try only when the check comes as a follow-up run's prompt", () => {
-    expect(shouldGuard(numberGuardPrompt(["42"]), "Why does the app crash?")).toBe(false);
+    expect(shouldGuard(numberGuardPrompt({ inReply: ["42"] }), "Why does the app crash?")).toBe(false);
   });
 
   it("asks for an in-place fix with correct_last_reply, not a second message", () => {
-    expect(numberGuardPrompt(["42"])).toContain("correct_last_reply");
+    expect(numberGuardPrompt({ inReply: ["42"] })).toContain("correct_last_reply");
   });
 
   it("skips figures quoted as code, like an error message", () => {
@@ -53,7 +53,25 @@ describe("number guard", () => {
     expect(uncalculatedNumbers("Sales R41,250.50, total R18,437.22, code 4711.", [], passedOn)).toEqual(["18437.22"]);
     // The Stick worked the same figure out itself, or its owner wrote it.
     expect(uncalculatedNumbers("The total is R18,437.22.", ['{"result":"18437.22"}'], passedOn)).toEqual([]);
-    expect(numberGuardPrompt(["18437.22"], ["18437.22"])).toContain("Your subagent gave 18437.22 without a tool result");
-    expect(numberGuardPrompt(["42"])).not.toContain("subagent");
+    expect(numberGuardPrompt({ inReply: ["18437.22"], passedOn: ["18437.22"] })).toContain("Your subagent or another Stick gave 18437.22 without a tool result");
+    expect(numberGuardPrompt({ inReply: ["42"] })).not.toContain("subagent");
+  });
+
+  it("goes back as far as a figure was passed on (queue item 1037)", () => {
+    const ledger = { text: "Sales were R41,250.50, the total is R18,437.22 and the margin 23.7%.", sources: ['{"sales": 41250.5}'], passedOn: [{ text: "The margin is 23.7%.", sources: ['{"result":"0.2368421053"}'] }] };
+    expect(uncalculatedNumbers("Sales R41,250.50, total R18,437.22, margin 23.7%.", [], [ledger])).toEqual(["18437.22"]);
+    expect(uncalculatedNumbers("The margin is 23.7%.", [], [{ ...ledger, passedOn: [{ text: "The margin is 23.7%.", sources: [] }] }])).toEqual(["23.7"]);
+  });
+
+  it("asks for the right figure in the last reply when a message on the way to it had a wrong one (queue item 1037)", () => {
+    const p = numberGuardPrompt({ inReply: [], onTheWay: ["57310"] });
+    expect(p).toContain("What you told the person while you were working has figures that did not come from the calculate tool, the person, or your instructions: 57310.");
+    expect(p).toContain("The earlier message can't be changed");
+    expect(p).not.toContain("Your last reply has figures");
+    expect(shouldGuard(p)).toBe(false);
+    const both = numberGuardPrompt({ inReply: ["42"], onTheWay: ["57310"] });
+    expect(both).toContain("Your last reply has figures that did not come from the calculate tool, the person, or your instructions: 42.");
+    expect(both).toContain("57310");
+    expect(numberGuardPrompt({ inReply: ["42"] })).not.toContain("earlier message");
   });
 });

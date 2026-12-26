@@ -31,7 +31,9 @@ import { boardsPass, meetingCosts } from "./boards.js";
 import { lastResults } from "./last-results.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
-import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, prismaNoteReader, routineOfferBot } from "./routine-offers.js";
+import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, routineOfferBot } from "./routine-offers.js";
+import { prismaStickNotes } from "./stick-notes.js";
+import { repairScrambled } from "./stick-notes-repair.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
@@ -1858,20 +1860,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const queued = await secondTryAfterFailure(sql, (runId, at) => handles.jobs.enqueue(routineRetryJob(runId, at)), e);
       if (queued) console.log(JSON.stringify({ msg: "routine second try", bot: e.botId, run: e.runId }));
     });
-    // Number guard (number-guard.ts): a reply with figures nothing allowed gets one follow-up to redo them with the
-    // calculator. What may allow a figure: figure-sources.ts.
+    // Number guard (number-guard.ts): a run that told its person figures nothing allowed gets one follow-up to redo them
+    // with the calculator. What may allow a figure: figure-sources.ts.
     runFinishedHooks.push(async (e) => {
       if (e.outcome !== "completed") return;
       // A helper's result is on its way to the Stick already, so a second try in the helper's chat would reach nobody.
-      // Its figures are looked at when the Stick passes them on.
+      // Its figures are looked at when the Stick passes them on. The same goes for an answer to another Stick.
       if (await read.helperChat(e.threadId)) return;
-      const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const run = await sys(() => figuresOf(handles.prisma, e, instructions, (threadId) => creditsLook.toldIn(threadId)));
+      const run = await sys(() => figuresOf(handles.prisma, e, (threadId) => creditsLook.toldIn(threadId)));
       if (!run || !shouldGuard(...run.asked)) return;
-      const bad = uncalculatedNumbers(run.reply, run.sources, run.passedOn);
+      const inReply = uncalculatedNumbers(run.reply, run.sources, run.passedOn);
+      const onTheWay = uncalculatedNumbers(run.onTheWay, run.sources, run.passedOn).filter((n) => !inReply.includes(n));
+      const bad = [...inReply, ...onTheWay];
       if (!bad.length) return;
-      const helpers = numbersIn(run.passedOn.map((p) => p.text).join(" "));
-      await queueFollowUp(e, run.userId, numberGuardPrompt(bad, bad.filter((n) => helpers.has(Number(n)))), 0);
+      const others = numbersIn(run.passedOn.map((p) => p.text).join(" "));
+      await queueFollowUp(e, run.userId, numberGuardPrompt({ inReply, onTheWay, passedOn: bad.filter((n) => others.has(Number(n))) }), 0);
       await safeRecorder(sql)({ kind: "number_guard", stick: e.botId, thread: e.threadId, run: e.runId, reason: bad.slice(0, 10).join(",") });
       // A reply sent back to redo its figures is no example to learn from (run-examples.ts).
       await dropExample(sql, e.runId).catch(() => {});
@@ -2769,6 +2772,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         setTimeout(() => void lookOnce(), 90_000).unref();
         setInterval(() => void lookOnce(), PROJECT_OFFERS_EVERY_MS).unref();
       }
+      // What Sticks write to memory for the code below, decrypted (stick-notes.ts). A note that can't be read is told once.
+      const toldUnreadable = new Set<string>();
+      const stickNotes = prismaStickNotes(handles.prisma, (fn) => runAsSystem("sticks notes", fn), (stick, path, error) => {
+        if (toldUnreadable.has(`${stick}:${path}`)) return;
+        toldUnreadable.add(`${stick}:${path}`);
+        logger.warn("a Stick's note can't be read", { stick, path, error: String(error) });
+      });
+      void repairScrambled(sql, handles.prisma, (fn) => runAsSystem("sticks notes", fn))
+        .then((n) => Object.values(n).some(Boolean) && logger.info("scrambled notes put right", n))
+        .catch((error) => logger.error("putting scrambled notes right failed", error));
       // The two boards (boards.ts, Ray 2026-12-11): plain code decides when each board sits, seats fresh members from
       // their role cards, closes the sitting when the minutes are written, and archives the members. Model turns run
       // only while a board sits.
@@ -2789,6 +2802,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const sit = () =>
           boardsPass({
             query: sql,
+            readNote: stickNotes.read,
             leads: () => leadSticks(sql),
             isOperator: async (lead) => {
               const op = await readOperator(sql, lead.spaceId);
@@ -2812,9 +2826,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             timezone: tenantTimezone(env, offset),
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
-        const offersOnce = once(() => collectOffers(sql).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
+        const offersOnce = once(() => collectOffers(sql, stickNotes).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
         setInterval(() => void offersOnce(), 60_000).unref();
-        const noticedOnce = once(() => collectNoticed(sql).then(() => undefined).catch((error) => logger.error("noticed failed", error)));
+        const noticedOnce = once(() => collectNoticed(sql, stickNotes).then(() => undefined).catch((error) => logger.error("noticed failed", error)));
         setInterval(() => void noticedOnce(), 60_000).unref();
         const sitOnce = once(sit);
         setTimeout(() => void sitOnce(), 90_000).unref();
@@ -2902,11 +2916,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         setTimeout(() => void connections(), 100_000).unref();
         setInterval(() => void connections(), CONNECTIONS_EVERY_MS).unref();
         const duties = new DutyStore(sql);
-        const notes = prismaNoteReader(handles.prisma, (fn) => runAsSystem("sticks routine offers", fn));
         const cards = once(() =>
           duties
             .ensure()
-            .then(() => collectRoutineOffers(sql, notes, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
+            .then(() => collectRoutineOffers(sql, stickNotes, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
             .catch((error) => logger.error("regular work offers failed", error)),
         );
         setInterval(() => void cards(), 60_000).unref();

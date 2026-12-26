@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerOffer, applyOffer, collectOffers, freeText } from "./instruction-offers.js";
+import { answerOffer, applyOffer, collectOffers, freeText, OFFER_PATH } from "./instruction-offers.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 describe("instruction offers (Ray 2026-12-12)", () => {
@@ -14,7 +14,6 @@ describe("instruction offers (Ray 2026-12-12)", () => {
     let bots = "Old.";
     const q: SqlQuery = async (sql, args = []) => {
       log.push(sql);
-      if (sql.includes("FROM memory_documents")) return [{ bot_id: "b1", content: "Write only." }];
       if (sql.startsWith("UPDATE sticks_instruction_offers")) return args[1] === "update" ? [{ bot_id: "b1", proposed: "Write only." }] : [];
       if (sql.startsWith("SELECT instructions")) return [{ instructions: bots }];
       if (sql.startsWith("UPDATE bots")) {
@@ -23,7 +22,8 @@ describe("instruction offers (Ray 2026-12-12)", () => {
       }
       return [];
     };
-    expect(await collectOffers(q)).toBe(1);
+    const written = async () => [{ id: "d1", botId: "b1", path: OFFER_PATH, revision: 1, content: "Write only." }];
+    expect(await collectOffers(q, { written })).toBe(1);
     expect(log.some((s) => s.startsWith("UPDATE memory_documents SET content = ''"))).toBe(true);
     expect((await answerOffer(q, "o1", "not_now")).saved).toBe(false);
     expect(bots).toBe("Old.");
