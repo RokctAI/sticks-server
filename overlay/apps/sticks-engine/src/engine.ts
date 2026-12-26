@@ -2422,18 +2422,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     });
     // Regular work a Stick offers when the owner connects an app (routine-offers.ts, queue item 298): the open card for
     // one Stick, and the owner's answer. {decision: "start", jobs: [positions]} makes the routines; "not_now" drops it.
+    // Both are for the owner whose app it is about (queue item 827).
     handles.app.get("/internal/routine-offers", async (c) => {
-      const { org } = await ownerOrgOfSession(c);
+      const { user, org } = await ownerOrgOfSession(c);
       const bot = c.req.query("bot") ?? "";
       if (org === undefined || !bot || !(await offerSpaceOk(org, bot))) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ offer: await openRoutineOffer(sql, bot, pluginLabel) });
+      return c.json({ offer: await openRoutineOffer(sql, bot, user, pluginLabel) });
     });
     handles.app.post("/internal/routine-offers/answer", async (c) => {
-      const { org, owner } = await ownerOrgOfSession(c);
+      const { user, org, owner } = await ownerOrgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
       if (!owner) return c.json({ error: "owner_only" }, 403);
       const body = (await c.req.json().catch(() => ({}))) as { id?: unknown; decision?: unknown; jobs?: unknown };
-      const bot = typeof body.id === "string" ? await routineOfferBot(sql, body.id) : null;
+      const bot = typeof body.id === "string" ? await routineOfferBot(sql, body.id, user) : null;
       if (!bot || !(await offerSpaceOk(org, bot))) return c.json({ error: "not found" }, 404);
       try {
         return c.json(await answerRoutineOffer(sql, body.id as string, body, pluginLabel, wakeRoutine));
@@ -3117,7 +3118,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       };
       appGateway = stickGateway;
       // Regular work offered when an app is connected (routine-offers.ts, queue item 298). Which apps are connected is
-      // read every few minutes with the lead's account for its owner; an app the plan leaves out, or one paused
+      // read every few minutes with the lead's account for each owner; an app the plan leaves out, or one paused
       // because the company uses another for its job, is left alone.
       {
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
@@ -3127,10 +3128,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             leads: () => leadSticks(sql),
             apps: Object.keys(PLUGIN_TOOLS),
             label: pluginLabel,
-            connected: async (lead, app) => {
+            owners: async (lead) => {
+              const [at] = (await sql(`SELECT "organizationId" AS org FROM spaces WHERE id = $1`, [lead.spaceId])) as Array<{ org: string }>;
+              return at ? ownersOf(sql, at.org) : [];
+            },
+            connected: async (lead, ownerId, app) => {
               const site = await pulsarSiteForStick(sql, lead.id);
               if (!pluginAllowed(await readSitePlan(sql, site ?? ""), app)) return undefined;
-              const call = await stickGateway(lead.id, await nameFor(lead.id, lead.userId));
+              const name = await nameFor(lead.id, ownerId);
+              const call = name ? await stickGateway(lead.id, name) : undefined;
               const status = call ? await call(`api.connectors.${app}.status`, {}) : undefined;
               return (status as { paused?: unknown } | undefined)?.paused === true ? undefined : connectedFrom(status);
             },

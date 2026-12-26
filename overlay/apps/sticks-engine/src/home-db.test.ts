@@ -192,7 +192,7 @@ describe("the website's home (agent queue item 480)", () => {
     const teamRun = await prisma.run.create({ data: { spaceId: gamma.space_id, userId: mine, botId: sipho.id, threadId: teamThread.id, taskId: task.id, status: "waiting_input", trigger: "user" } });
     await prisma.message.create({ data: { threadId: teamThread.id, runId: teamRun.id, botId: sipho.id, seq: 1 + (await prisma.message.count({ where: { threadId: teamThread.id } })), role: "bot", blocks: [{ kind: "ask", text: "Who drives?", status: "pending" }] as never } });
     await openOffers(handles.sql, gamma.space_id);
-    await openRoutineOffers(handles.sql, gamma.space_id, () => "Gmail");
+    await openRoutineOffers(handles.sql, gamma.space_id, mine, () => "Gmail");
     const offer = (id: string, bot: string, proposed: string, at: string) =>
       handles.sql(`INSERT INTO sticks_instruction_offers (id, bot_id, proposed, created_at) VALUES ($1, $2, $3, $4)`, [id, bot, proposed, at]);
     await offer("i-old", thandi.id, "Old words", "2026-12-20T08:00:00Z");
@@ -200,8 +200,8 @@ describe("the website's home (agent queue item 480)", () => {
     await offer("i-gone", gone.id, "Not shown", "2026-12-21T08:00:00Z");
     await prisma.bot.update({ where: { id: gone.id }, data: { archivedAt: new Date() } });
     await handles.sql(
-      `INSERT INTO sticks_routine_offers (id, bot_id, app, jobs, timezone) VALUES ('r1', $1, 'gmail', $2::jsonb, 'Africa/Johannesburg')`,
-      [sipho.id, JSON.stringify([{ name: "Recap", days: ["fri"], time: "15:00", what: "I list who still waits." }])],
+      `INSERT INTO sticks_routine_offers (id, bot_id, user_id, app, jobs, timezone) VALUES ('r1', $1, $3, 'gmail', $2::jsonb, 'Africa/Johannesburg'), ('r2', $1, 'gamma/another@example.com', 'gmail', $2::jsonb, 'Africa/Johannesburg')`,
+      [sipho.id, JSON.stringify([{ name: "Recap", days: ["fri"], time: "15:00", what: "I list who still waits." }]), mine],
     );
 
     const seen = await get(owner);
@@ -212,6 +212,7 @@ describe("the website's home (agent queue item 480)", () => {
     // Only the block that asks goes along, not what stands beside it.
     expect(seen.asks[0]!.message.blocks).toHaveLength(1);
     expect(seen.instructions).toMatchObject([{ id: "i-new", botId: thandi.id, proposed: "New words" }]);
+    // The offer about another owner's app is theirs alone.
     expect(seen.routines).toMatchObject([{ id: "r1", botId: sipho.id, label: "Gmail" }]);
     // An admin of the same business has no questions here and may answer no offer; another business sees nothing of it.
     expect(await get(admin)).toEqual({ asks: [], instructions: [], routines: [] });
