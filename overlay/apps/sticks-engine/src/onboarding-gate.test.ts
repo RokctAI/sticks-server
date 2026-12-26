@@ -30,6 +30,22 @@ describe("meetings wait for onboarding (Ray 2026-12-18)", () => {
     expect(posted).toEqual([ONBOARDING_WAIT_NOTE, ONBOARDING_WAIT_NOTE]);
   });
 
+  it("tells the owner to answer the questions in this chat, once more to who got the older words (queue item 991)", async () => {
+    expect(ONBOARDING_WAIT_NOTE).toContain('"set up our business plan"');
+    expect(ONBOARDING_WAIT_NOTE).not.toContain("Finish onboarding in the onboarding chat");
+    const rows = new Map([["s1", 1]]); // noted before, with the first wording
+    const query = async (text: string, v: unknown[] = []) => {
+      if (text.startsWith("SELECT space_id")) return (rows.get(String(v[0])) ?? 0) >= Number(/words >= (\d+)/.exec(text)?.[1]) ? [{}] : [];
+      if (text.startsWith("INSERT INTO")) rows.set(String(v[0]), Number(/\$1, (\d+)\)/.exec(text)?.[1]));
+      return [];
+    };
+    const posted: string[] = [];
+    const post = async (_l: unknown, t: string) => { posted.push(t); };
+    expect(await noteOnboardingWait(query, lead, "waiting", post)).toBe(true);
+    expect(await noteOnboardingWait(query, lead, "waiting", post)).toBe(false);
+    expect(posted).toEqual([ONBOARDING_WAIT_NOTE]);
+  });
+
   it("a failed post is tried again next time", async () => {
     const noted = new Set<string>();
     const query = async (text: string, v: unknown[] = []) => {
