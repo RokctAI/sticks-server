@@ -56,6 +56,21 @@ function memoryDb(bots: Record<string, Bot> = { b1: { spawn_key: "b1", descripti
 }
 const memoryStore = () => memoryDb().store;
 
+describe("the tables of the working hours (agent queue item 1116)", () => {
+  it("are made once when two ask at the same moment, as Postgres fails one of two that make the same table", async () => {
+    const making = new Set<string>();
+    const query = async (sql: string) => {
+      if (making.has(sql)) throw new Error("duplicate key value violates unique constraint pg_type_typname_nsp_index");
+      making.add(sql);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      making.delete(sql);
+      return [];
+    };
+    await Promise.all([new DutyStore(query as never).ensure(), new DutyStore(query as never).ensure()]);
+    expect(making.size).toBe(0);
+  });
+});
+
 describe("working hours", () => {
   const hours = parseHours(WEEKDAYS);
   it("Monday 09:00 Johannesburg (07:00 UTC) is working; 18:00 and Sunday are resting", () => {
