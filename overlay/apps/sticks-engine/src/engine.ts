@@ -5,6 +5,7 @@ import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
 import { FORGET_EVERY_MS, forgetGoneChats } from "./chat-memory-forget.js";
 import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
+import { gatewayAnswer } from "./pulsar-answer.js";
 import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
 import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
@@ -3118,16 +3119,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             },
             body: JSON.stringify({ cmd, payload }),
           });
-          const text = await res.text();
-          let out: unknown = text;
-          try {
-            out = JSON.parse(text);
-          } catch {
-            // not JSON
-          }
-          const unwrapped = out && typeof out === "object" && "message" in (out as object) && !("status" in (out as object)) ? (out as { message: unknown }).message : out;
-          if (!res.ok) return { status: "error", message: typeof unwrapped === "string" ? unwrapped : `HTTP ${res.status}` };
-          return unwrapped;
+          return gatewayAnswer(res, await res.text());
         };
       };
       appGateway = stickGateway;
