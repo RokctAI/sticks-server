@@ -157,7 +157,7 @@ export const NOT_A_CHIEF = "Only a chief of staff Stick hands in a weekly briefi
 export const ONLY_THE_SENIOR = "Only the senior chief of staff leaves a business out of the weekly briefing, or takes it in. Tell your owner to ask it. Nothing was changed.";
 export const ON_THE_OWNERS_WORD = "Your owner decides which businesses are in the weekly briefing. Wait until they ask. Nothing was changed.";
 
-export type WeeklyBriefDeps = BusinessJobDeps & { isSenior: (stick: string) => Promise<boolean> };
+export type WeeklyBriefDeps = Pick<BusinessJobDeps, "isChief" | "gateway"> & { isSenior: (stick: string) => Promise<boolean> };
 
 /** The lines of one list: a list, or one line on its own. */
 const linesOf = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).map(word).filter(Boolean).map((text) => cleanOutgoing({ text }, ["text"]).text);
