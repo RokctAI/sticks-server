@@ -57,14 +57,14 @@ export const CORRECTION_WORDS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_cor
   PRIMARY KEY (run, at)
 )`;
 
-/** Encrypts the words with a key of their own, made from the engine's secret. */
-export function wordsLock(secret: string) {
-  const key = Buffer.from(hkdfSync("sha256", secret, "", "sticks correction words", 32));
+/** Encrypts words with a key of their own (`use`), made from the engine's secret. */
+export function wordsLock(secret: string, use = "sticks correction words", most = MAX_WORDS) {
+  const key = Buffer.from(hkdfSync("sha256", secret, "", use, 32));
   return {
     lock(text: string): string {
       const iv = randomBytes(12);
       const c = createCipheriv("aes-256-gcm", key, iv);
-      const body = Buffer.concat([c.update(text.slice(0, MAX_WORDS), "utf8"), c.final()]);
+      const body = Buffer.concat([c.update(text.slice(0, most), "utf8"), c.final()]);
       return Buffer.concat([iv, c.getAuthTag(), body]).toString("base64");
     },
     /** Undefined when they were locked with an earlier secret. */

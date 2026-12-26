@@ -180,7 +180,10 @@ import { renameSecondEthan } from "./two-ethans.js";
 import { ensureV2Looks, jobMoved, seenV2Change, stickLooks } from "./stick-v2.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale, UNKNOWN_LOCALE } from "./company-locale.js";
-import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
+import { answerOf, feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
+import {
+  addLine, ANSWERS, answerJob, type Answer, eraseOldChats, feedbackBoard, type JobAsk, JobFeedbackError, mayAsk, openChat, type ReadPage, staffSwitch, takeBack,
+} from "./job-feedback.js";
 import { saveStickToken, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
@@ -2115,12 +2118,111 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       try {
         const feedback = await rateReply(sql, body);
         // A thumbs-down drops the run's example, a thumbs-up ranks it higher (run-examples.ts).
-        await voteOnExample(sql, feedback.messageId, feedback.vote).catch(() => {});
+        await voteOnExample(sql, feedback.eventId, feedback.vote).catch(() => {});
         return c.json({ feedback });
       } catch (error) {
         if (error instanceof ReplyFeedbackError) return c.json({ error: error.message }, error.status);
         throw error;
       }
+    });
+    // "How did Naledi do?" (job-feedback.ts): whether the card may stand under a job, the person's answer, the line and the
+    // way back after a Not good, and the owner's switch for the other people in the business.
+    const oldChats = () => void eraseOldChats(sql).catch((error) => logger.error("erasing the chats that were sent failed", error));
+    setTimeout(oldChats, 60_000).unref();
+    setInterval(oldChats, 60 * 60_000).unref();
+    const feedbackPerson = async (c: Caller) => {
+      const raw = sessionTokenFrom(c.req.raw.headers);
+      return raw ? signedPersonOf(sql, raw) : undefined;
+    };
+    const jsonBody = async (c: { req: { json: () => Promise<unknown> } }) => ((await c.req.json().catch(() => ({}))) ?? {}) as Record<string, unknown>;
+    /** The Stick, the message and the person of a request, with the chat as that person's own app would read it. */
+    const askedOf = async (c: Caller, body: Record<string, unknown>): Promise<JobAsk | undefined> => {
+      const who = await feedbackPerson(c);
+      const { bot: stick, message } = body;
+      if (!who || typeof stick !== "string" || typeof message !== "string") return undefined;
+      const at = await stickRef(sql, stick, undefined);
+      if (!at || !(await mayActForStick(sql, sessionTokenFrom(c.req.raw.headers), at))) return undefined;
+      const headers = new Headers(c.req.raw.headers);
+      headers.set("content-type", "application/json");
+      headers.delete("content-length");
+      const read: ReadPage = async (before) => {
+        const res = await handles.app.request("/rpc/threads/messages", { method: "POST", headers, body: JSON.stringify({ json: { botId: stick, before } }) });
+        if (!res.ok) throw new Error(`reading the chat answered ${res.status}`);
+        return ((await res.json()) as { json: Awaited<ReturnType<ReadPage>> }).json;
+      };
+      return { stick, message, person: { userId: who.userId, org: at.org }, read };
+    };
+    const feedbackAnswer = async (c: { json: (body: object, status?: 400 | 404 | 409) => Response }, work: () => Promise<object>) => {
+      try {
+        return c.json(await work());
+      } catch (error) {
+        if (error instanceof JobFeedbackError) return c.json({ error: error.message }, error.status);
+        throw error;
+      }
+    };
+    handles.app.post("/internal/job-feedback/ask", async (c) => {
+      const body = await jsonBody(c);
+      const asked = await askedOf(c, body);
+      if (!asked) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ ask: await mayAsk(sql, asked, body.thumb === true) });
+    });
+    handles.app.post("/internal/job-feedback/answer", async (c) => {
+      const body = await jsonBody(c);
+      const asked = await askedOf(c, body);
+      if (!asked) return c.json({ error: "unauthorized" }, 401);
+      const secret = engineSecretFrom(dir);
+      if (!secret) return c.json({ error: "not set up here" }, 503);
+      if (!ANSWERS.includes(String(body.answer))) return c.json({ error: "unknown answer" }, 400);
+      const answer = body.answer as Answer;
+      return feedbackAnswer(c, async () => {
+        const done = await answerJob(sql, secret, asked, answer);
+        // It counts as the thumb on that answer, also for what the Stick learns from (run-examples.ts).
+        const event = answer === "good" || answer === "not_good" ? await answerOf(sql, asked.message) : undefined;
+        if (event) await voteOnExample(sql, event.eventId, answer === "good" ? 1 : -1).catch(() => {});
+        return done;
+      });
+    });
+    handles.app.post("/internal/job-feedback/line", async (c) => {
+      const who = await feedbackPerson(c);
+      const secret = engineSecretFrom(dir);
+      if (!who || !secret) return c.json({ error: "unauthorized" }, 401);
+      const body = await jsonBody(c);
+      return feedbackAnswer(c, () => addLine(sql, secret, who.userId, body.id, body.line).then(() => ({ ok: true })));
+    });
+    handles.app.post("/internal/job-feedback/take-back", async (c) => {
+      const who = await feedbackPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      const body = await jsonBody(c);
+      return feedbackAnswer(c, () => takeBack(sql, who.userId, body.id).then(() => ({ ok: true })));
+    });
+    // The switch is an owner's alone; for anybody else there is none.
+    handles.app.get("/internal/job-feedback/staff", async (c) => {
+      const who = await feedbackPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      const at = await staffSwitch(sql, who);
+      return c.json({ available: at !== undefined, on: at?.on === true });
+    });
+    handles.app.post("/internal/job-feedback/staff", async (c) => {
+      const who = await feedbackPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      const { on } = await jsonBody(c);
+      if (typeof on !== "boolean") return c.json({ error: "on must be true or false" }, 400);
+      const at = await staffSwitch(sql, who, on);
+      return at ? c.json({ available: true, on: at.on }) : c.json({ error: "owner_only" }, 403);
+    });
+    // What came in, for the platform's owner on the Errors page. Engine secret only: Pulsar (stick_feedback.py) looks who asks.
+    handles.app.get("/internal/job-feedback/board", async (c) => {
+      const secret = engineSecretFrom(dir);
+      if (!secret || !secretCaller(c)) return c.json({ error: "unauthorized" }, 401);
+      return c.json(await feedbackBoard(sql, secret, Math.min(daysFrom(c.req.query("days")), 30)));
+    });
+    handles.app.post("/internal/job-feedback/open", async (c) => {
+      const secret = engineSecretFrom(dir);
+      if (!secret || !secretCaller(c)) return c.json({ error: "unauthorized" }, 401);
+      const body = await jsonBody(c);
+      if (typeof body.by !== "string" || !body.by) return c.json({ error: "by is required" }, 400);
+      const chat = await openChat(sql, secret, body.id, body.by);
+      return chat ? c.json({ chat }) : c.json({ error: "not there any more" }, 404);
     });
     // The engine secret sees every organization (the role evals); a signed-in person sees their own organization's Sticks.
     handles.app.get("/internal/reply-feedback/summary", async (c) => {

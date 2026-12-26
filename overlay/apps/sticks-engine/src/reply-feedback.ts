@@ -1,7 +1,8 @@
 // Thumbs up/down on a Stick's reply (Ray, 2026-12-06). The app posts POST /internal/reply-feedback
 // {message_id, vote: 1|-1, reason?, language?}. Kept per Stick and per language so it can feed the role evals:
 // GET /internal/reply-feedback/summary gives counts per Stick, language and reason. One vote per reply; the
-// latest wins. Keyed on upstream's events.id, like wrong-marks.
+// latest wins. Keyed on upstream's events.id, like wrong-marks. The app names the message it shows, which has an id of its
+// own, so answerOf finds the event that brought it (until 2026-12-26 every thumb from the app was answered "no such message").
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 export const REASONS = new Set(["wrong", "translation", "too_long", "other"]);
@@ -22,7 +23,20 @@ export class ReplyFeedbackError extends Error {
   }
 }
 
-export type Feedback = { messageId: string; stickId: string; vote: 1 | -1; reason: string | null; language: string };
+export type Feedback = { messageId: string; eventId: string; stickId: string; vote: 1 | -1; reason: string | null; language: string };
+
+export type AnswerRef = { eventId: string; threadId: string; botId: string };
+
+/** The answer in a chat behind an id: its message's, as the app names it, or its event's. */
+export async function answerOf(query: SqlQuery, id: string): Promise<AnswerRef | undefined> {
+  const rows = (await query(
+    `SELECT e.id, e."threadId", t."botId" FROM events e JOIN threads t ON t.id = e."threadId"
+      WHERE e.id = $1 OR (e."threadId" = (SELECT m."threadId" FROM messages m WHERE m.id = $1) AND e.payload->>'messageId' = $1)
+      ORDER BY e.seq LIMIT 1`,
+    [id],
+  )) as Array<{ id: string; threadId: string; botId: string }>;
+  return rows[0] && { eventId: rows[0].id, threadId: rows[0].threadId, botId: rows[0].botId };
+}
 
 /** A language tag as the Stick wrote it on its English block (e.g. "ve", "af"); English when absent. */
 export function cleanLanguage(v: unknown): string {
@@ -40,18 +54,15 @@ export async function rateReply(query: SqlQuery, body: { message_id?: unknown; v
     reason = body.reason;
   }
   const language = cleanLanguage(body.language);
-  const ev = (await query(
-    `SELECT e."threadId", t."botId" FROM events e JOIN threads t ON t.id = e."threadId" WHERE e.id = $1`,
-    [messageId],
-  )) as Array<{ threadId: string; botId: string }>;
-  if (!ev[0]) throw new ReplyFeedbackError("no such message", 404);
+  const answer = await answerOf(query, messageId);
+  if (!answer) throw new ReplyFeedbackError("no such message", 404);
   await query(REPLY_FEEDBACK_TABLE_SQL, []);
   await query(
     `INSERT INTO sticks_reply_feedback (event_id, thread_id, bot_id, vote, reason, language) VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (event_id) DO UPDATE SET vote = EXCLUDED.vote, reason = EXCLUDED.reason, language = EXCLUDED.language, created_at = now()`,
-    [messageId, ev[0].threadId, ev[0].botId, vote, reason, language],
+    [answer.eventId, answer.threadId, answer.botId, vote, reason, language],
   );
-  return { messageId, stickId: ev[0].botId, vote, reason, language };
+  return { messageId, eventId: answer.eventId, stickId: answer.botId, vote, reason, language };
 }
 
 export type FeedbackRow = { stickId: string; language: string; up: number; down: number; reasons: Record<string, number> };
