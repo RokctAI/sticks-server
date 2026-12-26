@@ -185,8 +185,16 @@ describe("Pulsar web calls and memory per tenant", () => {
   });
 
   it("refuses an Engram write when the chat's tenant has no Pulsar and there is no socket", async () => {
-    const q = async (sql: string): Promise<unknown[]> => (sql.startsWith("SELECT s.\"organizationId\" AS org, t.tenant") ? [{ org: "orgX", tenant: null }] : []);
+    const q = async (sql: string): Promise<unknown[]> => (sql.startsWith("SELECT s.\"organizationId\" AS org, t.tenant") ? [{ org: "orgX", tenant: null, round: 0, summarised: true }] : []);
     const { tenantEngram } = await import("./pulsar-link.js");
     await expect(tenantEngram(q, "s").remember({ chatId: "c", day: "2026-12-07", facts: "f" })).rejects.toThrow(/no Pulsar/);
+  });
+
+  it("writes nothing of a chat that was deleted or emptied while it was being summarised", async () => {
+    const { tenantEngram } = await import("./pulsar-link.js");
+    for (const found of [[], [{ org: "orgA", tenant: "a", round: 3, summarised: false }]]) {
+      const q = async (sql: string): Promise<unknown[]> => (sql.startsWith("SELECT s.\"organizationId\" AS org, t.tenant") ? found : []);
+      await expect(tenantEngram(q, "s", { socketPath: "/nowhere.sock", tenant: "a" }).remember({ chatId: "c", day: "2026-12-07", facts: "f" })).rejects.toThrow(/deleted or emptied/);
+    }
   });
 });

@@ -42,6 +42,7 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
 - A summary of a chat ("compaction", this one, the daily one, and upstream's own for a chat of 100 messages or more) is no
   run, so `credits-run-hook.ts` lets it through without reserving. Before that the shared engine refused every one of them.
 - Order: core's hub update that keeps `/engram/remember` where no request can read it goes live before this does.
+- A summary goes with its chat (`chat-memory-forget.ts`, agent queue item 1019).
 
 ## Built (2026-12-25, a Stick looks the credits up)
 

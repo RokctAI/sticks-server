@@ -3,6 +3,7 @@
 import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
 import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
+import { FORGET_EVERY_MS, forgetGoneChats } from "./chat-memory-forget.js";
 import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
@@ -618,6 +619,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   const phoneLines = () => void ownPhoneLines().catch((error) => logger.error("phone lines check failed", error));
   setTimeout(phoneLines, 60_000).unref();
   setInterval(phoneLines, ADOPT_EVERY_MS).unref();
+
+  // What Pulsar keeps of a chat goes once the chat is deleted or emptied (chat-memory-forget.ts, agent queue item 1019).
+  if (meterRuns) {
+    const forgetGone = () =>
+      void forgetGoneChats({ query: sql, secret: creditsSecret!, ...(pulsarSocket ? { fallback: { socketPath: pulsarSocket, tenant: env.STICKS_TENANT?.trim() ?? "" } } : {}) })
+        .then(({ forgotten, failed }) => {
+          if (forgotten > 0) logger.info("what was kept of deleted or emptied chats is gone", { chats: forgotten } as never);
+          if (failed.length > 0) logger.warn("chats to forget: tried again at the next look", { failed } as never);
+        })
+        .catch((error) => logger.error("chats to forget check failed", error));
+    setTimeout(forgetGone, 3 * 60_000).unref();
+    setInterval(forgetGone, FORGET_EVERY_MS).unref();
+  }
 
   // Settings from Pulsar (brief task 11): stored settings first, then a pull from STICKS_SETTINGS_URL when set.
   // A failed pull keeps the stored settings. Pulsar also pushes changes to POST /internal/settings.
