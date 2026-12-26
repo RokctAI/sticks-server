@@ -2,7 +2,8 @@
 // able to update vision, etc"). Every Stick reads the plan (area "plan" in pulsar-plugin-docs.ts, always on). Only the
 // top Stick of its space may create, update or submit plan records: the chief of staff (hiring.ts rules, so a chief of
 // staff made by another Stick does not count), or, when the space has none, the first Stick the owner made (the lead,
-// lead-stick.ts). Writes still ask the owner each time, and the owner still sets the plan up in onboarding.
+// lead-stick.ts). Writes still ask the owner each time, and the owner still sets the plan up in onboarding, or by
+// answering the same questions here (plan-answers.ts).
 import { effectiveKind } from "./hiring.js";
 import { pluginName } from "./pulsar-plugin-docs.js";
 import type { SqlQuery } from "./plugin-draft-store.js";

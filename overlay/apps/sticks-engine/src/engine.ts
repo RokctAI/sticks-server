@@ -45,6 +45,7 @@ import { ensureWeeklyReview } from "./weekly-review.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
+import { PLAN_QUESTIONS_PATH, PLAN_SAVE_PATH, planAnswersCall } from "./plan-answers.js";
 import { AUTOMATION_ACTIONS, AUTOMATIONS_PATH, automationsCall, automationsDeps } from "./automations.js";
 import { isChiefOfStaff, setVatNumber, VAT_NUMBER_PATH } from "./company-vat.js";
 import { ensurePersonalizeOffer } from "./personalize.js";
@@ -3244,6 +3245,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const r = await setVatNumber({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
+      // The onboarding questions in the chief of staff's own chat (plan-answers.ts): only for the owner who asked.
+      for (const [path, action] of [[PLAN_QUESTIONS_PATH, "questions"], [PLAN_SAVE_PATH, "save"]] as const) {
+        handles.app.post(path, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const stick = c.req.header("x-sticks-stick") ?? "";
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+          const site = await pulsarSiteForStick(sql, stick);
+          if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+          const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+          const r = await planAnswersCall({ isTop: (s) => mayEditPlan(sql, s), gateway: stickGateway }, action, stick, c.req.header("x-sticks-requested-by"), body);
+          return c.json(r.body, r.status);
+        });
+      }
       // The messages a business sends its customers by itself (automations.ts): the chief of staff only, for the owner.
       for (const action of AUTOMATION_ACTIONS) {
         handles.app.post(`${AUTOMATIONS_PATH}/${action}`, async (c) => {
