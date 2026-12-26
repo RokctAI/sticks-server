@@ -27,6 +27,7 @@ import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { grantMessageEditsToRuntime, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
 import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
+import { BOARD_KNOWLEDGE, type BoardRules, seatKnowledge } from "./board-knowledge.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { lastResults } from "./last-results.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
@@ -162,7 +163,7 @@ import { NAMES_TOKENS, namesKeeper } from "./names-stick.js";
 import { renameSecondEthan } from "./two-ethans.js";
 import { ensureV2Looks, jobMoved, seenV2Change, stickLooks } from "./stick-v2.js";
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
-import { LOCALE_TABLE_SQL, readLocale } from "./company-locale.js";
+import { LOCALE_TABLE_SQL, readLocale, UNKNOWN_LOCALE } from "./company-locale.js";
 import { feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
 import { saveStickToken, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
@@ -2814,7 +2815,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             startStick: (stick, prompt) => boardSys(() => store.startStick(stick, prompt)),
             postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
             onboarding,
-            opportunities: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
+            business: async (lead) => lead.spaceId !== (await hubTeamSpace(sql)),
+            knowledge: async (lead, sitting) => {
+              const version = platformSkills.active(BOARD_KNOWLEDGE);
+              const locale = await readLocale(sql, lead.id).catch(() => UNKNOWN_LOCALE);
+              await platformSkills
+                .made(BOARD_KNOWLEDGE, version.version, { spaceId: lead.spaceId, botId: lead.id, threadId: "" }, `${sitting.board} sitting ${sitting.id}`)
+                .catch((error) => logger.error("board knowledge: version not noted", error));
+              return (seat) => seatKnowledge(version.rules as BoardRules, sitting.board, seat, locale);
+            },
+            // Twice: a pass that was already under way when the members were made doesn't know them. The second one
+            // finds nothing left to do otherwise.
+            accounts: async () => {
+              await ensureAccounts();
+              await ensureAccounts();
+            },
             investors: async (lead) => {
               const token = (await stickToken(sql, lead.id, secret)) ?? readSecret(`pulsar_token_${lead.id}`, dir);
               const res = await fetchForSite(await pulsarSiteForStick(sql, lead.id))(`${pulsarUrl}${GATEWAY_PATH}`, {
