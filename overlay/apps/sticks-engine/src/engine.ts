@@ -72,7 +72,7 @@ import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
-import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
+import { approvedPlugins, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
@@ -129,7 +129,7 @@ import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
-import { pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
+import { DOCUMENTS_AREA, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
@@ -2496,7 +2496,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
   }
 
-  // Pulsar plugins (Ray 11-21): one plugin per Pulsar area, seeded as drafts for the admin to approve. The proxy
+  // Pulsar plugins (Ray 11-21): one plugin per Pulsar area, on for every business whose plan has them. The proxy
   // calls Pulsar's /api/resource at STICKS_PULSAR_URL (in the same container) Ray 11-22: each Stick is its own
   // Pulsar user with its own role, so the call uses that Stick's token (pulsar_token_<stick>), never a shared
   // account. The person who asked or approved goes along as X-Requested-By for Pulsar's record trail.
@@ -2505,7 +2505,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const pulsarUrl = env.STICKS_PULSAR_URL?.trim().replace(/\/+$/, "");
     const secret = engineSecretFrom(dir);
     if (engineUrl && /^https:\/\//.test(engineUrl) && pulsarUrl && secret) {
-      await seedPulsarPlugins(sqlDraftRepository(sql), engineUrl);
       await sql(STICK_TOKENS_TABLE_SQL, []);
       await sql(LOCALE_TABLE_SQL, []);
       await sql(HARNESS_EVENTS_TABLE_SQL, []);
@@ -2582,6 +2581,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           job: { tenant: site ?? `stick:${stick}`, plan: features.operator || features.assign_people ? "team" : "standard" },
           helper: helperFromEnv(env),
         });
+      /** A file on the Stick's own computer. The helper keeps reads inside that Stick's folder. */
+      const readOnComputer = (stick: string) => async (path: string) => {
+        const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
+        const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
+        return new Uint8Array(Buffer.from(got.base64, "base64"));
+      };
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -2593,14 +2598,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const r = mapCall(c.req.param("op"), c.req.method, new URL(c.req.url).searchParams, body);
           const stick = c.req.header("x-sticks-stick") ?? "";
           if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
-          // Email attachments are paths on the Stick's own computer: read them there (the helper keeps reads inside
-          // the Stick's folder) and send the bytes on to Pulsar, which attaches them.
+          // Email attachments are paths on the Stick's own computer: read them there and send the bytes on to Pulsar,
+          // which attaches them.
           if (plugin === EMAIL_PLUGIN_NAME && Array.isArray(r.payload.attachments)) {
-            const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
-            r.payload.attachments = await loadAttachments(r.payload.attachments as string[], async (path) => {
-              const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
-              return new Uint8Array(Buffer.from(got.base64, "base64"));
-            });
+            r.payload.attachments = await loadAttachments(r.payload.attachments as string[], readOnComputer(stick));
           }
           const requestedBy = c.req.header("x-sticks-requested-by");
           let token = await stickToken(sql, stick, secret);
@@ -3264,7 +3265,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         try {
           const body = c.req.method === "GET" ? {} : ((await c.req.json().catch(() => ({}))) as Record<string, unknown>);
-          const r = pulsarRequest(c.req.param("area"), c.req.param("op"), new URL(c.req.url).searchParams, body);
+          let r = pulsarRequest(c.req.param("area"), c.req.param("op"), new URL(c.req.url).searchParams, body);
           const stick = c.req.header("x-sticks-stick") ?? "";
           if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
           const requestedBy = c.req.header("x-sticks-requested-by");
@@ -3289,7 +3290,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           } else if (!pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
           // A new Stick opens only what its owner said yes to (record-access.ts); Pulsar holds the same rights.
           if (accessApproval) {
-            const doctype = c.req.method === "GET" ? new URL(c.req.url).searchParams.get("doctype") : body.doctype;
+            // Pulsar reads documents for whoever may change invoices (core parsers_api.py): the owner's yes to that.
+            const doctype = c.req.param("area") === DOCUMENTS_AREA ? "Purchase Invoice" : c.req.method === "GET" ? new URL(c.req.url).searchParams.get("doctype") : body.doctype;
             const verdict = await mayOpen(sql, stick, String(doctype ?? ""), c.req.param("op"));
             if (!verdict.ok) return c.json({ error: verdict.message }, 403);
           }
@@ -3297,6 +3299,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const homeCall = appGateway ? await appGateway(stick, requestedBy || undefined).catch(() => undefined) : undefined;
           if (homeCall && (await pausedProviders(site ?? stick, homeCall)).includes(pluginName(c.req.param("area")))) {
             return c.json({ error: "This part is paused: the company uses another app for this job." }, 409);
+          }
+          if (c.req.param("area") === DOCUMENTS_AREA && c.req.param("op") === "parse") {
+            r = pulsarRequest(DOCUMENTS_AREA, "parse", new URLSearchParams(), await withDocument(body, readOnComputer(stick)));
           }
           const res = await fetchForSite(site)(`${pulsarUrl}${r.path}`, {
             method: r.method,
@@ -3588,14 +3593,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (person) extra.push(...[...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)].filter((tool) => !person.covers(tool)));
     // Nor does it start work that would go on after the owner switches it off (patch 0096).
     if (person) extra.push(...NEW_WORK_TOOLS.filter((tool) => !person.covers(tool)));
-    // Nobody's mailbox can be waited in: Gmail is not connected and the other mailboxes are not switched on here.
-    if (extra.includes("gmail_search") && !approved.has(EMAIL_PLUGIN_NAME)) extra.push("track_email");
     // B-BBEE is South African law: a business whose country is known to be another one never sees the tool.
     const country = valid ? (await readLocale(sql, stick).catch(() => undefined))?.country : undefined;
     if (country && country !== "ZA") extra.push("bbbee_affidavit");
-    // The tender tools come with the plan: a business without them is not offered tools that would only refuse.
+    // What the plan leaves out is not offered: such tools would only refuse.
     const site = valid ? await pulsarSiteForStick(sql, stick).catch(() => undefined) : undefined;
-    if (site && !pluginAllowed(await readSitePlan(sql, site), TENDERS_PLUGIN_NAME)) approved.delete(TENDERS_PLUGIN_NAME);
+    if (site) {
+      const plan = await readSitePlan(sql, site);
+      extra.push(...PLAN_PLUGINS.filter((plugin) => !pluginAllowed(plan, plugin)).flatMap(toolsOf));
+    }
+    // Nobody's mailbox can be waited in: neither Gmail nor another one is connected.
+    if (extra.includes("gmail_search") && extra.includes("email_search")) extra.push("track_email");
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];

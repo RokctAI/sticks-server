@@ -253,7 +253,6 @@ describe("a chief of staff reads every new email only when the mailbox's owner s
 
   it("another mailbox has a switch of its own", async () => {
     connected.add("acme.usesticks.com email ann@acme.co");
-    await handles.sql(`UPDATE plugin_draft SET status = 'approved' WHERE name = 'email'`, []);
     expect((await theSwitch("acme Ann@acme.co", undefined, "email")).body).toEqual({ available: true, on: false });
     expect((await theSwitch("acme Ann@acme.co", undefined, "xero")).status).toBe(400);
     expect((await theSwitch("acme Ann@acme.co", true, "email")).body).toEqual({ available: true, on: true });
@@ -266,7 +265,6 @@ describe("a chief of staff reads every new email only when the mailbox's owner s
     expect(await offered(chief.acme!, run)).toEqual([]);
     expect((await rowOf("acme", "Ann@acme.co"))?.state).toBe("on");
     connected.delete("acme.usesticks.com email ann@acme.co");
-    await handles.sql(`UPDATE plugin_draft SET status = 'draft' WHERE name = 'email'`, []);
     opened = [];
   });
 

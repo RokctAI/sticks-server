@@ -29,6 +29,7 @@ export function pluginName(area: string): string {
  * Types: "statement" (the bank's own PDF only), "receipt" and "invoice" (PDF or photo, read by our OCR service). It rides the one gateway (cmd api.documents.parse). Pulsar answers 403 unless the
  * Stick's Pulsar account has a finance or lending role (Accounts User/Manager, Loan Manager), so other Sticks
  * cannot use it even when the plugin is on. Nothing is stored: the Stick shows the fields for the person to check.
+ * The Stick names the file by its path on its own computer; the engine reads it there (withDocument).
  */
 export const DOCUMENTS_AREA = "documents";
 export const DOCUMENT_TYPES = ["statement", "receipt", "invoice"] as const;
@@ -55,10 +56,8 @@ export function documentsPluginDocument(engineUrl: string): unknown {
                   required: ["type"],
                   properties: {
                     type: { type: "string", enum: [...DOCUMENT_TYPES] },
-                    file_base64: { type: "string", description: "The file, base64" },
-                    kind: { type: "string", enum: ["pdf", "image"], description: "What the file is" },
+                    file: { type: "string", description: "The file's path on the Stick's own computer" },
                     text: { type: "string", description: "Text already read from the document, instead of a file" },
-                    file_name: { type: "string" },
                   },
                 },
               },
@@ -95,7 +94,7 @@ function documentsRequest(op: string, body: Record<string, unknown>, query?: URL
   const type = String(body.type ?? "");
   if (!(DOCUMENT_TYPES as readonly string[]).includes(type)) throw new PulsarProxyError("unknown document type", 400);
   const payload: Record<string, unknown> = { type };
-  for (const k of ["file_base64", "kind", "text", "file_name"]) if (body[k] !== undefined) payload[k] = body[k];
+  for (const k of ["file_base64", "kind", "text"]) if (body[k] !== undefined) payload[k] = body[k];
   return gatewayCall("api.documents.parse", payload);
 }
 
@@ -137,13 +136,6 @@ export function areaPluginDocument(area: string, engineUrl: string): unknown {
     },
   };
 }
-
-/**
- * Areas whose plugin has passed its live check (a real model calls it against a real Pulsar; Ray 11-21: each
- * plugin needs a test, except the GitHub plugin). Only these are seeded for an admin to switch on. An area is
- * added here only with the run that proved it, named in docs/tasks/pulsar-plugins.md.
- */
-export const TESTED_AREAS: readonly string[] = [];
 
 export class PulsarProxyError extends Error {
   constructor(message: string, readonly status: 400 | 403 | 404) {

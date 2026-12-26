@@ -15,11 +15,13 @@ import {
   approvedPlugins,
   findOperation,
   hiddenStickTools,
+  PLAN_PLUGINS,
   PULSAR_TOOL_AREAS,
   pluginOn,
   STICK_TOOLS,
   StickToolError,
   stickToolRequest,
+  toolsOf,
 } from "./stick-tools.js";
 
 const ids = { stickId: "stick_1", threadId: "thread_1" };
@@ -92,6 +94,20 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     expect(seen).toBeGreaterThan(20); // it does find them
   });
 
+  it("another mailbox sends, unsubscribes and moves only with a person's yes, whatever the approval mode; reading asks nothing", () => {
+    for (const name of ["email_send", "email_unsubscribe", "email_move"]) {
+      expect(toolAsksInEveryMode(name), name).toBe(true);
+      expect(toolAllowsStandingApproval(name), name).toBe(false);
+    }
+    for (const name of [...toolsOf("email"), ...toolsOf("pulsar-documents")]) {
+      const entry = STICK_TOOLS.get(name)!;
+      const writes = findOperation(entry.document("https://engine.local"), name)!.method === "POST";
+      // documents_parse is a POST because it carries a file; it saves nothing.
+      expect(toolRequiresApproval(name, false), name).toBe(writes && name !== "documents_parse");
+      expect(toolResultTaintsRun(name), name).toBe(true);
+    }
+  });
+
   it("the tender plan runs without a card, and the final Submit asks the owner whatever the approval mode (Ray 2026-12-06)", () => {
     const tasks = [{ id: "a", subject: "Fill in the forms" }];
     expect(stickToolRequest("tenders_plan", { slug: "road", kind: "grant", tasks, stick_id: "other" }, ids, new Set(["tenders"]))).toEqual({
@@ -138,9 +154,9 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     expect(() => stickToolRequest("get_record_answer", { requestId: "../calc" }, ids, none)).toThrow(StickToolError);
   });
 
-  it("admin plugins stay off until approved in plugin_draft, and their tools are hidden", () => {
+  it("a plugin that is not approved in plugin_draft stays off, and its tools are hidden", () => {
     expect(() => stickToolRequest("email_send", { to: "a@b.c", subject: "s", body: "b" }, ids, none)).toThrow(/not switched on/);
-    expect(hiddenStickTools(none)).toEqual(expect.arrayContaining(["email_send", "tenders_prefs", "documents_parse"]));
+    expect(hiddenStickTools(none)).toEqual(expect.arrayContaining(["email_send", "tenders_prefs"]));
     // pulsar_find stays: every Stick reads the Plan On A Page (plan-editor.ts).
     expect(hiddenStickTools(none)).not.toContain("pulsar_find");
     const on = new Set(["email", "tenders"]);
@@ -188,6 +204,10 @@ describe("Pulsar SDK plugins are on by default", () => {
   it("treats pulsar-crm and pulsar-accounts as on with no approval", () => {
     expect(pluginOn("pulsar-crm", new Set())).toBe(true);
     expect(pluginOn("pulsar-accounts", new Set())).toBe(true);
+    // The document reader was never stored, so nobody could have approved it (agent queue item 1011).
+    expect(pluginOn("pulsar-documents", new Set())).toBe(true);
+    expect(hiddenStickTools(new Set())).not.toContain("documents_parse");
+    expect(PLAN_PLUGINS.map((plugin) => toolsOf(plugin).length > 0)).toEqual(PLAN_PLUGINS.map(() => true));
     expect(pluginOn("github", new Set())).toBe(false);
   });
 });

@@ -1,7 +1,9 @@
 # Pulsar plugins (Ray 11-21: every part of Pulsar reachable from Rakazo by plugin)
 
 - `pulsar-plugins.ts`: one plugin per area (`PULSAR_AREAS`: crm, selling, accounts, stock, hr, projects). Each has five tools: find and get (read-only), and create, update and submit (each write asks the owner, by upstream's approval rule).
-- Seeded at boot as drafts (`pulsar-<area>`). Nothing is callable until a tenant admin approves the area, so approving an area is the switch.
+- On for every business that runs Pulsar and whose plan has the area (Ray 2026-12-15); nothing is stored or approved for them.
+- Documents (`pulsar-documents`) is one of them: `documents_parse` reads a bank statement, receipt or supplier invoice a person uploaded. The Stick gives the file's path on its own computer, the engine reads it there (`withDocument`) and Pulsar's parser answers. Only a Stick that may change invoices and payments; nothing is saved. Until 2026-12-26 no Stick had these tools (agent queue item 1011).
+- Another mailbox (`email-plugin.ts`) is on from the start too, and offered only to a run whose person connected one. Reading asks nothing; sending, unsubscribing and moving ask each time, in every approval mode (patch 0120).
 - Proxy `/internal/pulsar/:area/:op`: it only touches that area's record types. It calls Pulsar's `/api/resource` at `STICKS_PULSAR_URL` (inside the same container) with the calling Stick's own token (see Stick accounts). That Stick user's roles in Pulsar decide what is visible. Only the engine secret is accepted (Stick runs); a person's session, guest or not, gets 401.
 - Callers: Stick runs (the plugin tools), and the call rules' contact check. The CRM area is the first one used, for calls (Contact, Lead, Customer).
 - Not yet: the live end-to-end check (a real model calls the CRM plugin against a real Pulsar), to come as a manual workflow like `live-tool-use.yml`.

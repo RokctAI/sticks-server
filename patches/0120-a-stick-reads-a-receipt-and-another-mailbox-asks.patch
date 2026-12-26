@@ -1,0 +1,117 @@
+From eaa5f8040643b1656f5d26990b3bee92e39d3e29 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 00:11:29 +0000
+Subject: [PATCH] Sticks: a Stick reads an uploaded receipt, and another
+ mailbox always asks
+
+Sticks: the tools for a mailbox other than Gmail or Microsoft 365 (email_*) and for reading documents (documents_*) were
+never given to a Stick (agent queue item 1011). They come with this change, so three things had to hold first:
+
+- documents_parse takes the file's path on the Stick's computer. It asked the model for the whole file as base64, which
+  no model can write. A path is also all a Stick knows of what a person attached.
+- Attachments are copied to the Stick's computer when a tool first needs it, so documents_parse, and email_send with
+  attachments, start the computer before the Sticks engine reads the file there.
+- email_send, email_unsubscribe and email_move ask in every approval mode, "Never ask" and a standing rule included: a
+  Stick could not do any of this before, and gets it with a person's yes each time.
+---
+ .../src/runs/tools/run-tools-sticks.ts        | 27 ++++++++++++++++++-
+ .../tools/builtin-sticks.tool-definition.ts   |  6 ++---
+ packages/core/src/runs/action-approval.ts     |  4 +++
+ 3 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+index c7cd2b2..3f12265 100644
+--- a/packages/adapters/src/runs/tools/run-tools-sticks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+@@ -4,6 +4,7 @@
+ import { readFile } from "node:fs/promises";
+ import { join } from "node:path";
+ import { STICKS_TOOL_NAMES } from "@rakazo/contracts";
++import { resolveBotWorkspacePath } from "../../computers/screens/computer-support.js";
+ import type { RunContext } from "../assembly/run-context.js";
+ import type { ToolHandler, ToolHandlers } from "./run-tool-gate.js";
+ import { EMAIL_FILE_TOOLS, filePicturesResult } from "./run-tools-file-pictures.js";
+@@ -39,11 +40,35 @@ export async function hiddenSticksTools(stickId: string, runId: string, someoneE
+   }
+ }
+ 
++/** Sticks (patch 0120): the argument of a tool in which the Stick names files on its own computer. */
++const OWN_FILES: Readonly<Record<string, string>> = { documents_parse: "file", email_send: "attachments" };
++
++/**
++ * Sticks (patch 0120): what a person attached to the chat is copied to the Stick's computer only when a tool first needs
++ * the computer. The Sticks engine reads the files these calls name there, so the computer comes first, and the paths are
++ * made what every other file tool makes of them.
++ */
++async function withOwnFiles(ctx: RunContext, name: string, args: unknown): Promise<{ args: unknown } | { error: string }> {
++  const field = OWN_FILES[name];
++  const named = field && args && typeof args === "object" ? (args as Record<string, unknown>)[field] : undefined;
++  if (!field || !named || (Array.isArray(named) && !named.length)) return { args };
++  if (!ctx.computer.available) return { error: "You have no computer here to read the file from. Nothing was done." };
++  await ctx.computer.get("tool", name);
++  try {
++    const path = (p: unknown) => (typeof p === "string" ? resolveBotWorkspacePath(ctx.computer.mode, ctx.bot.id, p) : p);
++    return { args: { ...(args as Record<string, unknown>), [field]: Array.isArray(named) ? named.map(path) : path(named) } };
++  } catch {
++    return { error: "That is not a file on your computer. Nothing was done." };
++  }
++}
++
+ const sticksTool =
+   (name: string): ToolHandler =>
+   async (ctx, call) => {
+     const secret = await sticksEngineSecret();
+     if (!secret) return call.finish({ error: "This tool is not set up on this server. Nothing was done." });
++    const ready = await withOwnFiles(ctx, name, call.args);
++    if ("error" in ready) return call.finish(ready);
+     try {
+       const res = await fetch(`${engineBase()}/internal/stick-tools/call`, {
+         method: "POST",
+@@ -54,7 +79,7 @@ const sticksTool =
+           run_id: ctx.runId,
+           someone_else: ctx.source.messagingChannelRun,
+           tool: name,
+-          args: call.args ?? {},
++          args: ready.args ?? {},
+         }),
+         signal: AbortSignal.timeout(60_000),
+       });
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 8f18a1f..018cb09 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -374,14 +374,12 @@ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "documents_parse",
+     description:
+-      "Read a document the person uploaded (a bank statement PDF, or a receipt or supplier invoice as a PDF or photo) and return the fields and rows found, for them to check. error \"queued\" with read_id: tell the person and ask documents_result later. retake true with hints: say the hint in your own friendly words and ask for a new photo.",
++      "Read a document the person uploaded (a bank statement PDF, or a receipt or supplier invoice as a PDF or photo) and return the fields and rows found, for them to check. Nothing is saved. error \"queued\" with read_id: tell the person and ask documents_result later. retake true with hints: say the hint in your own friendly words and ask for a new photo.",
+     inputSchema: obj(
+       {
+         type: { type: "string", enum: ["statement", "receipt", "invoice"] },
+-        file_base64: str("The file, base64"),
+-        kind: { type: "string", enum: ["pdf", "image"], description: "What the file is" },
++        file: str("The file's path on your computer, as the chat gave it"),
+         text: str("Text already read from the document, instead of a file"),
+-        file_name: str(),
+       },
+       ["type"],
+     ),
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 334ecf6..d168bc2 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -145,6 +145,10 @@ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set([
+   "switch_on_automation",
+   // Sticks (patch 0119): a tender's final Submit is the owner's alone, each time (Ray 2026-12-06).
+   "tenders_submit",
++  // Sticks (patch 0120): what leaves or changes a person's own mailbox (any but Gmail and Microsoft 365).
++  "email_send",
++  "email_unsubscribe",
++  "email_move",
+ ]);
+ const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
+   // Permanent: the owner sees the exact address before it is theirs for good.
+-- 
+2.43.0
+
