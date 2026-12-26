@@ -20,7 +20,7 @@
 import { type BackgroundJob, connectionCleanupJob } from "../../../packages/adapter-kit/src/index.ts";
 import { forgetSender } from "./job-feedback.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { engineUserId, nameIsFree, type Tenant } from "./tenants.js";
+import { engineUserId, nameIsFree, ownsPlatform, type Tenant } from "./tenants.js";
 
 export class AccountDeleteRefused extends Error {}
 
@@ -34,8 +34,9 @@ type ConnectionRow = { spaceId: string; connectorId: string; provider: string; p
 /** The engine's id for a person who may be put out; refuses the hub admin and another tenant's ids. */
 function leaverId(tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">, pulsarUser: string): string {
   if (!pulsarUser || pulsarUser.includes("/")) throw new AccountDeleteRefused("bad user");
-  if (tenant.platform && pulsarUser === "Administrator") throw new AccountDeleteRefused("hub_admin_cannot_delete");
-  return engineUserId(tenant, pulsarUser);
+  const id = engineUserId(tenant, pulsarUser);
+  if (ownsPlatform(tenant, id)) throw new AccountDeleteRefused("hub_admin_cannot_delete");
+  return id;
 }
 
 /** Their sessions, place and the links that work without a session. */

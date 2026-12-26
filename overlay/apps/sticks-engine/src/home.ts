@@ -190,6 +190,7 @@ export async function openTasks(prisma: PrismaClient, spaceIds: string[]): Promi
   return { open: rows.reduce((sum, r) => sum + r._count._all, 0), doing: count("doing") };
 }
 
+/** `platform`: this is the platform's own owner (tenants.ts ownsPlatform). */
 export type HomePerson = { userId: string; org: string; role: string | null; platform: boolean };
 export type HomeDeps = { prisma: PrismaClient; query: SqlQuery; metered: boolean; asSystem: <T>(fn: () => Promise<T>) => Promise<T> };
 

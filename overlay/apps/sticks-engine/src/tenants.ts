@@ -173,6 +173,15 @@ export async function nameIsFree(query: SqlQuery, t: Pick<Tenant, "userPrefix" |
 }
 
 /**
+ * Whether this engine user is the platform's own owner. Pulsar names only them "Administrator" in the platform's own
+ * business (core pulsar.engine_registration `_engine_person`), so anybody else who gets the owner's role there is not
+ * (agent queue item 385), and an "Administrator" of another business isn't either.
+ */
+export function ownsPlatform(t: Pick<Tenant, "platform" | "userPrefix" | "legacy">, userId: string): boolean {
+  return t.platform && userId === engineUserId(t, "Administrator");
+}
+
+/**
  * Whether a newly registering tenant is the platform's own: one of its names, and no platform tenant yet. Under one of
  * those names while another tenant already is the platform's own (the hub before its rename), it is refused, so the
  * hub's Sticks never end up beside a second, empty Sticks Platforms space.

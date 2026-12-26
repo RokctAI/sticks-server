@@ -160,7 +160,7 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     await start();
     await registerTenant(handles.sql, { tenant: "hub", site: HUB, company: "Sticks", publicKey: publicRaw });
     await registerTenant(handles.sql, { tenant: "acme", site: ACME, company: "Acme", publicKey: publicRaw });
-    await signIn("hub", HUB, "ray@usesticks.com");
+    await signIn("hub", HUB, "Administrator");
     sticks.lead = await by("spawnKey", LEAD_SPAWN_KEY);
     sticks.senior = await by("spawnKey", SENIOR_CHIEF_SPAWN_KEY);
     await handles.sql(TENDER_ASKS_TABLE_SQL, []);
