@@ -61,6 +61,15 @@ export const RENAMED_TENANTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tena
   renamed_at timestamptz NOT NULL DEFAULT now()
 )`;
 
+// Accounts that were deleted (account-delete.ts; agent queue item 1130). An engine user id holds the name a person signs in
+// with, their email, and what a deleted person made (Sticks, chats, routines) keeps that id. Somebody who signs up later
+// with the same email is somebody else, so they get an id of their own: "<user_prefix>/#<times>/<name>" (engineUserId).
+export const FORMER_PEOPLE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_former_people (
+  first_id text PRIMARY KEY,
+  times int NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+)`;
+
 const ensuredTables = new WeakMap<SqlQuery, Promise<void>>();
 /** The tenant tables with their later columns, made once per query function; a failed run is tried again next call. */
 export function ensureTenantsTable(query: SqlQuery): Promise<void> {
@@ -70,6 +79,7 @@ export function ensureTenantsTable(query: SqlQuery): Promise<void> {
       await query(TENANTS_TABLE_SQL, []);
       for (const statement of TENANTS_COLUMNS_SQL) await query(statement, []);
       await query(RENAMED_TENANTS_TABLE_SQL, []);
+      await query(FORMER_PEOPLE_TABLE_SQL, []);
     })().catch((error) => {
       ensuredTables.delete(query);
       throw error;
@@ -105,12 +115,18 @@ const remember = (t: Tenant) => {
   return t;
 };
 
-/** Fills the in-memory list from the database; called once at start. */
+/** How many accounts of a name were deleted, by the id the first of them had. In memory like the tenants, for engineUserId. */
+const former = new Map<string, number>();
+
+/** Fills the in-memory lists from the database; called once at start. */
 export async function loadTenants(query: SqlQuery): Promise<number> {
   await ensureTenantsTable(query);
   const rows = (await query(`SELECT * FROM sticks_tenants`, [])) as Array<Record<string, unknown>>;
   bySite.clear();
   for (const r of rows) remember(toTenant(r));
+  const gone = (await query(`SELECT first_id, times FROM sticks_former_people`, [])) as Array<{ first_id: string; times: number }>;
+  former.clear();
+  for (const g of gone) former.set(g.first_id, g.times);
   return bySite.size;
 }
 
@@ -131,9 +147,29 @@ function toTenant(r: Record<string, unknown>): Tenant {
 
 /** The user id inside the engine. Two tenants can both have "Administrator", so ids carry the tenant's user prefix
  *  (its name at registration, kept when it is renamed); the original single tenant keeps plain ids so its existing
- *  users, chats and Sticks stay theirs. */
+ *  users, chats and Sticks stay theirs. Somebody whose name a deleted account had gets the next free id
+ *  (FORMER_PEOPLE_TABLE_SQL). A Pulsar name holds no "/", so the number before it is never part of a name. */
 export function engineUserId(t: Pick<Tenant, "userPrefix" | "legacy">, pulsarUser: string): string {
-  return t.legacy ? pulsarUser : `${t.userPrefix}/${pulsarUser}`;
+  const times = former.get(firstId(t, pulsarUser));
+  const name = times ? `#${times}/${pulsarUser}` : pulsarUser;
+  return t.legacy ? name : `${t.userPrefix}/${name}`;
+}
+
+const firstId = (t: Pick<Tenant, "userPrefix" | "legacy">, pulsarUser: string) => (t.legacy ? pulsarUser : `${t.userPrefix}/${pulsarUser}`);
+
+/** SQL: an engine user id, or what follows its tenant's prefix, without the number of engineUserId. */
+export const withoutTimesSql = (id: string) => `regexp_replace(${id}, '^#[0-9]+/', '')`;
+
+/** The account of this name is deleted: whoever has the name next is somebody else. */
+export async function nameIsFree(query: SqlQuery, t: Pick<Tenant, "userPrefix" | "legacy">, pulsarUser: string): Promise<void> {
+  await ensureTenantsTable(query);
+  const id = firstId(t, pulsarUser);
+  const [now] = (await query(
+    `INSERT INTO sticks_former_people (first_id, times) VALUES ($1, 1)
+     ON CONFLICT (first_id) DO UPDATE SET times = sticks_former_people.times + 1, updated_at = now() RETURNING times`,
+    [id],
+  )) as Array<{ times: number }>;
+  former.set(id, now?.times ?? (former.get(id) ?? 0) + 1);
 }
 
 /**

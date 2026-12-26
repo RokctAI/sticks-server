@@ -8,7 +8,7 @@
 // - pulsarNameFor: one person, for one Stick. Nobody when they are not in the Stick's own business any more.
 // - askerOfRun: the person who asked for a run, or nobody when that is someone else or cannot be told.
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { ensureTenantsTable } from "./tenants.js";
+import { ensureTenantsTable, withoutTimesSql } from "./tenants.js";
 
 /** Plain-id users that are no one in Pulsar: a sign-up's stand-in, a lesson's people, an emptied deleted account. */
 const NOBODY_DOMAINS = ["onboarding.sticks.invalid", "lesson.sticks.invalid", "deleted.sticks.invalid"];
@@ -19,13 +19,16 @@ const NOBODY_DOMAINS = ["onboarding.sticks.invalid", "lesson.sticks.invalid", "d
  *   Sticks Platforms and the one-tenant setup only, never in a business.
  * - A tenant's user is "<user_prefix>/<name>"; any other id in that tenant is a stand-in, never a person.
  * - The one-tenant setup keeps plain ids.
+ * - A deleted account is nobody, though what it made keeps its id: its email may be somebody else's by now (agent queue
+ *   item 1130).
  */
 export function pulsarNameSql(u: string, t: string): string {
   return `CASE
+    WHEN ${u}.email LIKE '%@deleted.sticks.invalid' THEN NULL
     WHEN ${u}.email NOT LIKE '%.sticks.invalid' AND (${t}.org_id IS NULL OR ${t}.legacy OR ${t}.platform) THEN lower(${u}.email)
     WHEN ${t}.org_id IS NOT NULL AND NOT ${t}.legacy THEN
-      CASE WHEN starts_with(${u}.id, ${t}.user_prefix || '/') THEN substr(${u}.id, length(${t}.user_prefix) + 2) END
-    WHEN position('/' in ${u}.id) = 0 AND split_part(${u}.email, '@', 2) NOT IN (${NOBODY_DOMAINS.map((d) => `'${d}'`).join(", ")}) THEN ${u}.id
+      CASE WHEN starts_with(${u}.id, ${t}.user_prefix || '/') THEN ${withoutTimesSql(`substr(${u}.id, length(${t}.user_prefix) + 2)`)} END
+    WHEN position('/' in ${withoutTimesSql(`${u}.id`)}) = 0 AND split_part(${u}.email, '@', 2) NOT IN (${NOBODY_DOMAINS.map((d) => `'${d}'`).join(", ")}) THEN ${withoutTimesSql(`${u}.id`)}
   END`;
 }
 

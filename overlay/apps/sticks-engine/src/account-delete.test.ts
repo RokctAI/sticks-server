@@ -1,22 +1,26 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
+import { engineUserId, loadTenants } from "./tenants.js";
 
 const APPS = [
   { spaceId: "s1", connectorId: "composio", provider: "github", providerRef: "acct_1" },
   { spaceId: "s1", connectorId: "composio", provider: "notion", providerRef: "notion" },
 ];
 
-function db(opts: { exists?: boolean; fkBlocks?: boolean; apps?: unknown[] } = {}) {
+function db(opts: { exists?: boolean; fkBlocks?: boolean; apps?: unknown[]; made?: boolean } = {}) {
   const calls: Array<{ sql: string; values: unknown[] }> = [];
   const query = async (sql: string, values: unknown[] = []) => {
     calls.push({ sql, values });
     if (sql.startsWith("SELECT 1 FROM \"user\"")) return opts.exists === false ? [] : [{}];
     if (sql.includes("FROM connections") && sql.startsWith("SELECT")) return opts.apps ?? [];
+    if (sql.startsWith("SELECT 1 FROM bots")) return opts.made ? [{}] : [];
     if (sql.startsWith("DELETE FROM \"user\"") && opts.fkBlocks) throw new Error("foreign key");
     return [];
   };
   return { calls, query };
 }
+
+beforeEach(async () => void (await loadTenants(db().query))); // no name had a deleted account yet
 
 describe("delete account in the engine (Ray 2026-12-12)", () => {
   it("drops sessions, memberships, guest marker, sign-in accounts and the user row", async () => {
@@ -32,7 +36,7 @@ describe("delete account in the engine (Ray 2026-12-12)", () => {
   it("empties the user row when other rows still name it", async () => {
     const d = db({ fkBlocks: true });
     expect(await deleteEngineAccount(d.query, { userPrefix: "acme", legacy: false, platform: false }, "jo")).toEqual({ deleted: false, emptied: true });
-    expect(d.calls.at(-1)!.sql).toContain('UPDATE "user"');
+    expect(d.calls.filter((c) => !c.sql.includes("sticks_")).at(-1)!.sql).toContain('UPDATE "user"');
     expect(d.calls.map((c) => c.sql)).toContain('DELETE FROM secrets WHERE "userId" = $1');
   });
 
@@ -52,6 +56,21 @@ describe("delete account in the engine (Ray 2026-12-12)", () => {
     ]);
     const broken = async () => { throw new Error("queue down"); };
     expect(await deleteEngineAccount(db({ apps: APPS }).query, { userPrefix: "acme", legacy: false, platform: false }, "jo", broken)).toEqual({ deleted: true, emptied: false });
+  });
+
+  it("gives whoever has the name next an id of their own, also when the first try stopped half way", async () => {
+    const acme = { userPrefix: "acme", legacy: false, platform: false };
+    const ids = () => [engineUserId(acme, "jo"), engineUserId({ ...acme, userPrefix: "globex" }, "jo"), engineUserId(acme, "bo")];
+    expect(ids()).toEqual(["acme/jo", "globex/jo", "acme/bo"]);
+    await deleteEngineAccount(db().query, acme, "jo");
+    expect(ids()).toEqual(["acme/#1/jo", "globex/jo", "acme/bo"]);
+    await deleteEngineAccount(db({ exists: false }).query, acme, "jo"); // asked twice, and nothing is left
+    expect(ids()[0]).toBe("acme/#1/jo");
+    await deleteEngineAccount(db({ exists: false, made: true }).query, acme, "bo"); // the row went, then the engine stopped
+    expect(ids()[2]).toBe("acme/#1/bo");
+    const plain = { userPrefix: "acme", legacy: true, platform: false };
+    await deleteEngineAccount(db().query, plain, "jo");
+    expect(engineUserId(plain, "jo")).toBe("#1/jo");
   });
 
   it("refuses the hub admin and user names with a slash; a missing user is a no-op", async () => {

@@ -996,8 +996,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (body.apps === true) await clearAssignmentsOf(sql, body.user, t.spaceId);
         return c.json({ left: true });
       }
+      const id = engineUserId(t, body.user); // before the delete: the next one with this name has another
       const result = await deleteEngineAccount(sql, t, body.user, enqueue);
-      closeAll(engineUserId(t, body.user));
+      closeAll(id);
       await clearAssignmentsOf(sql, body.user, t.spaceId);
       return c.json(result);
     } catch (e) {
