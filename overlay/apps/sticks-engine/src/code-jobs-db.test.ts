@@ -236,6 +236,24 @@ describe("a Stick asks before it works on code", () => {
     expect((await startedAgain()).at(-1)!.prompt).toMatch(/about 100 credits more/);
   });
 
+  it("with no limit it is never closed or asked about, and only the person can pick that", async () => {
+    await tool(await makeRun("lebo"), "github_start_code_job", { ...JOB, credits: 0 });
+    const at = `/internal/code-jobs/${(await newest()).id}`;
+    expect(await newest()).toMatchObject({ credits: 200 });
+    expect((await request("GET", at, as("lebo"))).body.choices).toEqual([100, 200, 500, 0]);
+    for (const credits of [null, "", false]) expect((await request("POST", `${at}/start`, as("lebo"), { credits })).status).toBe(400);
+    expect((await request("POST", `${at}/start`, as("lebo"), { credits: 0 })).status).toBe(200);
+    expect((await startedAgain()).at(-1)!.prompt).toMatch(/no limit on credits/);
+    const run = await makeRun("lebo");
+    await draft(run);
+    await spend(run, 9000);
+    expect((await tool(run, "github_get_checks", { ...JOB, ref: "stick/quotes" })).error).toBeUndefined();
+    expect(sticksTurnSteer(run.id)).toBeFalsy();
+    expect((await request("GET", at, as("lebo"))).body).toMatchObject({ state: "working", credits: 0, used: 9000 });
+    expect(await chat()).not.toContain("Should I go on?");
+    expect((await request("POST", `${at}/stop`, as("lebo"), {})).status).toBe(200);
+  });
+
   it("a run that reads no more GitHub gets a few calls after the limit to say so, then ends", async () => {
     const { run } = await started({ credits: 100 });
     const cards: string[] = [];

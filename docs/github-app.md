@@ -57,7 +57,7 @@ In the app that is Home, their photo, Plugins, then GitHub.
 
 A Stick asks before it works on code (Ray 2026-12-26). `github_list_repos` shows the repos the company gave the App; for
 anything else it calls `github_start_code_job`, which puts one card in its chat: what it wants to do, in which repo,
-whether it may only look or draft a change, and after how many credits it stops (100, 200 or 500). Only the owner or an
+whether it may only look or draft a change, and after how many credits it stops (100, 200, 500, or no limit, which only the person can pick). Only the owner or an
 admin can press Start, and can change all of that first. Code: `code-jobs.ts`; the rules are in `withinJob` (github-app.ts).
 
 - **Before Start** every other GitHub tool refuses, and so does one for another repo than the card's.

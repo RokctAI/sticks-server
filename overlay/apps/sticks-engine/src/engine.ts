@@ -1770,7 +1770,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return { limitUsd: DEFAULT_POLICY.maxSpendPerDay, spentUsd: s.spent, today: s.today, ...(max > 0 ? { rounds: { had: counts ? state.continuesToday : 0, max } } : {}) };
     };
     askAnswerHooks.push((input) => dayLimit.answer(input));
-    sticksTurnSteers.push((run) => dayLimit.steer(run));
+    // Not on a code job: a person started it and set what it may use (code-jobs.ts).
+    sticksTurnSteers.push((run) => (codeJobs?.holds(run.runId) ? undefined : dayLimit.steer(run)));
     runFinishedHooks.push(dayLimit.finished);
     // Per-tenant drain (drain {site}): a follow-up for a tenant being moved is not written or started.
     const orgOfSpace = new Map<string, string>();
