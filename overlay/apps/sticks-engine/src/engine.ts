@@ -1858,20 +1858,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const queued = await secondTryAfterFailure(sql, (runId, at) => handles.jobs.enqueue(routineRetryJob(runId, at)), e);
       if (queued) console.log(JSON.stringify({ msg: "routine second try", bot: e.botId, run: e.runId }));
     });
-    // Number guard (number-guard.ts): a reply with figures nothing allowed gets one follow-up to redo them with the
-    // calculator. What may allow a figure: figure-sources.ts.
+    // Number guard (number-guard.ts): a run that told its person figures nothing allowed gets one follow-up to redo them
+    // with the calculator. What may allow a figure: figure-sources.ts.
     runFinishedHooks.push(async (e) => {
       if (e.outcome !== "completed") return;
       // A helper's result is on its way to the Stick already, so a second try in the helper's chat would reach nobody.
-      // Its figures are looked at when the Stick passes them on.
+      // Its figures are looked at when the Stick passes them on. The same goes for an answer to another Stick.
       if (await read.helperChat(e.threadId)) return;
-      const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const run = await sys(() => figuresOf(handles.prisma, e, instructions, (threadId) => creditsLook.toldIn(threadId)));
+      const run = await sys(() => figuresOf(handles.prisma, e, (threadId) => creditsLook.toldIn(threadId)));
       if (!run || !shouldGuard(...run.asked)) return;
-      const bad = uncalculatedNumbers(run.reply, run.sources, run.passedOn);
+      const inReply = uncalculatedNumbers(run.reply, run.sources, run.passedOn);
+      const onTheWay = uncalculatedNumbers(run.onTheWay, run.sources, run.passedOn).filter((n) => !inReply.includes(n));
+      const bad = [...inReply, ...onTheWay];
       if (!bad.length) return;
-      const helpers = numbersIn(run.passedOn.map((p) => p.text).join(" "));
-      await queueFollowUp(e, run.userId, numberGuardPrompt(bad, bad.filter((n) => helpers.has(Number(n)))), 0);
+      const others = numbersIn(run.passedOn.map((p) => p.text).join(" "));
+      await queueFollowUp(e, run.userId, numberGuardPrompt({ inReply, onTheWay, passedOn: bad.filter((n) => others.has(Number(n))) }), 0);
       await safeRecorder(sql)({ kind: "number_guard", stick: e.botId, thread: e.threadId, run: e.runId, reason: bad.slice(0, 10).join(",") });
       // A reply sent back to redo its figures is no example to learn from (run-examples.ts).
       await dropExample(sql, e.runId).catch(() => {});
