@@ -2,7 +2,7 @@
 
 /**
  * One row per code job a Stick asked for. state: asked (the card waits), working, limit (it used its credits and asks
- * whether to go on), done, stopped or declined. `credits` is what it may use in all; `step` what it is doing now.
+ * whether to go on), done, stopped or declined. `credits` is what it may use in all, 0 without a limit; `step` what it is doing now.
  */
 export const CODE_JOBS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_code_jobs (
   id text PRIMARY KEY,
