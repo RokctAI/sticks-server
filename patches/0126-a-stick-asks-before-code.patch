@@ -1,0 +1,126 @@
+From 779ce251439667e0a0af3430fc4054dcc9eb266b Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 11:46:26 +0000
+Subject: [PATCH] Sticks: a Stick asks before it works on code
+
+github_start_code_job shows a card with Start; github_finish_code_job hands the draft in. The person's Start covers the
+job's own branch, its files and its draft pull request, so those no longer ask one by one: the Sticks engine holds every
+GitHub tool to what was started (Ray 2026-12-26). Issues, comments and a merge still ask each time. Built by Claude Duet.
+---
+ .../tools/builtin-sticks.tool-definition.ts   | 36 +++++++++++++------
+ packages/contracts/src/bots/builtin-tools.ts  |  8 ++---
+ packages/core/src/runs/action-approval.ts     |  6 ++--
+ 3 files changed, 31 insertions(+), 19 deletions(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index b6ac55d..dd1d2a4 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -470,12 +470,26 @@ export const sticksTools: ConnectorTool[] = [
+     inputSchema: obj({ area, doctype: str(), name: str() }, ["area", "doctype", "name"]),
+   },
+   // Sticks (patch 0032): GitHub through the Sticks GitHub App, on the repos the company gave the App. Code, research,
+-  // docs: any repo. Reads run free; every write asks the owner.
+-  { name: "github_list_repos", description: "GitHub: list the repos this company gave Sticks access to; attached: true marks the ones attached to you.", inputSchema: obj({}), readOnly: true },
+-  // Sticks (patch 0033): like a Claude thread, a Stick attaches only the repos it needs; the other github_* tools
+-  // work only on attached repos (Ray 2026-12-07).
+-  { name: "github_attach_repo", description: "GitHub: attach a repo from github_list_repos to yourself, so you can read and work on it.", inputSchema: obj({ owner: str(), repo: str() }, ["owner", "repo"]) },
+-  { name: "github_detach_repo", description: "GitHub: detach a repo you no longer need.", inputSchema: obj({ owner: str(), repo: str() }, ["owner", "repo"]) },
++  // docs: any repo. Sticks (patch 0126): all but the list of repos work only inside a code job a person started on its card.
++  { name: "github_list_repos", description: "GitHub: list the repos this company gave Sticks access to.", inputSchema: obj({}), readOnly: true },
++  {
++    name: "github_start_code_job",
++    description:
++      "GitHub: ask the person whether you may work in one repo, before you read or change anything there. Its card shows what you want to do and has a Start button; you start by yourself once they press it. Every other github_ tool but github_list_repos works only then. Call it as soon as their request needs a repo, never ask in text instead.",
++    inputSchema: obj(
++      {
++        owner: str(),
++        repo: str(),
++        title: str("The job in a few words, as an instruction, in the person's language: Fix the total on your quotes"),
++        question: str("The same as a question to them, in their language: Should I fix the total on your quotes?"),
++        job: str("What is wrong or wanted and what you will do, in one to three plain sentences, in their language, no technical words"),
++        change: { type: "string", enum: ["look", "draft"], description: "look: read only, for a question or advice. draft: make a change they can look at" },
++        credits: { type: "integer", enum: [100, 200, 500], description: "Where you stop and ask again: 100 for a look, 200 for most changes, 500 for a big one" },
++      },
++      ["owner", "repo", "title", "question", "job", "change"],
++    ),
++  },
++  { name: "github_finish_code_job", description: "GitHub: hand in the code job you were working on, once the draft is ready or you found the answer. Its card then shows the result.", inputSchema: obj({ summary: str("What came of it, in one or two plain sentences, in the person's language") }, ["summary"]) },
+   { name: "github_get_repo", description: "GitHub: one repo's details (default branch, description).", inputSchema: obj({ owner: str(), repo: str() }, ["owner", "repo"]), readOnly: true },
+   {
+     name: "github_read_file",
+@@ -485,20 +499,20 @@ export const sticksTools: ConnectorTool[] = [
+   },
+   {
+     name: "github_write_file",
+-    description: "GitHub: create or replace a file with plain text (asks the owner first). To replace a file, pass the sha github_read_file gave.",
+-    inputSchema: obj({ owner: str(), repo: str(), path: str(), content: str("The whole new file, plain text"), message: str("Commit message"), sha: str(), branch: str() }, ["owner", "repo", "path", "content", "message"]),
++    description: "GitHub: create or replace a file with plain text on your code job's branch. To replace a file, pass the sha github_read_file gave.",
++    inputSchema: obj({ owner: str(), repo: str(), path: str(), content: str("The whole new file, plain text"), message: str("What this change does, in plain words in the person's language: the card shows it"), sha: str() }, ["owner", "repo", "path", "content", "message"]),
+   },
+   { name: "github_list_issues", description: "GitHub: list issues.", inputSchema: obj({ owner: str(), repo: str(), state: { type: "string", enum: ["open", "closed", "all"] } }, ["owner", "repo"]), readOnly: true },
+   { name: "github_create_issue", description: "GitHub: open an issue (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), title: str(), body: str() }, ["owner", "repo", "title"]) },
+   { name: "github_get_issue", description: "GitHub: one issue.", inputSchema: obj({ owner: str(), repo: str(), issue_number: str() }, ["owner", "repo", "issue_number"]), readOnly: true },
+   { name: "github_comment_on_issue", description: "GitHub: comment on an issue or pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), issue_number: str(), body: str() }, ["owner", "repo", "issue_number", "body"]) },
+   { name: "github_list_pull_requests", description: "GitHub: list pull requests.", inputSchema: obj({ owner: str(), repo: str(), state: { type: "string", enum: ["open", "closed", "all"] } }, ["owner", "repo"]), readOnly: true },
+-  { name: "github_create_pull_request", description: "GitHub: open a pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), title: str(), head: str("Branch with the changes"), base: str("Branch to merge into"), body: str() }, ["owner", "repo", "title", "head", "base"]) },
++  { name: "github_create_pull_request", description: "GitHub: open the draft pull request of your code job, from its branch.", inputSchema: obj({ owner: str(), repo: str(), title: str(), base: str("Branch to merge into"), body: str() }, ["owner", "repo", "title", "base"]) },
+   { name: "github_get_pull_request", description: "GitHub: one pull request.", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]), readOnly: true },
+   // Sticks (patch 0052): coding jobs. A Stick codes with these only: no builds on its computer; GitHub CI runs them.
+   { name: "github_get_branch", description: "GitHub: a branch and the sha of its latest commit.", inputSchema: obj({ owner: str(), repo: str(), branch: str() }, ["owner", "repo", "branch"]), readOnly: true },
+-  { name: "github_create_branch", description: "GitHub: start a coding job on a new branch (from develop for hub builders; asks the owner first). Code only with github_ tools, never build or test on your computer: write files on the branch, open a PR, fix what github_get_checks shows failing, reply with the link; never merge unless asked.", inputSchema: obj({ owner: str(), repo: str(), branch: str("New branch name"), sha: str("Commit to branch from (github_get_branch)") }, ["owner", "repo", "branch", "sha"]) },
++  { name: "github_create_branch", description: "GitHub: make your code job's one branch (from develop for hub builders). Code only with github_ tools, never build or test on your computer: write files on it, open the pull request, fix what github_get_checks shows failing.", inputSchema: obj({ owner: str(), repo: str(), branch: str("New branch name"), sha: str("Commit to branch from (github_get_branch)") }, ["owner", "repo", "branch", "sha"]) },
+   { name: "github_list_files", description: "GitHub: every file path at a branch or sha (paths only), to find what to read.", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha") }, ["owner", "repo", "ref"]), readOnly: true },
+   { name: "github_get_checks", description: "GitHub: CI checks on a branch or sha (name, status, conclusion, summary).", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha") }, ["owner", "repo", "ref"]), readOnly: true },
+-  { name: "github_merge_pull_request", description: "GitHub: merge a pull request (asks the owner first).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
++  { name: "github_merge_pull_request", description: "GitHub: put the pull request of your own code job live, only when the person says so (asks them once more).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
+ ];
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 271e919..7371a04 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -103,8 +103,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "pulsar_submit",
+   // Sticks (patch 0032): GitHub through the Sticks GitHub App.
+   "github_list_repos",
+-  "github_attach_repo",
+-  "github_detach_repo",
++  "github_start_code_job",
++  "github_finish_code_job",
+   "github_get_repo",
+   "github_read_file",
+   "github_write_file",
+@@ -290,8 +290,8 @@ export const STICKS_TOOL_NAMES = [
+   "pulsar_submit",
+   // Sticks (patch 0032)
+   "github_list_repos",
+-  "github_attach_repo",
+-  "github_detach_repo",
++  "github_start_code_job",
++  "github_finish_code_job",
+   "github_get_repo",
+   "github_read_file",
+   "github_write_file",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 6d28c23..ac181d3 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -128,13 +128,11 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set<string>([
+   "pulsar_submit",
+   // Sticks (patch 0086): the business's VAT number, on the owner's word only.
+   "set_vat_number",
+-  // Sticks (patch 0032): GitHub writes ask the owner each time.
+-  "github_write_file",
++  // Sticks (patch 0126): a code job's own branch, files and draft are covered by the person's Start on its card, which
++  // the engine holds every GitHub tool to. What others read at once, and a merge, still asks each time.
+   "github_create_issue",
+   "github_comment_on_issue",
+-  "github_create_pull_request",
+   "github_merge_pull_request",
+-  "github_create_branch",
+   // Sticks (patch 0040): plugin tools that send, post or change data ask the owner each time.
+   ...STICKS_PLUGIN_WRITE_TOOLS,
+ ]);
+-- 
+2.43.0
+
