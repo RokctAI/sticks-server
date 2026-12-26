@@ -40,18 +40,11 @@ describe("who answers", () => {
   const tier = (provider: string, id: string) => ({ provider, id, family: id });
   const tiers = [tier("cheapai", "tiny"), tier("groq", "small"), tier("anthropic", "haiku")];
 
-  it("is the cheapest model, and on a site for pupils only a company its privacy policy names", () => {
-    expect(tierFor(tiers, false)?.provider).toBe("cheapai");
-    expect(tierFor(tiers, true)?.provider).toBe("groq");
-    expect(tierFor(tiers.slice(0, 1), true)).toBeUndefined();
-    expect(tierFor([], false)).toBeUndefined();
-  });
-
-  it("is asked for with the site's own word on pupils", async () => {
-    const { d } = deps(), model = vi.fn(d.model);
-    await answerVisitor({ ...d, model }, { ...ASK, pupils: true });
-    await answerVisitor({ ...d, model }, ASK);
-    expect(model.mock.calls).toEqual([[true], [false]]);
+  it("is the cheapest model of the companies that the privacy texts name, else nobody", () => {
+    expect(tierFor(tiers)?.provider).toBe("groq");
+    expect(tierFor(tiers.slice(2))?.provider).toBe("anthropic");
+    expect(tierFor(tiers.slice(0, 1))).toBeUndefined();
+    expect(tierFor([])).toBeUndefined();
   });
 });
 

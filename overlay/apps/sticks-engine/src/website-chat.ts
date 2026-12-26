@@ -154,19 +154,19 @@ export function chatCall(opts: { baseFor: (provider: string) => string; headersF
   };
 }
 
-/** The AI companies that supacharge.school's privacy policy names (live since 2026-12-26). Another one: change that text first. */
-export const PUPILS_MAY_USE = ["anthropic", "groq"];
+/** The AI companies that the websites' privacy texts name (supacharge.school's is live since 2026-12-26). Another one: change those texts first. */
+export const MAY_ANSWER = ["anthropic", "groq"];
 
-/** The cheapest Auto model. On a site for pupils: the cheapest of the companies its privacy policy names, else none. */
-export function tierFor(tiers: readonly AutoTier[], pupils: boolean): AutoTier | undefined {
-  return pupils ? tiers.find((t) => PUPILS_MAY_USE.includes(t.provider)) : tiers[0];
+/** The cheapest Auto model of the companies that the privacy texts name, else none. */
+export function tierFor(tiers: readonly AutoTier[]): AutoTier | undefined {
+  return tiers.find((t) => MAY_ANSWER.includes(t.provider));
 }
 
 export type WebsiteChatDeps = {
   /** The name of this Stick, when it works in that site's business; undefined: it was let go, or it is another business's. */
   stick: (site: string, stick: string) => Promise<string | undefined>;
-  /** Who answers on this site; undefined: no model is set up that may. */
-  model: (pupils: boolean) => { ask: (system: string, messages: Turn[]) => Promise<{ said: string; spent: Spent }>; price: Price } | undefined;
+  /** Who answers; undefined: no model is set up that may. */
+  model: () => { ask: (system: string, messages: Turn[]) => Promise<{ said: string; spent: Spent }>; price: Price } | undefined;
   log?: (msg: string, fields: Record<string, unknown>) => void;
 };
 
@@ -176,7 +176,7 @@ export async function answerVisitor(d: WebsiteChatDeps, body: unknown): Promise<
   const asked = readAsk(body);
   if (typeof b.site !== "string" || typeof b.stick !== "string" || !b.stick) throw new WebsiteChatError("site and stick are required");
   const name = await d.stick(b.site.trim().toLowerCase(), b.stick);
-  const model = d.model(asked.pupils);
+  const model = d.model();
   if (!name || !model) return { status: "nobody", used_micros: 0 };
   try {
     const { said, spent } = await model.ask(instructions({ ...asked, name: plain(name, 60) }), turns(asked.lines));

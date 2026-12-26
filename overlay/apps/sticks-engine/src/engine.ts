@@ -1143,8 +1143,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const rows = (await sql(`SELECT name FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [stick, t.spaceId])) as Array<{ name: string }>;
         return rows[0]?.name;
       },
-      model: (pupils) => {
-        const tier = tierFor(chatTiers, pupils);
+      model: () => {
+        const tier = tierFor(chatTiers);
         return call && tier && { ask: (system, messages) => call(tier, system, messages), price: listPrice(createRuntimeModels().getModel(tier.provider, tier.id)?.cost) };
       },
       log: (msg, f) => logger.warn(msg, f as never),
