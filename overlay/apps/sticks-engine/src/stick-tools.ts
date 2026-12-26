@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, automations, mail-tracking, bbbee) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, automations, mail-tracking, bbbee, labour) are the engine's own and always on.
 // - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
 //   Stick may do what.
 // - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
@@ -21,6 +21,7 @@ import { calculatorPluginDocument } from "./calculator.js";
 import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
 import { CREDITS_LOOK_PLUGIN, CREDITS_LOOK_TOOL, creditsLookPluginDocument } from "./credits-look.js";
 import { dutyPluginDocument } from "./duty.js";
+import { LABOUR_PLUGIN, labourPluginDocument } from "./labour-paper.js";
 import { GITHUB_OPS } from "./github-app.js";
 import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
 import { goalPluginDocument } from "./keep-going-wiring.js";
@@ -39,7 +40,8 @@ const LOCAL = "https://engine.local";
 // mail-tracking: a Stick waits for an email without looking for it (mail-tracking.ts).
 // credits-look: a Stick looks up its business's credits (credits-look.ts).
 // bbbee: the likely B-BBEE level and the affidavit to swear, never signed (bbbee.ts, skill B-BBEE).
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN] as const;
+// labour: a contract, warning, hearing notice and the like for an employee, never signed or sent (labour-paper.ts).
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, LABOUR_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -55,6 +57,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(AUTOMATIONS_PLUGIN, automationsPluginDocument, ["list_automations", "switch_on_automation", "switch_off_automation", "leave_out_of_automations"]),
   ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
+  ...fixed(LABOUR_PLUGIN, labourPluginDocument, ["labour_paper"]),
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
   ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_open_file", "email_folders", "email_senders", "email_unsubscribe", "email_unsubscribed", "email_undo_unsubscribe", "email_move", "email_send"]),

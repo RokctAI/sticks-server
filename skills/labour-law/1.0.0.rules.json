@@ -1,0 +1,40 @@
+{
+  "country": "ZA",
+  "minimum_wage": [{"from": "2026-03-01", "before": "2027-03-01", "hour": 30.23}],
+  "weeks_per_month": 4.3333333,
+  "conditions": {
+    "hours_per_week": 45,
+    "hours_per_day_up_to_five_days": 9,
+    "hours_per_day_more_days": 8,
+    "overtime_hours_per_week": 10,
+    "overtime_rate": 1.5,
+    "annual_leave_weeks": 3,
+    "sick_leave_weeks": 6,
+    "sick_leave_cycle_months": 36,
+    "sick_leave_first_months_one_day_per": 26,
+    "family_leave_days": 3,
+    "notice_weeks": {"first_six_months": 1, "to_a_year": 2, "to_a_year_farm_or_domestic": 4, "after_a_year": 4}
+  },
+  "fixed_term": {
+    "free_months": 3,
+    "small_staff": 10,
+    "new_business_staff": 50,
+    "extra_pay_after_months": 24,
+    "reasons": {
+      "stand_in": "stands in for somebody who is away for a time",
+      "busy_period": "is taken on for a temporary increase in work of not more than 12 months",
+      "training": "is a student or recent graduate who is trained or gains experience to enter a profession",
+      "project": "works only on a project that has an end",
+      "work_visa": "holds a work visa for a set period",
+      "season": "is taken on for seasonal work",
+      "public_works": "works in an official public works or job creation scheme",
+      "outside_funding": "holds a position that is paid from outside for a set period",
+      "past_retirement": "has reached the normal or agreed retirement age"
+    }
+  },
+  "hearing_notice_days": 2,
+  "warning_months": {"written": 6, "final": 12},
+  "ccma": {"days": 30, "phone": "0861 16 16 16", "site": "www.ccma.org.za"},
+  "large_retrenchment_staff": 50,
+  "compensation_months": {"unfair": 12, "forbidden_reason": 24}
+}

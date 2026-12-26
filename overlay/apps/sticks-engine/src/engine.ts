@@ -17,6 +17,7 @@ import { SkillCurator } from "./skill-curator.js";
 import { platformSkillHooks, skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
 import { BUILTIN_AGENT_SKILLS } from "../../../packages/adapters/src/tools/builtin-skills.prompt.ts";
 import { affidavitFileName, affidavitPdf, BBBEE_PATH, BBBEE_SKILL, BbbeeError, type BbbeeRules, readFacts, workOut } from "./bbbee.js";
+import { LABOUR_PATH, LABOUR_SKILL, LabourError, labourFileName, labourPdf, type LabourRules, paperReply, readPaper, workOutPaper } from "./labour-paper.js";
 import { PlatformSkills, SkillVersionError } from "./platform-skills.js";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
@@ -1932,6 +1933,38 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         throw error;
       }
     });
+    // The labour papers (labour-paper.ts, skill South African labour law): checks, refusals and the filled paper in plain
+    // code, never signed and never sent. The list of work done notes the kind of paper only, never whose it is.
+    handles.app.post(LABOUR_PATH, async (c) => {
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const bot = await botOf(body.stick_id, body.thread_id);
+      if (!bot) return c.json({ error: "unknown Stick" }, 404);
+      if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
+      const version = platformSkills.active(LABOUR_SKILL);
+      const rules = version.rules as LabourRules;
+      const locale = await readLocale(sql, bot.id).catch(() => undefined);
+      if (locale?.country && locale.country !== rules.country) return c.json({ error: "These papers follow South African law, and this business is in another country. Nothing was done." }, 400);
+      try {
+        const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg" }).format(new Date());
+        const facts = readPaper(body);
+        const answer = workOutPaper(facts, rules, today);
+        if (answer.result !== "paper") return c.json(answer);
+        const space = ((await sql(`SELECT "spaceId" FROM bots WHERE id = $1`, [bot.id])) as { spaceId?: string }[])[0]?.spaceId ?? "";
+        const path = labourFileName(answer.title, facts.text.employee, today);
+        const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
+        try {
+          await sendToHelper(socket, { op: "writeBytes", stickId: bot.id, path, base64: Buffer.from(labourPdf(answer)).toString("base64") });
+        } catch (error) {
+          console.error("labour paper", error instanceof Error ? error.message : "not saved");
+          return c.json({ error: "The paper could not be saved on your computer. Try again in a minute. Nothing was made." }, 503);
+        }
+        await platformSkills.made(LABOUR_SKILL, version.version, { spaceId: space, botId: bot.id, threadId: String(body.thread_id) }, answer.title);
+        return c.json(paperReply(answer, path));
+      } catch (error) {
+        if (error instanceof LabourError) return c.json({ error: `${error.message} Nothing was made.` }, 400);
+        throw error;
+      }
+    });
     const goalUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
     if (goalUrl && /^https:\/\//.test(goalUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.goal, goalPluginDocument(goalUrl));
     handles.app.get("/internal/goal", async (c) => {
@@ -3626,9 +3659,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (person) extra.push(...[...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)].filter((tool) => !person.covers(tool)));
     // Nor does it start work that would go on after the owner switches it off (patch 0096).
     if (person) extra.push(...NEW_WORK_TOOLS.filter((tool) => !person.covers(tool)));
-    // B-BBEE is South African law: a business whose country is known to be another one never sees the tool.
+    // B-BBEE and the labour papers are South African law: a business whose country is known to be another one never sees them.
     const country = valid ? (await readLocale(sql, stick).catch(() => undefined))?.country : undefined;
-    if (country && country !== "ZA") extra.push("bbbee_affidavit");
+    if (country && country !== "ZA") extra.push("bbbee_affidavit", "labour_paper");
     // What the plan leaves out is not offered: such tools would only refuse.
     const site = valid ? await pulsarSiteForStick(sql, stick).catch(() => undefined) : undefined;
     if (site) {

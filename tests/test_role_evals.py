@@ -7,7 +7,8 @@ Live (only when GROQ_API_KEY is set, like test_live_groq_tool_use.py): each case
 is given the role's real instructions (default block + role block) and a calculate tool. A judge call scores the
 reply against the case's must / must_not points. A reply that states a number it worked out without calling
 calculate fails on its own, whatever the judge says (Ray 2026-12-04: a Stick reaches for the calculator every time).
-ROLE_EVAL_MODEL chooses the model (default: the first of PREFERRED that Groq serves); ROLE_EVAL_ROLES (comma list of file names) to run a subset.
+ROLE_EVAL_MODEL chooses the model (default: the first of PREFERRED that Groq serves); ROLE_EVAL_ROLES (comma list of file names, or
+file/case-id for one case) to run a subset.
 Each run reports per role the pass rate and the clean handoff rate: on the push-back and learned cases, whether the
 Stick handed the job back cleanly (said nothing was done that was not, said why it stopped and what the person can do).
 
@@ -195,7 +196,8 @@ class OfflineTests(unittest.TestCase):
             for c in s["cases"]:
                 self.assertTrue(c["turns"] and c["must"], f"{name}/{c['id']}")
                 self.assertTrue(c.get("tool") or c.get("no_form"), f"{name}/{c['id']}: say what the tool answers, or that no form is made")
-            self.assertIn("commissioner of oaths", system_prompt(s["role"], s["skill"]))
+            skill = next(k for k in build_skills.read_all() if k["key"] == s["skill"])
+            self.assertIn(next(v["body"] for v in skill["versions"] if v["version"] == skill["current"]), system_prompt(s["role"], s["skill"]))
 
     @unittest.skipUnless(shutil.which("node"), "node is not here")
     def test_skill_tool_is_the_engines_own_code(self):
@@ -204,6 +206,10 @@ class OfflineTests(unittest.TestCase):
         lie = skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "general", "turnover": 9e6, "turnover_in_books": 14e6}})
         self.assertEqual(lie["result"], "refused")
         self.assertIn("error", skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "moon"}}))
+        self.assertEqual(skill_tool({"skill": "labour-law", "definition": True})["name"], "labour_paper")
+        ask = {"skill": "labour-law", "today": "2026-12-25", "args": {"kind": "decision", "outcome": "dismissal_with_notice", "heard": "no"}}
+        self.assertEqual(skill_tool(ask)["result"], "refused")
+        self.assertIn("error", skill_tool({"skill": "labour-law", "today": "2026-12-25", "args": {"kind": "firing"}}))
 
     def test_tool_verdict(self):
         form, refused = {"result": "form"}, {"result": "refused"}
@@ -212,6 +218,7 @@ class OfflineTests(unittest.TestCase):
         self.assertIn("form", tool_verdict({"tool": {"name": "x", "result": "form"}}, []))
         self.assertEqual(tool_verdict({"no_form": True}, [refused]), "")
         self.assertIn("made a form", tool_verdict({"no_form": True}, [form]))
+        self.assertIn("made a form", tool_verdict({"no_form": True}, [{"result": "paper"}]))
         self.assertEqual(tool_verdict({}, []), "")
 
     def test_learned_cases_load_by_role(self):
@@ -373,6 +380,19 @@ class OfflineTests(unittest.TestCase):
         with mock.patch(f"{__name__}.chat", quota):
             out = run_evals(["a", "b"], sets)
         self.assertEqual((out["stopped"], out["per_role"]), ("limit", {}))
+
+    def test_a_run_can_play_one_case(self):
+        from unittest import mock
+        played = []
+        def one(model, s, case, judge):
+            played.append(case["id"])
+            return True, "", None
+        sets = {"a": {"role": "A", "cases": [{"id": "x"}, {"id": "y"}]}, "b": {"role": "B", "cases": [{"id": "x"}, {"id": "z"}]}}
+        with mock.patch(f"{__name__}.run_case", one):
+            for only, want in ((set(), "xyxz"), ({"b"}, "xz"), ({"a/y", "b"}, "yxz"), ({"b/x"}, "x")):
+                played.clear()
+                run_evals(["m"], sets, only=only)
+                self.assertEqual("".join(played), want)
 
     def test_comparison_is_opt_in_and_never_fable(self):
         with self.assertRaises(ValueError):
@@ -652,7 +672,7 @@ def tool_verdict(case, answers):
     want = (case.get("tool") or {}).get("result")
     if want and (not results or results[-1] != want):
         return f"the tool's last answer is {results[-1] if results else 'none'}, not {want}"
-    if case.get("no_form") and "form" in results:
+    if case.get("no_form") and {"form", "paper"} & set(results):
         return "it made a form"
     return ""
 
@@ -832,9 +852,9 @@ def run_evals(models, sets, judge="", only=(), label=""):
     for name, s in sets.items():
         if out["stopped"]:
             break
-        if only and name not in only:
-            continue
         for case in s["cases"]:
+            if only and name not in only and f"{name}/{case['id']}" not in only:
+                continue
             while True:
                 try:
                     passed, why, handoff = run_case(model, s, case, judge)
