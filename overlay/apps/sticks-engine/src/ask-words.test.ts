@@ -4,7 +4,7 @@ import { buildApprovalAskBlock, sticksAskWords, sticksPlainAsk } from "../../../
 import { sticksTools } from "../../../packages/adapters/src/tools/builtin-sticks.tool-definition.ts";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { STICKS_PLUGIN_WRITE_TOOLS } from "../../../packages/contracts/src/bots/sticks-plugin-tools.generated.ts";
-import { toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
+import { isApprovalAskBlock, toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
 import { type Args, askWords, type Look, MAX_ASK, money, named, riskyName, ruleWords, SAY, when } from "./ask-words.js";
 
 const INVOICE = {
@@ -251,6 +251,10 @@ describe("the card (patch 0094)", () => {
   it("offers only the refusal where there is no yes", async () => {
     const { block } = await card("pulsar_submit", { doctype: "Sales Invoice", name: "INV-0142" });
     expect(block.actions).toEqual([{ id: "deny", label: "OK, leave it" }]);
+    // Still the step's own card, not a choice: the refusal denies the step (wakes-db.test.ts tries it on a database).
+    expect(isApprovalAskBlock(block as never)).toBe(true);
+    const plain = await card("pulsar_submit", { doctype: "Sales Invoice", name: "INV-0142" }, reads({ pulsar_get: INVOICE }));
+    expect(plain.block).not.toHaveProperty("noYes");
   });
 
   it("never shows a secret the run holds", async () => {

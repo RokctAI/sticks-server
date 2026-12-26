@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
+import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
@@ -14,6 +15,7 @@ import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { ensureStickAccounts } from "./stick-account-ensure.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
+import { tenderAskStore } from "./tender-ask-store.js";
 import { registerTenant } from "./tenants.js";
 import { LETTER_ACTIONS } from "./wakes.js";
 
@@ -240,6 +242,25 @@ describe("Pulsar wakes a Stick for one letter, on a real database (queue item 49
     expect(after.map((c) => (c.block.outgoingDraft as { values: Block }).values.body)).toContain(own.body);
     const said = (await chat("thabo", "bookkeeper")).flatMap((m) => m.blocks).map((b) => b.text);
     expect(said).toContain("Thank you. It goes to the customer by email, in the business's name.");
+  }, 60_000);
+
+  it("a step that can't be put in words has no yes: none is taken, and the refusal denies it (queue item 759)", async () => {
+    const [bot] = (await handles.sql(`SELECT id, "spaceId", "userId" FROM bots WHERE id = $1`, [sticks.chief])) as Array<{ id: string; spaceId: string; userId: string }>;
+    const store = tenderAskStore({ prisma: handles.prisma, realtime: { publish: async () => {} } as never, enqueue: async () => {} });
+    const block = { kind: "ask", approvalEffectId: "effect-0759", noYes: true, text: "I can't say plainly what this is for, so there is no yes here.", status: "pending", actions: [{ id: "deny", label: "OK, leave it" }] };
+    const card = (await runAsSystem("test", () => store.postBlocks(bot!, [block], "test")))!;
+    await runAsSystem("test", () =>
+      handles.prisma.externalEffect.create({ data: { id: "effect-0759", spaceId: bot!.spaceId, runId: card.runId, kind: "pulsar_submit", idempotencyKey: "key-0759", status: "intended", request: {} } }),
+    );
+    const effect = async () => ((await handles.sql(`SELECT status FROM external_effects WHERE id = 'effect-0759'`, [])) as Array<{ status: string }>)[0]!.status;
+    const answer = (answer: string) => rpc("thabo", "threads/answer", { botId: bot!.id, runId: card.runId, messageId: card.messageId, answer });
+    for (const yes of ["allow", "always", "Go ahead"]) {
+      await answer(yes).catch(() => undefined);
+      expect(await effect(), yes).toBe("intended");
+      expect((await cards("chief")).map((c) => c.block.status)).toEqual(["pending"]);
+    }
+    await answer("deny");
+    expect(await effect()).toBe("denied");
   }, 60_000);
 
   it("a business that signed up gets its letter too, and its owner answers it in the app", async () => {
