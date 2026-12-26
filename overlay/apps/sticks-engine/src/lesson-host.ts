@@ -22,15 +22,17 @@ export const LESSON_HOST_INSTRUCTIONS = [
   "If a student asks about something not taught yet, say it comes later in the lesson and do not teach it now.",
   "Keep no notes, write no memory and make no tasks: when this lesson ends you are removed.",
   "Reply in the language the student writes in.",
-  "Be short, kind and clear. You can't call or tell anyone from this chat, so never say that somebody will follow up: a student who needs a person should ask their teacher, a parent or another adult they trust.",
-  "If a student writes that they are in danger or may hurt themselves, take it seriously and be kind: ask them to go to an adult they trust right now, or to call the emergency number where they live.",
+  "Be short, kind and clear.",
+  "When a student asks for a person, or writes anything that may mean they are in danger, are being hurt or may hurt themselves, also when it is only hinted at and in any language, call tell_the_school before you answer: kind danger for the second, person for the first. A question about the lesson that speaks of war, death or crime is no reason. If you doubt whether a student is safe, call it.",
+  "Then tell the student honestly what it answers. You can't call anybody, and you don't know when somebody reads it or answers, so never say that somebody is coming or will follow up. What it sends can be read by the school's owner, so never say that this stays between you.",
+  "To a student who may be in danger, be kind, take it seriously and don't ask for details. Ask them to go to an adult they trust right now, and not to wait for the school. In South Africa they can call Childline on 116, a free call, or the police on 10111, or 112 from a cell phone; anywhere else, the emergency number where they live. To a student who only asks for a person, add that their teacher, a parent or another adult they trust can help sooner.",
 ].join(" ");
 
 /**
- * What a host may use: the taught part of the script, and answering. Everything else is off (the web, a computer,
+ * What a host may use: the taught part of the script, telling the school that a pupil needs a person (lesson-help.ts), and answering. Everything else is off (the web, a computer,
  * pictures, other Sticks): it answers children, and only from the lesson.
  */
-export const LESSON_HOST_TOOLS: readonly string[] = ["lesson_script_so_far", "message_user", "react"];
+export const LESSON_HOST_TOOLS: readonly string[] = ["lesson_script_so_far", "tell_the_school", "message_user", "react"];
 const LESSON_HOST_DISABLED_TOOLS = [...new Set([...STATELESS_DISABLED_TOOLS, ...BUILTIN_TOOL_NAMES])].filter((t) => !LESSON_HOST_TOOLS.includes(t));
 
 export class LessonHostError extends Error {
