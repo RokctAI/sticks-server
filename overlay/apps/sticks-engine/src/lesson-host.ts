@@ -1,8 +1,7 @@
 // Supacharge lesson host (Ray's rulings of 4 Dec, agent .rokct/decision_log.md "Sticks facts"). One host Stick per
 // lesson run: lessons run three times a day and every run gets a new Stick, even a repeat of the same lesson.
 // Recorded lessons get none (the app gives a recording no chat lane). When the run ends the Stick is destroyed,
-// which wipes its memory: deleting the bots row cascades to its threads, external conversations (one per student
-// chat), memory documents, scratchpad and routines (upstream schema, onDelete: Cascade). Its Pulsar account is
+// which wipes its memory: deleting the bots row cascades to its threads (one per student), external conversations, memory documents, scratchpad and routines (upstream schema, onDelete: Cascade). Its Pulsar account is
 // disabled, which also deletes its Pulsar tokens; the account row stays only for Pulsar's audit trail of writes.
 //
 // The host is stateless: it keeps no notes. Each student message reaches it with only the script already taught
@@ -10,6 +9,7 @@
 // what the message carries.
 import { randomUUID } from "node:crypto";
 
+import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { STATELESS_DISABLED_TOOLS } from "./stateless-stick.js";
 import { newOrg } from "./tenants.js";
@@ -22,8 +22,16 @@ export const LESSON_HOST_INSTRUCTIONS = [
   "If a student asks about something not taught yet, say it comes later in the lesson and do not teach it now.",
   "Keep no notes, write no memory and make no tasks: when this lesson ends you are removed.",
   "Reply in the language the student writes in.",
-  "Be short, kind and clear. If a student needs a person, say the teacher will follow up.",
+  "Be short, kind and clear. You can't call or tell anyone from this chat, so never say that somebody will follow up: a student who needs a person should ask their teacher, a parent or another adult they trust.",
+  "If a student writes that they are in danger or may hurt themselves, take it seriously and be kind: ask them to go to an adult they trust right now, or to call the emergency number where they live.",
 ].join(" ");
+
+/**
+ * What a host may use: the taught part of the script, and answering. Everything else is off (the web, a computer,
+ * pictures, other Sticks): it answers children, and only from the lesson.
+ */
+export const LESSON_HOST_TOOLS: readonly string[] = ["lesson_script_so_far", "message_user", "react"];
+const LESSON_HOST_DISABLED_TOOLS = [...new Set([...STATELESS_DISABLED_TOOLS, ...BUILTIN_TOOL_NAMES])].filter((t) => !LESSON_HOST_TOOLS.includes(t));
 
 export class LessonHostError extends Error {
   constructor(message: string, readonly status: number) {
@@ -71,6 +79,17 @@ export const lessonOwnerUserId = (hostSpaceId: string) => `lesson-${hostSpaceId}
 /** The engine user of one student in one lesson space (a student key is a 32-character hash, never "owner"). Removed with the lesson's organization when the run ends. */
 export const lessonStudentUserId = (hostSpaceId: string, student: string) => `lesson-${hostSpaceId}-${student}`;
 
+/** Whether an engine user is a pupil signed in to a live lesson (a space id is a UUID). */
+export const isLessonStudent = (userId: string | undefined): boolean => /^lesson-[0-9a-f]{8}-[0-9a-f-]{27}-/.test(userId ?? "");
+
+/**
+ * All a pupil may do in the engine: write to the lesson's host, read their own chat with it, and sign out. As a member of
+ * the lesson's space they could otherwise make Sticks on the school's credits, open a chat with the other pupils or read
+ * who else is in the lesson.
+ */
+const STUDENT_CALLS = new Set(["/rpc/threads/send", "/rpc/threads/messages", "/api/auth/get-session", "/api/auth/sign-out"]);
+export const lessonStudentMayCall = (pathname: string): boolean => STUDENT_CALLS.has(pathname);
+
 /** Removes a run's organization (its space and memberships go with it) and the run's owner and student users. */
 export async function removeLessonSpace(query: SqlQuery, hostSpaceId: string): Promise<void> {
   const rows = (await query(`SELECT "organizationId" FROM spaces WHERE id = $1`, [hostSpaceId])) as Array<{ organizationId: string }>;
@@ -84,7 +103,8 @@ export const lessonHostSpawnKey = (lessonRunId: string) => `${LESSON_HOST_SPAWN_
 
 /**
  * Creates the host Stick for one lesson run, in the given space, owned by the given user. A run that already has a
- * host returns it (a retried start never makes two). Recordings must not call this.
+ * host returns it (a retried start never makes two). Recordings must not call this. Its chat is private: every student has
+ * one of their own, which no other student sees.
  */
 export async function createLessonHost(
   query: SqlQuery,
@@ -97,9 +117,9 @@ export async function createLessonHost(
   if (found[0]) return { id: found[0].id, created: false };
   const id = randomUUID();
   await query(
-    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "dailyCheckIns", "disabledBuiltinTools", "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $10, $9, $9)`,
-    [id, input.spaceId, input.userId, `Host: ${input.lessonTitle}`.slice(0, 120), "Hosts one lesson run", LESSON_HOST_INSTRUCTIONS, LESSON_HOST_COLOR, key, now, [...STATELESS_DISABLED_TOOLS]],
+    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "dailyCheckIns", "disabledBuiltinTools", "conversationMode", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, false, $10, 'private', $9, $9)`,
+    [id, input.spaceId, input.userId, `Host: ${input.lessonTitle}`.slice(0, 120), "Hosts one lesson run", LESSON_HOST_INSTRUCTIONS, LESSON_HOST_COLOR, key, now, LESSON_HOST_DISABLED_TOOLS],
   );
   return { id, created: true };
 }

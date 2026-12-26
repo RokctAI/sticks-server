@@ -1201,12 +1201,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const run = await lessonRun(sql, spaceId, String(body.lesson_run_id));
         if (!run?.hostSpaceId) return c.json({ error: "this lesson has no live host" }, 404);
         const orgId = await orgOfSpace(run.hostSpaceId);
+        // Named after the lesson too: a pupil whose next lesson begins before the last one is cleared away is in both.
+        const userId = lessonStudentUserId(run.hostSpaceId, body.student);
         const signIn = await openPulsarSession(
           sql,
-          { user: body.student, role: "member", tenant: String(body.site), guest: false },
+          { user: userId, role: "member", tenant: String(body.site), guest: false },
           authSecret,
           new Date(),
-          { orgId, spaceId: run.hostSpaceId, userId: lessonStudentUserId(run.hostSpaceId, body.student) },
+          { orgId, spaceId: run.hostSpaceId, userId, userPrefix: "lesson" },
         );
         return c.json({ bearer: signIn.bearer, expiresAt: signIn.expiresAt.toISOString(), stickId: run.stickId });
       } catch (error) {
