@@ -6,8 +6,8 @@
 // Made at the platform owner's sign-in to that business, which his home does by itself for every business on his list, and
 // owned by him: he works in all of them from that one sign-in (Ray 2026-12-19), so its asks and briefs have to reach him
 // there. Never for anybody else, never where a Stick stands or ever stood (an archived one counts), and never while the
-// business is in its onboarding chat, whose Stick becomes the chief.
-import { ONBOARDING_WAIT_SQL } from "./onboarding-gate.js";
+// business is in its onboarding chat, whose Stick becomes the chief. It asks the questions of that chat itself, on the
+// owner's word (plan-answers.ts), and tells the owner so in the note that meetings wait for them (onboarding-gate.ts).
 import {
   CHIEF_OF_STAFF_SPAWN_KEY,
   chiefInstructions,
@@ -89,8 +89,5 @@ export async function ensureNewBusinessChief(
   await giveCompanyTemplates(query, stick, now);
   // A team that keeps its own hours is always on, so there are no company hours to follow.
   if (!team?.ownHours) await giveDefaultHours(query, stick.id);
-  // Meetings wait for onboarding, and the note that says so names an onboarding chat, which this business hasn't got.
-  await query(ONBOARDING_WAIT_SQL, []);
-  await query(`INSERT INTO sticks_onboarding_wait (space_id) VALUES ($1) ON CONFLICT DO NOTHING`, [stick.spaceId]);
   return stick.id;
 }

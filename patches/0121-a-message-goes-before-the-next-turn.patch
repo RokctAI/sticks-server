@@ -1,0 +1,238 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 03:32:57 +0000
+Subject: [PATCH] Sticks: a person's message goes before a turn queued a minute
+ ahead
+
+When a Stick's turn ends with open work, the engine queues its next turn a
+minute ahead (keep-going). A message sent in that minute joined the queued
+turn, and the in-memory queue starts no run before its time, so the person
+sat without an answer until the minute was over. Now their message gets a
+turn of its own at once, and the queued one is taken back. One that is due,
+has started or has a message behind it is left as it was; Stop still stops
+it (agent queue item 826).
+---
+ apps/api/src/threads/thread-dispatch.ts | 22 +++++++++
+ packages/db/src/index.ts                |  1 +
+ packages/db/src/threads/events.ts       | 13 +++++-
+ packages/db/src/threads/waiting-push.ts | 59 +++++++++++++++++++++++++
+ 4 files changed, 94 insertions(+), 1 deletion(-)
+ create mode 100644 packages/db/src/threads/waiting-push.ts
+
+diff --git a/apps/api/src/threads/thread-dispatch.ts b/apps/api/src/threads/thread-dispatch.ts
+index a9432d0..e49d889 100644
+--- a/apps/api/src/threads/thread-dispatch.ts
++++ b/apps/api/src/threads/thread-dispatch.ts
+@@ -40,13 +40,16 @@ import {
+   eligibleWaitingTextAnswer,
+   findTextAnswerableAsks,
+   IsolationError,
++  isWaitingPush,
+   loadMessageAuthor,
+   retireWaitingQuestionInTransaction,
+   runHoldsChat,
+   SpaceDeletionInProgressError,
+   spaceTakesWork,
++  takeBackWaitingPushes,
+   THREAD_LOCK_TRANSACTION_OPTIONS,
+   touchGroupUpdatedAt,
++  WAITING_PUSH_FIELDS,
+   withTransactionRetry,
+ } from "@rakazo/db";
+ import { getLogger } from "@rakazo/logging";
+@@ -446,6 +449,7 @@ export async function sendThreadMessage(
+             modelId: true,
+             modelPinned: true,
+             thinkingLevel: true,
++            ...WAITING_PUSH_FIELDS,
+             routine: { select: { inChat: true } },
+           },
+         });
+@@ -549,10 +553,14 @@ export async function sendThreadMessage(
+           });
+           return { message, runs: answered, routineRuns, eventSeq: event.seq };
+         }
++        // Sticks: a person's message goes before a turn the engine queued a minute ahead.
++        const now = new Date();
++        const pushes = stopping ? [] : activeRuns.filter((run) => isWaitingPush(run, now));
+         const holdingRuns = stopping
+           ? activeRuns
+           : activeRuns.filter(
+               (run) =>
++                !pushes.includes(run) &&
+                 QUEUE_HOLDING_RUN_STATUSES.some((status) => status === run.status) &&
+                 !messageBypassesTakeoverWait(run, !input.meetingTranscript) &&
+                 runHoldsChat(run),
+@@ -601,6 +609,10 @@ export async function sendThreadMessage(
+           }
+           return { message, runs: [active], routineRuns, eventSeq: event.seq };
+         }
++        await takeBackWaitingPushes(
++          tx,
++          pushes.map(({ id }) => id),
++        );
+         const task = await tx.task.create({
+           data: {
+             spaceId: actor.spaceId,
+@@ -696,6 +708,7 @@ export async function sendThreadMessage(
+           modelPinned: true,
+           routine: { select: { inChat: true } },
+           thinkingLevel: true,
++          ...WAITING_PUSH_FIELDS,
+           updatedAt: true,
+         },
+       });
+@@ -796,6 +809,8 @@ export async function sendThreadMessage(
+         steersMessageFrom(candidate, actor) ? 2 : steersUserMessage(candidate) ? 1 : 0;
+       const answeredByBotId = new Map<string, Array<(typeof activeRuns)[number]>>();
+       const targetedRunId = targetedQuestionRun(activeRuns);
++      const now = new Date();
++      const pushes = activeRuns.filter((run) => isWaitingPush(run, now));
+       for (const run of activeRuns) {
+         if (run.status === "waiting_input") {
+           // Someone else's question stays on its card; this message starts the sender's own run.
+@@ -819,6 +834,7 @@ export async function sendThreadMessage(
+         }
+         if (
+           !STEERABLE_RUN_STATUSES.has(run.status) ||
++          pushes.includes(run) ||
+           messageBypassesTakeoverWait(run) ||
+           !runHoldsChat(run)
+         )
+@@ -914,6 +930,12 @@ export async function sendThreadMessage(
+           (run) => !activeByBotId.has(run.botId) && !answeredByBotId.has(run.botId),
+         );
+         if (createdRuns.length) {
++          await takeBackWaitingPushes(
++            tx,
++            pushes
++              .filter((push) => createdRuns.some((run) => run.botId === push.botId))
++              .map(({ id }) => id),
++          );
+           await cancelSupersededQueuedRuns(tx, {
+             threadId: target.threadId,
+             botIds: createdRuns.map((run) => run.botId),
+diff --git a/packages/db/src/index.ts b/packages/db/src/index.ts
+index cfc2afe..2bd6d01 100644
+--- a/packages/db/src/index.ts
++++ b/packages/db/src/index.ts
+@@ -122,4 +122,5 @@ export {
+ export * from "./threads/thread-takeover.js";
+ export * from "./threads/tool-questions.js";
+ export * from "./threads/unread-inbox-chats.js";
++export * from "./threads/waiting-push.js";
+ export * from "./bots/sticks-assigned-scope.js";
+diff --git a/packages/db/src/threads/events.ts b/packages/db/src/threads/events.ts
+index b649b78..587bc46 100644
+--- a/packages/db/src/threads/events.ts
++++ b/packages/db/src/threads/events.ts
+@@ -99,6 +99,7 @@ import {
+   pauseRunForTakeover,
+   releaseUserControl,
+ } from "./thread-takeover.js";
++import { isWaitingPush, takeBackWaitingPushes, WAITING_PUSH_FIELDS } from "./waiting-push.js";
+ 
+ export { THREAD_LOCK_TRANSACTION_OPTIONS };
+ 
+@@ -557,6 +558,7 @@ export async function sendUserMessage(
+                 status: true,
+                 userId: true,
+                 leaseFence: true,
++                ...WAITING_PUSH_FIELDS,
+                 sourceMessage: { select: { id: true, blocks: true } },
+               },
+             })
+@@ -576,8 +578,13 @@ export async function sendUserMessage(
+           return false;
+         return messageSteersRun(input.trigger, run.trigger, channelId, runChannelId);
+       };
++      // Sticks: a person's message goes before a turn the engine queued a minute ahead.
++      const now = new Date();
++      const pushes =
++        input.trigger === "webhook" ? [] : activeRuns.filter((run) => isWaitingPush(run, now));
+       const holdingRuns = activeRuns.filter(
+-        (run) => !messageBypassesTakeoverWait(run, fromGroup || steersRun(run)),
++        (run) =>
++          !pushes.includes(run) && !messageBypassesTakeoverWait(run, fromGroup || steersRun(run)),
+       );
+       // Prefer a run that can take this message, then preserve the conversational queue fallback.
+       const busy =
+@@ -588,6 +595,10 @@ export async function sendUserMessage(
+       let task = null;
+       let run = null;
+       if (createRun && !busy) {
++        await takeBackWaitingPushes(
++          tx,
++          pushes.map(({ id }) => id),
++        );
+         task = await tx.task.create({
+           data: {
+             spaceId: input.spaceId,
+diff --git a/packages/db/src/threads/waiting-push.ts b/packages/db/src/threads/waiting-push.ts
+new file mode 100644
+index 0000000..2d1222a
+--- /dev/null
++++ b/packages/db/src/threads/waiting-push.ts
+@@ -0,0 +1,59 @@
++import type { Prisma } from "../database/client.js";
++import { clearEndedRunState } from "../runs/run-secrets.js";
++
++/**
++ * Sticks: when a bot's turn ends with open work, the engine queues its next turn a minute ahead (keep-going). Such a
++ * turn has no message behind it and has not started. A person who writes in that minute goes first: their message gets
++ * a turn of its own at once, instead of joining the queued one and waiting for it, and the queued turn is taken back.
++ * When theirs ends, the engine looks at the open work again.
++ */
++export function isWaitingPush(
++  run: {
++    status: string;
++    trigger: string | null;
++    sourceMessageId?: string | null;
++    clientNonce?: string | null;
++    startedAt?: Date | null;
++    wakeAt?: Date | null;
++  },
++  now: Date,
++): boolean {
++  return (
++    run.status === "queued" &&
++    run.trigger === "follow_up" &&
++    run.sourceMessageId === null &&
++    run.clientNonce === null &&
++    run.startedAt === null &&
++    Boolean(run.wakeAt && run.wakeAt > now)
++  );
++}
++
++/** What isWaitingPush reads of a run. */
++export const WAITING_PUSH_FIELDS = {
++  sourceMessageId: true,
++  clientNonce: true,
++  startedAt: true,
++  wakeAt: true,
++} as const satisfies Prisma.RunSelect;
++
++/** Takes queued turns back. One that a worker claimed since it was read goes on. */
++export async function takeBackWaitingPushes(
++  tx: Prisma.TransactionClient,
++  runIds: readonly string[],
++): Promise<void> {
++  if (runIds.length === 0) return;
++  const taken = await tx.run.updateManyAndReturn({
++    where: { id: { in: [...runIds] }, status: "queued", startedAt: null, leaseOwner: null },
++    data: { status: "cancelled", completedAt: new Date(), wakeAt: null },
++    select: { id: true, taskId: true },
++  });
++  if (taken.length === 0) return;
++  await clearEndedRunState(
++    tx,
++    taken.map((run) => run.id),
++  );
++  await tx.task.updateMany({
++    where: { id: { in: taken.map((run) => run.taskId) } },
++    data: { status: "cancelled" },
++  });
++}
+-- 
+2.43.0
+

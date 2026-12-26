@@ -13,6 +13,7 @@ import { boardCallRule } from "./boards.js";
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
+import { hubTeamSpace } from "./hub-team.js";
 import type { App } from "./mail-tracking.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -40,7 +41,9 @@ const PERFORMANCE = [
   "finished work)'. Leave the line out if Pulsar HR has no payroll.",
 ].join(" ");
 
-export function briefPrompt(audience: BriefAudience): string {
+/** `boards`: whether the brief carries the rule about calling a board; not in the hub team's space, which has none. */
+export function briefPrompt(audience: BriefAudience, boards = true): string {
+  const rule = boards ? [boardCallRule()] : [];
   if (audience === "shareholders") {
     return [
       "Morning brief for the shareholders. You run the company as its operator; this brief is how the shareholders",
@@ -49,7 +52,7 @@ export function briefPrompt(audience: BriefAudience): string {
       "What you did since the last brief (decisions made and work finished, one line each), and Risks and asks",
       "(anything that needs a shareholder's yes, each one line, with what you propose). If nothing needs them, say so",
       "in one line. Never send, pay, sign or delete anything from this brief: ask first.",
-      boardCallRule(),
+      ...rule,
     ].join(" ");
   }
   return [
@@ -61,7 +64,7 @@ export function briefPrompt(audience: BriefAudience): string {
     "Calendar (today's meetings and any clash, with a proposed fix). End with one line on what you will keep",
     "watching. If nothing needs the owner, say so in one line. Never send, pay, sign or delete anything from this",
     "brief: ask first.",
-    boardCallRule(),
+    ...rule,
   ].join(" ");
 }
 
@@ -98,7 +101,9 @@ export async function ensureMorningBrief(
   audience: BriefAudience = "owner",
 ): Promise<number> {
   let added = 0;
+  const hub = await hubTeamSpace(query);
   for (const lead of await leadSticks(query)) {
+    const prompt = briefPrompt(audience, lead.spaceId !== hub);
     const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as Array<{ id: string }>;
     if (existing.length) {
       // An unedited owner brief gets the current wording (the old one reported tender cards, which the platform posts
@@ -107,7 +112,7 @@ export async function ensureMorningBrief(
         await query(
           `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%'
              AND prompt LIKE '%End with one line on what you will keep watching.%'`,
-          [existing[0]!.id, briefPrompt(audience)],
+          [existing[0]!.id, prompt],
         );
       }
       continue;
@@ -117,7 +122,7 @@ export async function ensureMorningBrief(
     await query(
       `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-      [id, lead.spaceId, lead.id, lead.userId, BRIEF_NAME, briefPrompt(audience), [BRIEF_CRON], timezone, next, now],
+      [id, lead.spaceId, lead.id, lead.userId, BRIEF_NAME, prompt, [BRIEF_CRON], timezone, next, now],
     );
     // Same as upstream's routine create: queue its first wake-up, so it runs without waiting for a restart.
     await wake(id, next);

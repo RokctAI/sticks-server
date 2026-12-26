@@ -180,8 +180,9 @@ describe("what Sticks write to their notes, on a real database (queue item 338)"
       startStick: async (stick, prompt) => void started.push({ id: stick.id, prompt }),
       postNote: async (_stick, text) => void posted.push(text),
       onboarding: async () => "done",
-      opportunities: async () => true,
-      marketWatch: async () => true,
+      business: async () => true,
+      knowledge: async () => () => "",
+      accounts: async () => {},
       investors: async () => false,
       timezone: "Africa/Johannesburg",
     };

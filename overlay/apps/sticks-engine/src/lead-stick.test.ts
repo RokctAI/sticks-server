@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
+import { boardCallRule } from "./boards.js";
 import { BRIEF_CRON, BRIEF_NAME, briefPrompt, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
 
 /** A fake SQL: the bots and routines tables as arrays, answering only the queries lead-stick.ts sends. */
 function fakeDb(
   bots: Array<{ id: string; spaceId: string; userId: string; createdAt: string; archivedAt?: string }>,
   routines: Array<{ id: string; botId: string; name: string }> = [],
+  hub?: string,
 ) {
   const inserted: unknown[][] = [];
   const updated: unknown[][] = [];
   const query = async (text: string, values: unknown[] = []) => {
+    if (text.startsWith("CREATE TABLE IF NOT EXISTS sticks_hub_team_space")) return [];
+    if (text.includes("FROM sticks_hub_team_space")) return hub ? [{ space_id: hub }] : [];
     if (text.includes("FROM bots")) {
       const first = new Map<string, (typeof bots)[number]>();
       for (const b of bots.filter((b) => !b.archivedAt).sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
@@ -63,6 +67,20 @@ describe("lead Stick morning brief (owner's ruling 27 Nov: the top Stick is proa
     const db = fakeDb([...team, { id: "lerato", spaceId: "s2", userId: "u2", createdAt: "2026-11-10" }, { id: "sipho", spaceId: "s2", userId: "u2", createdAt: "2026-11-11" }]);
     expect(await ensureMorningBrief(db.query, "UTC", async () => {})).toBe(2);
     expect(db.inserted.map((r) => [r[1], r[2], r[3]]).sort()).toEqual([["s1", "kabelo", "u1"], ["s2", "lerato", "u2"]]);
+  });
+
+  it("the senior chief of staff's brief says nothing of boards, a business's chief of staff's does (Ray 2026-12-26)", async () => {
+    const both = [{ id: "senior", spaceId: "hub", userId: "u1", createdAt: "2026-11-01" }, ...team];
+    const db = fakeDb(both, [], "hub");
+    await ensureMorningBrief(db.query, "UTC", async () => {});
+    const briefs = Object.fromEntries(db.inserted.map((r) => [r[2], String(r[5])]));
+    expect(briefs.kabelo).toContain(boardCallRule());
+    expect(briefs.senior).toBe(briefPrompt("owner").replace(` ${boardCallRule()}`, ""));
+    expect(briefs.senior).not.toMatch(/board of directors|advisory|board meeting/i);
+    // A brief it already has gets the same words.
+    const had = fakeDb(both, [{ id: "r1", botId: "senior", name: BRIEF_NAME }, { id: "r2", botId: "kabelo", name: BRIEF_NAME }], "hub");
+    await ensureMorningBrief(had.query, "UTC", async () => {});
+    expect(Object.fromEntries(had.updated)).toEqual({ r1: briefs.senior, r2: briefs.kabelo });
   });
 
   it("an archived first Stick hands the lead to the next one", async () => {
