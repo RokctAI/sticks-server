@@ -1,7 +1,8 @@
 // The engine's front door (brief task 9 session layer). It sits in front of upstream's app:
 // - POST /internal/pulsar/sign-in turns a verified Pulsar token into a session;
 // - every other upstream sign-in route (password, emailed code, passkey, SSO, sign-up) answers 404;
-// - a guest session may only read.
+// - a guest session may only read;
+// - a pupil signed in to a live lesson may only write to its host and read their own chat with it (lesson-host.ts).
 import { NO_STICK_ASSIGNED, hasAssignedStick, signInAllowed } from "./assigned-people.js";
 import { envelopeFromAuthorization, HubTokenError, NonceCache, publicKeyFromRawBase64, verifyHubToken } from "@rokct/hub-token";
 import { GUEST_ROLE, STICKS_ROLE_MAP } from "./sticks-roles.js";
@@ -12,6 +13,7 @@ import { countStream } from "./activity.js";
 import { bearerIs, revokeSessions, SessionRevokeError, type RevokeTarget } from "./session-revoke.js";
 import { noteAccessor, sessionFingerprint } from "./access-log.js";
 import { sessionIdentity } from "./drain.js";
+import { isLessonStudent, lessonStudentMayCall } from "./lesson-host.js";
 import { engineUserId, knownTenant } from "./tenants.js";
 import { notePlatformCaller, platformSiteIn } from "./platform-callers.js";
 import { ensureLeadStick } from "./hub-lead-stick.js";
@@ -151,6 +153,12 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
       if (!guestMayDo(request.method)) {
         for (const raw of sessionTokensFrom(request.headers)) {
           if (await isGuestSession(deps.query, raw, now())) return json(403, { error: "guests may only read" });
+        }
+      }
+      if (!lessonStudentMayCall(url.pathname)) {
+        for (const raw of sessionTokensFrom(request.headers)) {
+          const user = raw === presented && who.user ? who.user : (await sessionIdentity(deps.query, raw)).user;
+          if (isLessonStudent(user)) return json(403, { error: "only the lesson's chat is open to you" });
         }
       }
       return countStream(await inner.fetch(request, env), undefined, who.user);

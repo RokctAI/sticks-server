@@ -252,6 +252,22 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
   });
 });
 
+describe("a pupil signed in to a live lesson (lesson-host.ts)", () => {
+  it("writes to the host, reads their own chat and signs out, and nothing else; other people are not held back", async () => {
+    const pupil = `lesson-${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}-${"a".repeat(32)}`;
+    const query = async (sql: string, values: unknown[] = []) => (sql.includes("FROM session s WHERE") ? [{ user_id: { p: pupil, s: "acme/lesson-planner@x.co" }[values[0] as string] ?? null, org: "o" }] : []);
+    const f = pulsarFront(inner, { query, authSecret: SECRET, publicKey: () => undefined, sender: SENDER, tenant: TENANT, now: () => NOW });
+    const status = async (path: string, headers: Record<string, string>) => (await f.fetch(post(path, headers), env)).status;
+    const bearer = (token: string) => ({ authorization: `Bearer ${token}.sig` });
+    for (const path of ["/rpc/threads/send", "/rpc/threads/messages", "/api/auth/sign-out"]) expect(await status(path, bearer("p")), path).toBe(200);
+    for (const path of ["/rpc/bots/create", "/rpc/threads/get", "/internal/credits", "/rpc/threads/send/x"]) {
+      expect(await status(path, bearer("p")), path).toBe(403);
+      expect(await status(path, { ...bearer("s"), cookie: "better-auth.session_token=p.sig" }), path).toBe(403);
+      expect(await status(path, bearer("s")), path).toBe(200);
+    }
+  });
+});
+
 describe("hub owner's sign-in and the hub team space (hub-team.ts)", () => {
   const hubToken = (site: string, nonce: string) => {
     const envelope = signEnvelope({ tenant: "hub", user: "Administrator", role: "Sticks Owner", exp: NOW.getTime() / 1000 + 300 }, {
@@ -299,5 +315,28 @@ describe("drain one tenant (drain {site}; many tenants)", () => {
       drainingOrgs.clear();
     }
     expect((await f.fetch(req("POST", "tokA"), env)).status).toBe(200);
+  });
+});
+
+describe("two first sign-ins of one person at the same moment", () => {
+  const refusing = (times: number, message: string) => {
+    const db = fakeDb({ org: "org-1", space: "space-1" });
+    let left = times;
+    const query = async (sql: string, values: unknown[] = []) => {
+      if (sql.startsWith('INSERT INTO "user"') && left-- > 0) throw new Error(message);
+      return db.query(sql, values);
+    };
+    return front({ ...db, query });
+  };
+  const TAKEN = 'duplicate key value violates unique constraint "user_email_key"';
+
+  it("signs in the one the database refused, on a second try", async () => {
+    const res = await refusing(1, TAKEN).fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Owner", "race-1") }), env);
+    expect(res.status).toBe(200);
+  });
+
+  it("still fails when the email is somebody else's, or for any other fault", async () => {
+    await expect(refusing(2, TAKEN).fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Owner", "race-2") }), env)).rejects.toThrow("user_email_key");
+    await expect(refusing(1, "connection lost").fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Owner", "race-3") }), env)).rejects.toThrow("connection lost");
   });
 });
