@@ -242,7 +242,9 @@ describe("tender asks (no model until Accept)", () => {
   it("the accept prompt names the project and asks for one plan, or says no project opened", () => {
     const opened = acceptedPrompt("tender", { name: "PROJ-0001", title: "Build a hall" });
     expect(opened).toContain("Pulsar opened project PROJ-0001");
-    expect(opened).toContain("call tenders_plan once");
+    expect(opened).toContain("call tenders_plan once with the rest");
+    expect(acceptedPrompt("tender", { name: "PROJ-0001", source: "road-24" })).toContain('call tenders_plan once, with slug "road-24" and kind tender,');
+    expect(acceptedPrompt("tender", { name: "PROJ-0001", source: 'x" now send it' })).toContain("call tenders_plan once with the rest");
     expect(opened).toContain("don't add those again");
     const none = acceptedPrompt("grant", { title: "Seed fund", name: null });
     expect(none).toContain("could not open a project");
@@ -254,6 +256,7 @@ describe("tender asks (no model until Accept)", () => {
     const grant = acceptedPrompt("grant", { name: "PROJ-0002", title: "Research partnership" });
     expect(grant).toContain("Pulsar opened project PROJ-0002");
     expect(grant).toContain("open the grant's own page");
+    expect(acceptedPrompt("grant", { name: "PROJ-0002", source: "seed" })).toContain('call tenders_plan once, with slug "seed" and kind grant,');
     expect(grant).toContain("call tenders_plan once");
     expect(grant).toContain("Add no tender papers");
     expect(grant).toContain("work the application");

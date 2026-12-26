@@ -5,8 +5,8 @@
 // Preferences are the owner's own screen: prefs_set is not reachable from here.
 // Ray 2026-12-07: a tender is never sent from our platform email or a relay that uses our email; only from the
 // customer's own connected mailbox (email plugin), or on the portal after the owner's Approve.
-import { draftFromOpenApi } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
+import { seedOwnPlugin } from "./plugin-seed.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
 export const TENDERS_OPS = ["prefs", "submit", "submitted", "plan", "equity"] as const;
@@ -145,15 +145,9 @@ export function tendersPluginDocument(engineUrl: string): unknown {
   };
 }
 
-/** Seeds the plugin as a draft; an admin switches it on. A stored copy with other operations is refreshed and keeps its status. */
-export async function seedTendersPlugin(repo: DraftRepository, engineUrl: string): Promise<boolean> {
-  const fresh = draftFromOpenApi(TENDERS_PLUGIN_NAME, tendersPluginDocument(engineUrl));
-  const stored = await repo.get(TENDERS_PLUGIN_NAME);
-  const ids = (ops: Array<{ operationId?: string }>) => ops.map((o) => o.operationId ?? "").sort().join(",");
-  if (stored && ids(stored.operations as never) === ids(fresh.operations)) return false;
-  await repo.put(stored ? { ...fresh, status: stored.status } : fresh);
-  return true;
-}
+/** On from the start (plugin-seed.ts); the plan says who has it, and the final Submit waits for the owner. */
+export const seedTendersPlugin = (repo: DraftRepository, engineUrl: string): Promise<boolean> =>
+  seedOwnPlugin(repo, TENDERS_PLUGIN_NAME, tendersPluginDocument(engineUrl));
 
 export class TendersProxyError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 405) {

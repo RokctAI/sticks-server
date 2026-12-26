@@ -163,7 +163,6 @@ describe("a Stick says that an app isn't connected, with a button that connects 
     await signIn("acme", "ann@acme.co");
     await signIn("acme", "cy@acme.co");
     await signIn("globex", "gugu@globex.co");
-    await handles.sql(`UPDATE plugin_draft SET status = 'approved' WHERE name = 'email'`, []);
   }, 600_000);
 
   beforeEach(() => forgetConnectedApps());
