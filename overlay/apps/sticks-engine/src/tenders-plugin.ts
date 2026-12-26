@@ -5,7 +5,7 @@
 // Preferences are the owner's own screen: prefs_set is not reachable from here.
 // Ray 2026-12-07: a tender is never sent from our platform email or a relay that uses our email; only from the
 // customer's own connected mailbox (email plugin), or on the portal after the owner's Approve.
-import { draftFromOpenApi } from "./plugin-builder.js";
+import { draftFromOpenApi, type DraftPlugin } from "./plugin-builder.js";
 import type { DraftRepository } from "./plugin-draft-store.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
@@ -145,13 +145,17 @@ export function tendersPluginDocument(engineUrl: string): unknown {
   };
 }
 
-/** Seeds the plugin as a draft; an admin switches it on. A stored copy with other operations is refreshed and keeps its status. */
+/**
+ * Stores the plugin as approved, as the engine's other own plugins are (plugin-seed.ts), and brings a stored copy up to
+ * date. It used to be stored as a draft for an admin to switch on, but no screen or route could, so no Stick ever had a
+ * tender tool (agent queue item 963). Who has it is the plan's say (features.ts), and the final Submit waits for the owner.
+ */
 export async function seedTendersPlugin(repo: DraftRepository, engineUrl: string): Promise<boolean> {
-  const fresh = draftFromOpenApi(TENDERS_PLUGIN_NAME, tendersPluginDocument(engineUrl));
+  const fresh: DraftPlugin = { ...draftFromOpenApi(TENDERS_PLUGIN_NAME, tendersPluginDocument(engineUrl)), status: "approved" };
   const stored = await repo.get(TENDERS_PLUGIN_NAME);
   const ids = (ops: Array<{ operationId?: string }>) => ops.map((o) => o.operationId ?? "").sort().join(",");
-  if (stored && ids(stored.operations as never) === ids(fresh.operations)) return false;
-  await repo.put(stored ? { ...fresh, status: stored.status } : fresh);
+  if (stored?.status === "approved" && ids(stored.operations as never) === ids(fresh.operations)) return false;
+  await repo.put(fresh);
   return true;
 }
 

@@ -2667,7 +2667,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const site = await pulsarSiteForStick(sql, botId);
             if (!site && (await hasSharedTenants(sql))) return false;
             // The owner opts in by choosing what to look for in the app (Pulsar answers no matches until then), so
-            // only the plan gates the finds. The Stick's tenders tool draft is for its bid tools, not for finding.
+            // only the plan gates the finds.
             return pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME);
           },
           pulsar: (botId, cmd, payload) => tenderPulsar(botId, cmd, payload),
@@ -3593,6 +3593,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // B-BBEE is South African law: a business whose country is known to be another one never sees the tool.
     const country = valid ? (await readLocale(sql, stick).catch(() => undefined))?.country : undefined;
     if (country && country !== "ZA") extra.push("bbbee_affidavit");
+    // The tender tools come with the plan: a business without them is not offered tools that would only refuse.
+    const site = valid ? await pulsarSiteForStick(sql, stick).catch(() => undefined) : undefined;
+    if (site && !pluginAllowed(await readSitePlan(sql, site), TENDERS_PLUGIN_NAME)) approved.delete(TENDERS_PLUGIN_NAME);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];

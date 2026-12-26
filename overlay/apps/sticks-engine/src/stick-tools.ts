@@ -6,8 +6,9 @@
 //
 // Which tools a Stick may use:
 // - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, automations, mail-tracking, bbbee) are the engine's own and always on.
-// - ADMIN plugins (email, tenders, the Pulsar areas and documents) need their plugin_draft row to be approved, as
-//   before: a draft is never callable. The run hides their tools until then (patch 0027 reads the same table).
+// - ADMIN plugins (email, the Pulsar areas and documents) need their plugin_draft row to be approved, as before: a
+//   draft is never callable. The run hides their tools until then (patch 0027 reads the same table).
+// - tenders is ours and stored as approved at start (seedTendersPlugin): the business's plan decides who has it.
 // Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
 import { AUTOMATIONS_PLUGIN, automationsPluginDocument } from "./automations.js";
 import { BBBEE_PLUGIN, bbbeePluginDocument } from "./bbbee.js";
@@ -52,7 +53,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
   ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_open_file", "email_folders", "email_senders", "email_unsubscribe", "email_unsubscribed", "email_undo_unsubscribe", "email_move", "email_send"]),
-  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_submit", "tenders_submitted", "tenders_equity"]),
+  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_plan", "tenders_submit", "tenders_submitted", "tenders_equity"]),
   ...fixed(pluginName(DOCUMENTS_AREA), (url) => areaPluginDocument(DOCUMENTS_AREA, url), ["documents_types", "documents_parse", "documents_result"]),
 ]);
 
