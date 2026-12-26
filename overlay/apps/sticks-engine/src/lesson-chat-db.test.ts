@@ -9,6 +9,7 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { endOldLessons } from "./lesson-host.js";
 import { pulsarFront } from "./pulsar-front.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { openPulsarSession } from "./pulsar-session.js";
@@ -218,6 +219,34 @@ describe("the chat of a live lesson, on a real database (agent queue item 451)",
     await until(async () => (await theirs()).includes("https://school.example/help"));
     expect(await theirs()).not.toContain("nobody would notice");
     expect(await handles.sql("SELECT id FROM sticks_lesson_help", [])).toEqual([]);
+  });
+
+  it("a lesson that nobody ends, because its record was deleted while on air, ends by itself (agent queue item 1046)", async () => {
+    const failed: string[] = [];
+    const look = (hoursOn: number) => endOldLessons(handles.sql, (run, error) => failed.push(`${run.runId}: ${String(error)}`), new Date(Date.now() + hoursOn * 3_600_000));
+    const lateStart = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    expect((await lesson("start", "history", { title: "history", script: SCRIPT })).status).toBe(200);
+    expect((await lesson("start", "evening", { title: "evening", script: SCRIPT, started_at: lateStart })).status).toBe(200);
+    const lindi = await signIn("history", LINDI);
+    const sipho = await signIn("evening", SIPHO);
+    expect((await say(lindi, "Who was first?")).status).toBe(200);
+    // Physics is still open from the tests before. While a lesson may be on air, nothing ends.
+    expect(await look(3.9)).toEqual([]);
+    expect((await say(lindi, "And second?")).status).toBe(200);
+
+    expect((await look(4.5)).sort()).toEqual(["history", "physics"]);
+    expect(failed).toEqual([]);
+    expect((await say(lindi, "Still there?")).status).toBe(401);
+    expect((await lesson("signin", "history", { student: LINDI })).status).toBe(404);
+    expect(await prisma.thread.count({ where: { memberBotId: lindi.stickId } })).toBe(0);
+    expect(await prisma.bot.count({ where: { id: lindi.stickId } })).toBe(0);
+    expect(await prisma.user.count({ where: { id: { endsWith: LINDI } } })).toBe(0);
+    // The lesson that began later goes on, and so do the school and its owner's sign-in.
+    expect((await say(sipho, "Hello")).status).toBe(200);
+    expect((await post("/rpc/bots/list", owner.bearer, { json: {} })).status).toBe(200);
+    // Pulsar's own end, if it still comes, is no error.
+    expect((await lesson("end", "history"))).toMatchObject({ status: 200, body: { removed: false } });
+    expect(await look(4.5)).toEqual([]);
   });
 
   it("only the school's own server starts, ends or signs in to a lesson", async () => {
