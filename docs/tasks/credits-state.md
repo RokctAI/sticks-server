@@ -34,9 +34,14 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
   friendly text is the run's visible summary (`sticksRunErrors` in run-error.ts), proven in credits-run-hook.test.ts.
 
 ## Built (2026-12-01, low trigger)
-- `credits-low.ts`: after each chat run finishes, the engine asks `/credits/balance`; when `low` and the
-  `sticks_credit_low` marker is not set, it sets it and runs today's end-of-day summary for the active chats now.
-  `/internal/credits/renewed` clears the marker.
+- `credits-low.ts`: after each chat run finishes, the engine asks `/credits/balance` of the business whose credits the run
+  used; when `low` and that business has no `sticks_credit_low_org` marker, it sets it and summarises that business's chats
+  of today. `/internal/credits/renewed` clears the marker of the business it names (all of them without one: a bundled engine).
+- Until 2026-12-26 the shared engine asked without naming a business, so it was never low, and one marker stood for all
+  (agent queue item 956). The chats keep their messages: the summary is only written away.
+- A summary of a chat ("compaction", this one, the daily one, and upstream's own for a chat of 100 messages or more) is no
+  run, so `credits-run-hook.ts` lets it through without reserving. Before that the shared engine refused every one of them.
+- Order: core's hub update that keeps `/engram/remember` where no request can read it goes live before this does.
 
 ## Built (2026-12-25, a Stick looks the credits up)
 
