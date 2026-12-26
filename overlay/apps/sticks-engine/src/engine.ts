@@ -149,6 +149,9 @@ import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
 } from "./rooms.js";
+import {
+  askForBriefing, BRIEFING_ASK_PATH, BRIEFING_READ_PATH, isSeniorChief, makeRead, readBriefingAsk, readBriefingRead, WEEKLY_BRIEF_PATH, weeklyBrief,
+} from "./weekly-briefing.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
@@ -3085,6 +3088,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const note = readNote(body);
           return note && tellOwner(roomDeps, org, note);
         });
+        // The weekly briefing of the chiefs of staff to the senior one (weekly-briefing.ts).
+        fromPulsar(BRIEFING_ASK_PATH, (org, body) => {
+          const asked = readBriefingAsk(body);
+          return asked && askForBriefing(roomDeps, org, asked);
+        });
+        fromPulsar(BRIEFING_READ_PATH, (org, body) => {
+          const read = readBriefingRead(body);
+          return read && makeRead(roomDeps, org, read);
+        });
         const fromStick = (path: string, answer: (stick: string, asked: string | undefined, body: Record<string, unknown>) => Promise<HandInReply>) =>
           handles.app.post(path, async (c) => {
             if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -3100,6 +3112,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway,
           readFile: (s, path) => readOnComputer(s)(path), writeFile: putOnComputer,
         }, stick, asked, body));
+        const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
+        fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
       }
       // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
       // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.

@@ -301,3 +301,26 @@ describe("drain one tenant (drain {site}; many tenants)", () => {
     expect((await f.fetch(req("POST", "tokA"), env)).status).toBe(200);
   });
 });
+
+describe("two first sign-ins of one person at the same moment", () => {
+  const refusing = (times: number, message: string) => {
+    const db = fakeDb({ org: "org-1", space: "space-1" });
+    let left = times;
+    const query = async (sql: string, values: unknown[] = []) => {
+      if (sql.startsWith('INSERT INTO "user"') && left-- > 0) throw new Error(message);
+      return db.query(sql, values);
+    };
+    return front({ ...db, query });
+  };
+  const TAKEN = 'duplicate key value violates unique constraint "user_email_key"';
+
+  it("signs in the one the database refused, on a second try", async () => {
+    const res = await refusing(1, TAKEN).fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Owner", "race-1") }), env);
+    expect(res.status).toBe(200);
+  });
+
+  it("still fails when the email is somebody else's, or for any other fault", async () => {
+    await expect(refusing(2, TAKEN).fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Owner", "race-2") }), env)).rejects.toThrow("user_email_key");
+    await expect(refusing(1, "connection lost").fetch(post(SIGN_IN_PATH, { authorization: bearerFor("Sticks Owner", "race-3") }), env)).rejects.toThrow("connection lost");
+  });
+});

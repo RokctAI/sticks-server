@@ -260,3 +260,17 @@ came back (`api.rooms.read_jobs`), only while the owner is the one who asked. Se
 are the owner's own presses in the app, straight to Pulsar. Files go along with `brief` and `hand_in` by their path on the chief's
 own computer, one to a call (`api.rooms.add_work_file {name, data}`, base64, 7 MB each, five at most), and `files` puts the ones that
 came with a job there, in `from-other-businesses/` (`api.rooms.job_files {job, file?}`). Pulsar keeps the files and says which kinds go.
+
+### The weekly briefing
+
+Once a week the chief of staff of each business a platform administrator runs briefs the hub's senior chief of staff, who
+makes one read of them for that person (Ray 2026-12-26: "Yes, weekly"). Core `pulsar/business_briefings.py` keeps the round;
+code here: `weekly-briefing.ts`. The calls take the engine secret or the site's caller key.
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /internal/briefings/ask` | `{site, briefing, user}` | `{status}`: `woken` (that person's chief of staff in this business has a run for it; the same `briefing` again starts nothing), `later`, `nobody` (that person has no chief of staff there). Never the senior chief of staff. |
+| `POST /internal/briefings/read` | `{site, week, user, task}` | `{status}`: `woken` (that person's senior chief of staff has a run for this `week`, once), `later`, `nobody`. |
+
+The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's three lists to Pulsar (`api.briefings.hand_in`);
+`leave_out` and `take_in` are the senior chief's, only while the owner is the one who asked (`api.briefings.choose`).
