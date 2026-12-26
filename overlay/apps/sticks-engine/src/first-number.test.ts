@@ -86,7 +86,7 @@ describe("the number of a business's first paper (agent queue item 1080)", () =>
 
   it("tells the Stick to ask, and says nothing when nothing waits", () => {
     expect(firstNumberNote([])).toBeUndefined();
-    expect(firstNumberNote([INVOICE])).toContain('"Go on from my old numbers"');
+    expect(firstNumberNote([INVOICE])).toContain('"Choose my own number"');
     expect(firstNumberRefusal(INVOICE)).toContain("Nothing was made.");
     expect(paperOf("Customer")).toBeUndefined();
   });

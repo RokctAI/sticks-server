@@ -1,6 +1,6 @@
 // The number a business's first quote, invoice, order, delivery note or purchase order gets (agent queue item 1080; Ray
-// 2026-12-26: "Or you let them set numbering on first use of invoices or whichever doc"). A business that comes from another
-// system goes on from its own old numbers. The app and the website ask it themselves; this is a Stick's way:
+// 2026-12-26: "Or you let them set numbering on first use of invoices or whichever doc"). A new business often
+// doesn't want to start at 1 (Ray 2026-12-26), and one that comes from another system goes on from its old numbers. The app and the website ask it themselves; this is a Stick's way:
 //   - A run starts with one line while a number is still to be chosen, so the Stick asks before the owner is shown an
 //     approval for a paper that can't be made yet.
 //   - The proxy refuses to make the first paper of a kind until it is answered, whatever the Stick was told.
@@ -49,7 +49,7 @@ export function firstNumberPluginDocument(engineUrl: string): unknown {
                   required: ["paper"],
                   properties: {
                     paper: { type: "string", enum: PAPERS.map((p) => p.name) },
-                    number: { type: "string", description: "The next number as they typed it, letters and all. Leave it out for Start at 1" },
+                    number: { type: "string", description: "The number as they typed it, letters and all. Leave it out for Start at 1" },
                   },
                 },
               },
@@ -85,8 +85,8 @@ export function stillOpenLook(gateway: (stick: string, name: string) => Promise<
 }
 
 const how = (paper: string): string =>
-  `Ask with ask_user: "Which number does your first ${paper} get?", with the choices "Start at 1" and "Go on from my old numbers". ` +
-  `On the second, ask them to type the next number, letters and all. Save the answer with ${FIRST_NUMBER_TOOL}, then make the ${paper}.`;
+  `Ask with ask_user: "Which number does your first ${paper} get?", with the choices "Choose my own number" and "Start at 1". ` +
+  `On the first, ask them to type it, letters and all, like INV-1001, or the next one of their old numbers. Save the answer with ${FIRST_NUMBER_TOOL}, then make the ${paper}.`;
 
 /** The line at the end of a run's instructions. Undefined when nothing is left to choose. Pure; tested. */
 export function firstNumberNote(open: readonly Paper[]): string | undefined {

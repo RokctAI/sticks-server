@@ -26,11 +26,11 @@ index adeeee0..a68a033 100644
 +  {
 +    name: "set_first_number",
 +    description:
-+      "Save which number the business's first quote, invoice, order, delivery note or purchase order gets, right after the person answered that question in this chat. Start at 1: leave number out. Going on from their old numbers: the next number exactly as they typed it, letters and all; one they did not type here is refused. After that the numbers only go up.",
++      "Save which number the business's first quote, invoice, order, delivery note or purchase order gets, right after the person answered that question in this chat. Start at 1: leave number out. A number of their own: exactly as they typed it, letters and all; one they did not type here is refused. After that the numbers only go up.",
 +    inputSchema: obj(
 +      {
 +        paper: { type: "string", enum: ["quote", "invoice", "order", "delivery note", "purchase order"] },
-+        number: str("The next number as they typed it; leave it out for Start at 1"),
++        number: str("The number as they typed it; leave it out for Start at 1"),
 +      },
 +      ["paper"],
 +    ),
