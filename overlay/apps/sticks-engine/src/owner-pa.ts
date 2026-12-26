@@ -2,11 +2,10 @@
 // owner gets their own PA Stick, so personal asks never land in the chief of staff's queue or change how the company
 // runs. The PA can read the company's state but acts only on the owner's own work. It talks to the chief of staff,
 // and its messages arrive there as a message from a shareholder (patch 0042 marks them by this spawn key).
-import { businessCountry } from "./company-locale.js";
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
-import { namedStick, renameRoleNamedStick } from "./stick-names.js";
+import { businessCountry, namedStick, renameRoleNamedStick } from "./stick-names.js";
 
 /** One PA per space: `sticks-owner-pa:<space id>`. The prefix is what patch 0042 looks for. */
 export const OWNER_PA_SPAWN_PREFIX = "sticks-owner-pa:";

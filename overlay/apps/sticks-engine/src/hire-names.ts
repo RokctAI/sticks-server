@@ -2,9 +2,8 @@
 // that no business has a stick of the same name?"). The one that hires proposes a name. It stays when it is a person's
 // name that no Stick on the platform has; else the new Stick gets one from the list (stick-names.ts). A name the owner
 // chose is theirs and stays as it is. The new Stick is written down as a man or a woman, never both.
-import { businessCountry } from "./company-locale.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { describedAs, genderIn, gendersOf, holdName, randomGender, takeName } from "./stick-names.js";
+import { businessCountry, describedAs, genderIn, gendersOf, holdName, randomGender, takeName } from "./stick-names.js";
 
 export type NewStick = { name: string; description: string; userId: string; spaceId: string; ownersName: boolean };
 

@@ -7,13 +7,12 @@
 //
 // Not made here, because each is the owner's own step: running the business as its operator (operator.ts, which also
 // brings the owner's PA) and limits for buying and paying without asking (approval-limits.ts). Until then all of that asks.
-import { businessCountry } from "./company-locale.js";
 import { createHash } from "node:crypto";
 import { DutyStore } from "./duty.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { presetSpawnKey, presetTeam } from "./preset-team-list.js";
 import { ensureTable } from "./pulsar-link.js";
-import { namedStick } from "./stick-names.js";
+import { businessCountry, namedStick } from "./stick-names.js";
 import { ensureStickSetup } from "./stick-setup.js";
 import type { Tenant } from "./tenants.js";
 

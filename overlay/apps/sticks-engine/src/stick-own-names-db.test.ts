@@ -8,13 +8,13 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import { spawnBot } from "../../../packages/adapters/src/bots/child-bots.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
-import { businessCountry, saveLocale, UNKNOWN_LOCALE } from "./company-locale.js";
+import { saveLocale, UNKNOWN_LOCALE } from "./company-locale.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { ensureHubTeamSpace, ensureSeniorChiefOfStaff } from "./hub-team.js";
 import { namesStick } from "./names-stick.js";
 import { ensureOwnerPa } from "./owner-pa.js";
 import { ensureStickGenders } from "./stick-genders.js";
-import { addNames, freeNames, type Gender, genderIn, gendersOf, ourNames, takeName } from "./stick-names.js";
+import { addNames, businessCountry, freeNames, type Gender, genderIn, gendersOf, ourNames, takeName } from "./stick-names.js";
 import { renameSecondEthan } from "./two-ethans.js";
 
 // Ray 2026-12-24: no two Sticks share a name in any business; a name an owner types is theirs; a name can fit a man and a

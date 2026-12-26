@@ -4,7 +4,6 @@
 // decides what to watch itself and nothing is set up by hand. It checks every Monday at 06:00 local, before the advisory
 // board sits at 06:30. Like every permanent Stick it never sits on a board itself: a proxy of it sits on the advisory
 // board (boards.ts), speaks from its brief note, asks it live when needed, and reports back privately.
-import { businessCountry } from "./company-locale.js";
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
@@ -12,7 +11,7 @@ import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-not
 import { hubTeamSpace } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
-import { namedStick, renameRoleNamedStick } from "./stick-names.js";
+import { businessCountry, namedStick, renameRoleNamedStick } from "./stick-names.js";
 
 /** One Market watch per space: `sticks-market-watch:<space id>`. */
 export const MARKET_WATCH_SPAWN_PREFIX = "sticks-market-watch:";
