@@ -214,14 +214,22 @@ has no timer of its own. Implementation: `overlay/apps/sticks-engine/src/end-of-
 **Call (engine to Pulsar):** `engram.remember`, one per chat per day.
 
 ```json
-{ "tenant": "<tenant id>", "chat": "<chat id>", "day": "2026-11-15", "facts": "<summary text>" }
+{ "tenant": "<tenant id>", "chat": "<chat id>", "day": "2026-11-15", "facts": "<summary text>", "round": 0 }
 ```
+
+`round` is how often the chat was emptied (the thread's `historyCompactionGeneration`). A write of a new round replaces what
+stood from an older one.
 
 - Sent over the same unix socket as credits (`STICKS_PULSAR_SOCKET`), with the per-tenant secret.
 - Success: Pulsar stores the facts in Engram for that tenant. Failure: the engine keeps the chat's
   working context and retries on the next run. The context is cleared only after success.
 - Path: `POST /engram/remember`. Answer `{ok: true}`, or `{ok: false, reason}`.
 - Engine transport: `socketEngram` in `end-of-day-adapters.ts`, used when `STICKS_PULSAR_SOCKET` is set. The Pulsar endpoint is a core-side build.
+- Forgetting (agent queue item 1019, `chat-memory-forget.ts`): every 15 minutes the engine asks each tenant's Pulsar
+  `POST /engram/chats {tenant}` -> `{ok, chats: [{chat, round}]}` (ids only, never what is kept) and sends the chats that are
+  deleted or emptied since to `POST /engram/forget {tenant, chats: [ids]}` -> `{ok, forgotten}`. A Pulsar without these calls
+  answers `not_found` and is passed by.
+- No Stick reads this copy. In its own chat a Stick already gets the same summary, which the engine keeps on the thread.
 - External memory providers (Supermemory, Serenity, Honcho) stay switched off in the Sticks build, so
   memory does not leave the tenant.
 

@@ -3,6 +3,7 @@
 import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
 import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
+import { FORGET_EVERY_MS, forgetGoneChats } from "./chat-memory-forget.js";
 import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
@@ -72,7 +73,7 @@ import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
-import { approvedPlugins, hiddenStickTools, StickToolError, stickToolRequest } from "./stick-tools.js";
+import { approvedPlugins, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
@@ -83,14 +84,15 @@ import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsV
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay } from "./credits-look.js";
 import { creditsRunHook } from "./credits-run-hook.js";
-import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
+import { clearLowMarker, earlySummaryDeps, payingOrg, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
-import { numberGuardPrompt, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
+import { figuresOf } from "./figure-sources.js";
+import { numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, triesLeft, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
 import { answerStuckCard, raiseStuckCard, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
@@ -129,7 +131,7 @@ import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
-import { PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, seedPulsarPlugins } from "./pulsar-plugins.js";
+import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
@@ -623,6 +625,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   setTimeout(phoneLines, 60_000).unref();
   setInterval(phoneLines, ADOPT_EVERY_MS).unref();
 
+  // What Pulsar keeps of a chat goes once the chat is deleted or emptied (chat-memory-forget.ts, agent queue item 1019).
+  if (meterRuns) {
+    const forgetGone = () =>
+      void forgetGoneChats({ query: sql, secret: creditsSecret!, ...(pulsarSocket ? { fallback: { socketPath: pulsarSocket, tenant: env.STICKS_TENANT?.trim() ?? "" } } : {}) })
+        .then(({ forgotten, failed }) => {
+          if (forgotten > 0) logger.info("what was kept of deleted or emptied chats is gone", { chats: forgotten } as never);
+          if (failed.length > 0) logger.warn("chats to forget: tried again at the next look", { failed } as never);
+        })
+        .catch((error) => logger.error("chats to forget check failed", error));
+    setTimeout(forgetGone, 3 * 60_000).unref();
+    setInterval(forgetGone, FORGET_EVERY_MS).unref();
+  }
+
   // Settings from Pulsar (brief task 11): stored settings first, then a pull from STICKS_SETTINGS_URL when set.
   // A failed pull keeps the stored settings. Pulsar also pushes changes to POST /internal/settings.
   const settings = new SettingsStore(sql);
@@ -866,15 +881,30 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     sticksTurnSteers.push(runCredits.steer);
     // A Stick that wrapped up waits for the renewal: its routines skip until then (the schedule is kept).
     routineGates.push(async (routine) => !(await wrappedUp(sql, routine.botId)));
-    const lowTransport = runTransport();
+    const window = async (threadId: string) => {
+      const t = await handles.prisma.thread.findUniqueOrThrow({ where: { id: threadId }, select: { historyCompactedUpToSeq: true, historyCompactionGeneration: true } });
+      return { upToSeq: t.historyCompactedUpToSeq, generation: t.historyCompactionGeneration };
+    };
+    // As the system: the run that ended was one person's, and the summary is of all of the business's chats of today.
+    const summariseEarly = (org: string) =>
+      runAsSystem("credits low: a business's chats of today", async () => {
+        const deps = earlySummaryDeps(endOfDayDeps, {
+          active: (day) => handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset, org), select: { id: true }, take: 500 }),
+          window,
+          putBack: (id, now, before) =>
+            handles.prisma.thread.updateMany({
+              where: { id, historyCompactedUpToSeq: now.upToSeq, historyCompactionGeneration: now.generation },
+              data: { historyCompactedUpToSeq: before.upToSeq },
+            }),
+        });
+        const r = await runEndOfDay(dayEndingAt(new Date(), offset), deps);
+        console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length }));
+      });
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
-      // Credits low: summarise today's chats into Engram now, once per low event (credits-low.ts).
-      await summariseOnceWhenLow(lowTransport, sql, () =>
-        runEndOfDay(dayEndingAt(new Date(), offset), endOfDayDeps).then((r) =>
-          console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length })),
-        ),
-      );
+      // The business's credits low: summarise its chats of today into Engram now, once per low event (credits-low.ts).
+      const org = await payingOrg(sql, e.spaceId);
+      if (org) await summariseOnceWhenLow(orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket), sql, org, summariseEarly);
     });
   }
   // "Done" only when a check ran (checked-before-done.ts, queue item 88): a run that made or changed something and has
@@ -950,7 +980,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       org = t.orgId;
     }
     await recordRenewal(sql, scope, new Date(), org);
-    await clearLowMarker(sql);
+    await clearLowMarker(sql, org);
     const woken = await resumeAfterRenewal(sql, scope, async (botId, where, reason) => {
       if (!where || !wakePaused) throw new Error("no chat recorded for this pause, or follow-ups are not ready");
       await wakePaused(botId, where, reason);
@@ -1833,32 +1863,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (queued) console.log(JSON.stringify({ msg: "routine second try", bot: e.botId, run: e.runId }));
     });
     // Number guard (number-guard.ts): a reply with figures nothing allowed gets one follow-up to redo them with the
-    // calculator. Sources: the chat's recent messages (what the person wrote, tool calls and results) and the
-    // Stick's instructions (its trained rates and thresholds).
+    // calculator. What may allow a figure: figure-sources.ts.
     runFinishedHooks.push(async (e) => {
       if (e.outcome !== "completed") return;
       // A helper's result is on its way to the Stick already, so a second try in the helper's chat would reach nobody.
+      // Its figures are looked at when the Stick passes them on.
       if (await read.helperChat(e.threadId)) return;
-      const run = await read.run(e.runId);
-      if (!run) return;
-      const recent = await sys(() =>
-        handles.prisma.message.findMany({ where: { threadId: e.threadId }, orderBy: { seq: "desc" }, take: 30, select: { role: true, blocks: true, runId: true } }),
-      );
-      // This run's own reply, not a card that the engine wrote under it in the meantime (day-limit.ts): its figures are ours.
-      const own = recent.findIndex((m) => m.role === "bot" && m.runId === e.runId);
-      const last = recent[Math.max(own, 0)];
-      if (!last || last.role !== "bot" || (own < 0 && last.runId)) return;
-      const lastUser = recent.find((m) => m.role === "user");
-      // The run's own task prompt: a routine's or follow-up's text (an error report, a log) the reply may quote.
-      const task = await sys(() => handles.prisma.run.findUnique({ where: { id: e.runId }, select: { task: { select: { prompt: true } } } }));
-      const prompt = task?.task?.prompt ?? "";
-      if (!shouldGuard(prompt, lastUser ? blocksText(lastUser.blocks) : "")) return;
-      const reply = blocksText(last.blocks);
       const instructions = ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [e.botId])) as Array<{ instructions: string | null }>)[0]?.instructions ?? "";
-      const sources = [instructions, prompt, creditsLook.toldIn(e.threadId), ...recent.slice(Math.max(own, 0) + 1).map((m) => JSON.stringify(m.blocks)), JSON.stringify((last.blocks as unknown[]).filter((b) => (b as { kind?: string })?.kind !== "text"))];
-      const bad = uncalculatedNumbers(reply, sources);
+      const run = await sys(() => figuresOf(handles.prisma, e, instructions, (threadId) => creditsLook.toldIn(threadId)));
+      if (!run || !shouldGuard(...run.asked)) return;
+      const bad = uncalculatedNumbers(run.reply, run.sources, run.passedOn);
       if (!bad.length) return;
-      await queueFollowUp(e, run.userId, numberGuardPrompt(bad), 0);
+      const helpers = numbersIn(run.passedOn.map((p) => p.text).join(" "));
+      await queueFollowUp(e, run.userId, numberGuardPrompt(bad, bad.filter((n) => helpers.has(Number(n)))), 0);
       await safeRecorder(sql)({ kind: "number_guard", stick: e.botId, thread: e.threadId, run: e.runId, reason: bad.slice(0, 10).join(",") });
       // A reply sent back to redo its figures is no example to learn from (run-examples.ts).
       await dropExample(sql, e.runId).catch(() => {});
@@ -2500,7 +2517,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
   }
 
-  // Pulsar plugins (Ray 11-21): one plugin per Pulsar area, seeded as drafts for the admin to approve. The proxy
+  // Pulsar plugins (Ray 11-21): one plugin per Pulsar area, on for every business whose plan has them. The proxy
   // calls Pulsar's /api/resource at STICKS_PULSAR_URL (in the same container) Ray 11-22: each Stick is its own
   // Pulsar user with its own role, so the call uses that Stick's token (pulsar_token_<stick>), never a shared
   // account. The person who asked or approved goes along as X-Requested-By for Pulsar's record trail.
@@ -2509,7 +2526,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const pulsarUrl = env.STICKS_PULSAR_URL?.trim().replace(/\/+$/, "");
     const secret = engineSecretFrom(dir);
     if (engineUrl && /^https:\/\//.test(engineUrl) && pulsarUrl && secret) {
-      await seedPulsarPlugins(sqlDraftRepository(sql), engineUrl);
       await sql(STICK_TOKENS_TABLE_SQL, []);
       await sql(LOCALE_TABLE_SQL, []);
       await sql(HARNESS_EVENTS_TABLE_SQL, []);
@@ -2586,6 +2602,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           job: { tenant: site ?? `stick:${stick}`, plan: features.operator || features.assign_people ? "team" : "standard" },
           helper: helperFromEnv(env),
         });
+      /** A file on the Stick's own computer. The helper keeps reads inside that Stick's folder. */
+      const readOnComputer = (stick: string) => async (path: string) => {
+        const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
+        const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
+        return new Uint8Array(Buffer.from(got.base64, "base64"));
+      };
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -2597,14 +2619,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const r = mapCall(c.req.param("op"), c.req.method, new URL(c.req.url).searchParams, body);
           const stick = c.req.header("x-sticks-stick") ?? "";
           if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
-          // Email attachments are paths on the Stick's own computer: read them there (the helper keeps reads inside
-          // the Stick's folder) and send the bytes on to Pulsar, which attaches them.
+          // Email attachments are paths on the Stick's own computer: read them there and send the bytes on to Pulsar,
+          // which attaches them.
           if (plugin === EMAIL_PLUGIN_NAME && Array.isArray(r.payload.attachments)) {
-            const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
-            r.payload.attachments = await loadAttachments(r.payload.attachments as string[], async (path) => {
-              const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
-              return new Uint8Array(Buffer.from(got.base64, "base64"));
-            });
+            r.payload.attachments = await loadAttachments(r.payload.attachments as string[], readOnComputer(stick));
           }
           const requestedBy = c.req.header("x-sticks-requested-by");
           let token = await stickToken(sql, stick, secret);
@@ -2671,7 +2689,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const site = await pulsarSiteForStick(sql, botId);
             if (!site && (await hasSharedTenants(sql))) return false;
             // The owner opts in by choosing what to look for in the app (Pulsar answers no matches until then), so
-            // only the plan gates the finds. The Stick's tenders tool draft is for its bid tools, not for finding.
+            // only the plan gates the finds.
             return pluginAllowed(await readSitePlan(sql, site ?? ""), TENDERS_PLUGIN_NAME);
           },
           pulsar: (botId, cmd, payload) => tenderPulsar(botId, cmd, payload),
@@ -3322,7 +3340,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         try {
           const body = c.req.method === "GET" ? {} : ((await c.req.json().catch(() => ({}))) as Record<string, unknown>);
-          const r = pulsarRequest(c.req.param("area"), c.req.param("op"), new URL(c.req.url).searchParams, body);
+          let r = pulsarRequest(c.req.param("area"), c.req.param("op"), new URL(c.req.url).searchParams, body);
           const stick = c.req.header("x-sticks-stick") ?? "";
           if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
           const requestedBy = c.req.header("x-sticks-requested-by");
@@ -3347,7 +3365,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           } else if (!PULSAR_GATED_AREAS.has(c.req.param("area")) && !pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
           // A new Stick opens only what its owner said yes to (record-access.ts); Pulsar holds the same rights.
           if (accessApproval) {
-            const doctype = c.req.method === "GET" ? new URL(c.req.url).searchParams.get("doctype") : body.doctype;
+            // Pulsar reads documents for whoever may change invoices (core parsers_api.py): the owner's yes to that.
+            const doctype = c.req.param("area") === DOCUMENTS_AREA ? "Purchase Invoice" : c.req.method === "GET" ? new URL(c.req.url).searchParams.get("doctype") : body.doctype;
             const verdict = await mayOpen(sql, stick, String(doctype ?? ""), c.req.param("op"));
             if (!verdict.ok) return c.json({ error: verdict.message }, 403);
           }
@@ -3355,6 +3374,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const homeCall = appGateway ? await appGateway(stick, requestedBy || undefined).catch(() => undefined) : undefined;
           if (homeCall && (await pausedProviders(site ?? stick, homeCall)).includes(pluginName(c.req.param("area")))) {
             return c.json({ error: "This part is paused: the company uses another app for this job." }, 409);
+          }
+          if (c.req.param("area") === DOCUMENTS_AREA && c.req.param("op") === "parse") {
+            r = pulsarRequest(DOCUMENTS_AREA, "parse", new URLSearchParams(), await withDocument(body, readOnComputer(stick)));
           }
           const res = await fetchForSite(site)(`${pulsarUrl}${r.path}`, {
             method: r.method,
@@ -3422,6 +3444,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const raw = said.error ?? said.message ?? (text.slice(0, 300) || `HTTP ${res.status}`);
             const why = typeof raw === "string" ? raw : JSON.stringify(raw).slice(0, 300);
             return c.json({ error: `${why} ${STUCK_TELL}` }, res.status as 403);
+          }
+          if (res.ok && c.req.param("area") === DOCUMENTS_AREA && parsed && typeof parsed === "object") {
+            return c.json({ ...parsed, message: documentAnswer((parsed as { message?: unknown }).message, body.start_row ?? q.get("start_row")) });
           }
           return new Response(text, { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
@@ -3646,11 +3671,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (person) extra.push(...[...PLUGIN_TOOL_NAMES, ...EMAIL_OPS.map((op) => `email_${op}`)].filter((tool) => !person.covers(tool)));
     // Nor does it start work that would go on after the owner switches it off (patch 0096).
     if (person) extra.push(...NEW_WORK_TOOLS.filter((tool) => !person.covers(tool)));
-    // Nobody's mailbox can be waited in: Gmail is not connected and the other mailboxes are not switched on here.
-    if (extra.includes("gmail_search") && !approved.has(EMAIL_PLUGIN_NAME)) extra.push("track_email");
     // B-BBEE is South African law: a business whose country is known to be another one never sees the tool.
     const country = valid ? (await readLocale(sql, stick).catch(() => undefined))?.country : undefined;
     if (country && country !== "ZA") extra.push("bbbee_affidavit");
+    // What the plan leaves out is not offered: such tools would only refuse.
+    const site = valid ? await pulsarSiteForStick(sql, stick).catch(() => undefined) : undefined;
+    if (site) {
+      const plan = await readSitePlan(sql, site);
+      extra.push(...PLAN_PLUGINS.filter((plugin) => !pluginAllowed(plan, plugin)).flatMap(toolsOf));
+    }
+    // Nobody's mailbox can be waited in: neither Gmail nor another one is connected.
+    if (extra.includes("gmail_search") && extra.includes("email_search")) extra.push("track_email");
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];

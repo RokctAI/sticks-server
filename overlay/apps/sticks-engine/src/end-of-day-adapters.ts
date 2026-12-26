@@ -110,15 +110,18 @@ export function pulsarPost(socketPath: string, path: string, secret: string, bod
 /**
  * The where clause of the active-chat query: bot threads with at least one message inside the local day.
  * The engine runs it with its own typed client (a structural Prisma type does not match the real client).
+ * With `org` it is one business's chats only (credits-low.ts); the daily job takes every business's.
  */
 export function activeChatsWhere(
   day: string,
   offsetMinutes: number,
-): { botId: { not: null }; messages: { some: { createdAt: { gte: Date; lt: Date } } } } {
+  org?: string,
+): { botId: { not: null }; messages: { some: { createdAt: { gte: Date; lt: Date } } }; space?: { organizationId: string } } {
   const { start, end } = dayBoundsUtc(day, offsetMinutes);
   return {
     botId: { not: null },
     messages: { some: { createdAt: { gte: start, lt: end } } },
+    ...(org === undefined ? {} : { space: { organizationId: org } }),
   };
 }
 

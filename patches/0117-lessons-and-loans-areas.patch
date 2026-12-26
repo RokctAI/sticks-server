@@ -1,6 +1,6 @@
-From adfd6665bd201926f6c1b8339250f7b1e06851c1 Mon Sep 17 00:00:00 2001
+From 8550a6bc3f09d6ec802207689d7baf597f467e10 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 22:50:56 +0000
+Date: Sat, 26 Dec 2026 03:24:43 +0000
 Subject: [PATCH] Sticks: a Stick's Pulsar tools reach a school's lessons and a
  lender's loans
 
@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index e2c938d..a88d94b 100644
+index 7ea1f1b..e7ddb19 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 @@ -13,7 +13,7 @@ const notNeeded = {

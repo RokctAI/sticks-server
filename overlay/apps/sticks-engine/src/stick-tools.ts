@@ -6,8 +6,14 @@
 //
 // Which tools a Stick may use:
 // - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, automations, mail-tracking, bbbee) are the engine's own and always on.
-// - ADMIN plugins (email, tenders, the Pulsar areas and documents) need their plugin_draft row to be approved, as
-//   before: a draft is never callable. The run hides their tools until then (patch 0027 reads the same table).
+// - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
+//   Stick may do what.
+// - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
+//   person's: a run is offered the email tools only when whoever asked has connected one (connected-apps.ts).
+// - The business's plan leaves tenders, email and documents out where it does not have them (PLAN_PLUGINS).
+// - github needs its plugin_draft row approved, which it is from the start, and the App's secrets on this server.
+// A draft in plugin_draft is never callable, and nothing in the product approves one: a plugin of our own that waits as
+// a draft reaches no Stick (agent queue items 963 and 1011).
 // Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
 import { AUTOMATIONS_PLUGIN, automationsPluginDocument } from "./automations.js";
 import { BBBEE_PLUGIN, bbbeePluginDocument } from "./bbbee.js";
@@ -58,7 +64,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
   ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_open_file", "email_folders", "email_senders", "email_unsubscribe", "email_unsubscribed", "email_undo_unsubscribe", "email_move", "email_send"]),
-  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_submit", "tenders_submitted", "tenders_equity"]),
+  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_plan", "tenders_submit", "tenders_submitted", "tenders_equity"]),
   ...fixed(pluginName(DOCUMENTS_AREA), (url) => areaPluginDocument(DOCUMENTS_AREA, url), ["documents_types", "documents_parse", "documents_result"]),
 ]);
 
@@ -139,9 +145,14 @@ export function stickToolRequest(
   return { plugin: entry.plugin, method: "POST", path, body: { ...args, stick_id: ids.stickId, thread_id: ids.threadId } };
 }
 
-/** The Pulsar SDK plugins (pulsar-crm, pulsar-accounts, ...). They come with Pulsar itself, so they are on by default
- * for any company running Pulsar: no Sticks Admin has to approve them (Ray 2026-12-15). The plan still gates the routes. */
-export const PULSAR_SDK_PLUGINS = PULSAR_TOOL_AREAS.map((area) => pluginName(area));
+/** The Pulsar SDK plugins (pulsar-crm, pulsar-accounts, ..., and the document reader). They come with Pulsar itself, so
+ * they are on by default for any company running Pulsar: no Sticks Admin has to approve them (Ray 2026-12-15). The plan
+ * still gates the routes. */
+export const PULSAR_SDK_PLUGINS = Object.keys(PULSAR_AREAS).concat(DOCUMENTS_AREA).map((area) => pluginName(area));
+
+/** Plugins a business is only offered when its plan has them: tools that would only refuse are not shown. */
+export const PLAN_PLUGINS: readonly string[] = [TENDERS_PLUGIN_NAME, EMAIL_PLUGIN_NAME, pluginName(DOCUMENTS_AREA)];
+export const toolsOf = (plugin: string): string[] => [...STICK_TOOLS].filter(([, e]) => e.plugin === plugin).map(([name]) => name);
 
 export function pluginOn(plugin: string, approved: ReadonlySet<string>): boolean {
   return (SYSTEM_PLUGINS as readonly string[]).includes(plugin) || (PULSAR_SDK_PLUGINS as readonly string[]).includes(plugin) || approved.has(plugin);

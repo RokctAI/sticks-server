@@ -70,6 +70,14 @@ describe("another business asks something (queue item 299)", () => {
     expect(started).toHaveLength(3);
   });
 
+  it("two first calls at once make the table once", async () => {
+    const { deps } = world([SALES]);
+    let made = 0;
+    const query: RoomDeps["query"] = async (text, v) => { if (text.startsWith("CREATE TABLE")) made += 1; return deps.query(text, v); };
+    await Promise.all([ask({ ...deps, query }), ask({ ...deps, query }, { question: "Q-2" })]);
+    expect(made).toBe(1);
+  });
+
   it("nobody: the Stick is gone, or works for somebody who can't send an answer", async () => {
     expect(await ask(world([CHIEF]).deps)).toEqual({ status: "nobody" });
     expect(await ask(world([{ ...SALES, userId: "staff" }]).deps)).toEqual({ status: "nobody" });

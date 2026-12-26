@@ -8,7 +8,7 @@
 //   2. The chiefs of staff use business_job (patch 0098): to write a brief that the owner reads and sends, to hand work in,
 //      and, on the owner's word, to read what came back. It publishes nothing and wakes nobody.
 import type { GatewayCall } from "./plugin-tools.js";
-import { ensureTable, kindOf, lead, NAME, once, teamOf, type HandInReply, type QuestionAnswer, type RoomDeps } from "./rooms.js";
+import { ensureCalls, kindOf, lead, NAME, once, teamOf, type HandInReply, type QuestionAnswer, type RoomDeps } from "./rooms.js";
 import { cleanOutgoing } from "./swear-filter.js";
 
 export const BUSINESS_JOBS_PLUGIN = "business-jobs";
@@ -49,7 +49,7 @@ export function jobPrompt(j: RoomJob): string {
 /** Starts the chief of staff of that person in this business, once for each job and try. */
 export async function askChief(deps: RoomDeps, org: string, j: RoomJob): Promise<QuestionAnswer> {
   const { query } = deps;
-  await ensureTable(query);
+  await ensureCalls(query);
   const call = `job ${j.job} ${j.try}`;
   if (((await query(`SELECT bot_id FROM sticks_room_calls WHERE org_id = $1 AND call = $2`, [org, call])) as unknown[]).length) return { status: "woken" };
   for (const stick of await teamOf(query, org)) {

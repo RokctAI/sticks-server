@@ -161,7 +161,7 @@ export type TenderAskDeps = {
   chiefs: () => Promise<BusinessChief[]>;
   /** The business's own name, for the card's words; "" when Pulsar has none or cannot say. */
   businessName: (chief: BusinessChief) => Promise<string>;
-  /** False when the tenant's plan has no tenders plugin, or the plugin is not switched on. */
+  /** False when the tenant's plan has no tenders plugin. */
   allowed: (botId: string) => Promise<boolean>;
   /** One Pulsar call as the Stick's own account; returns the gateway's `message`. */
   pulsar: (botId: string, cmd: string, payload: Record<string, unknown>) => Promise<unknown>;
@@ -369,16 +369,19 @@ async function markRound(deps: TenderAskDeps, botId: string, day: string, column
 export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
   const name = typeof brief === "object" && brief !== null ? (brief as { name?: unknown }).name : undefined;
   const grant = kind === "grant";
+  // Pulsar finds the project by the find's own slug and kind; a grant planned as a tender is refused.
+  const slug = typeof brief === "object" && brief !== null ? str((brief as { source?: unknown }).source) : "";
+  const planCall = `call tenders_plan once${/^[\w.:-]{1,200}$/.test(slug) ? `, with slug "${slug}" and kind ${kind},` : ""}`;
   const plan = grant
     ? [
         `First open the grant's own page (its link in the brief) and read who may apply, what the application asks`,
-        `for and the closing date. Then call tenders_plan once with the tasks that application needs: the eligibility`,
+        `for and the closing date. Then ${planCall} with the tasks that application needs: the eligibility`,
         `check, the documents and forms the funder asks for, the budget, the proposal or application text and the final`,
         `submission. Each gets a due date counting back from the closing date and the tasks it waits for. Add no tender`,
         `papers (tax clearance, CSD, B-BBEE, CIDB) unless the grant's own page asks for them. Then`,
       ]
     : [
-        `First read the ${kind} and its documents, then call tenders_plan once with the rest of the tasks: forms,`,
+        `First read the ${kind} and its documents, then ${planCall} with the rest of the tasks: forms,`,
         `pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
         `counting back from the closing date and the tasks it waits for. The project already has the briefing (it is in`,
         `the owner's own tasks, because a person must be there) and a "Get ... ready" task for each document still`,

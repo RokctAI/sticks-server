@@ -13,6 +13,7 @@
 import type { DutyState } from "./duty.js";
 import { effectiveKind } from "./hiring.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 import { ROOM_CALLS_TABLE_SQL } from "./rooms-tables.js";
 import { cleanOutgoing } from "./swear-filter.js";
 import type { Lead } from "./tender-asks.js";
@@ -77,8 +78,9 @@ export function questionPrompt(q: RoomQuestion): string {
   ].join("\n\n");
 }
 
-export async function ensureTable(query: SqlQuery): Promise<void> {
-  await query(ROOM_CALLS_TABLE_SQL, []);
+/** Two first calls at once make the table once: PostgreSQL refuses a second CREATE TABLE IF NOT EXISTS beside the first. */
+export async function ensureCalls(query: SqlQuery): Promise<void> {
+  await ensureTable(query, ROOM_CALLS_TABLE_SQL);
   await query(`DELETE FROM sticks_room_calls WHERE created_at < now() - interval '120 days'`, []);
 }
 
@@ -117,7 +119,7 @@ export type QuestionAnswer = { status: "woken" | "later" | "nobody" };
 /** Starts the Stick the owner picked for this room, once for each question and try. */
 export async function askStick(deps: RoomDeps, org: string, q: RoomQuestion): Promise<QuestionAnswer> {
   const { query } = deps;
-  await ensureTable(query);
+  await ensureCalls(query);
   const call = `question ${q.question} ${q.try}`;
   if (((await query(`SELECT bot_id FROM sticks_room_calls WHERE org_id = $1 AND call = $2`, [org, call])) as unknown[]).length) return { status: "woken" };
   const [stick] = await teamOf(query, org, q.stick);
@@ -136,7 +138,7 @@ export type NoteAnswer = { status: "told" | "later" | "nobody" };
 /** Tells the owner in the chat of their most senior Stick, once. */
 export async function tellOwner(deps: RoomDeps, org: string, n: RoomNote): Promise<NoteAnswer> {
   const { query } = deps;
-  await ensureTable(query);
+  await ensureCalls(query);
   if (deps.held(org)) return { status: "later" };
   const mine: TeamStick[] = [];
   const names = new Map<string, boolean>();
