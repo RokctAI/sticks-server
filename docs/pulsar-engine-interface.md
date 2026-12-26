@@ -295,3 +295,7 @@ code here: `weekly-briefing.ts`. The calls take the engine secret or the site's 
 
 The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's three lists to Pulsar (`api.briefings.hand_in`);
 `leave_out` and `take_in` are the senior chief's, only while the owner is the one who asked (`api.briefings.choose`).
+
+The chief of staff looks up when the owner is free with `owner_free_time` (patch 0132, code here `owner-time.ts`, agent queue item 782).
+The engine calls `api.my_calendar.days {day, count}` as the Stick, with the owner who asks named and signed; nobody asked, nothing is read.
+Pulsar gives of another business only from when to when and its name, and the engine leaves the name out where colleagues can read the chat.

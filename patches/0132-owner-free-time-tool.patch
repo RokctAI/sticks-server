@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 20:00:00 +0000
+Subject: [PATCH] Sticks: owner_free_time tool
+
+A new Sticks built-in tool: the chief of staff looks up when the owner who asks
+is taken and free on a day, over all the businesses in their calendar (agent
+queue item 782). The Sticks engine answers it (owner-time.ts) and Pulsar checks
+whose times these are. It reads only and asks no approval. Its answer holds
+titles that other people wrote, so it counts as text from outside.
+---
+ .../src/tools/builtin-sticks.tool-definition.ts      | 10 ++++++++++
+ packages/contracts/src/bots/builtin-tools.ts         |  2 ++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -126,6 +126,16 @@ export const sticksTools: ConnectorTool[] = [
+       ["paper"],
+     ),
+   },
++  {
++    name: "owner_free_time",
++    description:
++      "Chief of staff only, and only when the owner asks you themselves (\"when am I free on Thursday?\", \"can I see him Monday at ten?\", \"what clashes next week?\"): when the owner is taken and free, over this business and the others in their calendar, on any day. Reads only. The answer says how a clash goes on: you write the letter that asks to move, and it goes out only after the owner's yes. Never tell anybody but the owner what it says of another business.",
++    inputSchema: obj({
++      day: str("The first day, YYYY-MM-DD; leave out for today"),
++      days: { type: "integer", description: "How many days, 14 at most; leave out for one" },
++    }),
++    readOnly: true,
++  },
+   {
+     name: "business_plan_questions",
+     description:
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -68,6 +68,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "weekly_brief",
+   "set_vat_number",
+   "set_first_number",
++  "owner_free_time",
+   "business_plan_questions",
+   "business_plan_save",
+   "bbbee_affidavit",
+@@ -257,6 +258,7 @@ export const STICKS_TOOL_NAMES = [
+   "weekly_brief",
+   "set_vat_number",
+   "set_first_number",
++  "owner_free_time",
+   "business_plan_questions",
+   "business_plan_save",
+   "bbbee_affidavit",
+-- 
+2.43.0
+
