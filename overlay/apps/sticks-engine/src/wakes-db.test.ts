@@ -136,10 +136,10 @@ describe("Pulsar wakes a Stick for one letter, on a real database (queue item 49
           const person = req.headers["x-requested-by"] as string | undefined;
           const payload = body.payload ?? {};
           asked.push({ site, stick, person, cmd: body.cmd, payload });
-          if (stick !== sticks.bookkeeper && stick !== sticks.baker) [status, out] = [403, { message: "This task is not yours." }];
+          if (stick !== sticks.bookkeeper && stick !== sticks.baker) [status, out] = [403, { error: "This task is not yours." }];
           else if (body.cmd === "api.wakes.hand_in")
             out = { message: { wake: payload.wake, question: "R500.00 is still unpaid. Send this letter?", to: "thandi@example.com", subject: payload.subject, message: `${payload.message}\n\nAcme`, words: `mark of ${payload.subject}` } };
-          else if (person !== OWNERS[site]) [status, out] = [403, { message: "Only the owner can say yes to a letter to a customer. Nothing was sent." }];
+          else if (person !== OWNERS[site]) [status, out] = [403, { error: "Only the owner can say yes to a letter to a customer. Nothing was sent." }];
           else out = { message: { sent: payload.yes === 1, why: null } };
         }
         res.statusCode = status;
@@ -213,7 +213,9 @@ describe("Pulsar wakes a Stick for one letter, on a real database (queue item 49
       outgoingDraft: { values: { kind: "email", to: "thandi@example.com", subject: "Your invoice", body: "Hi Thandi\n\nR500.00 is still open.\n\nAcme" } },
     });
     // Another Stick can't hand in for it, and no card shows.
-    expect((await handIn("chief", { wake: "WAKE-1", ...LETTER })).status).toBe(400);
+    const other = await handIn("chief", { wake: "WAKE-1", ...LETTER });
+    expect(other.status).toBe(400);
+    expect(JSON.stringify(other.body)).toContain("This task is not yours."); // Pulsar's own reason, not "HTTP 403"
     expect(await cards("chief")).toEqual([]);
   }, 60_000);
 
