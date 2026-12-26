@@ -99,6 +99,7 @@ import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { figuresOf } from "./figure-sources.js";
+import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
@@ -128,12 +129,12 @@ import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/ru
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { createLessonHost, destroyLessonHost, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { createLessonHost, END_OLD_LESSONS_EVERY_MS, endLesson, endOldLessons, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError } from "./lesson-host.js";
 import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
-import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
+import { lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
@@ -1225,12 +1226,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown };
         const spaceId = await spaceOf(body.site);
         const run = await lessonRun(sql, spaceId, String(body.lesson_run_id));
-        // Pulsar disables the host's Pulsar account itself when it ends the run, so the engine has nothing to call.
-        // Runs started before hosts had their own space keep the host in the tenant's space.
-        const removed = await destroyLessonHost(sql, async () => {}, run?.hostSpaceId ?? spaceId, body.lesson_run_id);
-        if (run?.hostSpaceId) await removeLessonSpace(sql, run.hostSpaceId);
-        await deleteLessonRun(sql, spaceId, String(body.lesson_run_id));
-        return c.json({ removed });
+        return c.json({ removed: await endLesson(sql, { spaceId, runId: String(body.lesson_run_id), hostSpaceId: run?.hostSpaceId ?? null }) });
       } catch (error) {
         return lessonFail(c as never, error);
       }
@@ -1285,6 +1281,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     });
     const again = once(() => lessonHelp.tryAgain().catch((error) => logger.error("telling the school about a pupil again failed", error)));
     setInterval(() => void again(), TRY_AGAIN_EVERY_MS).unref();
+    // A lesson that Pulsar never ends, because its record was deleted while it was on air (agent queue item 1046).
+    const endOld = once(async () => {
+      try {
+        const ended = await endOldLessons(sql, (run, error) => logger.error(`ending the old lesson ${run.runId} failed, tried again at the next look`, error));
+        if (ended.length > 0) logger.warn("ended live lessons that nobody ended", { runs: ended } as never);
+      } catch (error) {
+        logger.error("looking for lessons nobody ended failed", error);
+      }
+    });
+    setInterval(() => void endOld(), END_OLD_LESSONS_EVERY_MS).unref();
   }
 
   // Hub feature switches (Ray 11-22). Pulsar posts the hub's resolved switches with the engine secret whenever they
@@ -1798,7 +1804,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return { limitUsd: DEFAULT_POLICY.maxSpendPerDay, spentUsd: s.spent, today: s.today, ...(max > 0 ? { rounds: { had: counts ? state.continuesToday : 0, max } } : {}) };
     };
     askAnswerHooks.push((input) => dayLimit.answer(input));
-    sticksTurnSteers.push((run) => dayLimit.steer(run));
+    // Not on a code job: a person started it and set what it may use (code-jobs.ts).
+    sticksTurnSteers.push((run) => (codeJobs?.holds(run.runId) ? undefined : dayLimit.steer(run)));
     runFinishedHooks.push(dayLimit.finished);
     // Per-tenant drain (drain {site}): a follow-up for a tenant being moved is not written or started.
     const orgOfSpace = new Map<string, string>();
@@ -3113,6 +3120,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const missing = missingNeeds(await statesOf(r.botId, who.name, false));
           return missingNote(missing, missing.length ? await goneWithout(sql, r.botId, who.userId) : []);
         });
+        // Which first numbers the business still has to choose (first-number.ts, patch 0129).
+        const numbersLeft = stillOpenLook(stickGateway);
+        sticksRunNotes.push(async (r) => {
+          const who = await ownAsk(r.botId, r.runId, false);
+          return who ? firstNumberNote(await numbersLeft(r.botId, who.name)) : undefined;
+        });
         // connect_app (patch 0105). The Stick, the chat and the run come from the run itself.
         handles.app.post("/internal/connect-card", async (c) => {
           if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -3433,6 +3446,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const r = await setVatNumber({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
+      // The number a business's first quote or invoice gets (first-number.ts, patch 0129), as the person typed it here.
+      handles.app.post(FIRST_NUMBER_PATH, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const typed = async (threadId: string, botId: string) =>
+          (await runAsSystem("sticks first number", () =>
+            handles.prisma.message.findMany({ where: { threadId, thread: { botId }, role: "user", authorUserId: { not: null } }, orderBy: { seq: "desc" }, take: 30, select: { blocks: true } }),
+          )).map((m) => blocksText(m.blocks));
+        const r = await setFirstNumber({ typed, gateway: stickGateway }, stick, c.req.header("x-sticks-thread") ?? "", c.req.header("x-sticks-requested-by"), body);
+        return c.json(r.body, r.status);
+      });
       // The onboarding questions in the chief of staff's own chat (plan-answers.ts): only for the owner who asked.
       for (const [path, action] of [[PLAN_QUESTIONS_PATH, "questions"], [PLAN_SAVE_PATH, "save"]] as const) {
         handles.app.post(path, async (c) => {
@@ -3531,6 +3559,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const homeCall = appGateway ? await appGateway(stick, requestedBy || undefined).catch(() => undefined) : undefined;
           if (homeCall && (await pausedProviders(site ?? stick, homeCall)).includes(pluginName(c.req.param("area")))) {
             return c.json({ error: "This part is paused: the company uses another app for this job." }, 409);
+          }
+          // The first quote or invoice waits until whoever runs the business chose its number (first-number.ts).
+          const paper = c.req.param("op") === "create" ? paperOf(body.doctype) : undefined;
+          if (paper) {
+            const call = await stickGateway(stick, requestedBy);
+            if (call && (await stillOpen(call)).includes(paper)) return c.json({ error: firstNumberRefusal(paper) }, 409);
           }
           if (c.req.param("area") === DOCUMENTS_AREA && c.req.param("op") === "parse") {
             r = pulsarRequest(DOCUMENTS_AREA, "parse", new URLSearchParams(), await withDocument(body, readOnComputer(stick)));
