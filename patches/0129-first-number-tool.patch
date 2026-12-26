@@ -66,7 +66,7 @@ index fd443bf..e217b35 100644
    "set_duty",
    // Sticks (patch 0098): hands an answer in; the owner sends it from the app, and nothing goes out here.
    "hand_in_answer",
-+  // Sticks (patch 0128): saves a number the person typed in this chat; nothing from outside comes back.
++  // Sticks (patch 0129): saves a number the person typed in this chat; nothing from outside comes back.
 +  "set_first_number",
    // Sticks (patch 0118): hands three short lists to the owner's own senior chief of staff; nothing from outside comes back.
    "weekly_brief",

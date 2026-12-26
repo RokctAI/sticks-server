@@ -4,7 +4,7 @@
 //   - A run starts with one line while a number is still to be chosen, so the Stick asks before the owner is shown an
 //     approval for a paper that can't be made yet.
 //   - The proxy refuses to make the first paper of a kind until it is answered, whatever the Stick was told.
-//   - set_first_number (patch 0128) saves the answer. A number counts only when the person typed it in this chat, so a Stick
+//   - set_first_number (patch 0129) saves the answer. A number counts only when the person typed it in this chat, so a Stick
 //     can't make one up or take it from a file. Pulsar then checks that this person runs the business or keeps its books
 //     (pay api.erp.numbers.start, with the engine's signed requester), and that the number isn't used yet.
 // Which papers still wait is Pulsar's answer (api.erp.numbers.still_open). A server without that call has nothing to ask.

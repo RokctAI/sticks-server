@@ -3033,7 +3033,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const missing = missingNeeds(await statesOf(r.botId, who.name, false));
           return missingNote(missing, missing.length ? await goneWithout(sql, r.botId, who.userId) : []);
         });
-        // Which first numbers the business still has to choose (first-number.ts, patch 0128).
+        // Which first numbers the business still has to choose (first-number.ts, patch 0129).
         const numbersLeft = stillOpenLook(stickGateway);
         sticksRunNotes.push(async (r) => {
           const who = await ownAsk(r.botId, r.runId, false);
@@ -3358,7 +3358,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const r = await setVatNumber({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
-      // The number a business's first quote or invoice gets (first-number.ts, patch 0128), as the person typed it here.
+      // The number a business's first quote or invoice gets (first-number.ts, patch 0129), as the person typed it here.
       handles.app.post(FIRST_NUMBER_PATH, async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         const stick = c.req.header("x-sticks-stick") ?? "";
