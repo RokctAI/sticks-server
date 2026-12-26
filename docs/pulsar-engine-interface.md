@@ -208,6 +208,19 @@ chat or writes about danger (`lesson-help.ts`): `POST /lessons/help {"lesson_run
 kept, whether the owner's email is out, and where the owner reads it. Pulsar takes the same message twice for one. Without
 `ok` the engine keeps it, sealed, and asks again every minute for a day.
 
+## 5d. How a Stick did after a job (Ray, 2026-12-26; built)
+
+The app asks the engine with the person's own sign-in, never Pulsar (`job-feedback.ts`, agent queue item 1117):
+`POST /internal/job-feedback/ask {bot, message, thumb}` says `{ask}`; `/answer {bot, message, answer: "good" | "not_good" |
+"send" | "closed"}` gives `{id, until}`, both null when no chat went; `/line {id, line}`; `/take-back {id}`; `GET` and `POST
+/staff` for the owner's switch, `{available, on}`. The app sends ids, never a word of the chat: the engine reads it as that
+person may, and takes the private parts out.
+
+Pulsar reads what came in with the engine secret, for the platform's owner alone (core `stick_feedback.py`): `GET
+/internal/job-feedback/board?days=7` gives `{good, not_good, unread, rows}`, rows by role and without a name of a person or a
+business; `POST /internal/job-feedback/open {id, by}` gives one chat and writes down who opened it. After 30 days a chat is
+erased and only the count stays. Older sides: an engine without these answers 404, and card, switch and row stay away.
+
 ## 6. Later sections (not yet written)
 
 - Engram (task 18): the end-of-day memory call, section 7.
