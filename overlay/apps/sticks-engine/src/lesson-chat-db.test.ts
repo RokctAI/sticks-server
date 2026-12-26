@@ -112,7 +112,9 @@ describe("the chat of a live lesson, on a real database (agent queue item 451)",
 
   it("a pupil reaches no other lesson's host", async () => {
     const lindi = await signIn("maths", LINDI);
+    // Sipho is in both: his next lesson begins before the last one is cleared away.
     const other = await signIn("physics", SIPHO);
+    expect((await prisma.user.findMany({ where: { id: { endsWith: SIPHO } } })).map((u) => u.email.split("@")[1])).toEqual(["lesson.sticks.invalid", "lesson.sticks.invalid"]);
     expect((await say(lindi, "Hello", other.stickId)).status).toBeGreaterThanOrEqual(400);
     expect((await rpc(lindi, "threads/messages", { botId: other.stickId })).status).toBeGreaterThanOrEqual(400);
     expect(await prisma.message.count({ where: { thread: { memberBotId: other.stickId } } })).toBe(0);
