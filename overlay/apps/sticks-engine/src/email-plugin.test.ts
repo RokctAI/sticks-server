@@ -9,21 +9,19 @@ describe("email plugin", () => {
     expect(d.operations.map((o) => o.method).sort()).toEqual(["GET", "GET", "GET", "GET", "GET", "GET", "POST", "POST", "POST", "POST"]);
   });
 
-  it("seeds once as a draft", async () => {
-    const store = new Map<string, unknown>();
-    const repo = { get: async (n: string) => store.get(n) as never, put: async (p: { name: string }) => void store.set(p.name, p) } as never;
-    expect(await seedEmailPlugin(repo, "https://e.example")).toBe(true);
-    expect(await seedEmailPlugin(repo, "https://e.example")).toBe(false);
-  });
-
-  it("refreshes an older stored copy and keeps it approved", async () => {
-    const store = new Map<string, { name: string; status: string; operations: unknown[] }>();
-    store.set("email", { name: "email", status: "approved", operations: [1, 2, 3] });
+  it("is on from the start, for no screen could switch it on, and an older copy is brought up to date (agent queue item 1011)", async () => {
+    const store = new Map<string, { status: string; operations: unknown[] }>();
     const repo = { get: async (n: string) => store.get(n) as never, put: async (p: { name: string }) => void store.set(p.name, p as never) } as never;
     expect(await seedEmailPlugin(repo, "https://e.example")).toBe(true);
-    expect(store.get("email")!.status).toBe("approved");
-    expect(store.get("email")!.operations).toHaveLength(10);
+    const fresh = store.get("email")!;
+    expect(fresh.status).toBe("approved");
+    expect(fresh.operations).toHaveLength(10);
     expect(await seedEmailPlugin(repo, "https://e.example")).toBe(false);
+    for (const old of [{ ...fresh, status: "draft" }, { ...fresh, operations: [{ operationId: "email_read" }] }]) {
+      store.set("email", old);
+      expect(await seedEmailPlugin(repo, "https://e.example")).toBe(true);
+      expect(store.get("email")).toEqual(fresh);
+    }
   });
 
   it("move and unsubscribe are writes", () => {

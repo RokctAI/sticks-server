@@ -13,7 +13,7 @@ the app, so neither tool asks an approval of its own. What business_job
 reads counts as text from outside. Built by Claude Duet.
 ---
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index a88d94b..48853e4 100644
+index e7ddb19..b04cdc5 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 @@ -62,6 +62,35 @@ export const sticksTools: ConnectorTool[] = [
