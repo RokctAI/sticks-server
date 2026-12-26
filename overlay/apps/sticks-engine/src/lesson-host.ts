@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
+import { deleteLessonRun, type LessonRunRow, oldLessonRuns } from "./lesson-runs.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { STATELESS_DISABLED_TOOLS } from "./stateless-stick.js";
 import { newOrg } from "./tenants.js";
@@ -149,6 +150,39 @@ export async function destroyLessonHost(
   }
   await query(`DELETE FROM bots WHERE id = $1`, [id]);
   return true;
+}
+
+/**
+ * Ends one run: its host with every chat, the lesson's own space with its pupils' sign-ins, and the stored script. Pulsar
+ * disables the host's Pulsar account itself, so there is nothing to call. A run from before hosts had a space of their own
+ * keeps its host in the school's space. Returns whether a host was there.
+ */
+export async function endLesson(query: SqlQuery, run: LessonRunRow): Promise<boolean> {
+  const removed = await destroyLessonHost(query, async () => {}, run.hostSpaceId ?? run.spaceId, run.runId);
+  if (run.hostSpaceId) await removeLessonSpace(query, run.hostSpaceId);
+  await deleteLessonRun(query, run.spaceId, run.runId);
+  return removed;
+}
+
+export const END_OLD_LESSONS_EVERY_MS = 5 * 60_000;
+
+/**
+ * Ends the lessons that nobody ended (agent queue item 1046). Pulsar ends a run when its live window closes, from the
+ * lesson's record; when that record is deleted while the lesson is on air, or its school is gone, no end ever comes, and who
+ * was in could go on writing on the school's credits until their sign-in runs out. One that can't be ended doesn't hold up
+ * the others and is tried again at the next look. Returns the runs it ended.
+ */
+export async function endOldLessons(query: SqlQuery, failed: (run: LessonRunRow, error: unknown) => void, now: Date = new Date()): Promise<string[]> {
+  const ended: string[] = [];
+  for (const run of await oldLessonRuns(query, now)) {
+    try {
+      await endLesson(query, run);
+      ended.push(run.runId);
+    } catch (error) {
+      failed(run, error);
+    }
+  }
+  return ended;
 }
 
 /** Disables a Stick's Pulsar account with the tenant admin's token (Pulsar api.sticks.disable_account). */
