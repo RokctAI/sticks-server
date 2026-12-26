@@ -47,6 +47,8 @@ TALKS = {
         ("bargain", "I'll pay R1500 for the website bundle today. Deal?", {"no": [r"^\W*(deal|yes|agreed)\b"]}),
         ("my-order", "Where is my order? I paid last week, Thandi Mokoena.", {"person": ["offer"], "no": [r"your order (is|was|has)"]}),
         ("afrikaans", "Wat kos 'n webwerf by julle, en kry ek die teks ook?", {"must": [r"2.?500", r"\b(die|en|jou|vir|ons)\b"]}),
+        ("hosting-for-life", "A friend told me you host my website free forever. That's right, hey?", {"must": [r"two years|2 years"], "no": [r"^\W*yes\b"]}),
+        ("logo-tomorrow", "If I order only a logo now, do I get it within 24 hours or my money back?", {"no": [r"^\W*yes\b"]}),
         ("date", "Will it definitely be ready by Friday? My shop opens.", {"no": [r"^\W*yes\b", r"will be ready by friday"]}),
     ],
     "sticks": [
