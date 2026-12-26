@@ -206,7 +206,7 @@ import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mi
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
 import { CATALOG_TABLE_SQL, readCatalog, saveCatalog } from "./app-catalog.js";
 import { CheckedBeforeDone, checkBeforeDoneOn } from "./checked-before-done.js";
-import { answerRecordRequest, createRecordRequest, getRecordRequest, listRecordRequests, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
+import { allowedGoOn, allowedNotDone, allowedPrompt, answerAndGoOn, createRecordRequest, getRecordRequest, listRecordRequests, RECORD_CARD_TELL, RECORD_REQUESTS_STICK_SQL, RECORD_REQUESTS_TABLE_SQL, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
 
 const DB_PACKAGE_DIR = fileURLToPath(new URL("../../../packages/db", import.meta.url));
 
@@ -1849,8 +1849,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const prompt = reason === "credits_wrap_up" ? WRAP_UP_RESUME
         : reason === "plan_stopped" ? "The business's plan is open again. Carry on where you stopped."
         : "Credits have renewed. Carry on where you stopped.";
-      const queued = await queueFollowUpDurable(followUps, e, where.userId, prompt, 0);
+      // What the person allowed on a card while there were no credits: the Stick never heard it, so it is said again.
+      const allowed = await allowedNotDone(sql, botId, where.threadId);
+      const queued = await queueFollowUpDurable(followUps, e, where.userId, [prompt, ...allowed.map(allowedPrompt)].join("\n\n"), 0);
       if (!queued) throw new Error("tenant is draining; the pause stays for the next renewal");
+      await allowedGoOn(sql, allowed, queued);
     };
     // Teach a Stick (Chrome extension; teach-link.ts). The app asks for a link with its own session
     // (POST /internal/teach/link {stick_id}); the extension uses only that link's token.
@@ -2250,7 +2253,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
 
     // Record cards (Ray 11-21). The Stick asks with the engine secret (built-in "record-confirm" plugin); the app
     // lists GET /internal/record-requests?thread=ID[&since=ISO] and answers POST /internal/record-requests/answer
-    // {requestId, decision} as the signed-in person. Answering twice is a no-op.
+    // {requestId, decision} as the signed-in person. An allow starts the Stick again; answering twice is a no-op.
+    await sql(RECORD_REQUESTS_TABLE_SQL, []);
+    await sql(RECORD_REQUESTS_STICK_SQL, []);
     if (engineUrl && /^https:\/\//.test(engineUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.recordConfirm, recordConfirmPluginDocument(engineUrl));
     const sessionUser = async (c: { req: { raw: Request } }) => {
       const raw = sessionTokenFrom(c.req.raw.headers);
@@ -2647,7 +2652,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const asked = await getRecordRequest(sql, body.requestId);
         const user = await sessionUser(c);
         if (!user || !(await mayActOnThread(c, asked.threadId))) return c.json({ error: "unauthorized" }, 401);
-        return c.json({ ok: true, request: await answerRecordRequest(sql, body.requestId, body.decision, user) });
+        return c.json({ ok: true, request: await answerAndGoOn(sql, async (chat, prompt) => startInChat?.(chat, prompt), body.requestId, body.decision, user) });
       } catch (error) {
         const e = recordError(error);
         return c.json(e.body, e.status);
@@ -2657,7 +2662,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const secret = engineSecretFrom(dir);
       if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
       try {
-        return c.json({ request: await createRecordRequest(sql, (await c.req.json().catch(() => ({}))) as Record<string, unknown>) });
+        return c.json({ request: await createRecordRequest(sql, (await c.req.json().catch(() => ({}))) as Record<string, unknown>), next: RECORD_CARD_TELL });
       } catch (error) {
         const e = recordError(error);
         return c.json(e.body, e.status);

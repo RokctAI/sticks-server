@@ -217,6 +217,16 @@ describe("credits view with Pulsar's balance", () => {
     expect((await creditsView(query, answering({ ok: true, low: true }))).state).toBe("out");
   });
 
+  it("is out only while the credits are used up: what other runs held and gave back counts", async () => {
+    const { paused, query } = memoryDb();
+    paused.push({ reason: "tenant_credits_exhausted", paused_at: new Date() });
+    // A tenth of 300 credits is left: low, not out. With more, nothing to say.
+    expect(await creditsView(query, answering({ ok: true, low: true, balance_micros: 300_000, used_percent: 90 }))).toEqual({ state: "low", balance: 30, percent: 90 });
+    expect((await creditsView(query, answering({ ok: true, low: false, balance_micros: 2_000_000 }))).state).toBe("ok");
+    // Too little for any run to start, none, or owed: out.
+    for (const balance_micros of [49_999, 0, -20_000]) expect((await creditsView(query, answering({ ok: true, low: true, balance_micros }))).state).toBe("out");
+  });
+
   it("falls back to the plain state when Pulsar is unreachable or refuses", async () => {
     const { query } = memoryDb();
     expect(await creditsView(query, answering(new Error("socket down")))).toEqual({ state: "ok" });
