@@ -58,9 +58,8 @@ export async function ensureStickAccounts(
 /**
  * Who may direct each Stick that holds a Pulsar token (Ray's rulings on assigned Sticks, 2026-12-06/11):
  * - the owner's PA (owner-pa.ts): only the owner whose PA it is;
- * - every other Stick: the person who made it, while they are in the organization (somebody who left or deleted their
- *   account is not, agent queue item 1130), the organization's owners and admins, and, for a Stick assigned to a staff
- *   member (assigned-people.ts), that person. Plain staff never direct a Stick that is not theirs.
+ * - every other Stick: the person who made it, the organization's owners and admins, and, for a Stick assigned to a
+ *   staff member (assigned-people.ts), that person. Plain staff never direct a Stick that is not theirs.
  * People are named as Pulsar knows them (asker.ts), so the person a Stick names on a call is on its list.
  * Directing never lends rights: Pulsar still checks the Stick's own role on every call.
  */
@@ -75,7 +74,6 @@ export async function sticksWithDirectors(query: SqlQuery): Promise<Array<{ id: 
        LEFT JOIN sticks_tenants t ON t.org_id = s."organizationId"
        LEFT JOIN LATERAL (
          SELECT ${pulsarNameSql("u", "t")} AS name FROM "user" u WHERE u.id = b."userId"
-           AND EXISTS (SELECT 1 FROM member m WHERE m."userId" = u.id AND m."organizationId" = s."organizationId")
          UNION SELECT ${pulsarNameSql("u", "t")} FROM member m JOIN "user" u ON u.id = m."userId"
            WHERE m."organizationId" = s."organizationId" AND m.role IN ('owner', 'admin')
              AND COALESCE(b."spawnKey", '') NOT LIKE '${OWNER_PA_SPAWN_PREFIX}%'
