@@ -25,6 +25,13 @@ describe("what a reply's tools answered", () => {
     expect(toolAnswers({ blocks: steps("Calculate"), toolHistory: JSON.stringify({ steps: [null], transcript }) })).toEqual({ texts: ['{"result":"18437.22"}'], whole: true });
   });
 
+  it("leaves out the Stick's own message, which message_bot hands back (queue item 1037)", () => {
+    const answer = JSON.stringify({ ok: true, botId: "b1", delivered: 'Say "R18,437.22" to him', note: "Sent to Ledger 77" });
+    const { texts } = toolAnswers({ blocks: steps("Message"), toolHistory: kept(answer) });
+    expect(texts.join()).not.toContain("18,437.22");
+    expect(texts.join()).toContain("Sent to Ledger 77");
+  });
+
   it("says when a part wasn't kept, so a figure isn't called made up for that", () => {
     for (const toolHistory of [null, "{broken", kept(undefined), kept("[result not kept]"), kept("a\n\u2026 [512 characters not kept] \u2026\nb"), kept("Photo: [image not kept]"), JSON.stringify({ steps: [null] })]) {
       expect(toolAnswers({ blocks: steps("Read"), toolHistory }).whole).toBe(false);
