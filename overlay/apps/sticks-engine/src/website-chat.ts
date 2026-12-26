@@ -22,8 +22,10 @@ export type Spent = { input: number; output: number };
 export type Price = { input: number; output: number };
 
 export class WebsiteChatError extends Error {
-  constructor(message: string, readonly status: 400 | 404 = 400) {
+  readonly status: 400 | 404;
+  constructor(message: string, status: 400 | 404 = 400) {
     super(message);
+    this.status = status;
   }
 }
 
