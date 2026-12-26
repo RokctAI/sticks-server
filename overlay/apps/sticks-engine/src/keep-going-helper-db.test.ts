@@ -10,6 +10,7 @@ import { runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { userProgressClientNonce } from "../../../packages/adapters/src/runs/lifecycle/user-progress.ts";
 import { NUMBER_GUARD_MARKER } from "./number-guard.js";
 
 // Agent queue item 794, on the whole engine with a real Postgres: a Stick gives a job to a helper, the helper works in
@@ -168,12 +169,20 @@ describe("a helper that finishes (queue item 794)", () => {
     expect([await waits(works), await pushes(works)]).toEqual([1, 0]);
   }, 240_000);
 
-  /** Posts a reply for a run, with what its tools answered, and lets the end of that run be looked at. */
-  const replies = async (run: { id: string; threadId: string; botId: string; spaceId: string }, text: string, answers: string[] = []) => {
+  type At = { id: string; threadId: string; botId: string; spaceId: string };
+  /** Posts what a run says: its reply, with what its tools answered, or a message on the way to it. */
+  const says = async (run: At, text: string, answers: string[] = [], onTheWay = false) => {
     const steps = answers.length ? [{ kind: "steps", steps: [{ label: "Calculate", count: answers.length, tool: "use_tool", calls: answers.map((result) => ({ arguments: "{}", result })) }] }] : [];
     await prisma.$transaction((tx) =>
-      createThreadMessageInTransaction(tx as never, { threadId: run.threadId, role: "bot", botId: run.botId, runId: run.id, blocks: [...steps, { kind: "text", text }] } as never),
+      createThreadMessageInTransaction(tx as never, { threadId: run.threadId, role: "bot", botId: run.botId, runId: run.id, blocks: [...steps, ...(text ? [{ kind: "text", text }] : [])], ...(onTheWay ? { clientNonce: userProgressClientNonce(run.id) } : {}) } as never),
     );
+  };
+  /** The same, and lets the end of that run be looked at. */
+  const replies = async (run: At, text: string, answers: string[] = []) => {
+    await says(run, text, answers);
+    await ends(run);
+  };
+  const ends = async (run: At) => {
     for (const hook of runFinishedHooks) {
       await Promise.resolve(hook({ runId: run.id, outcome: "completed", spaceId: run.spaceId, threadId: run.threadId, botId: run.botId })).catch(() => undefined);
     }
@@ -228,9 +237,96 @@ describe("a helper that finishes (queue item 794)", () => {
     await replies(own, "Your sales were R41,250.50 and the total is R18,437.22.");
     const got = await checks(threadId);
     expect(got).toHaveLength(1);
-    expect(got[0]).toContain("your instructions: 18437.22. Your subagent gave 18437.22 without a tool result");
+    expect(got[0]).toContain("your instructions: 18437.22. Your subagent or another Stick gave 18437.22 without a tool result");
     // Worked out again with the calculator, it stands.
     await replies(own, "The total is R18,437.22.", ['{"result":"18437.22"}']);
     expect(await checks(threadId)).toHaveLength(1);
+  }, 120_000);
+
+  it("what another Stick worked out in its head is checked when a Stick passes it on, what it looked up isn't (queue item 1037)", async () => {
+    const ledger = (await rpc<{ id: string }>("bots/create", { name: "Ledger", title: "Ledger", description: "", instructions: "" })).id;
+    const { botId, threadId, spaceId } = await stickAtWork("Chief", "Message the bot named Ledger saying Add up October");
+    const back = await until("the answer to be read", () => prisma.run.findFirst({ where: { botId, trigger: "bot_message", status: "completed" } }));
+    const asked = await prisma.run.findFirstOrThrow({ where: { botId: ledger, trigger: "bot_message" } });
+    const answer = await prisma.message.findUniqueOrThrow({ where: { id: back.sourceMessageId! } });
+    const request = await prisma.message.findUniqueOrThrow({ where: { id: asked.sourceMessageId! } });
+    // It really went the way of a quiet answer: Ledger's chat keeps the card, and no reply.
+    const block = (answer.blocks as Array<{ kind: string; returnToMessageId?: string }>).find((b) => b.kind === "bot_message_received");
+    expect((await prisma.message.findUniqueOrThrow({ where: { id: block!.returnToMessageId! } })).runId).toBe(asked.id);
+
+    const write = async (id: string, kind: string, text: string, runId: string) => {
+      const m = await prisma.message.findUniqueOrThrow({ where: { id } });
+      await prisma.message.update({ where: { id }, data: { blocks: (m.blocks as Array<{ kind: string }>).map((b) => (b.kind === kind ? { ...b, text } : b)) as never } });
+      const { taskId } = await prisma.run.findUniqueOrThrow({ where: { id: runId } });
+      const task = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
+      expect(task.prompt).toMatch(/<bot_message from="/);
+      await prisma.task.update({ where: { id: taskId }, data: { prompt: task.prompt.replace(/(<bot_message [^>]*>)[\s\S]*(<\/bot_message>)/, `$1\n${text}\n$2`) } });
+    };
+    // Chief made a figure up in what it asked. Ledger read the sales, worked a total out in its head and gave Chief's own figure back.
+    await write(request.id, "bot_message_received", "Add up October. I think it is R99,111.50.", asked.id);
+    await write(answer.id, "bot_message_received", "Sales were R41,250.50. The total comes to R18,437.22, not R99,111.50.", back.id);
+    await says({ id: asked.id, threadId: asked.threadId, botId: ledger, spaceId }, "", ['{"sales":41250.5}']);
+    // What message_bot answers holds Chief's own message; the scripted model keeps no answers, so it is put there.
+    const first = await prisma.run.findFirstOrThrow({ where: { botId, trigger: "user" } });
+    const sent = (await prisma.message.findMany({ where: { runId: first.id, role: "bot" }, select: { id: true, toolHistory: true } })).find((m) => m.toolHistory)!;
+    const result = JSON.stringify({ ok: true, delivered: "Add up October. I think it is R99,111.50." });
+    await prisma.message.update({ where: { id: sent.id }, data: { toolHistory: JSON.stringify({ steps: [{ tool: "message_bot", calls: [{ arguments: "{}", result }] }] }) } });
+
+    const own = { id: back.id, threadId, botId, spaceId };
+    await replies(own, "Your sales were R41,250.50.");
+    expect(await checks(threadId)).toEqual([]);
+    await replies(own, "Your sales were R41,250.50 and the total is R18,437.22, not R99,111.50.");
+    const got = await checks(threadId);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toContain("your instructions: 18437.22, 99111.5. Your subagent or another Stick gave 18437.22, 99111.5 without a tool result");
+    // Nothing is started in the other Stick's chat: its answer was on its way already.
+    expect(await checks(asked.threadId)).toEqual([]);
+    // Worked out again with the calculator, they stand.
+    await replies(own, "The total is R18,437.22, not R99,111.50.", ['{"result":"18437.22"}', '{"result":"99111.5"}']);
+    expect(await checks(threadId)).toHaveLength(1);
+    // Had the check itself asked Ledger, the answer would not be checked again: two Sticks could go on for ever.
+    await prisma.task.update({ where: { id: first.taskId }, data: { prompt: `${NUMBER_GUARD_MARKER} Work each of them out again.` } });
+    const before = await checks(threadId);
+    await replies(own, "The total is R55,123.45.");
+    expect(await checks(threadId)).toEqual(before);
+  }, 120_000);
+
+  it("another Stick is taken at its word when nobody can say what it had to go by (queue item 1037)", async () => {
+    const other = (await rpc<{ id: string }>("bots/create", { name: "Stock", title: "Stock", description: "", instructions: "" })).id;
+    const { botId, threadId, spaceId } = await stickAtWork("Buyer", "Message the bot named Stock saying Count the shelves");
+    const back = await until("the answer to be read", () => prisma.run.findFirst({ where: { botId, trigger: "bot_message", status: "completed" } }));
+    const asked = await prisma.run.findFirstOrThrow({ where: { botId: other, trigger: "bot_message" } });
+    const answer = await prisma.message.findUniqueOrThrow({ where: { id: back.sourceMessageId! } });
+    await prisma.message.update({ where: { id: answer.id }, data: { blocks: (answer.blocks as Array<{ kind: string }>).map((b) => (b.kind === "bot_message_received" ? { ...b, text: "The stock is worth R71,204." } : b)) as never } });
+    const own = { id: back.id, threadId, botId, spaceId };
+    // Still at work, so what its tools answered isn't kept yet.
+    await prisma.run.update({ where: { id: asked.id }, data: { status: "running" } });
+    await replies(own, "The stock is worth R71,204.");
+    // It is done, and a part of what it read wasn't kept.
+    await prisma.run.update({ where: { id: asked.id }, data: { status: "completed" } });
+    await says({ id: asked.id, threadId: asked.threadId, botId: other, spaceId }, "", ["[result not kept]"]);
+    await replies(own, "The stock is worth R71,204.");
+    expect(await checks(threadId)).toEqual([]);
+  }, 120_000);
+
+  it("what a Stick told its owner on the way to its reply is checked too (queue item 1037)", async () => {
+    const at = async (name: string) => {
+      const { botId, threadId, spaceId } = await stickAtWork(name, "Hello");
+      const run = await prisma.run.findFirstOrThrow({ where: { botId, trigger: "user" } });
+      return { id: run.id, threadId, botId, spaceId };
+    };
+    const wrong = await at("Way one");
+    await says(wrong, "I am at it, give me 45 minutes. So far it comes to R57,310.", [], true);
+    await replies(wrong, "The list is ready.", ['{"rows":12}']);
+    const got = await checks(wrong.threadId);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toContain("while you were working has figures that did not come from the calculate tool, the person, or your instructions: 57310.");
+    expect(got[0]).not.toContain("Your last reply has figures");
+
+    // A figure that a tool gave in the same run stands.
+    const right = await at("Way two");
+    await says(right, "So far it comes to R57,310.", [], true);
+    await replies(right, "The list is ready.", ['{"result":"57310"}']);
+    expect(await checks(right.threadId)).toEqual([]);
   }, 120_000);
 });
