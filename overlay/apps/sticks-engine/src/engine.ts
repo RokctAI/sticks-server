@@ -83,7 +83,7 @@ import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsV
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay } from "./credits-look.js";
 import { creditsRunHook } from "./credits-run-hook.js";
-import { clearLowMarker, summariseOnceWhenLow } from "./credits-low.js";
+import { clearLowMarker, earlySummaryDeps, payingOrg, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
@@ -862,15 +862,30 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     sticksTurnSteers.push(runCredits.steer);
     // A Stick that wrapped up waits for the renewal: its routines skip until then (the schedule is kept).
     routineGates.push(async (routine) => !(await wrappedUp(sql, routine.botId)));
-    const lowTransport = runTransport();
+    const window = async (threadId: string) => {
+      const t = await handles.prisma.thread.findUniqueOrThrow({ where: { id: threadId }, select: { historyCompactedUpToSeq: true, historyCompactionGeneration: true } });
+      return { upToSeq: t.historyCompactedUpToSeq, generation: t.historyCompactionGeneration };
+    };
+    // As the system: the run that ended was one person's, and the summary is of all of the business's chats of today.
+    const summariseEarly = (org: string) =>
+      runAsSystem("credits low: a business's chats of today", async () => {
+        const deps = earlySummaryDeps(endOfDayDeps, {
+          active: (day) => handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset, org), select: { id: true }, take: 500 }),
+          window,
+          putBack: (id, now, before) =>
+            handles.prisma.thread.updateMany({
+              where: { id, historyCompactedUpToSeq: now.upToSeq, historyCompactionGeneration: now.generation },
+              data: { historyCompactedUpToSeq: before.upToSeq },
+            }),
+        });
+        const r = await runEndOfDay(dayEndingAt(new Date(), offset), deps);
+        console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length }));
+      });
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
-      // Credits low: summarise today's chats into Engram now, once per low event (credits-low.ts).
-      await summariseOnceWhenLow(lowTransport, sql, () =>
-        runEndOfDay(dayEndingAt(new Date(), offset), endOfDayDeps).then((r) =>
-          console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length })),
-        ),
-      );
+      // The business's credits low: summarise its chats of today into Engram now, once per low event (credits-low.ts).
+      const org = await payingOrg(sql, e.spaceId);
+      if (org) await summariseOnceWhenLow(orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket), sql, org, summariseEarly);
     });
   }
   // "Done" only when a check ran (checked-before-done.ts, queue item 88): a run that made or changed something and has
@@ -946,7 +961,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       org = t.orgId;
     }
     await recordRenewal(sql, scope, new Date(), org);
-    await clearLowMarker(sql);
+    await clearLowMarker(sql, org);
     const woken = await resumeAfterRenewal(sql, scope, async (botId, where, reason) => {
       if (!where || !wakePaused) throw new Error("no chat recorded for this pause, or follow-ups are not ready");
       await wakePaused(botId, where, reason);
