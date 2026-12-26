@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { openPulsarSession } from "./pulsar-session.js";
-import { createLessonHost, destroyLessonHost, ensureLessonSpace, lessonHostSpawnKey, lessonOwnerUserId, lessonStudentUserId, pulsarAccountDisabler, removeLessonSpace } from "./lesson-host.js";
+import { createLessonHost, destroyLessonHost, ensureLessonSpace, LESSON_HOST_INSTRUCTIONS, lessonHostSpawnKey, lessonOwnerUserId, lessonStudentUserId, pulsarAccountDisabler, removeLessonSpace } from "./lesson-host.js";
 
 function fakeDb() {
   const bots: Array<{ id: string; spaceId: string; spawnKey: string }> = [];
@@ -37,6 +37,11 @@ describe("lesson host Stick", () => {
     expect(db.deletes).toEqual(["sticks_pulsar_tokens", "sticks_keep_going", "sticks_credit_paused", "bots"]);
     expect(db.bots).toHaveLength(0);
     expect(await destroyLessonHost(db.query, async () => {}, "s", "run-1")).toBe(false);
+  });
+
+  it("promises a student no help that nobody gives (agent queue item 1045)", () => {
+    expect(LESSON_HOST_INSTRUCTIONS).not.toContain("the teacher will follow up");
+    expect(LESSON_HOST_INSTRUCTIONS).toContain("an adult they trust right now");
   });
 
   it("refuses a bad run id", async () => {

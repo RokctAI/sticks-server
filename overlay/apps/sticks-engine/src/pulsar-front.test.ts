@@ -252,6 +252,22 @@ describe("Pulsar sign-in (brief task 9 session layer)", () => {
   });
 });
 
+describe("a pupil signed in to a live lesson (lesson-host.ts)", () => {
+  it("writes to the host, reads their own chat and signs out, and nothing else; other people are not held back", async () => {
+    const pupil = `lesson-${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}-${"a".repeat(32)}`;
+    const query = async (sql: string, values: unknown[] = []) => (sql.includes("FROM session s WHERE") ? [{ user_id: { p: pupil, s: "acme/lesson-planner@x.co" }[values[0] as string] ?? null, org: "o" }] : []);
+    const f = pulsarFront(inner, { query, authSecret: SECRET, publicKey: () => undefined, sender: SENDER, tenant: TENANT, now: () => NOW });
+    const status = async (path: string, headers: Record<string, string>) => (await f.fetch(post(path, headers), env)).status;
+    const bearer = (token: string) => ({ authorization: `Bearer ${token}.sig` });
+    for (const path of ["/rpc/threads/send", "/rpc/threads/messages", "/api/auth/sign-out"]) expect(await status(path, bearer("p")), path).toBe(200);
+    for (const path of ["/rpc/bots/create", "/rpc/threads/get", "/internal/credits", "/rpc/threads/send/x"]) {
+      expect(await status(path, bearer("p")), path).toBe(403);
+      expect(await status(path, { ...bearer("s"), cookie: "better-auth.session_token=p.sig" }), path).toBe(403);
+      expect(await status(path, bearer("s")), path).toBe(200);
+    }
+  });
+});
+
 describe("hub owner's sign-in and the hub team space (hub-team.ts)", () => {
   const hubToken = (site: string, nonce: string) => {
     const envelope = signEnvelope({ tenant: "hub", user: "Administrator", role: "Sticks Owner", exp: NOW.getTime() / 1000 + 300 }, {
