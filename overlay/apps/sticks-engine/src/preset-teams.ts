@@ -7,6 +7,7 @@
 //
 // Not made here, because each is the owner's own step: running the business as its operator (operator.ts, which also
 // brings the owner's PA) and limits for buying and paying without asking (approval-limits.ts). Until then all of that asks.
+import { businessCountry } from "./company-locale.js";
 import { createHash } from "node:crypto";
 import { DutyStore } from "./duty.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -48,7 +49,7 @@ export async function ensurePresetTeam(
     if (had.has(m.key)) continue;
     const stick = { id: presetMemberId(business.spaceId, m.key), spaceId: business.spaceId, userId: chief.userId };
     const above = m.reportsTo ? presetMemberId(business.spaceId, m.reportsTo) : chief.id;
-    const named = await namedStick(query, stick.userId, m.role, m.purpose, m.instructions);
+    const named = await namedStick(query, stick.userId, m.role, m.purpose, m.instructions, await businessCountry(query, business.spaceId));
     // Under the chief when the Stick it reports to is gone.
     await query(
       `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "parentBotId", "createdAt", "updatedAt")

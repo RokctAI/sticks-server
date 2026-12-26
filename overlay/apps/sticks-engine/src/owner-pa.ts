@@ -2,6 +2,7 @@
 // owner gets their own PA Stick, so personal asks never land in the chief of staff's queue or change how the company
 // runs. The PA can read the company's state but acts only on the owner's own work. It talks to the chief of staff,
 // and its messages arrive there as a message from a shareholder (patch 0042 marks them by this spawn key).
+import { businessCountry } from "./company-locale.js";
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -40,13 +41,13 @@ export async function ensureOwnerPa(query: SqlQuery, spaceId: string, ownerUserI
     userId: string;
   }>;
   if (found[0]) {
-    await renameRoleNamedStick(query, found[0].id, OWNER_PA_ROLE, OWNER_PA_PURPOSE, now);
+    await renameRoleNamedStick(query, found[0].id, OWNER_PA_ROLE, OWNER_PA_PURPOSE, now, await businessCountry(query, found[0].spaceId));
     await query(`UPDATE bots SET "archivedAt" = NULL, "updatedAt" = $2 WHERE id = $1 AND "archivedAt" IS NOT NULL`, [found[0].id, now]);
     await ensureStickSetup(query, found[0], now);
     return found[0].id;
   }
   const id = randomUUID();
-  const named = await namedStick(query, ownerUserId, OWNER_PA_ROLE, OWNER_PA_PURPOSE, OWNER_PA_INSTRUCTIONS);
+  const named = await namedStick(query, ownerUserId, OWNER_PA_ROLE, OWNER_PA_PURPOSE, OWNER_PA_INSTRUCTIONS, await businessCountry(query, spaceId));
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,

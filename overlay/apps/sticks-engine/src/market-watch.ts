@@ -4,6 +4,7 @@
 // decides what to watch itself and nothing is set up by hand. It checks every Monday at 06:00 local, before the advisory
 // board sits at 06:30. Like every permanent Stick it never sits on a board itself: a proxy of it sits on the advisory
 // board (boards.ts), speaks from its brief note, asks it live when needed, and reports back privately.
+import { businessCountry } from "./company-locale.js";
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
@@ -54,13 +55,13 @@ export async function marketWatchId(query: SqlQuery, spaceId: string): Promise<s
 export async function ensureMarketWatch(query: SqlQuery, lead: Lead, now: Date = new Date()): Promise<string> {
   const found = await marketWatchId(query, lead.spaceId);
   if (found) {
-    await renameRoleNamedStick(query, found, MARKET_WATCH_ROLE, MARKET_WATCH_PURPOSE, now);
+    await renameRoleNamedStick(query, found, MARKET_WATCH_ROLE, MARKET_WATCH_PURPOSE, now, await businessCountry(query, lead.spaceId));
     await query(`UPDATE bots SET "archivedAt" = NULL, "updatedAt" = $2 WHERE id = $1 AND "archivedAt" IS NOT NULL`, [found, now]);
     await ensureStickSetup(query, { id: found, spaceId: lead.spaceId, userId: lead.userId }, now);
     return found;
   }
   const id = randomUUID();
-  const named = await namedStick(query, lead.userId, MARKET_WATCH_ROLE, MARKET_WATCH_PURPOSE, MARKET_WATCH_INSTRUCTIONS);
+  const named = await namedStick(query, lead.userId, MARKET_WATCH_ROLE, MARKET_WATCH_PURPOSE, MARKET_WATCH_INSTRUCTIONS, await businessCountry(query, lead.spaceId));
   await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
