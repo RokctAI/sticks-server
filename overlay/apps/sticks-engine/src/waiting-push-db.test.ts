@@ -104,7 +104,8 @@ describe("a message in the minute before a Stick carries on by itself (queue ite
     const { botId } = await waitingStick("Quotes");
     const seen = new Set([(await waiting(botId))!.id]);
     for (const n of [2, 3, 4, 5]) {
-      await rpc("threads/send", { botId, text: "Are you there?" });
+      // No question: the scripted model says the message back, and a Stick whose answer ends in one waits for its owner.
+      await rpc("threads/send", { botId, text: "One more thing" });
       await answered(botId, n);
       seen.add((await pushed(botId)).id);
     }
