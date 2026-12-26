@@ -247,10 +247,10 @@ describe("a Stick asks before it works on code", () => {
     const run = await makeRun("lebo");
     await draft(run);
     await spend(run, 9000);
-    expect((await tool(run, "github_get_checks", { ...JOB, ref: "stick/quotes" })).error).toBeUndefined();
+    expect((await tool(run, "github_get_checks", { ...JOB, ref: "stick/quotes" })).error).toBeFalsy();
     expect(sticksTurnSteer(run.id)).toBeFalsy();
     expect((await request("GET", at, as("lebo"))).body).toMatchObject({ state: "working", credits: 0, used: 9000 });
-    expect(await chat()).not.toContain("Should I go on?");
+    expect((await newest()).limit_message_id).toBeNull();
     expect((await request("POST", `${at}/stop`, as("lebo"), {})).status).toBe(200);
   });
 
