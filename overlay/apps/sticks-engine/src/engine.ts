@@ -77,7 +77,7 @@ import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { attachedForMember, GithubError, githubStatus, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
-import { approvedPlugins, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
+import { ALL_STICK_TOOL_NAMES, approvedPlugins, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
@@ -91,12 +91,15 @@ import { creditsRunHook } from "./credits-run-hook.js";
 import { clearLowMarker, earlySummaryDeps, payingOrg, summariseOnceWhenLow } from "./credits-low.js";
 import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
+import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
+import { sticksDraftChecks, sticksQuietFollowUps, sticksReplyWords } from "../../../packages/adapters/src/runtime/pi/sticks-draft.ts";
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { figuresOf } from "./figure-sources.js";
-import { numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
+import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
+import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, triesLeft, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
 import { answerStuckCard, raiseStuckCard, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
@@ -140,7 +143,7 @@ import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarR
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
-import { answerTenderAsk, giveBriefings, lookForPerson, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, lookForPerson, openEarlierProjects, planAccepted, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
@@ -928,6 +931,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     sticksTurnSteers.push(checked.steer);
     runFinishedHooks.push(checked.finished);
   }
+  // One finished answer (plain-answer.ts, patch 0128): a reply with a figure that nobody gave, a tool's name or talk
+  // about the Stick's own rules is written again before the person has it, and dates read as people write them. The
+  // check after the run (number-guard.ts) ends without a message once the reply is put right in its place.
+  const plainAnswer = new PlainAnswer(new Set<string>([...ALL_STICK_TOOL_NAMES, ...BUILTIN_TOOL_NAMES]), harnessEvent);
+  if (env.STICKS_DRAFT_CHECK !== "off") sticksDraftChecks.push(plainAnswer.check);
+  sticksReplyWords.push(plainDates);
+  sticksQuietFollowUps.push((prompt) => prompt.startsWith(NUMBER_GUARD_MARKER));
   // Set once the follow-up deps exist (below): continues a paused Stick in the chat where it stopped.
   // The emails Sticks wait for (mail-tracking.ts). Set once Pulsar is linked; how a run is started in a chat, and whether a
   // Stick is at work, come from the blocks that keep those.
@@ -1917,7 +1927,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (await read.helperChat(e.threadId)) return;
       const run = await sys(() => figuresOf(handles.prisma, e, (threadId) => creditsLook.toldIn(threadId)));
       if (!run || !shouldGuard(...run.asked)) return;
-      const inReply = uncalculatedNumbers(run.reply, run.sources, run.passedOn);
+      // What the Stick was already asked about before the reply went out (plain-answer.ts) isn't asked a second time.
+      const inReply = plainAnswer.after(e.runId, run.reply, uncalculatedNumbers(run.reply, run.sources, run.passedOn));
       const onTheWay = uncalculatedNumbers(run.onTheWay, run.sources, run.passedOn).filter((n) => !inReply.includes(n));
       const bad = [...inReply, ...onTheWay];
       if (!bad.length) return;
@@ -1927,6 +1938,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       // A reply sent back to redo its figures is no example to learn from (run-examples.ts).
       await dropExample(sql, e.runId).catch(() => {});
     });
+    runFinishedHooks.push(plainAnswer.finished);
     // Calculator (Ray 2026-12-04: a Stick never does maths in its head; calculator.ts). Stateless and exact; the
     // caller must still belong to the Stick's organization, like the duty plugin.
     const calcUrl = env.STICKS_ENGINE_URL?.trim().replace(/\/+$/, "");
@@ -2773,7 +2785,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             .then(() => giveBriefings(tenderDeps))
             .catch((error) => logger.error("giving tender briefings to their owners failed", error))
             .then(() => readBriefings(tenderDeps))
-            .catch((error) => logger.error("reading recorded briefings failed", error));
+            .catch((error) => logger.error("reading recorded briefings failed", error))
+            .then(() => planAccepted(tenderDeps))
+            .catch((error) => logger.error("planning accepted tenders and grants failed", error));
         };
         handles.app.post("/internal/briefings/look", async (c) => {
           const raw = sessionTokenFrom(c.req.raw.headers);

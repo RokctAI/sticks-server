@@ -117,13 +117,15 @@ def uncalculated_numbers(reply, prompt_texts, tool_results):
         allowed |= numbers_in(t)
     # Text quoted as code (an error message, a log line) is copied, not worked out (same as number-guard.ts).
     said = re.sub(r"```[\s\S]*?```|`[^`\n]*`", " ", reply)
+    # A time of day is nobody's sum (same as number-guard.ts).
+    said = re.sub(r"(?<![\w.:])(?:[01]?\d|2[0-4])[:h][0-5]\d(?::[0-5]\d)?(?![\w:])", " ", said, flags=re.I)
     return sorted({f[0] for f in figures_in(said) if not stands(f, allowed)})
 
 
 def number_guard_prompt(bad):
     """Same text as number-guard.ts numberGuardPrompt."""
     return ("[number check] Your last reply has figures that did not come from the calculate tool, the person, or your instructions: "
-            f"{', '.join(format(n, 'f') for n in bad)}. Work each of them out again with the calculate tool (show the expression), "
+            f"{', '.join(format(n, 'f') for n in bad)}. Work each of them out again with the calculate tool, "
             "or leave a figure out and describe the method instead. Then send the corrected reply in full, starting with "
             "\"Corrected:\". Do not mention this check.")
 

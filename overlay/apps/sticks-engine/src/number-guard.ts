@@ -17,6 +17,10 @@ const NUMBER = /(?<![\w.])-?R?\s?\d{1,3}(?:[ ,]\d{3}(?!\d))*(?:\d+)?(?:\.\d+)?%?
 /** Text quoted as code (an error message, a log line, a file name): copied, not worked out. */
 const CODE = /```[\s\S]*?```|`[^`\n]*`/g;
 
+/** A time of day (09:15, 14h30): nobody books it, so it is never sent back (Ray 2026-12-26: a second long answer, an
+ *  approval and credits, for a clock time). A length of time in the same form is let through with it. */
+const CLOCK = /(?<![\w.:])(?:[01]?\d|2[0-4])[:h][0-5]\d(?::[0-5]\d)?(?![\w:])/gi;
+
 /** A number as it stands in a text: its size without the sign, the decimals it was written with, and whether it is a percentage. */
 type Figure = { size: number; decimals: number; percent: boolean };
 
@@ -93,7 +97,7 @@ function allowedBy(sources: string[], passedOn: PassedOn[] = []): Set<number> {
 export function uncalculatedNumbers(reply: string, sources: string[], passedOn: PassedOn[] = []): string[] {
   const allowed = allowedBy(sources, passedOn);
   const bad = new Set<number>();
-  for (const f of figuresIn(reply.replace(CODE, " "))) if (!stands(f, allowed)) bad.add(f.size);
+  for (const f of figuresIn(reply.replace(CODE, " ").replace(CLOCK, " "))) if (!stands(f, allowed)) bad.add(f.size);
   return [...bad].sort((a, b) => a - b).map(String);
 }
 
@@ -110,12 +114,12 @@ export function numberGuardPrompt(bad: { inReply: string[]; onTheWay?: string[];
     ...(inReply.length ? [`Your last reply has figures that ${from}: ${inReply.join(", ")}.`] : []),
     ...(onTheWay.length ? [`What you told the person while you were working has figures that ${from}: ${onTheWay.join(", ")}.`] : []),
     ...(passedOn.length ? [`Your subagent or another Stick gave ${passedOn.join(", ")} without a tool result that shows it, so its word is not enough.`] : []),
-    `Work each of them out again with the calculate tool (show the expression)${inReply.length ? ", or leave a figure out and describe the method instead" : ""}.`,
+    `Work each of them out again with the calculate tool${inReply.length ? ", or leave a figure out and describe the method instead" : ""}.`,
     inReply.length
-      ? "Then fix your last reply in place with correct_last_reply: the whole reply with those figures fixed, and what_changed naming the figures."
-      : "If they were all right, change nothing and answer with one short line that the figures you gave are right. If one was wrong, fix your last reply in place with correct_last_reply: the whole reply, and what_changed naming the figure.",
+      ? "Then fix your last reply in place with correct_last_reply: the whole reply with those figures fixed, in plain words with no tool names and no sums as you typed them, and what_changed naming the figures. If they were all right, change nothing."
+      : "If they were all right, change nothing. If one was wrong, fix your last reply in place with correct_last_reply: the whole reply, and what_changed naming the figure.",
     ...(onTheWay.length ? ["The earlier message can't be changed, so for each figure in it that was wrong the reply gets one line that says what it should have been."] : []),
-    "Only if correct_last_reply refuses, send the corrected reply in full, starting with \"Corrected:\". Do not mention this check.",
+    "Only if correct_last_reply refuses, send the corrected reply in full, starting with \"Corrected:\", and never mention this check. Otherwise answer with only NO_RESPONSE: the person already has the reply.",
   ].join(" ");
 }
 

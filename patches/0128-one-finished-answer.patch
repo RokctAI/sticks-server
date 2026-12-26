@@ -1,0 +1,912 @@
+From 44efec313ca8f0598befc983701f008419604da3 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 13:48:33 +0000
+Subject: [PATCH 1/2] Sticks: one finished answer, looked at before the person
+ has it
+
+A Stick's reply can hold a figure nobody gave, or words about its own tools and rules. The look at that came after the
+person had the reply, so each fault cost a message of its own. Now a reply the model has finished is shown to
+sticksDraftChecks first. A note takes it back: the live line starts again, the model reads the note and writes the reply
+once more in the same turn. When nothing comes in its place the first one still goes out. Not on a call.
+
+- sticksReplyWords set the words of a reply that a person reads (a date as people write it).
+- The engine's own look at a reply ends without a message when the reply was put right in its place, or was right.
+- correct_last_reply no longer asks the person after outside text entered the run: it changes only the Stick's own newest
+  reply in this chat, once, marked "Edited". Everything that sends, deletes, shares or pays still asks.
+- It passes over a card in the Stick's name, which used to make it fail, and a reply it may not change any more is no
+  failed step: the Stick says the correction in its next reply.
+- task_catalog, scratchpad_list and board_tickets are always listed, because a Stick's instructions name them.
+---
+ packages/adapter-kit/src/agent-runtime.ts     |   4 +
+ .../src/providers/web/searxng/searxng-web.ts  |  13 +-
+ .../adapters/src/runs/assembly/run-context.ts |   4 +
+ .../src/runs/lifecycle/run-complete.ts        |  18 +-
+ .../src/runs/lifecycle/run-progress.ts        |  32 ++-
+ .../adapters/src/runs/tools/run-tool-gate.ts  |   2 +-
+ .../runs/tools/run-tools-messaging.test.ts    |  39 +++
+ .../src/runs/tools/run-tools-messaging.ts     |  24 +-
+ .../adapters/src/runs/turn/run-model-turn.ts  |   4 +
+ packages/adapters/src/runs/turn/run-turn.ts   |   6 +
+ .../src/runtime/pi/pi-runtime-output.ts       |  30 ++
+ .../adapters/src/runtime/pi/pi-runtime.ts     |  26 +-
+ .../src/runtime/pi/sticks-draft.test.ts       | 265 ++++++++++++++++++
+ .../adapters/src/runtime/pi/sticks-draft.ts   |  46 +++
+ .../adapters/src/tools/builtin-tool-bridge.ts |   5 +
+ packages/core/src/hidden-text.test.ts         |   5 +
+ packages/core/src/runs/action-approval.ts     |   9 +-
+ 17 files changed, 513 insertions(+), 19 deletions(-)
+ create mode 100644 packages/adapters/src/runtime/pi/sticks-draft.test.ts
+ create mode 100644 packages/adapters/src/runtime/pi/sticks-draft.ts
+
+diff --git a/packages/adapter-kit/src/agent-runtime.ts b/packages/adapter-kit/src/agent-runtime.ts
+index 638dfa6..3d5a6bd 100644
+--- a/packages/adapter-kit/src/agent-runtime.ts
++++ b/packages/adapter-kit/src/agent-runtime.ts
+@@ -272,6 +272,8 @@ export interface AgentRunRequest {
+    * When set, skip synthetic empty-turn fallbacks (including after tools).
+    */
+   allowSilentEmpty?: boolean;
++  /** Sticks (patch 0128): the engine may look at the reply before the person has it. Not on a call: it is spoken as it comes. */
++  checksDraft?: boolean;
+   /** Contextual fallback when a non-silent run produces no written response. */
+   emptyResponseText?: string;
+   executeTool?: (
+@@ -406,6 +408,8 @@ export type AgentRuntimeEvent =
+   | { type: "thinking_delta"; text: string }
+   /** A new assistant message starts; its text does not continue the previous text. */
+   | { type: "turn" }
++  /** Sticks (patch 0128): the reply written since the last step is taken back; the model writes it again. */
++  | { type: "redraft" }
+   /** Messages sent while the bot worked were handed to the model before this turn. */
+   | {
+       type: "steered";
+diff --git a/packages/adapters/src/providers/web/searxng/searxng-web.ts b/packages/adapters/src/providers/web/searxng/searxng-web.ts
+index 58d56b6..38f44f3 100644
+--- a/packages/adapters/src/providers/web/searxng/searxng-web.ts
++++ b/packages/adapters/src/providers/web/searxng/searxng-web.ts
+@@ -1,3 +1,4 @@
++import { WebProviderBusyError } from "@rakazo/adapter-kit";
+ import { z } from "zod";
+ import type { JsonWebSearch } from "../../../web/json-web-search.js";
+ import { searchResultSource } from "../../../web/json-web-search.js";
+@@ -9,6 +10,8 @@ const responseSchema = z.object({
+       publishedDate: z.unknown().optional(),
+     }),
+   ),
++  /** Sticks (patch 0129): its sources that did not answer, each with the reason. */
++  unresponsive_engines: z.array(z.unknown()).nullish(),
+ });
+ 
+ export const searxngSearch: JsonWebSearch = async (query, _maxResults, request) => {
+@@ -25,8 +28,16 @@ export const searxngSearch: JsonWebSearch = async (query, _maxResults, request)
+   }
+   endpoint.searchParams.set("q", query);
+   endpoint.searchParams.set("format", "json");
+-  const result = responseSchema.safeParse(await request(endpoint));
++  const answer = await request(endpoint).catch((error: unknown) => {
++    // Sticks (patch 0129): it is switched off or starting. That passes, so the next service is asked, or the bot is told.
++    if (error instanceof TypeError) throw new WebProviderBusyError("Our own web search does not answer. Try again later.", { cause: error });
++    throw error;
++  });
++  const result = responseSchema.safeParse(answer);
+   if (!result.success) throw new Error("Invalid SearXNG search response");
++  // Sticks (patch 0129): it answers "nothing found" also when its sources turned it away, which says nothing about the web.
++  if (!result.data.results.length && result.data.unresponsive_engines?.length)
++    throw new WebProviderBusyError("The web search found nothing, and some of its sources did not answer. Try again later.");
+   return result.data.results.map((hit) => ({
+     ...hit,
+     snippet: hit.content,
+diff --git a/packages/adapters/src/runs/assembly/run-context.ts b/packages/adapters/src/runs/assembly/run-context.ts
+index 250f2a5..5bf80c2 100644
+--- a/packages/adapters/src/runs/assembly/run-context.ts
++++ b/packages/adapters/src/runs/assembly/run-context.ts
+@@ -178,6 +178,10 @@ export interface ReplyState {
+   assistantTurnBreakPending: boolean;
+   /** Replaced whenever a secret is added, so streamed progress hides it too. */
+   redactor: ReturnType<typeof createStreamingRedactor>;
++  /** Sticks (patch 0128): this run put its last reply right in its place. */
++  correctedLastReply?: boolean;
++  /** Sticks (patch 0128): this run is the engine's own look at a reply; it may end without a message. */
++  mayEndQuietly?: boolean;
+   /** The runtime's record of the turn as sent, stored with the final reply. */
+   transcript?: string;
+ }
+diff --git a/packages/adapters/src/runs/lifecycle/run-complete.ts b/packages/adapters/src/runs/lifecycle/run-complete.ts
+index 56b8896..c38ac86 100644
+--- a/packages/adapters/src/runs/lifecycle/run-complete.ts
++++ b/packages/adapters/src/runs/lifecycle/run-complete.ts
+@@ -35,6 +35,7 @@ import {
+   HISTORY_WINDOW_SIZE,
+   shouldEnqueueCompaction,
+ } from "../../runtime/context/history-compaction.js";
++import { sticksWords } from "../../runtime/pi/sticks-draft.js";
+ import { returnHelperOutcome } from "../../tasks/background-helpers.js";
+ import type { RunContext } from "../assembly/run-context.js";
+ import { redactBlocks } from "../assembly/run-messages.js";
+@@ -416,7 +417,13 @@ async function finalReply(ctx: RunContext) {
+     !reply.steeringReplyPending &&
+     reply.messageSegments.every((block) => block.kind === "text") &&
+     !(await hasEarlierBotMessage(ctx));
+-  const silentEnd = groupSilentEnd || peerSilentEnd;
++  // Sticks (patch 0128): the engine's own look at a reply that was sent already. When that reply was put right in its
++  // place, or there was nothing to put right, a message about it would only be noise.
++  const checkedQuietly =
++    Boolean(reply.mayEndQuietly) &&
++    !reply.publishedMidTurnUserMessage &&
++    (Boolean(reply.correctedLastReply) || isNoResponseReply(reply.assembled, reply.messageSegments));
++  const silentEnd = groupSilentEnd || peerSilentEnd || checkedQuietly;
+   const answeredByBroadcast =
+     Boolean(ctx.state.teamChatBroadcastSent) ||
+     (!ctx.allowSilentEmptyRun &&
+@@ -451,15 +458,20 @@ async function finalReply(ctx: RunContext) {
+         reply.publishedTerminalSubagent || reply.publishedMidTurnUserMessage || answeredByBroadcast,
+     });
+   }
++  // Sticks (patch 0128): the words of a reply that a person reads; another Stick gets them as they were written.
++  const words =
++    run.trigger === "bot_message" || isBackgroundRunTrigger(run.trigger) ? (t: string) => t : sticksWords;
+   const blocks = ctx.state.handedOff
+     ? []
+     : finalBlocksAfterMidTurnProgress(
+-        redactBlocks(completionBlocks, ctx.secrets),
++        redactBlocks(completionBlocks, ctx.secrets).map((block) =>
++          block.kind === "text" ? { ...block, text: words(block.text) } : block,
++        ),
+         reply.publishedMidTurnUserMessage || runAllowsSilentEmpty(run.trigger),
+       );
+   const text = ctx.state.handedOff
+     ? ""
+-    : redactSecrets(completionNotificationBody(silentReply.assembled, blocks), ctx.secrets);
++    : redactSecrets(completionNotificationBody(words(silentReply.assembled), blocks), ctx.secrets);
+   if (containsSecret(text, ctx.secrets)) {
+     throw new Error("refusing to persist a secret in the thread");
+   }
+diff --git a/packages/adapters/src/runs/lifecycle/run-progress.ts b/packages/adapters/src/runs/lifecycle/run-progress.ts
+index f2d2be5..9d12520 100644
+--- a/packages/adapters/src/runs/lifecycle/run-progress.ts
++++ b/packages/adapters/src/runs/lifecycle/run-progress.ts
+@@ -29,6 +29,7 @@ import {
+   isPlaceholderText,
+ } from "../assembly/silent-reply.js";
+ import type { ExecutorDeps } from "../executor/executor-deps.js";
++import { sticksWords } from "../../runtime/pi/sticks-draft.js";
+ import { PAGE_BROWSER_TOOL_NAMES } from "../tools/run-tool-selection.js";
+ import {
+   clampUserProgressMessage,
+@@ -166,7 +167,7 @@ export async function publishInterimMessage(ctx: RunContext, text: string, markU
+     deps,
+     run,
+     "bot",
+-    [{ kind: "text", text }],
++    [{ kind: "text", text: sticksWords(text) }],
+     markUnread,
+     nextProgressNonce(ctx),
+   );
+@@ -352,6 +353,35 @@ export async function publishMidTurnNarration(ctx: RunContext, beforeConnectCard
+   return text;
+ }
+ 
++/**
++ * Sticks (patch 0128): drops what the bot wrote since its last step. The person saw it being written at most, so the
++ * live line starts again; nothing was saved.
++ */
++export async function takeBackReply(ctx: RunContext) {
++  const { deps, run, runId, bot, thread } = ctx;
++  const { reply } = ctx.state;
++  const extracted = extractNarrationText(reply.messageSegments, reply.currentTextSegment);
++  const shown = reply.hasStreamedText;
++  reply.messageSegments = extracted.remaining;
++  reply.currentTextSegment = "";
++  reply.narrationSoFar += extracted.text;
++  reply.assembled = "";
++  reply.textSinceLastStep = "";
++  reply.assistantTurnText = "";
++  reply.hasStreamedText = false;
++  reply.pendingProgress = "";
++  reply.redactor.skip();
++  if (!shown) return;
++  await deps.events.append({
++    spaceId: run.spaceId,
++    threadId: thread.id,
++    botId: bot.id,
++    type: "thread.progress",
++    runId,
++    payload: { reset: true, text: "Checking the answer", activity: true },
++  });
++}
++
+ /**
+  * Text the bot wrote before asking is what the person needs to answer, and a paused run
+  * never reaches the final reply that would bring held notes back. Posts it whole, ahead of
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index 49a367f..ddbd755 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -395,7 +395,7 @@ export async function gateToolCall(
+     paying ||
+     unattendedWatch ||
+     linkFromOutside ||
+-    (approvalToolNames.some((toolName) => taintedRunNeedsPerson(toolName, true)) &&
++    (approvalToolNames.some((toolName) => taintedRunNeedsPerson(toolName, true, viaConnector)) &&
+       (await taintedNow())) ||
+     explicitApproval;
+   // Outside text may have asked for these, so an Always allow rule saved for calls the owner asked
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.test.ts b/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
+index 0c9d9c0..4fccc42 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
+@@ -465,3 +465,42 @@ describe("a member's private chat", () => {
+     expect(mocks.findPostableGroup).not.toHaveBeenCalled();
+   });
+ });
++
++describe("Sticks: putting its own last reply right (patches 0056 and 0128)", () => {
++  type Row = { id: string; role: string; botId?: string; blocks: unknown[] };
++  const said = (id: string, text: string): Row => ({ id, role: "bot", botId: "bot-coder", blocks: [{ kind: "text", text }] });
++  const card = (id: string): Row => ({ id, role: "bot", botId: "bot-coder", blocks: [{ kind: "ask", question: "Allow?" }] });
++  const person = (id: string): Row => ({ id, role: "user", blocks: [{ kind: "text", text: "No" }] });
++  const correct = async (newestFirst: Row[], edits = 0) => {
++    const { ctx } = context("computer-team");
++    const update = vi.fn(async (_args: { where: { id: string } }) => ({}));
++    Object.assign(ctx.deps, {
++      prisma: {
++        message: { findMany: async (q: { take: number }) => newestFirst.slice(0, q.take), update },
++        $queryRawUnsafe: async () => [{ n: edits }],
++        $executeRawUnsafe: async () => 1,
++      },
++    });
++    const result = await messagingTools.correct_last_reply!(
++      ctx,
++      callWith("correct_last_reply", { corrected_text: "It is 42.", what_changed: "the total" }),
++    );
++    return { result, changed: update.mock.calls[0]?.[0].where.id, done: ctx.state.reply.correctedLastReply };
++  };
++
++  it("passes over a card in its own name, also with the person's one message since", async () => {
++    expect(await correct([card("c1"), said("m1", "It is 57.")])).toMatchObject({ changed: "m1", done: true });
++    expect(await correct([card("c2"), person("u1"), card("c1"), said("m1", "It is 57.")])).toMatchObject({ changed: "m1" });
++  });
++
++  it("leaves a reply that the person has answered twice, or that was corrected before, and calls that no failure", async () => {
++    for (const { result, changed } of [
++      await correct([person("u2"), person("u1"), said("m1", "It is 57.")]),
++      await correct([said("m1", "It is 57.")], 1),
++    ]) {
++      expect(changed).toBeUndefined();
++      expect(result).toMatchObject({ changed: false });
++      expect(result).not.toHaveProperty("error");
++    }
++  });
++});
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index 25c5612..6b6a166 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -21,6 +21,7 @@ import {
+   resolveBotWorkspacePath,
+ } from "../../computers/screens/computer-support.js";
+ import { messageBot, unresolvedBotError } from "../../messaging/bot-messages.js";
++import { sticksWords } from "../../runtime/pi/sticks-draft.js";
+ import { startBackgroundHelper } from "../../tasks/background-helpers.js";
+ import type { RunContext } from "../assembly/run-context.js";
+ import {
+@@ -377,7 +378,7 @@ export const messagingTools: ToolHandlers = {
+   // locked so it stays as proof; the Stick owns the mistake in a new reply. The original blocks are kept, still sealed, in
+   // sticks_message_edits for audit; the app shows the new text with the Stick's "Edited: ..." line.
+   async correct_last_reply(ctx, call) {
+-    const text = redactSecrets(String(call.args.corrected_text ?? ""), ctx.secrets).trim();
++    const text = sticksWords(redactSecrets(String(call.args.corrected_text ?? ""), ctx.secrets).trim());
+     const what = String(call.args.what_changed ?? "").replace(/\s+/g, " ").trim().replace(/^edited:\s*/i, "");
+     if (!text) return call.finish({ error: "corrected_text is required: the whole reply as it should read. Nothing was changed." });
+     if (!what || what.length > 140) {
+@@ -386,29 +387,29 @@ export const messagingTools: ToolHandlers = {
+     // The newest two messages: the Stick's reply, and at most the person's one message since, which is the one
+     // pointing out the mistake (a turn always starts with the person writing, so their message is usually newest;
+     // Ray 2026-12-14: "stick failed to use correct last reply tool"). Any more and the reply is locked as proof.
++    // A card in the Stick's name (a question, a permission, an opportunity) is no reply and holds no text to correct, so
++    // it is passed over: before patch 0128 the very card that asked for this correction stood in its way (Ray 2026-12-26).
+     const recent = await ctx.deps.prisma.message.findMany({
+       where: { threadId: ctx.thread.id },
+       orderBy: { seq: "desc" },
+-      take: 2,
++      take: 12,
+       select: { id: true, role: true, botId: true, blocks: true },
+     });
++    const isReply = (m: (typeof recent)[number]) => Array.isArray(m.blocks) && (m.blocks as Array<{ kind?: string }>).some((b) => b?.kind === "text");
++    const [newest, before] = recent.filter((m) => m.role !== "bot" || m.botId !== ctx.bot.id || isReply(m));
+     const own = (m: (typeof recent)[number] | undefined) => Boolean(m && m.role === "bot" && m.botId === ctx.bot.id);
+-    const last = own(recent[0]) ? recent[0] : recent[0]?.role === "user" && own(recent[1]) ? recent[1] : undefined;
+-    if (!last) {
+-      return call.finish({
+-        error:
+-          "You can only correct your own newest reply, before the person has written more than once since. Nothing was changed: say the correction in your next reply instead.",
+-      });
+-    }
++    const last = own(newest) ? newest : newest?.role === "user" && own(before) ? before : undefined;
++    // Not a failure: the correction reaches the person in the next reply, so the step must not read "failed".
++    const sayItInstead = (why: string) => call.finish({ changed: false, note: `${why} Nothing was changed. Say the correction in your next reply instead, as the one right answer, without a word about this tool.` });
++    if (!last) return sayItInstead("You can only correct your own newest reply, before the person has written more than once since.");
+     const done = (await ctx.deps.prisma.$queryRawUnsafe(
+       "SELECT count(*)::int AS n FROM sticks_message_edits WHERE message_id = $1",
+       last.id,
+     )) as Array<{ n: number }>;
+     // Ray (2026-12-12): edits are rare, at most once per message, so a reply he points back at stays as proof.
+-    if ((done[0]?.n ?? 0) >= 1) return call.finish({ error: "This reply was already corrected once. Say any further correction in a new reply. Nothing was changed." });
++    if ((done[0]?.n ?? 0) >= 1) return sayItInstead("This reply was already corrected once.");
+     const blocks = Array.isArray(last.blocks) ? (last.blocks as Array<Record<string, unknown>>) : [];
+     const firstText = blocks.findIndex((b) => b?.kind === "text");
+-    if (firstText < 0) return call.finish({ error: "Your last reply has no text to correct. Nothing was changed." });
+     const body = `${text}\n\n_Edited: ${what}_`;
+     const next = blocks.flatMap((b, i) => (b?.kind !== "text" ? [b] : i === firstText ? [{ ...b, text: body, editedNote: what, originalText: blocks.filter((x) => x?.kind === "text").map((x) => String(x.text ?? "")).join("\n\n") }] : []));
+     // The raw read returns the sealed column as stored, so the original stays encrypted in the audit row.
+@@ -419,6 +420,7 @@ export const messagingTools: ToolHandlers = {
+       what,
+     );
+     await ctx.deps.prisma.message.update({ where: { id: last.id }, data: { blocks: next as never } });
++    ctx.state.reply.correctedLastReply = true;
+     return call.finish({ ok: true, messageId: last.id, note: "The reply now shows your corrected text with the Edited line. Do not mention the edit again." });
+   },
+   // Sticks (patch 0025): the onboarding Stick's hub tools. The engine finds this Stick's onboarding session by
+diff --git a/packages/adapters/src/runs/turn/run-model-turn.ts b/packages/adapters/src/runs/turn/run-model-turn.ts
+index 377b0bd..598e0e7 100644
+--- a/packages/adapters/src/runs/turn/run-model-turn.ts
++++ b/packages/adapters/src/runs/turn/run-model-turn.ts
+@@ -12,6 +12,7 @@ import { buildAgentMemoryPrompt } from "../../memory/memory-context.prompt.js";
+ import { prepareRoutineScript } from "../../routines/routine-script.js";
+ import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
+ import { personSpeaker } from "../../runtime/context/history-speakers.js";
++import { sticksEndsQuietly } from "../../runtime/pi/sticks-draft.js";
+ import { backgroundHelpersAllowed, HELPER_RUN_LIMITS } from "../../tasks/background-helpers.js";
+ import { builtinAgentTools } from "../../tools/builtin.tool-definition.js";
+ import { promptVersion } from "../assembly/prompt-version.js";
+@@ -217,6 +218,8 @@ function modelTurnRequest(
+   const { ctx } = turn;
+   const { script, state } = turn.ctx;
+   const { effects } = turn.ctx.state;
++  // Sticks (patch 0128)
++  ctx.state.reply.mayEndQuietly = ctx.run.trigger === "follow_up" && sticksEndsQuietly(taskPrompt);
+   // The scripted runtime interprets the prompt as fixture commands.
+   const currentTurnDataInPrompt =
+     !scripted && (run.trigger === "user" || run.trigger === "follow_up");
+@@ -402,6 +405,7 @@ function modelTurnRequest(
+     },
+     script,
+     allowSilentEmpty: allowSilentEmptyRun,
++    checksDraft: !ctx.source.voiceCall,
+     emptyResponseText,
+     executeTool: scripted
+       ? undefined
+diff --git a/packages/adapters/src/runs/turn/run-turn.ts b/packages/adapters/src/runs/turn/run-turn.ts
+index f41273f..55472bb 100644
+--- a/packages/adapters/src/runs/turn/run-turn.ts
++++ b/packages/adapters/src/runs/turn/run-turn.ts
+@@ -27,6 +27,7 @@ import {
+   publishMidTurnNarration,
+   recordExplicitNoResponse,
+   showNarrationStatus,
++  takeBackReply,
+   tryFlushPendingTools,
+ } from "../lifecycle/run-progress.js";
+ import {
+@@ -151,6 +152,7 @@ export async function consumeRunEvents(
+         event.type === "ask" ||
+         event.type === "takeover" ||
+         event.type === "turn" ||
++        event.type === "redraft" ||
+         event.type === "done"
+       ) {
+         await flushThinking(true);
+@@ -169,6 +171,10 @@ export async function consumeRunEvents(
+         settleHeldTurn(ctx, heldTurn, true);
+         resetHeldTurn(reply, heldTurn);
+         reply.assistantTurnBreakPending = true;
++      } else if (event.type === "redraft") {
++        settleHeldTurn(ctx, heldTurn, true);
++        await takeBackReply(ctx);
++        resetHeldTurn(reply, heldTurn);
+       } else if (event.type === "steered") {
+         settleHeldTurn(ctx, heldTurn, true);
+         await onSteered(ctx, event);
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime-output.ts b/packages/adapters/src/runtime/pi/pi-runtime-output.ts
+index 6e8a131..dbb69bf 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime-output.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime-output.ts
+@@ -97,6 +97,10 @@ export function createTurnOutput(host: ToolHost) {
+   // Text streamed before this point is tool-turn narration. Only text after
+   // it counts as the final reply, including when the completed message omits it.
+   let streamedBeforePendingFinal = 0;
++  // Sticks (patch 0128): a reply that was taken back before the person had it, to be written again. It is still the
++  // answer when nothing comes in its place.
++  let takenBack: { text: string; at: number; turnEnds: boolean } | undefined;
++  let keptDraft = false;
+   // Whether ending now would leave the user nothing: no text shown, no tools run, and the run
+   // may not stay silent. Such a run answers with the empty-response text, so an empty model
+   // reply is repeated first.
+@@ -213,6 +217,8 @@ export function createTurnOutput(host: ToolHost) {
+           toolWorkPendingFinal = true;
+           silentToolContinuations = 0;
+           streamedBeforePendingFinal = streamed.length;
++        } else if (takenBack?.turnEnds) {
++          takenBack.turnEnds = false;
+         } else if (toolWorkPendingFinal && !hasToolCalls && !hasToolResults) {
+           const streamedFinal = streamed.slice(streamedBeforePendingFinal).trim();
+           if (messageText.trim() || streamedFinal) {
+@@ -312,6 +318,16 @@ export function createTurnOutput(host: ToolHost) {
+     },
+   ) {
+     const { fallbackState, providerFailures, rejectedRequests } = options;
++    if (takenBack && !terminatedReply && !host.pausePending && !signal.aborted) {
++      const last = agent.state.messages.at(-1);
++      const answered = last?.role === "assistant" && !messageHasToolCall(last) && assistantText(last).trim();
++      if (!answered && !streamed.slice(Math.max(takenBack.at, streamedBeforePendingFinal)).trim()) {
++        keptDraft = true;
++        streamed += takenBack.text;
++        queue.push({ type: "text", text: takenBack.text });
++        return { streamed, budgetExceeded: false, terminalMessage: last };
++      }
++    }
+     const activeStreamTarget = fallbackState.getActive();
+     // Budget abort stops the agent underneath the model, which leaves
+     // errorMessage set. Treat that as a soft stop so the turn still ends
+@@ -456,6 +472,20 @@ export function createTurnOutput(host: ToolHost) {
+     get terminatedReply() {
+       return terminatedReply;
+     },
++    /** Sticks (patch 0128): takes the reply back when it is all that was said since the last step. */
++    takeBackDraft(text: string) {
++      const since = streamed.slice(streamedBeforePendingFinal);
++      if (!since.trim() || since.trim() !== text.trim()) return false;
++      streamed = streamed.slice(0, streamedBeforePendingFinal);
++      takenBack = { text: since, at: streamed.length, turnEnds: true };
++      toolWorkPendingFinal = true;
++      silentToolContinuations = 0;
++      queue.push({ type: "redraft" });
++      return true;
++    },
++    get keptDraft() {
++      return keptDraft;
++    },
+     get joiningReply() {
+       return Boolean(joinCutReply);
+     },
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime.ts b/packages/adapters/src/runtime/pi/pi-runtime.ts
+index 96c1d9f..1573bc7 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime.ts
+@@ -29,7 +29,7 @@ import {
+   isTurnEndingAfterToolBatch,
+   serializeCapturedTurnCheckpoint,
+ } from "./pi-runtime-checkpoint.js";
+-import { sanitizeError } from "./pi-runtime-errors.js";
++import { assistantText, sanitizeError } from "./pi-runtime-errors.js";
+ import type { FallbackStreamState } from "./pi-runtime-fallback.js";
+ import { fallbackAwareModelStream } from "./pi-runtime-fallback.js";
+ import type { RuntimeModelTarget } from "./pi-runtime-models.js";
+@@ -42,6 +42,7 @@ import {
+   thinkingLevelFor,
+ } from "./pi-runtime-models.js";
+ import { createTurnOutput } from "./pi-runtime-output.js";
++import { sticksDraftNote, toldTexts } from "./sticks-draft.js";
+ import { captureTurnTranscript } from "./pi-runtime-transcript.js";
+ import { preparePiTurn } from "./pi-runtime-turn.js";
+ import type { PiSessionRecorder } from "./pi-session.js";
+@@ -640,6 +641,28 @@ export class PiAgentRuntime implements AgentRuntime {
+             // follow-up waits until the model stops and then costs one model turn each.
+             if (finishedShells)
+               agent.steer({ role: "user", content: finishedShells, timestamp: Date.now() });
++            // Sticks (patch 0128): the model has stopped with its reply. The engine looks at it before it goes out; a
++            // note takes it back, and the model writes it again in the same turn.
++            else if (
++              request.checksDraft &&
++              turn.toolResults.length === 0 &&
++              turn.message.role === "assistant" &&
++              turn.message.stopReason === "stop" &&
++              !signal.aborted &&
++              !turnSignal?.aborted &&
++              !output.joiningReply
++            ) {
++              const draft = assistantText(turn.message);
++              const note = draft.trim()
++                ? sticksDraftNote({
++                    runId: request.runId,
++                    draft,
++                    ...toldTexts(systemPrompt, agent.state.messages, history.length),
++                  })
++                : undefined;
++              if (note && output.takeBackDraft(draft))
++                agent.steer({ role: "user", content: note, timestamp: Date.now() });
++            }
+           },
+           prepareNextTurnWithContext: async (turn, turnSignal) => {
+             const update = computer
+@@ -762,6 +785,7 @@ export class PiAgentRuntime implements AgentRuntime {
+           request.onTranscript &&
+           request.sourceMessageId &&
+           !restored &&
++          !output.keptDraft &&
+           !budgetExceeded &&
+           !output.terminatedReply
+         ) {
+diff --git a/packages/adapters/src/runtime/pi/sticks-draft.test.ts b/packages/adapters/src/runtime/pi/sticks-draft.test.ts
+new file mode 100644
+index 0000000..a68ce4f
+--- /dev/null
++++ b/packages/adapters/src/runtime/pi/sticks-draft.test.ts
+@@ -0,0 +1,265 @@
++import type { AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
++import { AssistantMessageEventStream } from "@earendil-works/pi-ai/utils/event-stream";
++import type { AgentRunRequest, AgentRuntimeEvent } from "@rakazo/adapter-kit";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import type { RunContext } from "../../runs/assembly/run-context.js";
++import { completeRun } from "../../runs/lifecycle/run-complete.js";
++import { createReplyState } from "../../runs/lifecycle/run-progress.js";
++import { consumeRunEvents } from "../../runs/turn/run-turn.js";
++
++const provider = vi.hoisted(() => ({ models: new Map<string, unknown>(), stream: vi.fn() }));
++vi.mock("@earendil-works/pi-ai/providers/all", () => ({
++  builtinModels: () => ({
++    getModel: (p: string, id: string) => provider.models.get(`${p}/${id}`),
++    streamSimple: (...args: unknown[]) => provider.stream(...args),
++  }),
++}));
++vi.mock("./models/pi-local-provider.js", () => ({ registerLocalProvider: (m: unknown) => m }));
++vi.mock("./models/pi-openai-compatible-provider.js", () => ({
++  OPENAI_COMPATIBLE_PROVIDER_ID: "openai-compatible",
++  registerOpenAiCompatibleCatalog: (m: unknown) => m,
++  registerOpenAiCompatibleRuntime: (m: unknown) => m,
++}));
++
++import { PiAgentRuntime } from "./pi-runtime.js";
++import { type SticksDraft, sticksDraftChecks, sticksReplyWords, toldTexts } from "./sticks-draft.js";
++
++const model: Model<"anthropic-messages"> = {
++  provider: "anthropic",
++  id: "draft-model",
++  name: "draft-model",
++  api: "anthropic-messages",
++  baseUrl: "https://models.invalid",
++  reasoning: false,
++  input: ["text"],
++  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
++  contextWindow: 200_000,
++  maxTokens: 8192,
++};
++
++/** The model's answers in order; an Error ends the call as a failed one. */
++function says(...answers: Array<AssistantMessage["content"] | Error>) {
++  const contexts: Context[] = [];
++  provider.stream.mockImplementation((_m: unknown, context: Context) => {
++    contexts.push(structuredClone(context));
++    const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
++    const failed = answer instanceof Error;
++    const content = failed ? [] : answer;
++    const message: AssistantMessage = {
++      role: "assistant",
++      content,
++      api: model.api,
++      provider: model.provider,
++      model: model.id,
++      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
++      stopReason: failed ? "error" : content.some((c) => c.type === "toolCall") ? "toolUse" : "stop",
++      ...(failed ? { errorMessage: answer.message } : {}),
++      timestamp: Date.now(),
++    };
++    const out = new AssistantMessageEventStream();
++    out.push({ type: "start", partial: { ...message, content: [] } });
++    if (failed) out.push({ type: "error", reason: "error", error: message });
++    else {
++      for (const [contentIndex, part] of content.entries()) {
++        if (part.type === "text") {
++          out.push({ type: "text_start", contentIndex, partial: message });
++          out.push({ type: "text_delta", contentIndex, delta: part.text, partial: message });
++          out.push({ type: "text_end", contentIndex, content: part.text, partial: message });
++        } else if (part.type === "toolCall") {
++          out.push({ type: "toolcall_start", contentIndex, partial: message });
++          out.push({ type: "toolcall_end", contentIndex, toolCall: part, partial: message });
++        }
++      }
++      out.push({ type: "done", reason: message.stopReason === "toolUse" ? "toolUse" : "stop", message });
++    }
++    out.end(message);
++    return out;
++  });
++  return contexts;
++}
++
++const text = (t: string) => [{ type: "text" as const, text: t }];
++
++async function run(over: Partial<AgentRunRequest> = {}) {
++  const events: AgentRuntimeEvent[] = [];
++  const request = {
++    botId: "bot",
++    threadId: "thread",
++    runId: "run-1",
++    prompt: "What is the total?",
++    instructions: "Be kind.",
++    history: [],
++    checksDraft: true,
++    tools: [{ name: "look_up", description: "Looks up.", inputSchema: { type: "object", properties: {} }, readOnly: true }],
++    model: { provider: model.provider, id: model.id, apiKey: "fake-key" },
++    executeTool: vi.fn(async () => ({ total: 42 })),
++    ...over,
++  } as unknown as AgentRunRequest;
++  for await (const event of new PiAgentRuntime().run(request, {
++    operationId: "o",
++    traceId: "t",
++    spaceId: "s",
++    userId: "u",
++    signal: new AbortController().signal,
++  }))
++    events.push(event);
++  return events;
++}
++
++const chat = async (trigger = "user") => {
++  const append = vi.fn();
++  const finalizeRun = vi.fn(async (_run: { blocks: unknown[]; markUnread?: boolean }) => ({}));
++  const tx = { usageRecord: { createMany: async () => ({ count: 1 }) } };
++  const deps = {
++    prisma: {
++      attempt: { count: async () => 1 },
++      message: { findMany: async () => [] },
++      run: { updateMany: async () => ({ count: 1 }) },
++      steeringMessage: { findMany: async () => [] },
++      thread: { findUniqueOrThrow: async () => ({ nextMessageSeq: 0, historyCompactedUpToSeq: null }) },
++      $transaction: async (fn: (c: typeof tx) => unknown) => fn(tx),
++    },
++    events: { append, finalizeRun },
++    jobs: { enqueue: async () => undefined },
++  };
++  const row = { id: "run-1", botId: "b", spaceId: "s", userId: "u", threadId: "t", taskId: "k", trigger, sourceMessageId: "m" };
++  const reply = await createReplyState(deps as never, row as never, []);
++  const ctx = {
++    deps,
++    run: row,
++    runId: row.id,
++    workerId: "w",
++    fence: 1,
++    bot: { id: "b" },
++    thread: { id: "t", botId: "b", groupId: null },
++    attempt: { id: "a" },
++    state: { reply, approval: { pausePending: false }, lease: { valid: true }, computerUse: {} },
++    abortController: new AbortController(),
++    computer: { lazy: { throwIfFailed: () => {} }, checkpoint: { flush: vi.fn() } },
++    tools: { approvedReplays: { assertDrained: () => {} } },
++    source: {},
++    trust: { receivedOutsideMessage: async () => false },
++    memory: { semantic: { retainConversation: async () => undefined }, scope: "isolated" },
++    secrets: [],
++    allowSilentEmptyRun: false,
++    settleRunningHelpers: async () => {},
++    stopHeartbeatAfterCompletion: () => {},
++  } as unknown as RunContext;
++  return { ctx, reply, append, finalizeRun };
++};
++
++/** What the runtime said, without what it cost. */
++async function* stream(events: AgentRuntimeEvent[]) {
++  yield* events.filter((e) => e.type !== "usage");
++}
++
++beforeEach(() => {
++  provider.models.clear();
++  provider.models.set(`${model.provider}/${model.id}`, model);
++  provider.stream.mockReset();
++});
++afterEach(() => {
++  sticksDraftChecks.length = 0;
++  sticksReplyWords.length = 0;
++});
++
++describe("Sticks: one finished answer (patch 0128)", () => {
++  const once = (seen: SticksDraft[] = []) => {
++    sticksDraftChecks.push((d) => {
++      seen.push(d);
++      return seen.length === 1 ? "Write it again." : undefined;
++    });
++    return seen;
++  };
++
++  it("takes a reply back before the person has it, and only the new one is saved", async () => {
++    const seen = once();
++    const contexts = says(text("The total is 57."), text("The total is 42."));
++    const events = await run();
++    expect(seen[0]).toMatchObject({ runId: "run-1", draft: "The total is 57.", asked: "What is the total?" });
++    expect(seen[0]!.told.join("\n")).toContain("Be kind.");
++    expect(seen[0]!.told.join("\n")).not.toContain("57");
++    expect(JSON.stringify(contexts[1]!.messages.at(-1))).toContain("Write it again.");
++    expect(events.filter((e) => e.type === "redraft")).toHaveLength(1);
++    expect(events.at(-1)).toEqual({ type: "done", text: "The total is 42." });
++
++    const { ctx, finalizeRun, append } = await chat();
++    await consumeRunEvents(ctx, stream(events));
++    await completeRun(ctx);
++    expect(finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ blocks: [{ kind: "text", text: "The total is 42." }] }));
++    expect(JSON.stringify(finalizeRun.mock.calls)).not.toContain("57");
++    expect(append.mock.calls.map(([e]) => e.payload).filter((p) => p?.reset)).toEqual([{ reset: true, text: "Checking the answer", activity: true }]);
++  });
++
++  it("the model may use a tool before it writes the reply again, and what a tool answered was told", async () => {
++    const seen = once();
++    says(text("It is 57."), [{ type: "toolCall", id: "c1", name: "look_up", arguments: {} }], text("It is 42."));
++    const events = await run();
++    expect(events.at(-1)).toEqual({ type: "done", text: "It is 42." });
++    expect(seen).toHaveLength(2);
++    expect(seen[1]!.told.join("\n")).toContain("42");
++  });
++
++  it.each([["an empty answer", text("")], ["a refused call", new Error("400 bad request")]])(
++    "the first reply still goes out when nothing comes in its place: %s",
++    async (_what, second) => {
++      once();
++      const contexts = says(text("The total is 57."), second);
++      // An empty answer is asked for again, with a wait in between.
++      vi.useFakeTimers();
++      const running = run();
++      await vi.advanceTimersByTimeAsync(10 * 60_000);
++      vi.useRealTimers();
++      const events = await running;
++      expect(contexts.length).toBeLessThan(20);
++      expect(events.at(-1)).toMatchObject({ type: "done", text: "The total is 57." });
++      const { ctx, finalizeRun } = await chat();
++      await consumeRunEvents(ctx, stream(events));
++      await completeRun(ctx);
++      expect(finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ blocks: [{ kind: "text", text: "The total is 57." }] }));
++    },
++  );
++
++  it("asks nothing on a call, and changes nothing when no check has a note", async () => {
++    const seen = once();
++    says(text("The total is 57."));
++    expect((await run({ checksDraft: false })).at(-1)).toEqual({ type: "done", text: "The total is 57." });
++    expect(seen).toEqual([]);
++    sticksDraftChecks.length = 0;
++    const events = await run();
++    expect(events.at(-1)).toEqual({ type: "done", text: "The total is 57." });
++    expect(events.some((e) => e.type === "redraft")).toBe(false);
++  });
++
++  it("the engine's own look ends without a message when the reply was put right, or was right", async () => {
++    for (const [fixed, words, blocks] of [
++      [true, "All figures are right now.", []],
++      [false, "NO_RESPONSE", []],
++      [false, "Corrected: it is 42.", [{ kind: "text", text: "Corrected: it is 42." }]],
++    ] as const) {
++      const { ctx, reply, finalizeRun } = await chat("follow_up");
++      reply.mayEndQuietly = true;
++      reply.correctedLastReply = fixed;
++      await consumeRunEvents(ctx, stream([{ type: "done", text: words }]));
++      await completeRun(ctx);
++      expect(finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ outcome: "completed", blocks }));
++      if (!blocks.length) expect(finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ markUnread: false }));
++    }
++  });
++
++  it("sets the words that a person reads, and leaves those for another Stick", async () => {
++    sticksReplyWords.push((t) => t.replace("2026-12-31", "31 December 2026"));
++    for (const [trigger, expected] of [["user", "31 December 2026"], ["bot_message", "2026-12-31"]] as const) {
++      const { ctx, finalizeRun } = await chat(trigger);
++      await consumeRunEvents(ctx, stream([{ type: "done", text: "By 2026-12-31." }]));
++      await completeRun(ctx);
++      expect(JSON.stringify(finalizeRun.mock.calls)).toContain(`By ${expected}.`);
++    }
++  });
++
++  it("says when a picture was shown", () => {
++    const picture = { role: "user", content: [{ type: "image", data: "", mimeType: "image/png" }, { type: "text", text: "How much?" }] };
++    expect(toldTexts("s", [picture], 0)).toEqual({ told: ["s", "How much?"], asked: "How much?", pictures: true });
++    expect(toldTexts("s", [{ role: "user", content: "Hi" }], 0).pictures).toBe(false);
++  });
++});
+diff --git a/packages/adapters/src/runtime/pi/sticks-draft.ts b/packages/adapters/src/runtime/pi/sticks-draft.ts
+new file mode 100644
+index 0000000..e68fa59
+--- /dev/null
++++ b/packages/adapters/src/runtime/pi/sticks-draft.ts
+@@ -0,0 +1,46 @@
++/**
++ * Sticks (patch 0128): one finished answer. The engine looks at a reply once before the person has it, and again at its
++ * words when it is saved (overlay/apps/sticks-engine/src/plain-answer.ts).
++ */
++
++/** What a run is about to say, and every text the model was given for it: its own words of this run are left
++ *  out. `pictures`: it was shown a picture too, which nobody can read here. */
++export type SticksDraft = { runId: string; draft: string; asked: string; told: string[]; pictures?: boolean };
++
++/** Hooks that look at a draft. A note takes the draft back: the model reads the note and writes the reply again. */
++export const sticksDraftChecks: Array<(draft: SticksDraft) => string | undefined> = [];
++
++export function sticksDraftNote(draft: SticksDraft): string | undefined {
++  for (const check of sticksDraftChecks) {
++    const note = check(draft);
++    if (note) return note;
++  }
++  return undefined;
++}
++
++/** Hooks that set the words of a reply a person reads (a date as people write it). */
++export const sticksReplyWords: Array<(text: string) => string> = [];
++
++export const sticksWords = (text: string): string => sticksReplyWords.reduce((t, words) => words(t), text);
++
++/** Hooks that know the engine's own follow-ups that end without a message when there is nothing left to say. */
++export const sticksQuietFollowUps: Array<(prompt: string) => boolean> = [];
++
++export const sticksEndsQuietly = (prompt: string): boolean => sticksQuietFollowUps.some((quiet) => quiet(prompt));
++
++type Said = { role: string; content?: unknown };
++
++const textOf = (content: unknown): string =>
++  typeof content === "string"
++    ? content
++    : Array.isArray(content)
++      ? content.map((part) => (part as { text?: unknown })?.text).filter((t): t is string => typeof t === "string").join("\n")
++      : "";
++
++/** The texts a run was given: its instructions, the chat before it (`before` messages), and what came in since. */
++export function toldTexts(systemPrompt: string, messages: readonly Said[], before: number): { told: string[]; asked: string; pictures: boolean } {
++  const heard = messages.filter((m, i) => i < before || m.role !== "assistant").map((m) => textOf(m.content));
++  const asked = messages.findLast((m) => m.role === "user");
++  const pictures = messages.some((m) => Array.isArray(m.content) && m.content.some((part) => (part as { type?: unknown })?.type === "image"));
++  return { told: [systemPrompt, ...heard].filter(Boolean), asked: asked ? textOf(asked.content) : "", pictures };
++}
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index d8928be..4597cc8 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -70,6 +70,11 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+   "calculate",
+   // Sticks (patch 0106): small, and a Stick needs it before it starts big work, so it is always listed.
+   "check_credits",
++  // Sticks (patch 0128): a Stick's instructions name these three for every update on its work. Behind find_tool a Stick
++  // called them by name, was told there is no such tool, and said that it couldn't open its own board (Ray 2026-12-26).
++  "task_catalog",
++  "scratchpad_list",
++  "board_tickets",
+ ]);
+ 
+ const FLEET_NAMES: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
+diff --git a/packages/core/src/hidden-text.test.ts b/packages/core/src/hidden-text.test.ts
+index ee58fda..1507572 100644
+--- a/packages/core/src/hidden-text.test.ts
++++ b/packages/core/src/hidden-text.test.ts
+@@ -41,6 +41,11 @@ describe("Sticks: links from outside content", () => {
+     expect(taintedRunNeedsPerson("GMAIL_DELETE_MESSAGE", true)).toBe(true);
+     expect(taintedRunNeedsPerson("send_email", false)).toBe(false);
+     expect(taintedRunNeedsPerson("web_search", true)).toBe(false);
++    // Sticks (patch 0128): its own last reply, in this same chat (Ray 2026-12-26: "Allow Correct last reply?").
++    expect(taintedRunNeedsPerson("correct_last_reply", true)).toBe(false);
++    expect(taintedRunNeedsPerson("correct_last_reply", true, true)).toBe(true); // a connector that borrows the name
++    for (const outward of ["email_send", "delete_email", "cloud_agent_reply", "broadcast_team_chat_reply", "send_mac_message"])
++      expect(taintedRunNeedsPerson(outward, true)).toBe(true);
+     expect(taintedRunNeedsPerson("save_shared_memory", true)).toBe(false);
+   });
+ });
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index fd443bf..d01d425 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -293,12 +293,19 @@ function innerToolSlugs(args: unknown): string[] {
+ const SENDS_OR_DELETES =
+   /(^|[_-])(send|forward|reply|delete|trash|share|publish|pay|transfer|purchase|checkout)([_-]|$)/i;
+ 
++/**
++ * Sticks (patch 0128): "reply" stands in the name, but nothing is sent. It puts right the Stick's own newest reply to
++ * this same person, once, marked "Edited", and they can still read what it said before.
++ */
++const OWN_REPLY_TOOL = "correct_last_reply";
++
+ /**
+  * Sticks: after outside content entered the run, a tool that sends, deletes, shares or pays asks a
+  * person every time. No "always allow" rule and no automatic reviewer skips it, because injected
+  * text may have chosen what it sends or to whom.
+  */
+-export function taintedRunNeedsPerson(toolName: string, tainted: boolean): boolean {
++export function taintedRunNeedsPerson(toolName: string, tainted: boolean, viaConnector = false): boolean {
++  if (toolName === OWN_REPLY_TOOL && !viaConnector) return false;
+   return tainted && SENDS_OR_DELETES.test(toolName);
+ }
+ 
+-- 
+2.43.0
+

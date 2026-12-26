@@ -15,6 +15,7 @@
 import type { BusinessChief } from "./business-chiefs.js";
 import { EQUITY, equityPrompt } from "./equity-asks.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { plainDates } from "./plain-answer.js";
 import { workTitle } from "./tender-words.js";
 
 export const TENDER_ASK_KINDS = ["tender", "grant"] as const;
@@ -95,6 +96,12 @@ export type TenderDetails = {
 /** A rough credit range for the work after Accept: reading the documents, drafting, filling forms. */
 export const TENDER_ACCEPT_CREDITS = "about 20 to 60 credits";
 
+/** On the card of a grant whose listing names no country (places.py in Pulsar's tenders plugin). */
+export const WHO_MAY_APPLY_UNCLEAR = "The listing doesn't say which countries may apply; I check that first";
+
+/** A listing's "2026-12-14 10:00" as a person writes it. */
+const cardDate = (s: string) => plainDates(s.replace(/(\d{4}-\d{2}-\d{2})T(?=\d{2}:)/g, "$1 "));
+
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 /** A grant's field as the feed has it; empty when the feed put "Unspecified" or another field's words there. */
 const said = (v: unknown) => (/^(?:unspecified|n\/a|none|unknown|deadline date\b)/i.test(str(v)) ? "" : str(v));
@@ -122,6 +129,8 @@ export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetail
   }
   if (yes(m.esubmission)) reqs.push("Submitted online");
   if (yes(m.two_envelope_submission)) reqs.push("Two-envelope submission");
+  // Pulsar leaves out what is only for other countries; what the listing doesn't tell, the owner reads here (Ray 2026-12-26).
+  if (m.open_to === "unclear") reqs.unshift(WHO_MAY_APPLY_UNCLEAR);
   const fit = Array.isArray(m.fit_reasons) ? m.fit_reasons.map(str).filter(Boolean) : [];
   if (!fit.length && str(m.category)) fit.push(`Matches your work in ${str(m.category).toLowerCase()}`);
   // Document links only. Never the source portal or where we got it (Ray's funding-page rule).
@@ -136,13 +145,13 @@ export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetail
     title: title || (number ? `${kind === "grant" ? "Grant" : "Tender"} ${number}` : "Untitled"),
     number: title ? number : "",
     issuer,
-    closes: (str(m.closing_date) || str(m.deadline)).slice(0, 10),
+    closes: plainDates((str(m.closing_date) || str(m.deadline)).slice(0, 10)),
     daysLeft: Number.isFinite(days) && str(m.days_left) !== "" ? days : null,
-    summary: clip(about, 280),
+    summary: clip(plainDates(about), 280),
     value: str(m.estimated_value) || str(m.value) || clip(said(m.funding_amount), 80),
     location: [str(m.place_required), str(m.province)].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(", "),
     category: str(m.category),
-    requirements: reqs.slice(0, 6).map((r) => clip(r, 120)),
+    requirements: reqs.slice(0, 6).map((r) => clip(cardDate(r), 120)),
     missing: Array.isArray(m.compliance_gaps) ? m.compliance_gaps.map(str).filter(Boolean) : [],
     fit,
     onAccept: `I read the documents, list what we must send, draft the ${kind === "grant" ? "application" : "bid"} and ask you before anything is submitted.`,
@@ -359,6 +368,12 @@ async function markRound(deps: TenderAskDeps, botId: string, day: string, column
   );
 }
 
+/** A page that turns the Stick away is left alone, and doesn't stop the plan (Ray 2026-12-26). */
+const PAGE_REFUSES =
+  "If the page doesn't open or refuses you, leave it at that: don't look for a copy of it somewhere else, and plan from the " +
+  "brief all the same, with reading the page as the first task. Then ask the owner in one line to open the page and send you " +
+  "its text or its file.";
+
 /**
  * What the Stick is told after the owner accepts. It says a project exists only when Pulsar's answer names one
  * (2026-12-18: the Stick was told "Pulsar made the project" even when none was made). With a project, the Stick
@@ -375,13 +390,13 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
   const plan = grant
     ? [
         `First open the grant's own page (its link in the brief) and read who may apply, what the application asks`,
-        `for and the closing date. Then ${planCall} with the tasks that application needs: the eligibility`,
+        `for and the closing date. ${PAGE_REFUSES} Then ${planCall} with the tasks that application needs: the eligibility`,
         `check, the documents and forms the funder asks for, the budget, the proposal or application text and the final`,
         `submission. Each gets a due date counting back from the closing date and the tasks it waits for. Add no tender`,
         `papers (tax clearance, CSD, B-BBEE, CIDB) unless the grant's own page asks for them. Then`,
       ]
     : [
-        `First read the ${kind} and its documents, then ${planCall} with the rest of the tasks: forms,`,
+        `First read the ${kind} and its documents. ${PAGE_REFUSES} Then ${planCall} with the rest of the tasks: forms,`,
         `pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
         `counting back from the closing date and the tasks it waits for. The project already has the briefing (it is in`,
         `the owner's own tasks, because a person must be there) and a "Get ... ready" task for each document still`,
@@ -585,6 +600,66 @@ export async function openEarlierProjects(deps: TenderAskDeps): Promise<number> 
   }
   return opened;
 }
+
+export const TENDER_PLANNED_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender_planned (
+  org_id text NOT NULL,
+  kind text NOT NULL,
+  slug text NOT NULL,
+  seen_at timestamptz NOT NULL DEFAULT now(),
+  started_at timestamptz,
+  PRIMARY KEY (org_id, kind, slug)
+)`;
+
+/** An accept from just now is still being planned by the run it started. */
+const PLAN_AFTER = "50 minutes";
+
+/**
+ * Has an accepted tender or grant planned when its project still has no plan (Ray 2026-12-26: "I couldn't make the task
+ * plan, because the tenders_plan tool isn't available to me"; the Sticks of engine 1.26 had no such tool, so what the
+ * owner accepted stayed an empty project). Pulsar says which ones (api.sticks.tenders.unplanned: only those that can
+ * still be applied for). Each is started once, never twice: seen at one look, started at a later one if it still has no
+ * plan, and at most one per business per look, so that an owner with many isn't flooded. Returns how many were started.
+ */
+export async function planAccepted(deps: TenderAskDeps): Promise<number> {
+  await deps.query(TENDER_PLANNED_TABLE_SQL, []);
+  let started = 0;
+  for (const chief of await deps.chiefs()) {
+    try {
+      if (!(await deps.allowed(chief.id).catch(() => false))) continue;
+      // An older Pulsar doesn't know the call: nothing to do.
+      const got = (await deps.pulsar(chief.id, "api.sticks.tenders.unplanned", {}).catch(() => undefined)) as { unplanned?: Array<Record<string, unknown>> } | undefined;
+      let one = false;
+      for (const brief of got?.unplanned ?? []) {
+        const [kind, slug] = [str(brief.kind) as TenderAskKind, str(brief.source)];
+        if (!slug || !TENDER_ASK_KINDS.includes(kind)) continue;
+        const key = [chief.org, kind, slug];
+        await deps.query(`INSERT INTO sticks_tender_planned (org_id, kind, slug) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, key);
+        if (one) continue;
+        const mine = (await deps.query(
+          `UPDATE sticks_tender_planned SET started_at = now() WHERE org_id = $1 AND kind = $2 AND slug = $3 AND started_at IS NULL
+             AND seen_at < now() - interval '${PLAN_AFTER}' RETURNING 1`,
+          key,
+        )) as unknown[];
+        if (!mine.length) continue;
+        one = true;
+        try {
+          await deps.startStick(chief, `${NOT_PLANNED_YET} ${acceptedPrompt(kind, brief)}`);
+          started++;
+        } catch (error) {
+          await deps.query(`UPDATE sticks_tender_planned SET started_at = NULL WHERE org_id = $1 AND kind = $2 AND slug = $3`, key);
+          throw error;
+        }
+      }
+    } catch (error) {
+      console.error("accepted tenders: a business's plan was not started", { bot: chief.id, error: String(error) });
+    }
+  }
+  return started;
+}
+
+const NOT_PLANNED_YET =
+  "The owner accepted what follows some time ago, but its project never got a plan. Make the plan now. If work on it stands in this " +
+  "chat already, go on from there, and don't do it twice.";
 
 type Briefing = { state?: unknown; title?: unknown; when?: unknown; where?: unknown; link?: unknown; online?: unknown; must?: unknown };
 

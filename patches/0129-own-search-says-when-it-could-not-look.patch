@@ -1,0 +1,64 @@
+From c52c005b87eecda38afd6dc081215be35c293654 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 13:57:43 +0000
+Subject: [PATCH 2/2] Sticks: our own web search says when it could not look
+
+SearXNG answers "nothing found" also when its sources turned it away, and the engine told the Stick that there is nothing
+on the web. When it was off, the search ended there. Both now count as busy: the next search service is asked, and when
+that one can't look either the Stick is told so.
+---
+ .../providers/web/searxng/searxng-web.test.ts | 42 +++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+ create mode 100644 packages/adapters/src/providers/web/searxng/searxng-web.test.ts
+
+diff --git a/packages/adapters/src/providers/web/searxng/searxng-web.test.ts b/packages/adapters/src/providers/web/searxng/searxng-web.test.ts
+new file mode 100644
+index 0000000..73ba756
+--- /dev/null
++++ b/packages/adapters/src/providers/web/searxng/searxng-web.test.ts
+@@ -0,0 +1,42 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { createWebProvider } from "../../../web/web-provider-factory.js";
++
++const context = { signal: new AbortController().signal } as never;
++/** Our own search answers `own` (undefined: it is off); the free page behind it answers "refused". */
++const search = (own: unknown) => {
++  vi.stubEnv("WEB_SEARCH_URL", "http://search:8080/search");
++  const asked: string[] = [];
++  const fetchMock: typeof fetch = async (input) => {
++    const url = new URL(input instanceof Request ? input.url : String(input));
++    asked.push(url.host);
++    if (url.host !== "search:8080") return new Response("busy", { status: 429 });
++    if (own === undefined) throw new TypeError("fetch failed");
++    return Response.json(own);
++  };
++  const web = createWebProvider("searxng,keyless", { fetch: fetchMock, resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }] } as never);
++  return { asked, found: web.search({ query: "x" }, context) };
++};
++const hit = { url: "https://example.org/", title: "A", content: "B", publishedDate: null };
++const refused = [["duckduckgo", "CAPTCHA"]];
++
++describe("Sticks: our own web search (patch 0129)", () => {
++  afterEach(() => vi.unstubAllEnvs());
++
++  it("gives what it found, also when some sources did not answer", async () => {
++    const { asked, found } = search({ results: [hit], unresponsive_engines: refused });
++    expect(await found).toMatchObject([{ url: hit.url, title: "A" }]);
++    expect(asked).toEqual(["search:8080"]);
++  });
++
++  it("never says that there is nothing when its sources turned it away, or when it is off: the next one is asked, then it says so", async () => {
++    for (const own of [{ results: [], unresponsive_engines: refused }, undefined]) {
++      const { asked, found } = search(own);
++      await expect(found).rejects.toMatchObject({ code: "WEB_PROVIDER_BUSY" });
++      expect(asked.length).toBeGreaterThan(1);
++    }
++  });
++
++  it("an honest nothing stays nothing", async () => {
++    expect(await search({ results: [], unresponsive_engines: [] }).found).toEqual([]);
++  });
++});
+-- 
+2.43.0
+
