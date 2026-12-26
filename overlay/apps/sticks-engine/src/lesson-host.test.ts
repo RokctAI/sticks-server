@@ -42,6 +42,7 @@ describe("lesson host Stick", () => {
   it("promises a student no help that nobody gives (agent queue item 1045)", () => {
     expect(LESSON_HOST_INSTRUCTIONS).not.toContain("the teacher will follow up");
     expect(LESSON_HOST_INSTRUCTIONS).toContain("an adult they trust right now");
+    expect(LESSON_HOST_INSTRUCTIONS).toContain("never say that somebody is coming");
   });
 
   it("refuses a bad run id", async () => {
