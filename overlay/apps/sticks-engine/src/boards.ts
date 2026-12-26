@@ -32,6 +32,9 @@
 // decision). Every permanent Stick that sends a proxy gets the agenda and rewrites its brief for those items only; the
 // board is seated once the briefs are in (or after an hour), and the minutes follow the agenda item by item.
 //
+// WHAT A MEMBER KNOWS (Ray 2026-12-25): each seat gets its own part of the board's knowledge (board-knowledge.ts) in its
+// instructions, and its own Pulsar account before the chair starts, so that it can look the company's figures up.
+//
 // Credits: deciding when to sit, opening and closing a sitting, and reading calls are plain code. Model turns run only
 // while a board sits. A call is a line the chief of staff writes to its memory note BOARD_CALLS_PATH (the brief and the
 // review already read the numbers, so spotting a shift costs no extra turn).
@@ -311,12 +314,13 @@ export type BoardDeps = {
   postNote: (stick: Lead, text: string) => Promise<void>;
   /** Whether the business finished onboarding (onboarding-gate.ts); a board sits only when it is done. */
   onboarding: (lead: Lead) => Promise<OnboardingState>;
-  /** Whether this board looks for money to win (grants, funders, tenders). Not in the hub team's space: what fits a
-   *  business is brought by that business's chief alone, never the senior chief of staff (Ray 2026-12-23). */
-  opportunities: (lead: Lead) => Promise<boolean>;
-  /** Whether this team has a Market watch. The hub team has none (Ray 2026-12-25: "Market watch should be in sticks not
-   *  hub"), so its board sits without that seat and none is made for it. */
-  marketWatch: (lead: Lead) => Promise<boolean>;
+  /** Whether this lead's space is a business. The hub team's space is not: boards belong to a business, and its chief of
+   *  staff speaks about them, never the senior chief of staff (Ray 2026-12-26). */
+  business: (lead: Lead) => Promise<boolean>;
+  /** What a seat knows for this business (board-knowledge.ts), and a note of which version this sitting used. */
+  knowledge: (lead: Lead, sitting: { id: string; board: BoardKind }) => Promise<(seat: string) => string>;
+  /** Gives the new members their Pulsar accounts now. Without it they wait up to a quarter of an hour, and speak first. */
+  accounts: () => Promise<void>;
   /** Whether the owner has switched on "open to investors"; false when Pulsar can't say. */
   investors: (lead: Lead) => Promise<boolean>;
   timezone: string;
@@ -343,11 +347,9 @@ async function permanentId(query: SqlQuery, lead: Lead, of: Permanent, now: Date
 }
 
 /** Makes the seat Sticks for a sitting, owned by the space's owner. Proxies carry their permanent Stick's brief. */
-async function seatSticks({ query, readNote }: BoardDeps, lead: Lead, sittingId: string, board: BoardKind, now: Date, opportunities: boolean, investors: boolean, marketWatch: boolean): Promise<Array<{ id: string; seat: Seat; permanent?: string }>> {
+async function seatSticks({ query, readNote }: BoardDeps, lead: Lead, sittingId: string, board: BoardKind, now: Date, investors: boolean, knows: (seat: string) => string): Promise<Array<{ id: string; seat: Seat; permanent?: string }>> {
   const out: Array<{ id: string; seat: Seat; permanent?: string }> = [];
   for (const seat of SEATS[board]) {
-    if (seat.key === FUNDING_SEAT && !opportunities) continue;
-    if (seat.proxyOf === "market" && !marketWatch) continue;
     const id = randomUUID();
     let card = seat.key === FUNDING_SEAT ? `${seat.card} ${investors ? INVESTORS_OPEN : INVESTORS_CLOSED}` : seat.card;
     let permanent: string | undefined;
@@ -358,7 +360,7 @@ async function seatSticks({ query, readNote }: BoardDeps, lead: Lead, sittingId:
     await query(
       `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)`,
-      [id, lead.spaceId, lead.userId, seat.name, BOARD_TITLE[board], `${card} ${NEVER}`, BOARD_COLOR, boardSpawnKey(sittingId, seat.key), now],
+      [id, lead.spaceId, lead.userId, seat.name, BOARD_TITLE[board], [`${card} ${NEVER}`, seat.proxyOf ? "" : knows(seat.key)].filter(Boolean).join("\n\n"), BOARD_COLOR, boardSpawnKey(sittingId, seat.key), now],
     );
     await ensureStickSetup(query, { id, spaceId: lead.spaceId, userId: lead.userId }, now);
     out.push({ id, seat, permanent });
@@ -366,14 +368,10 @@ async function seatSticks({ query, readNote }: BoardDeps, lead: Lead, sittingId:
   return out;
 }
 
-/** The seat and the standing item about money to win; left out where a board looks for none (BoardDeps.opportunities). */
 const FUNDING_SEAT = "funding";
-const FUNDING_ITEM = "Funding, grants and tenders worth going for";
-/** The standing item about the market; left out where the team has no Market watch (BoardDeps.marketWatch). */
-const MARKET_ITEM = "The market since the last sitting";
 /** Standing items each board covers at a regular sitting. */
 export const STANDING_ITEMS: Record<BoardKind, string[]> = {
-  advisory: [MARKET_ITEM, "Customers and sales", FUNDING_ITEM, "How companies in this sector are doing it better"],
+  advisory: ["The market since the last sitting", "Customers and sales", "Funding, grants and tenders worth going for", "How companies in this sector are doing it better"],
   directors: ["Performance against the quarter's goals", "Cash, books and audit", "Risks, compliance and tax", "The chief of staff's plans for next quarter"],
 };
 
@@ -382,11 +380,11 @@ export const STANDING_ITEMS: Record<BoardKind, string[]> = {
  * actions from the last minutes, what called the sitting, then the board's standing items. A special sitting gets a
  * short agenda around the decision that called it. Pure; tested.
  */
-export function buildAgenda(board: BoardKind, regular: boolean, reasons: string[], lastMinutes?: string, opportunities = true, marketWatch = true): string[] {
+export function buildAgenda(board: BoardKind, regular: boolean, reasons: string[], lastMinutes?: string): string[] {
   const items: string[] = [];
   if (lastMinutes) items.push("Open actions from the last minutes");
   for (const r of reasons) items.push(regular ? `Raised: ${r}` : `Decision: ${r}`);
-  if (regular) items.push(...STANDING_ITEMS[board].filter((x) => (opportunities || x !== FUNDING_ITEM) && (marketWatch || x !== MARKET_ITEM)));
+  if (regular) items.push(...STANDING_ITEMS[board]);
   else if (board === "directors") items.push("Risks and cost of the decision", "Approve, push back or block");
   else items.push("Is it the market or the company?", "Advice to whoever runs the company");
   return items;
@@ -401,7 +399,11 @@ export function briefingPrompt(board: BoardKind, agenda: string): string {
     `A proxy of you will attend. Rewrite your memory note ${BRIEF_FOR_BOARD_PATH} for this agenda only, item by item, in at`,
     "most 12 lines: your position, the facts or numbers behind it, and what you ask for. Leave out anything not on the",
     "agenda. Do not reply with the brief; just save it.",
-  ].join(" ");
+    // The members open less of the books than the chief of staff does, so the figures a director needs come with the brief.
+    board === "directors"
+      ? "Include, from Pulsar only and each with its date: cash in the bank, what customers owe, what the company owes, and what is due in the next 13 weeks. Name the ones you can't open."
+      : "",
+  ].filter(Boolean).join(" ");
 }
 
 async function noteUpdatedAt(query: SqlQuery, botId: string, path: string): Promise<Date | undefined> {
@@ -410,12 +412,9 @@ async function noteUpdatedAt(query: SqlQuery, botId: string, path: string): Prom
 }
 
 /** The permanent Sticks that send a proxy to a board. */
-async function permanentsFor(query: SqlQuery, lead: Lead, board: BoardKind, now: Date, marketWatch: boolean): Promise<string[]> {
+async function permanentsFor(query: SqlQuery, lead: Lead, board: BoardKind, now: Date): Promise<string[]> {
   const out: string[] = [];
-  for (const seat of SEATS[board]) {
-    if (!seat.proxyOf || (seat.proxyOf === "market" && !marketWatch)) continue;
-    out.push(await permanentId(query, lead, seat.proxyOf, now));
-  }
+  for (const seat of SEATS[board]) if (seat.proxyOf) out.push(await permanentId(query, lead, seat.proxyOf, now));
   return out;
 }
 
@@ -427,13 +426,12 @@ export async function openSitting(deps: BoardDeps, lead: Lead, board: BoardKind,
     `SELECT minutes FROM sticks_board_sittings WHERE space_id = $1 AND board = $2 AND minutes IS NOT NULL ORDER BY opened_at DESC LIMIT 1`,
     [lead.spaceId, board],
   )) as Array<{ minutes: string }>;
-  const marketWatch = await deps.marketWatch(lead);
-  const agenda = agendaText(buildAgenda(board, regular, reasons, last[0]?.minutes, await deps.opportunities(lead), marketWatch));
+  const agenda = agendaText(buildAgenda(board, regular, reasons, last[0]?.minutes));
   const reason = reasons.length ? reasons.join("; ") : regular ? (board === "advisory" ? "the weekly sitting" : "the quarterly sitting") : "called";
   await query(`INSERT INTO sticks_board_sittings (id, space_id, board, reason, regular, agenda, phase, opened_at) VALUES ($1, $2, $3, $4, $5, $6, 'briefing', $7)`, [
     id, lead.spaceId, board, reason, regular, agenda, now,
   ]);
-  for (const p of await permanentsFor(query, lead, board, now, marketWatch)) await deps.startStick({ ...lead, id: p }, briefingPrompt(board, agenda));
+  for (const p of await permanentsFor(query, lead, board, now)) await deps.startStick({ ...lead, id: p }, briefingPrompt(board, agenda));
   return id;
 }
 
@@ -441,9 +439,8 @@ export async function openSitting(deps: BoardDeps, lead: Lead, board: BoardKind,
 export async function seatSitting(deps: BoardDeps, lead: Lead, s: SittingRow, now: Date = new Date()): Promise<boolean> {
   const { query } = deps;
   const opened = new Date(s.opened_at).getTime();
-  const marketWatch = await deps.marketWatch(lead);
   if (now.getTime() - opened < BRIEFING_MAX_MS) {
-    for (const p of await permanentsFor(query, lead, s.board, now, marketWatch)) {
+    for (const p of await permanentsFor(query, lead, s.board, now)) {
       const at = await noteUpdatedAt(query, p, BRIEF_FOR_BOARD_PATH);
       if (!at || at.getTime() < opened) return false;
     }
@@ -452,9 +449,11 @@ export async function seatSitting(deps: BoardDeps, lead: Lead, s: SittingRow, no
     `SELECT minutes FROM sticks_board_sittings WHERE space_id = $1 AND board = $2 AND minutes IS NOT NULL ORDER BY opened_at DESC LIMIT 1`,
     [lead.spaceId, s.board],
   )) as Array<{ minutes: string }>;
-  const opportunities = await deps.opportunities(lead);
-  const investors = s.board === "advisory" && opportunities && (await deps.investors(lead).catch(() => false));
-  const members = await seatSticks(deps, lead, s.id, s.board, now, opportunities, investors, marketWatch);
+  // Neither may stop a sitting: without them the members have what they had before, their card.
+  const knows = await deps.knowledge(lead, { id: s.id, board: s.board }).catch(() => () => "");
+  const investors = s.board === "advisory" && (await deps.investors(lead).catch(() => false));
+  const members = await seatSticks(deps, lead, s.id, s.board, now, investors, knows);
+  await deps.accounts().catch(() => undefined);
   const seats = Object.fromEntries(members.map((m) => [m.seat.key, m.id]));
   const proxies = Object.fromEntries(members.filter((m) => m.permanent).map((m) => [m.seat.key, m.permanent]));
   await query(`UPDATE sticks_board_sittings SET seats = $2, proxies = $3, phase = 'sitting', seated_at = $4 WHERE id = $1`, [s.id, JSON.stringify(seats), JSON.stringify(proxies), now]);
@@ -492,9 +491,21 @@ export async function closeSitting(deps: BoardDeps, lead: Lead, s: SittingRow, n
   for (const r of reports) {
     if (r.text) await appendReport(deps, { ...lead, id: r.permanent }, `${now.toISOString().slice(0, 10)} ${BOARD_TITLE[s.board]}\n${r.text}`, now);
   }
-  await query(`UPDATE sticks_board_sittings SET used_micros = $2 WHERE id = $1`, [s.id, await sittingMicros(query, Object.values(s.seats))]);
-  await deleteSittingSticks(query, Object.values(s.seats));
+  await clearSitting(query, s);
   return true;
+}
+
+/** Notes what a closed sitting cost and deletes its members. */
+async function clearSitting(query: SqlQuery, s: SittingRow): Promise<void> {
+  const members = Object.values(s.seats ?? {});
+  await query(`UPDATE sticks_board_sittings SET used_micros = $2 WHERE id = $1`, [s.id, await sittingMicros(query, members)]);
+  await deleteSittingSticks(query, members);
+}
+
+/** Ends a sitting that should never have been: no minutes, nothing posted, its members gone. */
+async function dropSitting(query: SqlQuery, s: SittingRow, now: Date): Promise<void> {
+  await query(`UPDATE sticks_board_sittings SET closed_at = $2, minutes = $3 WHERE id = $1`, [s.id, now, `${BOARD_TITLE[s.board]} sat for: ${s.reason}. ${NO_MINUTES}`]);
+  await clearSitting(query, s);
 }
 
 /**
@@ -557,6 +568,14 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
   let closed = 0;
   for (const lead of await deps.leads()) {
     const rows = (await query(`SELECT * FROM sticks_board_sittings WHERE space_id = $1 ORDER BY opened_at DESC LIMIT 50`, [lead.spaceId])) as SittingRow[];
+    // The hub team has no boards, and its lead gets no word about them: no sitting, no minutes, no note that they wait.
+    if (!(await deps.business(lead))) {
+      for (const s of rows.filter((r) => !r.closed_at)) {
+        await dropSitting(query, s, now);
+        closed++;
+      }
+      continue;
+    }
     const open = new Set<BoardKind>();
     for (const s of rows.filter((r) => !r.closed_at)) {
       if (s.phase === "briefing") {
