@@ -42,6 +42,8 @@ describe("a Stick opens the apps of the person who asked, on a real database (ag
   const connected = new Set<string>();
   /** "<site> <stick>": who Pulsar lets direct that Stick. */
   const directors: Record<string, string[]> = {};
+  /** "<site> <stick>": the name Pulsar was last told for that Stick. */
+  const names: Record<string, string | undefined> = {};
   let calls: Array<{ site: string; cmd: string; who: string | undefined }> = [];
 
   const signIn = async (tenant: string, user: string, role: "owner" | "admin" | "member" = "owner") => {
@@ -110,7 +112,7 @@ describe("a Stick opens the apps of the person who asked, on a real database (ag
       let raw = "";
       req.on("data", (c) => (raw += c));
       req.on("end", () => {
-        const body = JSON.parse(raw || "{}") as { stick?: string; directors?: string[]; cmd?: string };
+        const body = JSON.parse(raw || "{}") as { stick?: string; directors?: string[]; name?: string; cmd?: string };
         const reply = (status: number, answer: unknown) => {
           res.statusCode = status;
           res.setHeader("content-type", "application/json");
@@ -119,6 +121,7 @@ describe("a Stick opens the apps of the person who asked, on a real database (ag
         if (req.url === "/sticks/directors") {
           const key = `${req.headers["x-sticks-site"]} ${body.stick}`;
           directors[key] = [...new Set([...(directors[key] ?? []), ...(body.directors ?? [])])];
+          names[key] = body.name;
           return reply(200, { ok: true, directors: directors[key] });
         }
         const cmd = body.cmd ?? "";
@@ -282,6 +285,16 @@ describe("a Stick opens the apps of the person who asked, on a real database (ag
     calls = [];
     expect(await offered(sam, await makeRun(sam, admin))).toEqual([]);
     expect([...new Set(calls.map((c) => c.who))]).toEqual(["Administrator"]);
+  });
+
+  it("a renamed Stick is told to its own business's Pulsar by its new name (agent queue item 949)", async () => {
+    const zola = await hire("acme", "Zola", ann);
+    await syncDirectors();
+    expect(names[`acme.usesticks.com ${zola}`]).toBe("Zola");
+    await handles.sql(`UPDATE bots SET name = 'Thandi' WHERE id = $1`, [zola]);
+    await syncDirectors();
+    expect(names[`acme.usesticks.com ${zola}`]).toBe("Thandi");
+    expect(Object.keys(names).filter((key) => key.endsWith(zola))).toEqual([`acme.usesticks.com ${zola}`]);
   });
 
   it("the people named to Pulsar as directors are the names people sign in with", async () => {

@@ -63,12 +63,12 @@ export async function ensureStickAccounts(
  * People are named as Pulsar knows them (asker.ts), so the person a Stick names on a call is on its list.
  * Directing never lends rights: Pulsar still checks the Stick's own role on every call.
  */
-export async function sticksWithDirectors(query: SqlQuery): Promise<Array<{ id: string; org: string; people: string[] }>> {
+export async function sticksWithDirectors(query: SqlQuery): Promise<Array<{ id: string; name: string; org: string; people: string[] }>> {
   await ensureTable(query, STICK_TOKENS_TABLE_SQL);
   await ensureTable(query, ASSIGNMENTS_TABLE_SQL);
   await ensureTenantsTable(query);
   const rows = (await query(
-    `SELECT b.id, s."organizationId" AS org,
+    `SELECT b.id, b.name, s."organizationId" AS org,
             array_remove(array_agg(DISTINCT lower(x.name)), NULL) AS people
        FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN sticks_pulsar_tokens k ON k.stick_id = b.id
        LEFT JOIN sticks_tenants t ON t.org_id = s."organizationId"
@@ -81,14 +81,16 @@ export async function sticksWithDirectors(query: SqlQuery): Promise<Array<{ id: 
        ) x ON true
       WHERE b."archivedAt" IS NULL GROUP BY b.id, s."organizationId"`,
     [],
-  )) as Array<{ id: string; org: string; people: string[] | null }>;
-  return rows.map((r) => ({ id: r.id, org: r.org, people: (r.people ?? []).filter((p) => sendableName(p)) }));
+  )) as Array<{ id: string; name: string; org: string; people: string[] | null }>;
+  return rows.map((r) => ({ id: r.id, name: r.name, org: r.org, people: (r.people ?? []).filter((p) => sendableName(p)) }));
 }
 
 /**
  * The right people may direct each Stick (Ray, 2026-12-13; who: sticksWithDirectors). An account made by the pass above had no
  * directors, so Pulsar refused every person's ask ("may not direct") and the Stick could read nothing about the
  * business. Pulsar only adds people (/sticks/directors), never removes, so a tenant admin's own list is kept.
+ * The Stick's name goes along: its account takes it, so a renamed Stick doesn't sign records with its old name. A
+ * Pulsar that doesn't know about names yet leaves it out.
  */
 export async function syncStickDirectors(query: SqlQuery, secret: string, call?: AccountCall, log: (msg: string, f: Record<string, unknown>) => void = () => {}): Promise<string[]> {
   const send: AccountCall = call ?? ((target, body) => pulsarCall(target, "/sticks/directors", secret, body, 15_000));
@@ -98,7 +100,7 @@ export async function syncStickDirectors(query: SqlQuery, secret: string, call?:
     const target = await targetForOrg(query, stick.org);
     if (!target || !("url" in target)) continue;
     try {
-      const answer = await send(target, { stick: stick.id, directors: stick.people });
+      const answer = await send(target, { stick: stick.id, name: stick.name, directors: stick.people });
       if (answer.ok === true) done.push(stick.id);
       else log("stick directors not set", { stick: stick.id, reason: answer.reason ?? "unknown" });
     } catch (error) {
