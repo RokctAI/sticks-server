@@ -13,6 +13,7 @@ import { setTenantPulsar } from "./pulsar-link.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { ensureStickAccounts } from "./stick-account-ensure.js";
+import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { registerTenant } from "./tenants.js";
 import { LETTER_ACTIONS } from "./wakes.js";
 
@@ -29,7 +30,9 @@ const privateRaw = (pair.privateKey.export({ format: "der", type: "pkcs8" }) as 
 const publicRaw = (pair.publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
 const ACME = "acme.usesticks.com";
 const GLOBEX = "globex.usesticks.com";
-const OWNERS: Record<string, string> = { [ACME]: "thabo@acme.co", [GLOBEX]: "gugu@globex.co" };
+/** A business that signed up by itself: its chief of staff comes from the sign-up chat. */
+const BAKERY = "bakery.usesticks.com";
+const OWNERS: Record<string, string> = { [ACME]: "thabo@acme.co", [GLOBEX]: "gugu@globex.co", [BAKERY]: "zodwa@bakery.co" };
 
 type Person = { bearer: string; userId: string };
 
@@ -131,7 +134,7 @@ describe("Pulsar wakes a Stick for one letter, on a real database (queue item 49
           const person = req.headers["x-requested-by"] as string | undefined;
           const payload = body.payload ?? {};
           asked.push({ site, stick, person, cmd: body.cmd, payload });
-          if (stick !== sticks.bookkeeper) [status, out] = [403, { message: "This task is not yours." }];
+          if (stick !== sticks.bookkeeper && stick !== sticks.baker) [status, out] = [403, { message: "This task is not yours." }];
           else if (body.cmd === "api.wakes.hand_in")
             out = { message: { wake: payload.wake, question: "R500.00 is still unpaid. Send this letter?", to: "thandi@example.com", subject: payload.subject, message: `${payload.message}\n\nAcme`, words: `mark of ${payload.subject}` } };
           else if (person !== OWNERS[site]) [status, out] = [403, { message: "Only the owner can say yes to a letter to a customer. Nothing was sent." }];
@@ -238,4 +241,22 @@ describe("Pulsar wakes a Stick for one letter, on a real database (queue item 49
     const said = (await chat("thabo", "bookkeeper")).flatMap((m) => m.blocks).map((b) => b.text);
     expect(said).toContain("Thank you. It goes to the customer by email, in the business's name.");
   }, 60_000);
+
+  it("a business that signed up gets its letter too, and its owner answers it in the app", async () => {
+    sticks.baker = (await startOnboardingSession(handles.sql, "onboarding-token-0492", AUTH_SECRET, new Date(), { tenant: "bakery", site: BAKERY, company: "Bakery", aiEnabled: true })).stickId;
+    await registerTenant(handles.sql, { tenant: "bakery", site: BAKERY, company: "Bakery", publicKey: publicRaw });
+    await setTenantPulsar(handles.sql, "bakery", pulsarUrl);
+    await keepAsChiefOfStaff(handles.sql, sticks.baker, true);
+    people.zodwa = await signIn("bakery", "zodwa@bakery.co", "Sticks Owner");
+    await ensureStickAccounts(handles.sql, ENGINE_SECRET);
+    const duty = await as("zodwa", "/internal/duty", { stick_id: sticks.baker, always_on: true });
+    expect(duty.status, await duty.text()).toBe(200);
+    expect(await wake(BAKERY)).toEqual({ status: 200, body: { status: "woken", stick: sticks.baker } });
+    const r = await handIn("baker", { wake: "WAKE-1", ...LETTER });
+    expect(r, JSON.stringify(r.body)).toMatchObject({ status: 200, body: { result: { handed_in: true } } });
+    const open = (await chat("zodwa", "baker")).flatMap((m) => m.blocks.filter((b) => b.kind === "ask" && b.status === "pending"));
+    expect(open.map((b) => b.text)).toEqual(["R500.00 is still unpaid. Send this letter?"]);
+    await press("zodwa", "baker", "allow");
+    expect(asked.at(-1)).toMatchObject({ site: BAKERY, stick: sticks.baker, person: "zodwa@bakery.co", cmd: "api.wakes.answer", payload: { wake: "WAKE-1", yes: 1 } });
+  }, 120_000);
 });

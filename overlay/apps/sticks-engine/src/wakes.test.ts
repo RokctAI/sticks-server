@@ -126,6 +126,10 @@ describe("a wake from Pulsar", () => {
     expect(await wake(world([{ ...BOOKS, userId: "staff" }, CHIEF]).deps)).toEqual({ status: "woken", stick: "chief" });
   });
 
+  it("a business that signed up has its Sticks under the sign-up's stand-in, and they are asked too", async () => {
+    expect(await wake(world([{ ...CHIEF, userId: "onboarding-1" }]).deps)).toEqual({ status: "woken", stick: "chief" });
+  });
+
   it("a start that fails is not remembered as done", async () => {
     let broken = true;
     const { deps, wakes } = world([BOOKS], { startStick: async () => { if (broken) throw new Error("no queue"); } });

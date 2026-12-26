@@ -18,6 +18,7 @@ import type { DutyState } from "./duty.js";
 import { effectiveKind } from "./hiring.js";
 import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
 import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
+import { isSignUpStandIn } from "./record-access.js";
 import { jobTitle, roleForTitle } from "./stick-training.js";
 import { cleanOutgoing } from "./swear-filter.js";
 import type { DraftedEmail } from "./tender-ask-store.js";
@@ -73,7 +74,10 @@ export function sticksForJob(job: string, team: WakeStick[]): { suited: WakeStic
   return { suited, cover: chiefs.length ? chiefs : open.slice(0, 1) };
 }
 
-/** The business's Sticks that work for one of its owners: only an owner can say yes, and a card shows in that person's app. */
+/**
+ * The business's Sticks that work for one of its owners: only an owner can say yes, and a card shows in that person's app.
+ * A business that signed up has its Sticks under the sign-up's stand-in; those are the business's own, so they count too.
+ */
 async function teamOf(deps: WakeDeps, org: string): Promise<WakeStick[]> {
   const assigned = new Set(
     ((await deps.query(`SELECT bot_id FROM sticks_assignments`, []).catch(() => [])) as Array<{ bot_id: string }>).map((r) => r.bot_id),
@@ -85,7 +89,7 @@ async function teamOf(deps: WakeDeps, org: string): Promise<WakeStick[]> {
     [org],
   )) as Array<Omit<WakeStick, "assigned" | "parent"> & { parentKey: string | null; parentDescription: string | null }>;
   const owners = new Map<string, boolean>();
-  for (const userId of new Set(rows.map((r) => r.userId))) owners.set(userId, await deps.isOwner(org, userId));
+  for (const userId of new Set(rows.map((r) => r.userId))) owners.set(userId, isSignUpStandIn(userId) || (await deps.isOwner(org, userId)));
   return rows
     .filter((r) => owners.get(r.userId))
     .map(({ parentKey, parentDescription, ...r }) => ({

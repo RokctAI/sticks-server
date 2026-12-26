@@ -324,12 +324,15 @@ export async function mayOpen(query: SqlQuery, stick: string, doctype: string, o
   return { ok: false, message: refusals.waiting(group) };
 }
 
+/** The person the sign-up conversation ran as (onboarding-sessions.ts). The Sticks it leaves a business stay under it. */
+export const isSignUpStandIn = (userId: string): boolean => userId.startsWith("onboarding-");
+
 /** The person's name in Pulsar when they own the Stick's business. With no owner on record its admins count as such. */
 export async function ownerName(query: SqlQuery, org: string, userId: string): Promise<string | undefined> {
   const rows = (await query(`SELECT "userId", role FROM member WHERE "organizationId" = $1`, [org])) as Array<{ userId: string; role: string | null }>;
   const owns = (role: string | null) => (role ?? "").split(",").some((r) => r.trim() === "owner");
   // The sign-up conversation runs as a person of its own (onboarding-sessions.ts), who owns nothing afterwards.
-  const people = rows.filter((r) => !r.userId.startsWith("onboarding-"));
+  const people = rows.filter((r) => !isSignUpStandIn(r.userId));
   const me = people.find((r) => r.userId === userId);
   if (!me) return undefined;
   if (owns(me.role) || (!people.some((r) => owns(r.role)) && holdsOrgAdminRole(me.role))) return pulsarNameOf(userId);
