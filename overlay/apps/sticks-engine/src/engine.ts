@@ -145,6 +145,7 @@ import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
   ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
+import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass } from "./new-business-news.js";
 import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
@@ -3116,6 +3117,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
+        // A new business of the platform's owner and its team: their senior chief of staff says so once (new-business-news.ts).
+        const newsOnce = once(() =>
+          drainFlag.draining
+            ? Promise.resolve()
+            : newBusinessNewsPass({ query: sql, businessName: (org) => companyName(sql, org, secret), postNote: roomDeps.postNote })
+                .then((n) => n && logger.info("new business: its owner was told", { messages: n }))
+                .catch((error) => logger.error("telling about a new business failed", error)),
+        );
+        setTimeout(() => void newsOnce(), 60_000).unref();
+        setInterval(() => void newsOnce(), NEW_BUSINESS_NEWS_EVERY_MS).unref();
       }
       // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
       // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.
