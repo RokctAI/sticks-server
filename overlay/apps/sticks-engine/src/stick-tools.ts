@@ -30,6 +30,9 @@ import { recordConfirmPluginDocument } from "./record-requests.js";
 import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
 import { PLAN_ANSWERS_PLUGIN, planAnswersPluginDocument } from "./plan-answers.js";
 import { PLUGIN_TOOL_NAMES } from "./plugin-tools.js";
+import { BUSINESS_JOBS_PLUGIN, businessJobsPluginDocument } from "./room-jobs.js";
+import { ROOMS_PLUGIN, roomsPluginDocument } from "./rooms.js";
+import { WEEKLY_BRIEFING_PLUGIN, weeklyBriefingPluginDocument } from "./weekly-briefing.js";
 
 /** Only used to build the documents; calls never leave the engine. */
 const LOCAL = "https://engine.local";
@@ -41,7 +44,10 @@ const LOCAL = "https://engine.local";
 // mail-tracking: a Stick waits for an email without looking for it (mail-tracking.ts).
 // credits-look: a Stick looks up its business's credits (credits-look.ts).
 // bbbee: the likely B-BBEE level and the affidavit to swear, never signed (bbbee.ts, skill B-BBEE).
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN] as const;
+// rooms: the Stick an owner picked hands in its answer to another business (rooms.ts).
+// business-jobs: the chief of staff passes work between businesses of one owner (room-jobs.ts).
+// weekly-briefing: the chiefs of staff brief the senior one once a week (weekly-briefing.ts).
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -56,6 +62,9 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(COMPANY_VAT_PLUGIN, companyVatPluginDocument, ["set_vat_number"]),
   ...fixed(PLAN_ANSWERS_PLUGIN, planAnswersPluginDocument, ["business_plan_questions", "business_plan_save"]),
   ...fixed(AUTOMATIONS_PLUGIN, automationsPluginDocument, ["list_automations", "switch_on_automation", "switch_off_automation", "leave_out_of_automations"]),
+  ...fixed(ROOMS_PLUGIN, roomsPluginDocument, ["hand_in_answer"]),
+  ...fixed(BUSINESS_JOBS_PLUGIN, businessJobsPluginDocument, ["business_job"]),
+  ...fixed(WEEKLY_BRIEFING_PLUGIN, weeklyBriefingPluginDocument, ["weekly_brief"]),
   ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),

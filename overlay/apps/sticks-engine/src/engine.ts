@@ -137,7 +137,7 @@ import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
-import { DOCUMENTS_AREA, documentAnswer, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
+import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
@@ -147,6 +147,13 @@ import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
   ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
+import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
+import {
+  askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
+} from "./rooms.js";
+import {
+  askForBriefing, BRIEFING_ASK_PATH, BRIEFING_READ_PATH, isSeniorChief, makeRead, readBriefingAsk, readBriefingRead, WEEKLY_BRIEF_PATH, weeklyBrief,
+} from "./weekly-briefing.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
@@ -539,7 +546,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         .then(() => syncBriefAudience(sql))
         .catch((error) => logger.error("morning brief setup failed", error)),
       moveInboxWatches(sql).catch((error) => logger.error("inbox watch setup failed", error)),
-      // Every company's permanent Market watch and its Monday check (market-watch.ts).
+      // Every company's permanent Market watch, never the hub team's, and its Monday check (market-watch.ts).
       leadSticks(sql)
         .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
         .catch((error) => logger.error("market watch setup failed", error)),
@@ -1225,12 +1232,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const run = await lessonRun(sql, spaceId, String(body.lesson_run_id));
         if (!run?.hostSpaceId) return c.json({ error: "this lesson has no live host" }, 404);
         const orgId = await orgOfSpace(run.hostSpaceId);
+        // Named after the lesson too: a pupil whose next lesson begins before the last one is cleared away is in both.
+        const userId = lessonStudentUserId(run.hostSpaceId, body.student);
         const signIn = await openPulsarSession(
           sql,
-          { user: body.student, role: "member", tenant: String(body.site), guest: false },
+          { user: userId, role: "member", tenant: String(body.site), guest: false },
           authSecret,
           new Date(),
-          { orgId, spaceId: run.hostSpaceId, userId: lessonStudentUserId(run.hostSpaceId, body.student) },
+          { orgId, spaceId: run.hostSpaceId, userId, userPrefix: "lesson" },
         );
         return c.json({ bearer: signIn.bearer, expiresAt: signIn.expiresAt.toISOString(), stickId: run.stickId });
       } catch (error) {
@@ -2640,6 +2649,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
         return new Uint8Array(Buffer.from(got.base64, "base64"));
       };
+      const putOnComputer = async (stick: string, path: string, bytes: Uint8Array) => {
+        const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
+        await sendToHelper(socket, { op: "writeBytes", stickId: stick, path, base64: Buffer.from(bytes).toString("base64") });
+      };
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -3068,6 +3081,73 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           return c.json({ carried_on: await connectPass(connectDeps, who.userId) });
         });
       }
+      // Rooms with other businesses (rooms.ts, queue item 299): Pulsar says that another business asked something, the Stick
+      // the owner picked hands in an answer, and the owner sends it in the app. Between two businesses of one owner a job
+      // goes to the chief of staff instead (room-jobs.ts, queue item 1004).
+      {
+        const roomSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks rooms", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const duties = new DutyStore(sql);
+        const roomDeps: RoomDeps = {
+          query: sql,
+          isOwner: async (org, userId) => (await ownerName(sql, org, userId)) !== undefined,
+          held: (org) => drainFlag.draining || claudeStatus.down || drainingOrgs.has(org),
+          duty: async (stick) => dutyState(await duties.get(stick), new Date()),
+          personName: nameFor,
+          hasAccount: async (stick) => (await stickGateway(stick, undefined)) !== undefined,
+          startStick: (stick, prompt) => roomSys(() => store.startStick(stick, prompt)),
+          postNote: (stick, text) => roomSys(() => store.postNote(stick, text)),
+        };
+        const fromPulsar = (path: string, answer: (org: string, body: Record<string, unknown>) => Promise<{ status: string }> | undefined) =>
+          handles.app.post(path, async (c) => {
+            if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+            const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+            const site = typeof body.site === "string" ? body.site.trim() : "";
+            const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+            if (!tenant) return c.json({ error: "unknown site" }, 404);
+            await duties.ensure();
+            const said = await answer(tenant.orgId, body);
+            return said ? c.json(said) : c.json({ error: "not a call this can read" }, 400);
+          });
+        fromPulsar(ROOM_QUESTION_PATH, (org, body) => {
+          const question = readQuestion(body);
+          return question && askStick(roomDeps, org, question);
+        });
+        fromPulsar(ROOM_JOB_PATH, (org, body) => {
+          const job = readJob(body);
+          return job && askChief(roomDeps, org, job);
+        });
+        fromPulsar(ROOM_NOTE_PATH, (org, body) => {
+          const note = readNote(body);
+          return note && tellOwner(roomDeps, org, note);
+        });
+        // The weekly briefing of the chiefs of staff to the senior one (weekly-briefing.ts).
+        fromPulsar(BRIEFING_ASK_PATH, (org, body) => {
+          const asked = readBriefingAsk(body);
+          return asked && askForBriefing(roomDeps, org, asked);
+        });
+        fromPulsar(BRIEFING_READ_PATH, (org, body) => {
+          const read = readBriefingRead(body);
+          return read && makeRead(roomDeps, org, read);
+        });
+        const fromStick = (path: string, answer: (stick: string, asked: string | undefined, body: Record<string, unknown>) => Promise<HandInReply>) =>
+          handles.app.post(path, async (c) => {
+            if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+            const stick = c.req.header("x-sticks-stick") ?? "";
+            if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+            const site = await pulsarSiteForStick(sql, stick);
+            if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+            const r = await answer(stick, c.req.header("x-sticks-requested-by"), (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+            return c.json(r.body, r.status);
+          });
+        fromStick(ROOM_ANSWER_PATH, (stick, _asked, body) => handInAnswer((id) => stickGateway(id, undefined), stick, body));
+        fromStick(BUSINESS_JOB_PATH, (stick, asked, body) => businessJob({
+          isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway,
+          readFile: (s, path) => readOnComputer(s)(path), writeFile: putOnComputer,
+        }, stick, asked, body));
+        const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
+        fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
+      }
       // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
       // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.
       if (accessApproval) {
@@ -3377,7 +3457,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           // The Plan On A Page is in every plan; only the top Stick changes it (plan-editor.ts).
           if (c.req.param("area") === PLAN_AREA) {
             if (!PLAN_READ_OPS.includes(c.req.param("op")) && !(await mayEditPlan(sql, stick))) return c.json({ error: NOT_PLAN_EDITOR }, 403);
-          } else if (!pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
+          } else if (!PULSAR_GATED_AREAS.has(c.req.param("area")) && !pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
           // A new Stick opens only what its owner said yes to (record-access.ts); Pulsar holds the same rights.
           if (accessApproval) {
             // Pulsar reads documents for whoever may change invoices (core parsers_api.py): the owner's yes to that.

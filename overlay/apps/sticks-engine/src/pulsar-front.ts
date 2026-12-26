@@ -1,7 +1,8 @@
 // The engine's front door (brief task 9 session layer). It sits in front of upstream's app:
 // - POST /internal/pulsar/sign-in turns a verified Pulsar token into a session;
 // - every other upstream sign-in route (password, emailed code, passkey, SSO, sign-up) answers 404;
-// - a guest session may only read.
+// - a guest session may only read;
+// - a pupil signed in to a live lesson may only write to its host and read their own chat with it (lesson-host.ts).
 import { NO_STICK_ASSIGNED, hasAssignedStick, signInAllowed } from "./assigned-people.js";
 import { envelopeFromAuthorization, HubTokenError, NonceCache, publicKeyFromRawBase64, verifyHubToken } from "@rokct/hub-token";
 import { GUEST_ROLE, STICKS_ROLE_MAP } from "./sticks-roles.js";
@@ -12,9 +13,11 @@ import { countStream } from "./activity.js";
 import { bearerIs, revokeSessions, SessionRevokeError, type RevokeTarget } from "./session-revoke.js";
 import { noteAccessor, sessionFingerprint } from "./access-log.js";
 import { sessionIdentity } from "./drain.js";
+import { isLessonStudent, lessonStudentMayCall } from "./lesson-host.js";
 import { engineUserId, knownTenant } from "./tenants.js";
 import { notePlatformCaller, platformSiteIn } from "./platform-callers.js";
 import { ensureLeadStick } from "./hub-lead-stick.js";
+import { ensureNewBusinessTeam, isPlatformOwner } from "./new-business-chief.js";
 import { ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHubTeamSpace, ensureSeniorChiefOfStaff, hubTeamSpaceOn } from "./hub-team.js";
 
@@ -91,6 +94,14 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         );
         // Where this person's own Pulsar calls go from now on (platform-callers.ts).
         if (registered) await notePlatformCaller(deps.query, session.userId, platformSite);
+        // A business the platform's own administrator made without the onboarding chat has no chief of staff yet
+        // (new-business-chief.ts): they get it, and the team planned for it, at their sign-in there, which goes on when it
+        // can't be made.
+        if (registered && !registered.platform && platformSite && isPlatformOwner(verified.user, deps.env)) {
+          await ensureNewBusinessTeam(deps.query, registered, session.userId, at).catch((error) =>
+            console.error(JSON.stringify({ level: "error", event: "new_business_chief_failed", tenant: registered.tenant, error: String(error) })),
+          );
+        }
         // The platform's own business (the hub, Sticks Platforms) never signs up, so it gets no onboarding Stick: its
         // first owner sign-in makes its lead Stick. Found by the tenant's platform flag, not its name (tenants.ts).
         if (registered?.platform && verified.role === "owner") {
@@ -142,6 +153,12 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
       if (!guestMayDo(request.method)) {
         for (const raw of sessionTokensFrom(request.headers)) {
           if (await isGuestSession(deps.query, raw, now())) return json(403, { error: "guests may only read" });
+        }
+      }
+      if (!lessonStudentMayCall(url.pathname)) {
+        for (const raw of sessionTokensFrom(request.headers)) {
+          const user = raw === presented && who.user ? who.user : (await sessionIdentity(deps.query, raw)).user;
+          if (isLessonStudent(user)) return json(403, { error: "only the lesson's chat is open to you" });
         }
       }
       return countStream(await inner.fetch(request, env), undefined, who.user);

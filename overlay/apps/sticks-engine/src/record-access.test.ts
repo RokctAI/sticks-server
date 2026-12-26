@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { COMPANY_TEMPLATES } from "./company-templates.generated.js";
-import { PULSAR_AREAS } from "./pulsar-plugin-docs.js";
+import { PRESET_TEAMS, presetSpawnKey } from "./preset-team-list.js";
+import { PULSAR_AREAS, pulsarRequest } from "./pulsar-plugin-docs.js";
 import {
   accessApprovalOn, accessCard, beyond, CHIEF, groupOf, GROUPS, inPlan, itemsOf, type Job, jobAccess, JOBS, join, meet, ownerName, ownSetUp, readAccess,
   recordTypesOf, same,
@@ -30,6 +31,8 @@ describe("which records a Stick's job needs (queue item 332)", () => {
       making: ["Asset", "BOM", "Job Card", "Subcontracting Order", "Work Order"],
       maintenance: ["Maintenance Schedule", "Maintenance Visit", "Warranty Claim"],
       quality: ["Non Conformance", "Quality Goal", "Quality Inspection"],
+      lessons: ["Course Chapter", "Course Lesson", "LMS Announcement", "LMS Course", "LMS Plan", "LMS Tutor Catalog"],
+      loans: ["Loan", "Loan Demand", "Loan Disbursement", "Loan Product", "Loan Repayment"],
     });
     for (const [area, { doctypes }] of Object.entries(PULSAR_AREAS)) {
       for (const d of doctypes) expect(groupOf(d) === undefined, d).toBe(area === "plan");
@@ -44,6 +47,28 @@ describe("which records a Stick's job needs (queue item 332)", () => {
     for (const t of COMPANY_TEMPLATES) for (const seat of t.team.slice(1)) expect(jobAccess(job(seat.title)), seat.title).toBeDefined();
     expect(jobAccess(job("Beekeeper"))).toBeUndefined();
     expect(jobAccess(job(""))).toBeUndefined();
+  });
+
+  it("lessons and loans come only with a planned team, to read, and never with a pupil's or an applicant's own details", () => {
+    for (const [title, access] of [...Object.entries(JOBS), ["chief", CHIEF] as const]) expect(access.lessons ?? access.loans, title).toBeUndefined();
+    const planned = (tenant: string, key: string, title: string) => jobAccess(job(`${title}\nDoes it (He/him)`, { spawnKey: presetSpawnKey(tenant, key, "s1"), parentBotId: "c", parent: chief }));
+    expect(planned("supacharge", "lesson-keeper", "Lesson keeper")).toEqual({ lessons: "look" });
+    expect(planned("polaris", "compliance", "Compliance officer")).toEqual({ loans: "look" });
+    // Given another job, it opens what that job needs; and nobody gets there by the title or a key of their own.
+    expect(planned("supacharge", "lesson-keeper", "Bookkeeper")).toEqual(JOBS["Accounts User"]);
+    expect(planned("acme", "lesson-keeper", "Lesson keeper")).toBeUndefined();
+    expect(jobAccess(job("Lesson keeper"))).toBeUndefined();
+    for (const { members } of Object.values(PRESET_TEAMS)) for (const m of members) {
+      expect(readAccess(m.access), m.role).toEqual(m.access);
+      expect([m.access.lessons, m.access.loans], m.role).not.toContain("change");
+    }
+    // Pulsar, not the plan's list of plugins, says whether the business has them.
+    expect(inPlan({ lessons: "look", invoices: "look" }, () => false)).toEqual({ lessons: "look" });
+    for (const secret of ["Loan Application", "LMS Student Profile", "LMS Child Profile", "LMS Homework Question", "LMS Partner Link"]) expect(groupOf(secret), secret).toBeUndefined();
+    for (const [area, doctype] of [["lms", "Course Lesson"], ["lending", "Loan"]] as const) {
+      expect(pulsarRequest(area, "find", new URLSearchParams({ doctype }), {}).method).toBe("GET");
+      for (const op of ["create", "update", "submit"]) expect(() => pulsarRequest(area, op, new URLSearchParams(), { doctype, name: "x", fields: {} })).toThrow(/never change/);
+    }
   });
 
   it("gives a chief of staff a wide view without staff records, and its second job's records too", () => {

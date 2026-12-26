@@ -1,7 +1,7 @@
 // The engine's own rows for one tenant, carried with a docker move (sticks-org export/import; Paramount thread).
 // The upstream rows move through org-move.ts by foreign key; the engine's sticks_* tables have no foreign keys, so
 // each is picked here by the tenant's organization: its sticks_tenants row, its Sticks' Pulsar tokens, what
-// their owner lets them open, which mailboxes they may check, which emails they wait for, which run a run came from, keep-going switches and credit pauses (by bot), the good jobs and v2 looks of its Sticks, its record cards (by thread) and its guest marks (by user).
+// their owner lets them open, which mailboxes they may check, which emails they wait for, which run a run came from, keep-going switches and credit pauses (by bot), the good jobs and v2 looks of its Sticks, its record cards (by thread), its guest marks (by user) and what it was told of its rooms.
 // Stick Pulsar tokens are sealed with the docker's engine secret, which differs per docker. Export opens them and
 // seals them again with a one-off move key (a file the move runner makes and gives to both sides, then deletes);
 // import opens them with that key and seals them with the target engine secret, so no token needs rotating.
@@ -36,6 +36,7 @@ export const PICKS: Array<{ table: string; keys: string[]; where: string }> = [
   { table: "sticks_v2_jobs", keys: ["job_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_v2_looks", keys: ["bot_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_guest", keys: ["user_id"], where: `user_id IN (${USERS})` },
+  { table: "sticks_room_calls", keys: ["org_id", "call"], where: `org_id = $1` },
 ];
 
 async function tableExists(query: SqlQuery, table: string): Promise<boolean> {
