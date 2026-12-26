@@ -84,6 +84,39 @@ describe("keep-going decide (ported from scripts/keep_going.py)", () => {
     expect(woke).toHaveLength(1);
   });
 
+  it("a push that was taken back before it started is no try, no round and no gap (queue item 826)", async () => {
+    const rows = new Map<string, { enabled: boolean; state: StickState }>();
+    const store = new KeepGoingStore(async (sql: string, v: unknown[] = []) => {
+      if (sql.startsWith("SELECT")) return rows.has(v[0] as string) ? [rows.get(v[0] as string)] : [];
+      rows.set(v[0] as string, { enabled: true, state: JSON.parse(v[1] as string) });
+      return [];
+    });
+    const settings = { enabled: true, maxNoProgress: 3, maxPerDay: 20, gapSeconds: 60 };
+    const texts: string[] = [];
+    const wake = async (_b: string, text: string) => `run${texts.push(text)}`;
+    const cancelled = new Set<string>();
+    const takenBack = async (runId: string) => cancelled.has(runId);
+    const t0 = Date.parse("2026-11-09T10:00:00Z");
+    const go = (s: number, more: Partial<Snapshot> = {}) => onRunFinished(store, "b1", snap(more), settings, wake, { now: new Date(t0 + s * 1000), today: "2026-11-09", takenBack });
+    for (let i = 0; i < 5; i++) {
+      expect((await go(i * 10)).outcome).toBe("continue");
+      expect(rows.get("b1")!.state).toMatchObject({ continuesToday: 1, triesOnSignature: 1, push: { runId: `run${i + 1}` } });
+      if (i < 4) cancelled.add(`run${i + 1}`);
+    }
+    expect(texts.every((t) => t.includes("auto-continue 1/3"))).toBe(true);
+    // One that started, or still waits, counts as before.
+    expect((await go(50)).outcome).toBe("waiting");
+    expect((await go(120)).outcome).toBe("continue");
+    expect(rows.get("b1")!.state).toMatchObject({ continuesToday: 2, triesOnSignature: 2 });
+    // Given back once, also when nothing is sent after it.
+    cancelled.add("run6");
+    expect((await go(130, { pendingTickets: [] })).outcome).toBe("complete");
+    expect(rows.get("b1")!.state).toMatchObject({ continuesToday: 1, triesOnSignature: 1 });
+    expect(rows.get("b1")!.state.push).toBeUndefined();
+    await go(140, { pendingTickets: [] });
+    expect(rows.get("b1")!.state).toMatchObject({ continuesToday: 1, triesOnSignature: 1 });
+  });
+
   it("the engine really has the 5 dollar limit, and a go-on starts the day's counts again (queue item 754)", async () => {
     const settings = { enabled: true, maxNoProgress: 3, maxPerDay: 20, gapSeconds: 60 };
     expect(policyFrom(settings, true).maxSpendPerDay).toBe(5);

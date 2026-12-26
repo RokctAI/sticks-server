@@ -421,7 +421,8 @@ export type AnswerInput = { spaceId: string; runId: string; messageId: string; a
 /**
  * The ask-answer hook: true when the answer was a tender card's (taken here), false for any other card. Only the
  * Stick's owner answers; any other answer, or an unknown action, is refused without touching the card. One answer
- * settles the find for the whole business: any other card of it there closes with the same answer.
+ * settles the find for the whole business: any other card of it there closes with the same answer. An answer that Pulsar
+ * didn't take is no answer: the card stays open for another tap, and the Stick says so (agent queue item 804).
  */
 export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): Promise<boolean> {
   await deps.query(TENDER_ASKS_TABLE_SQL, []);
@@ -451,27 +452,73 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
     await answerEquity(deps, ask, input, answer);
     return true;
   }
-  const got = (await deps.pulsar(ask.bot_id, "api.sticks.tenders.answer", { kind: ask.kind, slug: ask.slug, answer })) as { project?: unknown } | undefined;
+  const lead: Lead = { id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id };
+  const got = await tellPulsar(deps, ask as typeof ask & { kind: TenderAskKind }, answer);
+  if (!got) {
+    await deps.query(`UPDATE sticks_tender_asks SET answer = NULL WHERE run_id = $1 AND message_id = $2`, [input.runId, input.messageId]);
+    await deps.postNote(lead, `I couldn't save your answer on that ${ask.kind} just now, so nothing has changed. The card is still open: please tap it again in a few minutes.`);
+    return true;
+  }
+  if (got.earlier) {
+    // A first tap whose reply got lost, and now the other button: what Pulsar holds stands.
+    await deps.query(`UPDATE sticks_tender_asks SET answer = $3 WHERE run_id = $1 AND message_id = $2`, [input.runId, input.messageId, got.earlier]);
+    await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer: got.earlier });
+    for (const c of others) await closeAsAnswered(deps, c, got.earlier).catch((error) => console.error("tender finds: a second card stayed open", { bot: c.bot_id, error: String(error) }));
+    await deps.postNote(
+      lead,
+      got.earlier === "accept"
+        ? `Your earlier yes to that ${ask.kind} did arrive, so its project is in Projects. I haven't started on it; delete the project if you've changed your mind.`
+        : `Your earlier no to that ${ask.kind} did arrive, so I've left it at that.`,
+    );
+    return true;
+  }
   await deps.closeAsk({ runId: input.runId, messageId: input.messageId, answer });
   for (const c of others) await closeAsAnswered(deps, c, answer).catch((error) => console.error("tender finds: a second card stayed open", { bot: c.bot_id, error: String(error) }));
   const opened = (got?.project as { name?: unknown } | undefined)?.name;
   if (answer === "accept" && str(opened)) await markOpened(deps, ask.bot_id, ask.kind, ask.slug, "opened");
+  if (answer === "accept" && got.gone) {
+    await markOpened(deps, ask.bot_id, ask.kind, ask.slug, "gone");
+    await deps.postNote(lead, `That ${ask.kind} is no longer on the list, so I haven't started on it.`);
+    return true;
+  }
   // The ask is answered and claimed above. Starting the Stick's work afterwards must not turn that into a failed answer,
   // or the app drops the "You accepted this opportunity" card and the owner cannot tell which offer the Stick is answering.
   if (answer === "accept") {
     try {
-      await deps.startStick({ id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id }, acceptedPrompt(ask.kind, got?.project ?? got));
+      await deps.startStick(lead, acceptedPrompt(ask.kind, got.project ?? got));
     } catch (error) {
       console.error("tender accept: the Stick did not start after the answer was saved", { bot: ask.bot_id, kind: ask.kind, error: String(error) });
     }
     // Not waited for: the owner's tap is done. The hourly look gives the briefing when this one fails.
     if (ask.kind === "tender") {
-      void giveBriefings(deps, [{ id: ask.bot_id, spaceId: ask.space_id, userId: ask.user_id }]).catch((error) =>
+      void giveBriefings(deps, [lead]).catch((error) =>
         console.error("tender accept: the briefing was not given to the owner yet", { bot: ask.bot_id, error: String(error) }),
       );
     }
   }
   return true;
+}
+
+/**
+ * Gives Pulsar the answer to a tender or a grant. Undefined: it didn't take it. Pulsar answers "error" when it can't
+ * load the list, and for a yes to something that left the list; and "already" when an earlier try did arrive, but its
+ * reply got lost. After either, its open_project says which project the yes has, or that the find is gone.
+ */
+async function tellPulsar(deps: TenderAskDeps, ask: { bot_id: string; kind: TenderAskKind; slug: string }, answer: string): Promise<{ project?: unknown; gone?: boolean; earlier?: "accept" | "decline" } | undefined> {
+  const call = async (cmd: string, more: Record<string, unknown> = {}) =>
+    (await deps.pulsar(ask.bot_id, cmd, { kind: ask.kind, slug: ask.slug, ...more }).catch((error) => {
+      console.error("tender answer: Pulsar can't be reached", { bot: ask.bot_id, cmd, error: String(error) });
+      return undefined;
+    })) as { status?: unknown; answer?: unknown; project?: unknown; name?: unknown; title?: unknown } | undefined;
+  const got = await call("api.sticks.tenders.answer", { answer });
+  if (!got) return undefined;
+  if (got.status !== "error" && got.status !== "already") return got;
+  if (got.status === "already" && got.answer !== answer && (got.answer === "accept" || got.answer === "decline")) return { earlier: got.answer };
+  if (answer === "decline") return got.status === "already" ? {} : undefined;
+  const open = await call("api.sticks.tenders.open_project");
+  if (open?.status === "gone") return { gone: true };
+  if (str(open?.name)) return { project: { name: open!.name, ...(str(open!.title) ? { title: open!.title } : {}), source: ask.slug } };
+  return got.status === "already" && open && open.status !== "error" ? got : undefined;
 }
 
 /** An investor suggestion's answer (equity-asks.ts). A yes starts the chief on getting ready, and on nothing else. */
