@@ -67,7 +67,7 @@ import { AssignError, clearAssignment, clearAssignmentsOf, listAssignments, save
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
-import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
+import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, ownsPlatform, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { ADOPT_EVERY_MS, adoptOurPhoneLines } from "./phone-host.js";
 import { PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
@@ -2299,15 +2299,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const user = await sessionUser(c);
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       const rows = (await sql(
-        `SELECT m."organizationId" AS org, m.role, COALESCE(t.platform, false) AS platform FROM member m
+        `SELECT m."organizationId" AS org, m.role, t.platform, t.legacy, t.user_prefix AS "userPrefix" FROM member m
            LEFT JOIN sticks_tenants t ON t.org_id = m."organizationId" WHERE m."userId" = $1 ORDER BY m."createdAt" ASC LIMIT 1`,
         [user],
-      )) as Array<{ org: string; role: string | null; platform: boolean }>;
+      )) as Array<{ org: string; role: string | null; platform: boolean | null; legacy: boolean | null; userPrefix: string | null }>;
       if (!rows[0]) return c.json({ error: "unauthorized" }, 401);
+      const { org, role, platform, legacy, userPrefix } = rows[0];
+      const at = { platform: platform === true, legacy: legacy === true, userPrefix: userPrefix ?? "" };
       return c.json(
         await homeView(
           { prisma: handles.prisma, query: sql, metered: meterRuns, asSystem: (fn) => runAsSystem("sticks home", fn) },
-          { userId: user, ...rows[0] },
+          { userId: user, org, role, platform: ownsPlatform(at, user) },
           { zone: c.req.query("tz"), since: c.req.query("since") },
         ),
       );

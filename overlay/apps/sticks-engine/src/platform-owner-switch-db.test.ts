@@ -198,4 +198,29 @@ describe("the platform's owner through the one-site switch (agent queue item 379
     expect(await seenBy(back.bearer, lead.id)).toEqual(before);
     expect(await platformCallerOf(handles.sql, back.raw)).toBeUndefined();
   }, 120_000);
+
+  it("is the only one in the hub team's space, also when another owner was let in before (agent queue item 385)", async () => {
+    const chief = await prisma.bot.findFirstOrThrow({ where: { spawnKey: SENIOR_CHIEF_SPAWN_KEY } });
+    const lead = await prisma.bot.findFirstOrThrow({ where: { spawnKey: LEAD_SPAWN_KEY } });
+    const second = await signIn("hub", PLATFORM, { user: "second@example.com", role: "Sticks Owner" });
+    const secondSees = async () => {
+      const { spaces } = await rpc<{ spaces: Array<{ id: string }> }>(second.bearer, "spaces/list");
+      return { hub: await hubSpace(second.bearer), spaces: spaces.map((s) => s.id) };
+    };
+    // An owner of the platform's business, but not in the hub's team, by its id either.
+    expect(await secondSees()).toEqual({ hub: null, spaces: [lead.spaceId] });
+    await expect(rpc(second.bearer, "bots/list", undefined, chief.spaceId)).rejects.toThrow();
+
+    // As an owner was let in before this was mended.
+    const { organizationId } = await prisma.space.findUniqueOrThrow({ where: { id: chief.spaceId } });
+    await prisma.spaceMember.create({ data: { id: "second-in-hub", spaceId: chief.spaceId, organizationId, userId: second.userId, role: "owner", createdAt: new Date() } });
+    expect((await secondSees()).hub).toBe(chief.spaceId);
+    // Their own sign-in changes nothing there; the platform owner's puts them out, and nobody else.
+    await signIn("hub", PLATFORM, { user: "second@example.com", role: "Sticks Owner" });
+    const ray = await signIn("hub", PLATFORM, BEFORE);
+    expect(await secondSees()).toEqual({ hub: null, spaces: [lead.spaceId] });
+    await expect(rpc(second.bearer, "bots/list", undefined, chief.spaceId)).rejects.toThrow();
+    expect(await hubSpace(ray.bearer)).toBe(chief.spaceId);
+    expect(await prisma.spaceMember.findMany({ where: { spaceId: chief.spaceId }, select: { userId: true } })).toEqual([{ userId: OWNER }]);
+  }, 120_000);
 });
