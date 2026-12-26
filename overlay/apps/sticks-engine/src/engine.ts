@@ -128,12 +128,12 @@ import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/ru
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
 import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
-import { createLessonHost, destroyLessonHost, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError, removeLessonSpace } from "./lesson-host.js";
+import { createLessonHost, END_OLD_LESSONS_EVERY_MS, endLesson, endOldLessons, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError } from "./lesson-host.js";
 import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
-import { deleteLessonRun, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
+import { lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
@@ -1225,12 +1225,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const body = (await c.req.json()) as { site?: unknown; lesson_run_id?: unknown };
         const spaceId = await spaceOf(body.site);
         const run = await lessonRun(sql, spaceId, String(body.lesson_run_id));
-        // Pulsar disables the host's Pulsar account itself when it ends the run, so the engine has nothing to call.
-        // Runs started before hosts had their own space keep the host in the tenant's space.
-        const removed = await destroyLessonHost(sql, async () => {}, run?.hostSpaceId ?? spaceId, body.lesson_run_id);
-        if (run?.hostSpaceId) await removeLessonSpace(sql, run.hostSpaceId);
-        await deleteLessonRun(sql, spaceId, String(body.lesson_run_id));
-        return c.json({ removed });
+        return c.json({ removed: await endLesson(sql, { spaceId, runId: String(body.lesson_run_id), hostSpaceId: run?.hostSpaceId ?? null }) });
       } catch (error) {
         return lessonFail(c as never, error);
       }
@@ -1285,6 +1280,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     });
     const again = once(() => lessonHelp.tryAgain().catch((error) => logger.error("telling the school about a pupil again failed", error)));
     setInterval(() => void again(), TRY_AGAIN_EVERY_MS).unref();
+    // A lesson that Pulsar never ends, because its record was deleted while it was on air (agent queue item 1046).
+    const endOld = once(async () => {
+      try {
+        const ended = await endOldLessons(sql, (run, error) => logger.error(`ending the old lesson ${run.runId} failed, tried again at the next look`, error));
+        if (ended.length > 0) logger.warn("ended live lessons that nobody ended", { runs: ended } as never);
+      } catch (error) {
+        logger.error("looking for lessons nobody ended failed", error);
+      }
+    });
+    setInterval(() => void endOld(), END_OLD_LESSONS_EVERY_MS).unref();
   }
 
   // Hub feature switches (Ray 11-22). Pulsar posts the hub's resolved switches with the engine secret whenever they
