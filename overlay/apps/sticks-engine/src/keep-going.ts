@@ -27,7 +27,9 @@ export type Policy = {
 };
 export const DEFAULT_POLICY: Policy = { enabled: true, maxTriesWithoutProgress: 3, maxPerDay: 20, minGapSeconds: 60, maxSpendPerDay: 5, includeScratchpad: true };
 
-export type StickState = { day: string; continuesToday: number; lastContinueAt: number; lastSignature: string; triesOnSignature: number };
+type Counts = { day: string; continuesToday: number; lastContinueAt: number; lastSignature: string; triesOnSignature: number };
+/** `push`: the last push, and the counts of before it (keepPush). */
+export type StickState = Counts & { push?: { runId: string; before: Counts } };
 export const NEW_STATE: StickState = { day: "", continuesToday: 0, lastContinueAt: 0, lastSignature: "", triesOnSignature: 0 };
 
 export type Item = { id: string; title: string; status?: string };
@@ -134,6 +136,7 @@ export const KEEP_GOING_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_keep_goin
   enabled boolean NOT NULL DEFAULT true,
   state jsonb NOT NULL DEFAULT '{}'::jsonb,
   last_outcome text,
+  helper_waits jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at timestamptz NOT NULL DEFAULT now()
 )`;
 
@@ -186,10 +189,11 @@ export async function onRunFinished(
   botId: string,
   snap: Snapshot,
   settings: { enabled: boolean; maxNoProgress: number; maxPerDay: number; gapSeconds: number },
-  wake: (botId: string, text: string, delaySeconds: number) => Promise<void>,
-  at: { now: Date; today: string; wentOnAt?: Date },
+  wake: (botId: string, text: string, delaySeconds: number) => Promise<string | undefined>,
+  at: { now: Date; today: string; wentOnAt?: Date; takenBack?: (runId: string) => Promise<boolean> },
 ): Promise<Decision> {
-  const { enabled, state: saved } = await store.get(botId);
+  const { enabled, state: stored } = await store.get(botId);
+  const saved = await withoutTakenBack(stored, at.takenBack);
   const policy = policyFrom(settings, enabled);
   const { now, today } = at;
   const seconds = now.getTime() / 1000;
@@ -202,7 +206,18 @@ export async function onRunFinished(
     return decision;
   }
   const text = continueText(snap, state, policy);
-  await wake(botId, text, policy.minGapSeconds);
-  await store.save(botId, applyDecision(state, decision, seconds, today), decision.outcome);
+  const runId = await wake(botId, text, policy.minGapSeconds);
+  const { push: _, ...before } = state;
+  await store.save(botId, { ...applyDecision(before, decision, seconds, today), ...(runId ? { push: { runId, before } } : {}) }, decision.outcome);
   return decision;
+}
+
+/**
+ * The counts, without the last push when that never started: somebody wrote in the minute it waited, so their message
+ * went first and the push was taken back (patch 0121, agent queue item 826). It did no work, so it is no try, no round
+ * of the day, and the gap doesn't count from it. Without this, three quick messages would leave the Stick with no tries.
+ */
+async function withoutTakenBack(state: StickState, takenBack?: (runId: string) => Promise<boolean>): Promise<StickState> {
+  if (!state.push || !takenBack || !(await takenBack(state.push.runId))) return state;
+  return state.push.before;
 }

@@ -128,6 +128,8 @@ export const CALLER_ROUTES: Array<{ method: string; path: RegExp; site: SiteOf }
   { method: "GET", path: /^\/internal\/features$/, site: (r) => ({ site: r.query("site")?.trim().toLowerCase() }) },
   { method: "POST", path: /^\/internal\/users\/(delete|leave)$/, site: (r) => ({ site: bodySite(r.body) }) },
   { method: "POST", path: /^\/internal\/credits\/renewed$/, site: (r) => ({ site: bodySite(r.body) }) },
+  { method: "POST", path: /^\/internal\/rooms\/(question|job|note)$/, site: (r) => ({ site: bodySite(r.body) }) },
+  { method: "POST", path: /^\/internal\/briefings\/(ask|read)$/, site: (r) => ({ site: bodySite(r.body) }) },
   { method: "POST", path: /^\/internal\/wakes$/, site: (r) => ({ site: bodySite(r.body) }) },
   { method: "POST", path: /^\/internal\/lessons\/(start|end|signin)$/, site: (r) => ({ site: bodySite(r.body) }) },
   { method: "POST", path: /^\/internal\/sticks\/[A-Za-z0-9_-]{1,64}\/pulsar-token$/, site: (r) => ({ stick: r.path.split("/")[3] }) },

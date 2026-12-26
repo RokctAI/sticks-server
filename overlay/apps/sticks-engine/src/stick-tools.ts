@@ -5,21 +5,35 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, duty, goal, record-confirm, company-vat, automations, drafts) are the engine's own and always on.
-// - ADMIN plugins (email, tenders, the Pulsar areas and documents) need their plugin_draft row to be approved, as
-//   before: a draft is never callable. The run hides their tools until then (patch 0027 reads the same table).
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, business-plan, automations, mail-tracking, bbbee, drafts) are the engine's own and always on.
+// - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
+//   Stick may do what.
+// - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
+//   person's: a run is offered the email tools only when whoever asked has connected one (connected-apps.ts).
+// - The business's plan leaves tenders, email and documents out where it does not have them (PLAN_PLUGINS).
+// - github needs its plugin_draft row approved, which it is from the start, and the App's secrets on this server.
+// A draft in plugin_draft is never callable, and nothing in the product approves one: a plugin of our own that waits as
+// a draft reaches no Stick (agent queue items 963 and 1011).
 // Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
 import { AUTOMATIONS_PLUGIN, automationsPluginDocument } from "./automations.js";
+import { BBBEE_PLUGIN, bbbeePluginDocument } from "./bbbee.js";
 import { calculatorPluginDocument } from "./calculator.js";
 import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
+import { CREDITS_LOOK_PLUGIN, CREDITS_LOOK_TOOL, creditsLookPluginDocument } from "./credits-look.js";
 import { dutyPluginDocument } from "./duty.js";
 import { GITHUB_OPS } from "./github-app.js";
 import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
+import { FIRST_NUMBER_PLUGIN, FIRST_NUMBER_TOOL, firstNumberPluginDocument } from "./first-number.js";
 import { goalPluginDocument } from "./keep-going-wiring.js";
+import { TRACKING_PLUGIN, trackingPluginDocument } from "./mail-tracking.js";
 import { areaPluginDocument, DOCUMENTS_AREA, pluginName, PULSAR_AREAS } from "./pulsar-plugin-docs.js";
 import { recordConfirmPluginDocument } from "./record-requests.js";
 import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
+import { PLAN_ANSWERS_PLUGIN, planAnswersPluginDocument } from "./plan-answers.js";
 import { PLUGIN_TOOL_NAMES } from "./plugin-tools.js";
+import { BUSINESS_JOBS_PLUGIN, businessJobsPluginDocument } from "./room-jobs.js";
+import { ROOMS_PLUGIN, roomsPluginDocument } from "./rooms.js";
+import { WEEKLY_BRIEFING_PLUGIN, weeklyBriefingPluginDocument } from "./weekly-briefing.js";
 import { DRAFTS_PLUGIN, draftsPluginDocument } from "./wakes.js";
 
 /** Only used to build the documents; calls never leave the engine. */
@@ -27,9 +41,17 @@ const LOCAL = "https://engine.local";
 
 // pulsar-plan: every company has its Plan On A Page, so every Stick may read it (writes: plan-editor.ts).
 // company-vat: the chief of staff keeps the business's VAT number on the owner's word (company-vat.ts).
+// first-number: the number a business's first quote or invoice gets, as the person answered (first-number.ts).
+// business-plan: the chief of staff asks the owner the onboarding questions where nobody did (plan-answers.ts).
 // automations: the chief of staff switches the messages to customers on and off for the owner (automations.ts).
+// mail-tracking: a Stick waits for an email without looking for it (mail-tracking.ts).
+// credits-look: a Stick looks up its business's credits (credits-look.ts).
+// bbbee: the likely B-BBEE level and the affidavit to swear, never signed (bbbee.ts, skill B-BBEE).
+// rooms: the Stick an owner picked hands in its answer to another business (rooms.ts).
+// business-jobs: the chief of staff passes work between businesses of one owner (room-jobs.ts).
+// weekly-briefing: the chiefs of staff brief the senior one once a week (weekly-briefing.ts).
 // drafts: a Stick that Pulsar woke hands in the letter it was asked for (wakes.ts).
-export const SYSTEM_PLUGINS = ["calculator", "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, AUTOMATIONS_PLUGIN, DRAFTS_PLUGIN] as const;
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -39,14 +61,22 @@ const fixed = (plugin: string, document: (url: string) => unknown, ops: string[]
 /** Every Stick tool except the five Pulsar area tools, by tool name (= the plugin's operationId). */
 export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed("calculator", calculatorPluginDocument, ["calculate"]),
+  ...fixed(CREDITS_LOOK_PLUGIN, creditsLookPluginDocument, [CREDITS_LOOK_TOOL]),
   ...fixed("duty", dutyPluginDocument, ["set_duty"]),
   ...fixed(COMPANY_VAT_PLUGIN, companyVatPluginDocument, ["set_vat_number"]),
+  ...fixed(FIRST_NUMBER_PLUGIN, firstNumberPluginDocument, [FIRST_NUMBER_TOOL]),
+  ...fixed(PLAN_ANSWERS_PLUGIN, planAnswersPluginDocument, ["business_plan_questions", "business_plan_save"]),
   ...fixed(AUTOMATIONS_PLUGIN, automationsPluginDocument, ["list_automations", "switch_on_automation", "switch_off_automation", "leave_out_of_automations"]),
+  ...fixed(ROOMS_PLUGIN, roomsPluginDocument, ["hand_in_answer"]),
+  ...fixed(BUSINESS_JOBS_PLUGIN, businessJobsPluginDocument, ["business_job"]),
+  ...fixed(WEEKLY_BRIEFING_PLUGIN, weeklyBriefingPluginDocument, ["weekly_brief"]),
+  ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
+  ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
   ...fixed(DRAFTS_PLUGIN, draftsPluginDocument, ["hand_in_draft"]),
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
-  ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_folders", "email_senders", "email_unsubscribe", "email_unsubscribed", "email_undo_unsubscribe", "email_move", "email_send"]),
-  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_submit", "tenders_submitted"]),
+  ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_open_file", "email_folders", "email_senders", "email_unsubscribe", "email_unsubscribed", "email_undo_unsubscribe", "email_move", "email_send"]),
+  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_plan", "tenders_submit", "tenders_submitted", "tenders_equity"]),
   ...fixed(pluginName(DOCUMENTS_AREA), (url) => areaPluginDocument(DOCUMENTS_AREA, url), ["documents_types", "documents_parse", "documents_result"]),
 ]);
 
@@ -55,9 +85,11 @@ export const PULSAR_VERBS = ["find", "get", "create", "update", "submit"] as con
 export const PULSAR_TOOL_NAMES = PULSAR_VERBS.map((verb) => `pulsar_${verb}`);
 export const PULSAR_TOOL_AREAS = Object.keys(PULSAR_AREAS).filter((area) => area !== DOCUMENTS_AREA);
 
-/** GitHub through the Sticks GitHub App (github-app.ts): github_<op>, answered by /internal/github/<op>. */
+/** GitHub through the Sticks GitHub App (github-app.ts): github_<op>, answered by /internal/github/<op>. The two code
+ * job tools (code-jobs.ts) are kept with the run that asks, so the route of the tools answers them itself. */
 export const GITHUB_PLUGIN = "github";
-export const GITHUB_TOOL_NAMES = GITHUB_OPS.map((op) => `github_${op}`);
+export const CODE_JOB_TOOL_NAMES = ["github_start_code_job", "github_finish_code_job"];
+export const GITHUB_TOOL_NAMES = [...CODE_JOB_TOOL_NAMES, ...GITHUB_OPS.map((op) => `github_${op}`)];
 
 export const ALL_STICK_TOOL_NAMES = [...STICK_TOOLS.keys(), ...PULSAR_TOOL_NAMES, ...GITHUB_TOOL_NAMES, ...PLUGIN_TOOL_NAMES];
 
@@ -127,9 +159,14 @@ export function stickToolRequest(
   return { plugin: entry.plugin, method: "POST", path, body: { ...args, stick_id: ids.stickId, thread_id: ids.threadId } };
 }
 
-/** The Pulsar SDK plugins (pulsar-crm, pulsar-accounts, ...). They come with Pulsar itself, so they are on by default
- * for any company running Pulsar: no Sticks Admin has to approve them (Ray 2026-12-15). The plan still gates the routes. */
-export const PULSAR_SDK_PLUGINS = PULSAR_TOOL_AREAS.map((area) => pluginName(area));
+/** The Pulsar SDK plugins (pulsar-crm, pulsar-accounts, ..., and the document reader). They come with Pulsar itself, so
+ * they are on by default for any company running Pulsar: no Sticks Admin has to approve them (Ray 2026-12-15). The plan
+ * still gates the routes. */
+export const PULSAR_SDK_PLUGINS = Object.keys(PULSAR_AREAS).concat(DOCUMENTS_AREA).map((area) => pluginName(area));
+
+/** Plugins a business is only offered when its plan has them: tools that would only refuse are not shown. */
+export const PLAN_PLUGINS: readonly string[] = [TENDERS_PLUGIN_NAME, EMAIL_PLUGIN_NAME, pluginName(DOCUMENTS_AREA)];
+export const toolsOf = (plugin: string): string[] => [...STICK_TOOLS].filter(([, e]) => e.plugin === plugin).map(([name]) => name);
 
 export function pluginOn(plugin: string, approved: ReadonlySet<string>): boolean {
   return (SYSTEM_PLUGINS as readonly string[]).includes(plugin) || (PULSAR_SDK_PLUGINS as readonly string[]).includes(plugin) || approved.has(plugin);

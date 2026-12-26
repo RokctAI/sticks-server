@@ -39,6 +39,8 @@ export type Look = (tool: string, args: Args) => Promise<unknown>;
 
 /** More than this can't be read on a card. What is cut is said, and then there is no yes to a step that sends, pays, deletes or submits. */
 export const MAX_ASK = 6_000;
+/** The owner reads every answer before the plan is made from them; plan-answers.ts takes no more than fits. */
+const MAX_PLAN = 12_000;
 const MAX_ABOUT = 240;
 const LOOK_MS = 8_000;
 
@@ -106,6 +108,8 @@ type Said = {
   unknown?: string;
   /** It sends, pays, deletes or submits. */
   risky?: boolean;
+  /** Where more than MAX_ASK must be read before a yes. */
+  max?: number;
 };
 type Say = (args: Args, look: Look) => Promise<Said> | Said;
 
@@ -282,6 +286,10 @@ export const SAY: Record<string, Say> = {
     one(args.vat_number)
       ? { ask: `Set the business's VAT number to ${one(args.vat_number)}?`, action: "Set the VAT number", more: ["From then on the business charges VAT."] }
       : { ask: "Take the business's VAT number away?", action: "Take the VAT number away", more: ["From then on the business charges no VAT."] },
+  business_plan_save: with_(["answers"], "Save your business plan", (a) => {
+    const answers = (Array.isArray(a.answers) ? a.answers : []).filter(isMap);
+    return { ask: "Save these answers as your business plan?", max: MAX_PLAN, ...(answers.length ? { more: answers.map((x) => `${label(one(x.key))}: ${value(x.answer)}`) } : { unknown: "which answers" }) };
+  }),
 
   email_send: mail(""),
   gmail_send: mail(" from your Gmail"),
@@ -489,10 +497,11 @@ export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
   }
   const under = [...(said.more ?? []), ...why].join("\n").replace(/^\n+/, "").trimEnd();
   const whole = under ? `${said.ask}\n\n${under}` : said.ask;
-  if (whole.length <= MAX_ASK) return { text: whole, about: aboutOf(said, a.args), action: said.action, yes: true };
-  const cut = whole.length - MAX_ASK;
+  const max = said.max ?? MAX_ASK;
+  if (whole.length <= max) return { text: whole, about: aboutOf(said, a.args), action: said.action, yes: true };
+  const cut = whole.length - max;
   return {
-    text: `${whole.slice(0, MAX_ASK).trimEnd()}…\n\n${said.risky ? `This is too long to show here: ${cut} more characters. So there is no yes here. Ask me to make it shorter.` : `There are ${cut} more characters that I can't show here.`}`,
+    text: `${whole.slice(0, max).trimEnd()}…\n\n${said.risky ? `This is too long to show here: ${cut} more characters. So there is no yes here. Ask me to make it shorter.` : `There are ${cut} more characters that I can't show here.`}`,
     about: aboutOf(said, a.args),
     action: said.action,
     yes: !said.risky,

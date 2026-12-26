@@ -2,7 +2,7 @@
 // live lesson begins: the engine makes that run's host Stick and keeps the run's script with its start time. The host
 // reads only what has been taught so far through its built-in lesson_script_so_far tool (patch 0026), worked out from
 // the clock at the moment a student writes, never the rest of the script. Pulsar ends the run, and the Stick and the
-// stored script go. Recordings never start a run.
+// stored script go; a run that Pulsar never ends is ended here after MOST_HOURS. Recordings never start a run.
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 export const LESSON_RUNS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_lesson_runs (
@@ -75,6 +75,28 @@ export async function scriptForStick(query: SqlQuery, stickId: unknown, now: Dat
   const script = typeof rows[0].script === "string" ? (JSON.parse(rows[0].script) as ScriptPart[]) : rows[0].script;
   const elapsed = (now.getTime() - new Date(rows[0].started_at).getTime()) / 1000;
   return { elapsedMinutes: Math.max(0, Math.floor(elapsed / 60)), taught: taughtSoFar(script, elapsed) };
+}
+
+export type LessonRunRow = { spaceId: string; runId: string; hostSpaceId: string | null };
+
+/** Longer than any lesson: Pulsar takes a lesson without a length for three hours (agent replay host_rules.py). */
+export const MOST_HOURS = 4;
+/** A script that goes on for longer than that keeps its host until this long after its last part begins. */
+const AFTER_LAST_PART_SECONDS = 3_600;
+
+/** The runs that began so long ago that their lesson is over, whoever forgot to end them. */
+export async function oldLessonRuns(query: SqlQuery, now: Date = new Date()): Promise<LessonRunRow[]> {
+  await ensureTable(query);
+  const rows = (await query(`SELECT space_id, run_id, host_space_id, started_at, script FROM sticks_lesson_runs WHERE started_at < $1 ORDER BY started_at`, [
+    new Date(now.getTime() - MOST_HOURS * 3_600_000),
+  ])) as Array<{ space_id: string; run_id: string; host_space_id: string | null; started_at: Date | string; script: ScriptPart[] | string }>;
+  return rows
+    .filter((r) => {
+      const script = typeof r.script === "string" ? (JSON.parse(r.script) as ScriptPart[]) : r.script;
+      const last = script.reduce((most, p) => Math.max(most, p.startsAtSeconds), 0);
+      return now.getTime() > new Date(r.started_at).getTime() + (last + AFTER_LAST_PART_SECONDS) * 1000;
+    })
+    .map((r) => ({ spaceId: r.space_id, runId: r.run_id, hostSpaceId: r.host_space_id }));
 }
 
 export async function deleteLessonRun(query: SqlQuery, spaceId: string, runId: string): Promise<void> {

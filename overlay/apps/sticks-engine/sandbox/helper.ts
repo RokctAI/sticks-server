@@ -12,11 +12,12 @@
 // Upstream's 0.9.0 fixes this keeps: it never loads code from a Stick's home (it has no import or require
 // of anything there), and it never passes on a control token (commands get only policy.minimalEnv).
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, lchown, lstat, mkdir, readdir, unlink } from "node:fs/promises";
+import { chmod, lchown, lstat, mkdir, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { FILEOP_CHILD_SOURCE } from "./fileop-child.js";
+import { OPEN_FILE_SCRIPT } from "./open-file-script.js";
 import {
   COMMAND_LIMITS,
   assertNotHidden,
@@ -50,7 +51,9 @@ export type SandboxRequest =
   /** Binary-safe: the file's bytes, base64 encoded. */
   | { id: string; op: "readBytes"; stickId: string; path: string }
   | { id: string; op: "writeBytes"; stickId: string; path: string; base64: string }
-  | { id: string; op: "list"; stickId: string; path?: string };
+  | { id: string; op: "list"; stickId: string; path?: string }
+  /** Reads a file that came with an email (open-file-script.ts). `page`: show that page of a PDF as a picture. */
+  | { id: string; op: "openFile"; stickId: string; base64: string; page?: number; tenant?: string; plan?: string };
 
 export type SandboxReply = { id: string; ok: true; result: unknown } | { id: string; ok: false; error: string };
 
@@ -340,6 +343,60 @@ async function writeInside(home: string, uid: number | undefined, requested: str
   await runFileOp(home, uid, { op: "write", path: requested, base64: data.toString("base64") });
 }
 
+/** The largest file the helper opens. The engine checks first (src/open-file.ts); a request over it is dropped. */
+export const OPEN_FILE_BYTES = 20 * 1024 * 1024;
+const OPEN_FILE_TIMEOUT_MS = 30_000;
+/** Address space for reading one file: a file made to fill the memory ends its own reader and nothing else. */
+const OPEN_FILE_COMMAND = "ulimit -v 1572864; exec python3 -I open.py";
+
+/**
+ * Reads a stranger's file in a scratch folder of its own, never in the Stick's: as a uid that owns nothing else, with no
+ * network, and gone afterwards, whatever came of it. Nothing of the file stays on the Stick's computer, because another
+ * person who works with the same Stick may not read that mailbox.
+ */
+async function openFile(root: string, request: Extract<SandboxRequest, { op: "openFile" }>, isolation: Isolation | null): Promise<unknown> {
+  stickHome(root, request.stickId);
+  const data = Buffer.from(request.base64, "base64");
+  if (!data.byteLength || data.byteLength > OPEN_FILE_BYTES) throw new Error("the file is empty or too large");
+  // ":" can't stand in a Stick's id, so no Stick ever gets this uid.
+  const reader = `${request.stickId}:files`;
+  const uid = isolation?.uids.uidFor(reader);
+  const place = `${root}.open`;
+  await mkdir(place, { recursive: true, mode: 0o711 });
+  await chmod(place, 0o711);
+  return oneAtATime(`${root}\0${reader}`, async () => {
+    const dir = await mkdtemp(join(place, "file-"));
+    try {
+      await writeFile(join(dir, "file"), data, { mode: 0o600 });
+      await writeFile(join(dir, "open.py"), OPEN_FILE_SCRIPT, { mode: 0o600 });
+      await writeFile(join(dir, "ask.json"), JSON.stringify(Number.isInteger(request.page) ? { page: request.page } : {}), { mode: 0o600 });
+      if (uid !== undefined) await ownTree(dir, uid);
+      const result: CommandResult =
+        vmSettings && vmQueue
+          ? await vmQueue.run(request.tenant ?? request.stickId, jobsAtOnceForPlan(request.plan), () => runInMicroVm(vmSettings!, dir, OPEN_FILE_COMMAND, OPEN_FILE_TIMEOUT_MS, uid, undefined, []))
+          : await runFallback(dir, OPEN_FILE_COMMAND, OPEN_FILE_TIMEOUT_MS, uid, []);
+      if (result.timedOut) return { answer: { problem: "too_big" }, pictures: [] };
+      // Read back as that uid, so a link left in the folder reaches nothing.
+      const made = (name: string) => runFileOp(dir, uid, { op: "read", path: name }) as Promise<{ base64: string }>;
+      let answer: { pictures?: unknown };
+      try {
+        answer = JSON.parse(Buffer.from((await made("answer.json")).base64, "base64").toString("utf8")) as typeof answer;
+      } catch {
+        // Killed at a cap (memory, time) gives no answer. A missing tool does neither: say so in the log.
+        if (result.code === 127 || /No such file|not found|ModuleNotFound/.test(result.stderr)) throw new Error(`files can't be opened here: ${result.stderr.trim().slice(-200)}`);
+        if (result.code === 1 && result.stderr.startsWith("This computer cannot hold")) throw new Error("files can't be opened here: no network wall");
+        return { answer: { problem: "too_big" }, pictures: [] };
+      }
+      const names = Array.isArray(answer.pictures) ? answer.pictures.filter((n): n is string => typeof n === "string" && /^(page|picture)-\d+\.[a-z]{3,4}$/.test(n)).slice(0, 3) : [];
+      const pictures: string[] = [];
+      for (const name of names) pictures.push((await made(name)).base64);
+      return { answer, pictures };
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 /** Runs one request. Every failure becomes an error reply; nothing is thrown to the socket. */
 export async function handleRequest(
   root: string,
@@ -348,6 +405,7 @@ export async function handleRequest(
   isolation: Isolation | null = defaultIsolation(root),
 ): Promise<SandboxReply> {
   try {
+    if (request.op === "openFile") return { id: request.id, ok: true, result: await openFile(root, request, isolation) };
     const home = stickHome(root, request.stickId);
     const uid = isolation?.uids.uidFor(request.stickId);
     await ensureHome(root, home, uid);
@@ -429,21 +487,31 @@ export async function handleRequest(
 }
 
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
+/** Only a file to open may be longer: its bytes in base64, and room for the rest of the request. */
+const MAX_OPEN_FILE_LINE = Math.ceil(OPEN_FILE_BYTES / 3) * 4 + 4096;
 
 function serveConnection(root: string, socket: Socket) {
-  let pending = "";
+  // Kept in the pieces it came in: a long line isn't copied or searched again with every piece.
+  let parts: string[] = [];
+  let length = 0;
   socket.setEncoding("utf8");
   socket.on("data", (chunk: string) => {
-    pending += chunk;
-    if (pending.length > MAX_LINE_BYTES) {
+    let newline = chunk.indexOf("\n");
+    if (newline < 0) {
+      parts.push(chunk);
+      length += chunk.length;
+    }
+    if (length > MAX_LINE_BYTES && (length > MAX_OPEN_FILE_LINE || !parts[0]!.startsWith('{"op":"openFile"'))) {
       socket.destroy();
       return;
     }
-    let newline = pending.indexOf("\n");
     while (newline >= 0) {
-      const line = pending.slice(0, newline);
-      pending = pending.slice(newline + 1);
-      newline = pending.indexOf("\n");
+      const line = parts.join("") + chunk.slice(0, newline);
+      parts = [];
+      chunk = chunk.slice(newline + 1);
+      length = chunk.length;
+      newline = chunk.indexOf("\n");
+      if (newline < 0 && chunk) parts.push(chunk);
       void (async () => {
         let reply: SandboxReply;
         try {
@@ -473,6 +541,8 @@ export async function startHelper(options: { root: string; socketPath: string })
   } else if (wanted) {
     console.error(JSON.stringify({ msg: "Firecracker probe VM did not boot: Stick jobs stay in the per-uid sandbox" }));
   }
+  // A file that was being opened when the helper last stopped.
+  await rm(`${options.root}.open`, { recursive: true, force: true });
   await mkdir(dirname(options.socketPath), { recursive: true });
   await unlink(options.socketPath).catch(() => undefined);
   const server = createServer((socket) => serveConnection(options.root, socket));

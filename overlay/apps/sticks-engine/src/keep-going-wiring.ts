@@ -7,8 +7,12 @@
 // (overtime.ts): work a person gave after hours, or work still running when the day ended, up to the limit.
 // The goal: a person (or the Stick) sets a goal on a chat through the built-in "goal" plugin. Until the Stick
 // marks it done, the goal counts as open work, so the Stick keeps going toward it within keep-going's caps.
+// While a helper of the chat is at work the Stick waits for its result (helper-wait.ts, agent queue item 809).
+// The follow-up waits a minute. A person who writes meanwhile goes first: their message gets a run at once and the
+// follow-up is taken back (patch 0121, agent queue item 826); the end of their run is looked at like any other.
 import type { SqlQuery } from "./plugin-draft-store.js";
 import type { Standing } from "./day-limit.js";
+import type { HelperWait } from "./helper-wait.js";
 import { onRunFinished, type KeepGoingStore, type Item, type Snapshot } from "./keep-going.js";
 import { ASK_FOR_OVERTIME } from "./overtime.js";
 
@@ -106,12 +110,16 @@ export type KeepGoingDeps = {
   draining?: (e: RunFinished) => boolean;
   /** True when the run ended near the credit limit: the Stick wrapped up and waits for the renewal. */
   creditsHold?: (e: RunFinished) => boolean;
+  /** A helper of this chat that is still at work: the Stick waits for it (helper-wait.ts). */
+  helper: Pick<HelperWait, "atWork" | "hold" | "release">;
   /** What the Stick spent today, on its business's clock (day-limit.ts). */
   standing: (botId: string, at: Date) => Promise<Standing>;
   /** It stopped at its day limit, or after `rounds` pushes: the owner is asked whether it should go on. */
   atDayLimit: (e: RunFinished, userId: string, standing: Standing, title: string, rounds?: number) => Promise<unknown>;
-  /** Queues one follow-up run for the Stick with this prompt, after the delay. */
-  queueFollowUp: (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => Promise<void>;
+  /** Queues one follow-up run for the Stick with this prompt, after the delay, and answers its id. */
+  queueFollowUp: (e: RunFinished, userId: string, prompt: string, delaySeconds: number) => Promise<string | undefined>;
+  /** Whether a queued push was taken back before it started: a person's message went first, or they pressed Stop. */
+  takenBack?: (runId: string) => Promise<boolean>;
   now?: () => Date;
 };
 
@@ -124,6 +132,12 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
   // A helper's result goes back to the Stick's own chat, as a run there, and that run is the one to push on (agent queue
   // item 794). A push here would do the Stick's open work a second time, where nobody sees it.
   if (await deps.read.helperChat(e.threadId)) return "helper";
+  // The Stick's turn ends as soon as its helper has started. Its open work may be that very job, so it waits.
+  if (await deps.helper.atWork(e)) {
+    await deps.helper.hold(e, now);
+    return "helper at work";
+  }
+  await deps.helper.release(e);
   let overtime = false;
   if (!(await deps.onDuty(e.botId, now))) {
     const ot = await deps.overtime?.(e, now);
@@ -145,7 +159,7 @@ export async function keepGoingAfterRun(deps: KeepGoingDeps, e: RunFinished): Pr
     got.snap,
     deps.settings(),
     (_bot, text, delay) => deps.queueFollowUp(e, got.userId, text, delay),
-    { now, today: standing.today, ...(standing.wentOnAt ? { wentOnAt: standing.wentOnAt } : {}) },
+    { now, today: standing.today, ...(standing.wentOnAt ? { wentOnAt: standing.wentOnAt } : {}), ...(deps.takenBack ? { takenBack: deps.takenBack } : {}) },
   );
   if (decision.outcome === "day limit" || decision.outcome === "round limit") {
     await deps.atDayLimit(e, got.userId, standing, got.snap.pendingTickets[0]?.title ?? got.snap.openScratchpad[0]?.title ?? "", decision.rounds);

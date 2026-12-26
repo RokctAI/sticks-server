@@ -12,16 +12,16 @@ deletes or submits. A notification names the step in plain words too. A
 drafted message and a tender's final Submit keep their own cards (agent queue
 item 759). Built by Claude Duet.
 ---
- .../adapters/src/approvals/approval-ask.ts    | 69 +++++++++++++++++++
- .../adapters/src/runs/tools/run-tool-gate.ts  | 43 ++++++++----
- .../contracts/src/threads/message-blocks.ts   |  6 ++
+ packages/adapters/src/approvals/approval-ask.ts   | 69 +++++++++++++++++++++++
+ packages/adapters/src/runs/tools/run-tool-gate.ts | 43 +++++++++-----
+ packages/contracts/src/threads/message-blocks.ts  |  6 ++
  3 files changed, 103 insertions(+), 15 deletions(-)
 
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index d3574fa..e81d1f2 100644
+index 4c27795..809b514 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
-@@ -101,6 +101,75 @@ export function sticksPrintDoc(toolName: string, args: Record<string, unknown>):
+@@ -103,6 +103,75 @@ export function sticksPrintDoc(toolName: string, args: Record<string, unknown>):
    return name ? { doc_type: docType, name } : { doc_type: docType };
  }
  
@@ -98,10 +98,10 @@ index d3574fa..e81d1f2 100644
    effectId: string,
    toolName: string,
 diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
-index 7a1365b..1b728a7 100644
+index ddbd755..b735595 100644
 --- a/packages/adapters/src/runs/tools/run-tool-gate.ts
 +++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
-@@ -38,6 +38,7 @@ import {
+@@ -39,6 +39,7 @@ import {
    approvalActionName,
    buildApprovalAskBlock,
    MAX_FETCH_URL_LENGTH,
@@ -109,7 +109,7 @@ index 7a1365b..1b728a7 100644
  } from "../../approvals/approval-ask.js";
  import {
    approvalRequestRoute,
-@@ -958,6 +959,31 @@ function requestApproval(ctx: RunContext, call: ToolCall, card: ApprovalCardOpti
+@@ -962,6 +963,31 @@ function requestApproval(ctx: RunContext, call: ToolCall, card: ApprovalCardOpti
  async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalCardOptions) {
    const { deps, run, runId, bot, thread } = ctx;
    const { name, args, executionId, applied } = call;
@@ -141,7 +141,7 @@ index 7a1365b..1b728a7 100644
    if (!(await renewRunLease(deps, runId, ctx.workerId, ctx.fence))) {
      // Another worker owns the run now; exit without leaving a local pause card.
      return pauseForApproval(ctx);
-@@ -985,20 +1011,7 @@ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalC
+@@ -989,20 +1015,7 @@ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalC
          effectId: applied!.effect.id,
        });
      },
@@ -163,7 +163,7 @@ index 7a1365b..1b728a7 100644
    });
    // pauseRunForInput returning false after a successful renew means the run row no
    // longer matches this worker. Exiting via pauseForApproval() would leave the run
-@@ -1013,7 +1026,7 @@ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalC
+@@ -1017,7 +1030,7 @@ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalC
      title: `${displayName(bot.name, "Bot")} needs approval`,
      // Only the action, with no verb: the card's title can name a recipient or subject, and a call
      // can decline rather than allow, so both stay on the card.
@@ -173,11 +173,11 @@ index 7a1365b..1b728a7 100644
      threadId: thread.id,
    });
 diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
-index 3044024..947f2cd 100644
+index e14c615..daf1ea0 100644
 --- a/packages/contracts/src/threads/message-blocks.ts
 +++ b/packages/contracts/src/threads/message-blocks.ts
-@@ -165,6 +165,12 @@ export const MessageBlock = z.discriminatedUnion("kind", [
-     app: z.string().max(200).optional(),
+@@ -167,6 +167,12 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     recommend: z.literal(false).optional(),
      /** Sticks: the ERP document this ask sends, so the app shows and asks for its print template. */
      print: z.object({ doc_type: z.string().max(140), name: z.string().max(140).optional() }).optional(),
 +    /** Sticks (patch 0094): what the answer is for, on one line, for the card an app keeps in the chat once it is picked. */
@@ -188,7 +188,7 @@ index 3044024..947f2cd 100644
 +      .optional(),
      /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
      displayOnly: z.literal(true).optional(),
-     /** Sticks: what a tender or grant find is, so the owner can decide before Accept (Ray 2026-12-12). */
+     /** Sticks: when it was answered, so the answer stands there in the chat on every phone (Ray 2026-12-26). */
 -- 
 2.43.0
 

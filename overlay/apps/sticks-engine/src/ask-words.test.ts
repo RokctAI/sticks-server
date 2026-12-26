@@ -109,6 +109,16 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     expect(first((await ask("set_vat_number", { vat_number: "" })).text)).toBe("Take the business's VAT number away?");
   });
 
+  it("shows every answer of a business plan whole, each under its question's name, before it is saved", async () => {
+    const w = await ask("business_plan_save", { answers: [{ key: "what_you_do", answer: "We fix roofs" }, { key: "goals", answer: `Ten more customers${"!".repeat(9_000)}end` }] });
+    expect(first(w.text)).toBe("Save these answers as your business plan?");
+    expect(w.text).toContain("What you do: We fix roofs\nGoals: Ten more customers!");
+    expect(w.text).toMatch(/end$/);
+    expect(w).toMatchObject({ yes: true, about: "Save these answers as your business plan", action: "Save your business plan" });
+    const none = await ask("business_plan_save", { answers: [null] });
+    expect(none.text).toContain("What I don't know: which answers.");
+  });
+
   it("shows an email whole, with everybody who gets it", async () => {
     const mail = { to: "sipho@example.com", cc: "boss@example.com, books@example.com", subject: "Your quote", body: "Hi Sipho,\n\nHere it is.\n\nAcme Ltd", attachments: ["Quote.pdf"] };
     for (const tool of ["email_send", "gmail_send", "m365_send_mail"]) {

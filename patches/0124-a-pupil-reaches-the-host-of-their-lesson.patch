@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 07:32:09 +0000
+Subject: [PATCH] Sticks: a pupil reaches the host of their live lesson
+
+Since a member sees only the Sticks assigned to them (patch 0049), a pupil
+signed in to a live lesson saw no Stick at all, its host included, so no
+message ever reached the host. The host of a lesson is assigned to nobody:
+the space made for that lesson holds only the host, and each pupil in it
+has a chat of their own with it (agent queue item 451).
+---
+ packages/db/src/bots/sticks-assigned-scope.ts | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/packages/db/src/bots/sticks-assigned-scope.ts b/packages/db/src/bots/sticks-assigned-scope.ts
+index d9334ee..c00cd5f 100644
+--- a/packages/db/src/bots/sticks-assigned-scope.ts
++++ b/packages/db/src/bots/sticks-assigned-scope.ts
+@@ -4,7 +4,8 @@ import type { PrismaClient } from "../database/client.js";
+  * Sticks (Ray 2026-12-06): a staff member signs in only to work with the Stick assigned to them, so a space member
+  * (not an owner; admins hold the space owner role) sees and uses only their assigned Sticks. The assignments live in
+  * the Sticks overlay's table sticks_assignments (person = the Pulsar user; engine user ids are that name or
+- * "<tenant>/<name>"). Returns the allowed bot ids, or null for no limit (owners, or no Sticks table).
++ * "<tenant>/<name>"). A live lesson's host is nobody's own: the space made for that lesson holds only it, and every pupil
++ * signed in there talks with it. Returns the allowed bot ids, or null for no limit (owners, or no Sticks table).
+  */
+ export async function sticksAllowedBotIds(
+   prisma: Pick<PrismaClient, "spaceMember" | "$queryRaw">,
+@@ -20,6 +21,7 @@ export async function sticksAllowedBotIds(
+   const rows = await prisma.$queryRaw<Array<{ bot_id: string }>>`
+     SELECT bot_id FROM sticks_assignments
+     WHERE space_id = ${actor.spaceId} AND (person = ${actor.userId} OR ${actor.userId} LIKE '%/' || person)
++    UNION SELECT id FROM bots WHERE "spaceId" = ${actor.spaceId} AND "spawnKey" LIKE 'lesson-host:%'
+   `;
+   return rows.map((r) => r.bot_id);
+ }
+-- 
+2.43.0
+

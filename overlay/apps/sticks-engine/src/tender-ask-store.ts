@@ -42,7 +42,7 @@ export function tenderAskStore(deps: Deps) {
   }
 
   async function postMessage(lead: Lead, blocks: unknown[], waiting: boolean, prompt = TENDER_TASK): Promise<PostedAsk | undefined> {
-    const threadId = await threadOf(prisma, lead.id);
+    const threadId = lead.threadId ?? (await threadOf(prisma, lead.id));
     if (!threadId) return undefined;
     await keys(lead.spaceId);
     const done = await prisma.$transaction(async (tx) => {
@@ -107,7 +107,7 @@ export function tenderAskStore(deps: Deps) {
       if (!message || !run) return;
       await keys(run.spaceId);
       const seq = await prisma.$transaction(async (tx) => {
-        const edited = changeMessageBlocks(message as never, (b) => (b.kind === "ask" && b.status !== "answered" ? { ...b, status: "answered", answer: a.answer, ...(a.email ? emailDraft(a.email) : {}) } : b));
+        const edited = changeMessageBlocks(message as never, (b) => (b.kind === "ask" && b.status !== "answered" ? { ...b, status: "answered", answer: a.answer, answeredAt: new Date().toISOString(), ...(a.email ? emailDraft(a.email) : {}) } : b));
         await tx.run.updateMany({ where: { id: a.runId, status: "waiting_input" }, data: { status: "completed", completedAt: new Date() } });
         if (!edited) return undefined;
         await tx.message.update({ where: { id: a.messageId }, data: { blocks: edited.stored } });

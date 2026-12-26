@@ -5,53 +5,121 @@
 // count, a year or a round figure. Anything else was worked out without the calculator, so the Stick is asked once
 // to redo those figures with the calculate tool and send a corrected reply. The same check runs in the role evals
 // (tests/test_role_evals.py uncalculated_numbers), which keeps the two in step.
+//
+// A figure is written as a person writes it, so it doesn't have to match letter by letter (agent queue item 982): a
+// result of -90000 may read "short of R90,000", 23.684 may read "23.7", and 0.23684 may read "23.7%".
+// What a helper or another Stick reports counts only as far as they had it from somewhere themselves (items 810 and
+// 1037; figure-sources.ts). What the Stick told the person on the way to its reply is checked as well.
 
-const SPACES = /[    ]/g;
+const SPACES = /[\u00a0\u2007\u202f\u2009]/g;
 const NUMBER = /(?<![\w.])-?R?\s?\d{1,3}(?:[ ,]\d{3}(?!\d))*(?:\d+)?(?:\.\d+)?%?/g;
 
-/** Normalised decimal strings ("1500", "0.075") for every number in the text; "R400k" and "2.3 million" expanded.
- *  A percentage also counts as its fraction (7.5% allows 0.075), since the calculator works in fractions. */
-export function numbersIn(text: string): Set<string> {
-  let t = text.replace(SPACES, " ").replace(/‑/g, "-");
-  t = t.replace(/(\d+(?:\.\d+)?)\s?k\b/g, (_m, n: string) => String(Number(n) * 1000));
-  t = t.replace(/(\d+(?:\.\d+)?)\s?(?:m|million)\b/g, (_m, n: string) => String(Number(n) * 1_000_000));
-  const out = new Set<string>();
-  for (const m of t.matchAll(NUMBER)) {
-    const raw = m[0].replace(/[R\s,%]/g, "");
-    const n = Number(raw);
-    if (!Number.isFinite(n)) continue;
-    out.add(norm(n));
-    if (m[0].endsWith("%")) out.add(norm(n / 100));
+/** Text quoted as code (an error message, a log line, a file name): copied, not worked out. */
+const CODE = /```[\s\S]*?```|`[^`\n]*`/g;
+
+/** A time of day (09:15, 14h30): nobody books it, so it is never sent back (Ray 2026-12-26: a second long answer, an
+ *  approval and credits, for a clock time). A length of time in the same form is let through with it. */
+const CLOCK = /(?<![\w.:])(?:[01]?\d|2[0-4])[:h][0-5]\d(?::[0-5]\d)?(?![\w:])/gi;
+
+/** A number as it stands in a text: its size without the sign, the decimals it was written with, and whether it is a percentage. */
+type Figure = { size: number; decimals: number; percent: boolean };
+
+/** Every number in the text; "R400k" and "2.3 million" written out. */
+function figuresIn(text: string): Figure[] {
+  // A tool's answer is often JSON, where a line break is written \n and would stick to the number after it.
+  let t = text.replace(/\\[nrt]/g, " ").replace(SPACES, " ").replace(/\u2011/g, "-");
+  t = t.replace(/(\d+(?:\.\d+)?)\s?k\b/g, (_m, n: string) => String(exact(Number(n) * 1000)));
+  t = t.replace(/(\d+(?:\.\d+)?)\s?(?:m|million)\b/g, (_m, n: string) => String(exact(Number(n) * 1_000_000)));
+  const out: Figure[] = [];
+  for (const [written] of t.matchAll(NUMBER)) {
+    const raw = written.replace(/[R\s,%]/g, "");
+    const size = Math.abs(Number(raw));
+    if (Number.isFinite(size)) out.push({ size, decimals: raw.split(".")[1]?.length ?? 0, percent: written.endsWith("%") });
   }
   return out;
 }
 
-const norm = (n: number) => String(Number(n.toPrecision(15)));
+/** Takes off what a computer's own arithmetic adds behind the fifteenth figure (1.1 x 1000 = 1100.0000000000002). */
+const exact = (n: number) => Number(n.toPrecision(15));
 
-/** Numbers in the reply that nothing allowed. Small whole numbers, years and round hundreds up to 1,000 pass. */
-export function uncalculatedNumbers(reply: string, sources: string[]): string[] {
-  const allowed = new Set<string>();
-  for (const s of sources) for (const n of numbersIn(s)) allowed.add(n);
-  const bad: string[] = [];
-  // Text quoted as code (an error message, a log line, a file name) is copied, not worked out.
-  for (const s of numbersIn(reply.replace(/```[\s\S]*?```|`[^`\n]*`/g, " "))) {
-    const n = Number(s);
-    const whole = Number.isInteger(n);
-    if (allowed.has(s) || (whole && ((n >= 0 && n <= 31) || (n >= 1990 && n <= 2100) || (n <= 1000 && n % 100 === 0)))) continue;
-    bad.push(s);
+/** The sizes of every number in the text. A percentage also counts as its fraction (7.5% allows 0.075), since the
+ *  calculator works in fractions. */
+export function numbersIn(text: string): Set<number> {
+  const out = new Set<number>();
+  for (const f of figuresIn(text)) {
+    out.add(f.size);
+    if (f.percent) out.add(exact(f.size / 100));
   }
-  return bad.sort((a, b) => Number(a) - Number(b));
+  return out;
+}
+
+/** Whether one of the numbers is this one, or this one with more decimals, rounded right. */
+const given = (size: number, decimals: number, numbers: Iterable<number>): boolean => {
+  const half = 0.5 * 10 ** -decimals * (1 + 1e-9);
+  for (const n of numbers) if (Math.abs(n - size) <= half) return true;
+  return false;
+};
+
+/** Whether this figure may stand: it was given, or it is a small whole number, a year or a round hundred up to 1,000. */
+function stands(f: Figure, allowed: Set<number>): boolean {
+  const whole = Number.isInteger(f.size);
+  if (f.percent) {
+    if (f.size === 0 || f.size === 100 || given(exact(f.size / 100), f.decimals + 2, allowed)) return true;
+    // A bare 12 somewhere (a day, a count) says nothing about 12%; 12.3 from the calculator does.
+    return given(f.size, f.decimals, whole && f.size <= 31 ? [...allowed].filter((n) => !Number.isInteger(n)) : allowed);
+  }
+  if (whole && (f.size <= 31 || (f.size >= 1990 && f.size <= 2100) || (f.size <= 1000 && f.size % 100 === 0))) return true;
+  return given(f.size, f.decimals, allowed);
+}
+
+/** What somebody else worked out and passed on (a helper's result, another Stick's message), and what they had to go
+ *  by: their own sources, and what was passed on to them in turn. */
+export type PassedOn = { text: string; sources: string[]; passedOn?: PassedOn[] };
+
+/** The figures that these sources give. What was passed on gives only the figures that it had from somewhere itself. */
+function allowedBy(sources: string[], passedOn: PassedOn[] = []): Set<number> {
+  const allowed = new Set<number>();
+  for (const s of sources) for (const n of numbersIn(s)) allowed.add(n);
+  for (const p of passedOn) {
+    const own = allowedBy(p.sources, p.passedOn);
+    for (const m of p.text.matchAll(CODE)) for (const n of numbersIn(m[0])) allowed.add(n);
+    for (const f of figuresIn(p.text)) {
+      if (!stands(f, own)) continue;
+      allowed.add(f.size);
+      if (f.percent) allowed.add(exact(f.size / 100));
+    }
+  }
+  return allowed;
+}
+
+/** Numbers in the reply that nothing allowed, smallest first. What was passed on allows only the figures that its own
+ *  sources allowed in turn. */
+export function uncalculatedNumbers(reply: string, sources: string[], passedOn: PassedOn[] = []): string[] {
+  const allowed = allowedBy(sources, passedOn);
+  const bad = new Set<number>();
+  for (const f of figuresIn(reply.replace(CODE, " ").replace(CLOCK, " "))) if (!stands(f, allowed)) bad.add(f.size);
+  return [...bad].sort((a, b) => a - b).map(String);
 }
 
 export const NUMBER_GUARD_MARKER = "[number check]";
 
-/** The one follow-up a Stick gets when its reply holds figures it worked out itself. */
-export function numberGuardPrompt(bad: string[]): string {
+/** The one follow-up a Stick gets when it gave figures that nobody worked out with the calculator: in its last reply, in
+ *  what it said on the way to it, or both. What it said on the way can't be changed any more (a message the person has
+ *  read stays as proof, Ray 2026-12-12), so its last reply says what it should have been. */
+export function numberGuardPrompt(bad: { inReply: string[]; onTheWay?: string[]; passedOn?: string[] }): string {
+  const { inReply, onTheWay = [], passedOn = [] } = bad;
+  const from = "did not come from the calculate tool, the person, or your instructions";
   return [
-    `${NUMBER_GUARD_MARKER} Your last reply has figures that did not come from the calculate tool, the person, or your instructions: ${bad.join(", ")}.`,
-    "Work each of them out again with the calculate tool (show the expression), or leave a figure out and describe the method instead.",
-    "Then fix your last reply in place with correct_last_reply: the whole reply with those figures fixed, and what_changed naming the figures.",
-    "Only if correct_last_reply refuses, send the corrected reply in full, starting with \"Corrected:\". Do not mention this check.",
+    NUMBER_GUARD_MARKER,
+    ...(inReply.length ? [`Your last reply has figures that ${from}: ${inReply.join(", ")}.`] : []),
+    ...(onTheWay.length ? [`What you told the person while you were working has figures that ${from}: ${onTheWay.join(", ")}.`] : []),
+    ...(passedOn.length ? [`Your subagent or another Stick gave ${passedOn.join(", ")} without a tool result that shows it, so its word is not enough.`] : []),
+    `Work each of them out again with the calculate tool${inReply.length ? ", or leave a figure out and describe the method instead" : ""}.`,
+    inReply.length
+      ? "Then fix your last reply in place with correct_last_reply: the whole reply with those figures fixed, in plain words with no tool names and no sums as you typed them, and what_changed naming the figures. If they were all right, change nothing."
+      : "If they were all right, change nothing. If one was wrong, fix your last reply in place with correct_last_reply: the whole reply, and what_changed naming the figure.",
+    ...(onTheWay.length ? ["The earlier message can't be changed, so for each figure in it that was wrong the reply gets one line that says what it should have been."] : []),
+    "Only if correct_last_reply refuses, send the corrected reply in full, starting with \"Corrected:\", and never mention this check. Otherwise answer with only NO_RESPONSE: the person already has the reply.",
   ].join(" ");
 }
 

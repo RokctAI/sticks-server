@@ -9,17 +9,17 @@ puts it on a card for the owner (wakes.ts) and the business's site sends
 it after the owner's yes. The tool itself sends nothing, so it asks no
 approval of its own. Built by Claude Duet.
 ---
- .../src/tools/builtin-sticks.tool-definition.ts    | 14 ++++++++++++++
- packages/contracts/src/bots/builtin-tools.ts       |  2 ++
- packages/core/src/runs/action-approval.ts          |  2 ++
+ .../adapters/src/tools/builtin-sticks.tool-definition.ts   | 14 ++++++++++++++
+ packages/contracts/src/bots/builtin-tools.ts               |  2 ++
+ packages/core/src/runs/action-approval.ts                  |  2 ++
  3 files changed, 18 insertions(+)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index 2d9185a..ff47f64 100644
+index 41c5dcf..755583b 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -94,6 +94,20 @@ export const sticksTools: ConnectorTool[] = [
-       ["doctype", "name"],
+@@ -258,6 +258,20 @@ export const sticksTools: ConnectorTool[] = [
+       ["sector"],
      ),
    },
 +  {
@@ -40,38 +40,38 @@ index 2d9185a..ff47f64 100644
      name: "set_goal",
      description: "Set the goal for this chat when the owner gives you one to finish. You keep working toward it until you mark it done.",
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 415114e..0a7e0b9 100644
+index cf55595..8ce0db7 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -67,6 +67,7 @@ export const BUILTIN_TOOL_NAMES = [
+@@ -77,6 +77,7 @@ export const BUILTIN_TOOL_NAMES = [
    "switch_on_automation",
    "switch_off_automation",
    "leave_out_of_automations",
 +  "hand_in_draft",
+   "track_email",
    "set_goal",
    "complete_goal",
-   "ask_to_confirm_record",
-@@ -244,6 +245,7 @@ export const STICKS_TOOL_NAMES = [
+@@ -268,6 +269,7 @@ export const STICKS_TOOL_NAMES = [
    "switch_on_automation",
    "switch_off_automation",
    "leave_out_of_automations",
 +  "hand_in_draft",
+   "track_email",
    "set_goal",
    "complete_goal",
-   "ask_to_confirm_record",
 diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
-index a1e59d3..fc46d9b 100644
+index 40cf5fa..1140eb8 100644
 --- a/packages/core/src/runs/action-approval.ts
 +++ b/packages/core/src/runs/action-approval.ts
-@@ -397,6 +397,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+@@ -425,6 +425,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
    "switch_on_automation",
    "switch_off_automation",
    "leave_out_of_automations",
 +  // Sticks (patch 0092): hands a letter in; the owner answers it on a card of its own, and nothing goes out here.
 +  "hand_in_draft",
+   // Sticks (patch 0113): which emails this Stick waits for, in its own words.
+   "track_email",
    "set_goal",
-   "complete_goal",
-   "ask_to_confirm_record",
 -- 
 2.43.0
 

@@ -6,16 +6,19 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { pulsarNameFor } from "./asker.js";
 import { businessChiefs } from "./business-chiefs.js";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { suggestEquity, withdrawClosedEquity } from "./equity-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { leadSticks } from "./lead-stick.js";
+import { ensureMarketWatch, ensureMarketWatchRoutines, marketWatchId } from "./market-watch.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { ensureStickSetup } from "./stick-setup.js";
-import { answerTenderAsk, raiseTenderAsks, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, openEarlierProjects, planAccepted, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { registerTenant } from "./tenants.js";
 
@@ -43,6 +46,12 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
   const sticks: Record<string, { id: string; spaceId: string; userId: string }> = {};
   const answers: Array<[string, string, string]> = [];
   const started: string[] = [];
+  let investorsOpen = true;
+  /** The calls made for a chief's owner: the chief and the name Pulsar is told. */
+  const forOwner: Array<[string, string | undefined]> = [];
+  const heard: Array<Record<string, unknown>> = [];
+  /** What Pulsar still has without a plan at the hub's own business. Undefined: a Pulsar that doesn't know the call. */
+  let unplanned: Array<Record<string, unknown>> | undefined;
 
   /** The engine from its start, as after a release. */
   const start = async () => {
@@ -89,10 +98,26 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
           const done = answers.filter(([b]) => b === business).map(([, slug]) => slug);
           return { matches: (payload.kind === "tender" ? [T("road"), T("fence")] : [T("seed-fund")]).filter((m) => !done.includes(m.slug)) };
         }
+        if (cmd === "api.sticks.tenders.unplanned") {
+          if (!unplanned) throw new Error("no such call");
+          return { unplanned: bot === sticks.lead!.id ? unplanned : [] };
+        }
+        if (cmd === "api.sticks.tenders.equity_check") return { status: "fits", slug: "second-line", offer: { title: "A second line", amount: "R2.5 million", funders: [{ name: "Made-up Fund", asks: ["Sales"] }] } };
+        if (cmd === "api.sticks.tenders.equity_get") return { open: investorsOpen };
+        if (cmd === "api.sticks.tenders.equity_shown") return { status: "ok" };
         answers.push([business, String(payload.slug), String(payload.answer)]);
         return { status: "accepted", project: null };
       },
-      postAsk: (lead, text, detail, tender) => sys(() => store.postAsk(lead, text, detail, tender)),
+      pulsarForOwner: async (lead, cmd, payload) => {
+        if (cmd === "api.sticks.tenders.briefings_heard") {
+          if (payload.done) heard.splice(0);
+          return { heard: lead.id === sticks.lead!.id ? [...heard] : [] };
+        }
+        forOwner.push([lead.id, await pulsarNameFor(handles.sql, lead.id, lead.userId)]);
+        return { briefings: [{ state: "reminder", title: "Bridge repairs", when: "2027-01-14 10:00", where: "Municipal Shelter", must: true }] };
+      },
+      localNow: () => "2027-01-13T09:00",
+      postAsk: (lead, text, detail, tender, card) => sys(() => store.postAsk(lead, text, detail, tender, card)),
       postNote: (lead, text) => sys(() => store.postNote(lead, text)),
       closeAsk: (a) => sys(() => store.closeAsk(a)),
       copyAsk: (a, to) => sys(() => store.copyAsk(a, to)),
@@ -167,9 +192,8 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     await start();
     expect(await settleTenderAsks(deps())).toBe(2);
     expect(await onHome("hub", "senior")).toEqual({ words: "", dot: false, waiting: false });
-    expect(await onHome("hub", "lead")).toEqual({ words: expect.stringContaining("I found a tender"), dot: true, waiting: true });
+    expect(await onHome("hub", "lead")).toEqual({ words: "2 opportunities for you", dot: true, waiting: true });
     expect(await cards()).toEqual(["lead:bridge:null", "lead:road:null"]);
-    expect((await onHome("hub", "lead")).words).toContain("bridge");
     // A tap on a phone that still showed the old card does nothing here and is no answer.
     expect(await answerTenderAsk(deps(), { spaceId: sticks.senior!.spaceId, runId: double.runId, messageId: double.messageId, answeredByUserId: sticks.senior!.userId, answer: "accept" })).toBe(false);
     expect(answers).toEqual([]);
@@ -185,7 +209,8 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
   it("the daily round brings what is new to the lead alone, naming the business", async () => {
     expect(await raiseTenderAsks(deps(), { day: "2026-12-24", hour: 9 })).toBe(2);
     expect(await cards()).toEqual(["lead:bridge:null", "lead:fence:null", "lead:road:null", "lead:seed-fund:null"]);
-    expect((await onHome("hub", "lead")).words).toMatch(/^I found a (tender|grant) that fits Sticks Platforms: /);
+    // Ray 2026-12-24: several of them never say which kind; he saw a grant, and then a tender opened.
+    expect((await onHome("hub", "lead")).words).toBe("4 opportunities for you");
     expect((await onHome("hub", "senior")).waiting).toBe(false);
     expect(await raiseTenderAsks(deps(), { day: "2026-12-25", hour: 9 })).toBe(0);
   });
@@ -204,11 +229,20 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     );
     await ensureStickSetup(handles.sql, sticks.acme, now, { SANDBOX_PROVIDER: "fake" });
     expect(await raiseTenderAsks(deps(), { day: "2026-12-27", hour: 9 })).toBe(3);
-    expect((await onHome("acme", "acme")).words).toMatch(/ that fits Acme: /);
+    expect((await onHome("acme", "acme")).words).toBe("3 opportunities for you");
 
     const road = ((await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND slug = 'road'`, [sticks.lead!.id])) as Array<{ run_id: string; message_id: string }>)[0]!;
+    const before = Date.now();
     await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: road.run_id, messageId: road.message_id, answeredByUserId: sticks.lead!.userId, answer: "decline" });
     expect(answers).toEqual([["hub", "road", "decline"]]);
+    // The chat keeps when he answered, not only when the card came: that is where every phone puts the answer (Ray 2026-12-26).
+    const chat = await rpc<{ messages: Array<{ id: string; createdAt: string; blocks: Array<{ kind: string; answer?: string; answeredAt?: string }> }> }>("hub", sticks.lead!.spaceId, "threads/messages", { botId: sticks.lead!.id });
+    const card = chat.messages.find((m) => m.id === road.message_id)!;
+    const answered = card.blocks.find((b) => b.kind === "ask")!;
+    expect(answered.answer).toBe("decline");
+    expect(Date.parse(answered.answeredAt!)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(answered.answeredAt!)).toBeGreaterThan(Date.parse(card.createdAt));
+    expect(chat.messages.flatMap((m) => m.blocks).filter((b) => b.answeredAt)).toHaveLength(1);
     expect((await cards()).filter((c) => c.includes("road")).sort()).toEqual(["acme:road:null", "lead:road:decline"]);
     expect(started).toEqual([]);
   });
@@ -224,6 +258,101 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     await ensureStickSetup(handles.sql, sticks.next, now, { SANDBOX_PROVIDER: "fake" });
     expect(await settleTenderAsks(deps())).toBe(3);
     expect((await cards()).filter((c) => !c.startsWith("lead"))).toEqual(["next:fence:null", "next:road:null", "next:seed-fund:null"]);
-    expect(await onHome("acme", "next")).toEqual({ words: expect.stringMatching(/ that fits Acme: /), dot: true, waiting: true });
+    expect(await onHome("acme", "next")).toEqual({ words: "3 opportunities for you", dot: true, waiting: true });
+  });
+
+  it("the home counts down as he answers, and the last one says what it is, also when a newer card is answered", async () => {
+    const decline = async (slug: string) => {
+      const [ask] = (await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND slug = $2`, [sticks.lead!.id, slug])) as Array<{ run_id: string; message_id: string }>;
+      await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: ask!.run_id, messageId: ask!.message_id, answeredByUserId: sticks.lead!.userId, answer: "decline" });
+    };
+    expect((await onHome("hub", "lead")).words).toBe("3 opportunities for you");
+    await decline("seed-fund");
+    expect((await onHome("hub", "lead")).words).toBe("2 opportunities for you");
+    await decline("fence");
+    expect(await onHome("hub", "lead")).toMatchObject({ words: expect.stringMatching(/^I found a tender .*bridge/), waiting: true });
+    // What the Stick says after it keeps its place, though one still waits.
+    await deps().postNote(sticks.lead!, "Your invoice was paid.");
+    expect((await onHome("hub", "lead")).words).toBe("Your invoice was paid.");
+  });
+
+  it("an accepted tender's briefing is asked for in its owner's name, and only where one was accepted (Ray 2026-12-24)", async () => {
+    expect(await giveBriefings(deps())).toBe(0);
+    expect(forOwner).toEqual([]); // nothing accepted yet, in either business
+    const [ask] = (await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND kind = 'tender' AND answer IS NULL`, [sticks.lead!.id])) as Array<{ run_id: string; message_id: string }>;
+    await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: ask!.run_id, messageId: ask!.message_id, answeredByUserId: sticks.lead!.userId, answer: "accept" });
+    expect(await giveBriefings(deps())).toBe(1); // after the one the accept started
+    const owner = await pulsarNameFor(handles.sql, sticks.lead!.id, sticks.lead!.userId);
+    expect(owner).toBeTruthy();
+    expect(forOwner).toEqual([[sticks.lead!.id, owner], [sticks.lead!.id, owner]]);
+    expect((await onHome("hub", "lead")).words).toMatch(/^Reminder: the compulsory briefing for Bridge repairs is on Thu 14 Jan/);
+  });
+
+  it("an investor card is the lead's alone, goes when the owner switches it off, and his yes starts the lead once (Ray 2026-12-24)", async () => {
+    const before = started.length;
+    const need = { purpose: "A second line", amount: 4_000_000, field: "manufacturing", from_tenders: 0, from_grants: 0, from_loan: 1_500_000 };
+    const equity = async () => (await cards()).filter((c) => c.includes("second-line"));
+    // The senior chief of staff asks; the card is at the business's own chief.
+    expect((await suggestEquity(deps(), sticks.senior!.id, need)).status).toBe("asked");
+    expect(await equity()).toEqual(["lead:second-line:null"]);
+    expect((await suggestEquity(deps(), sticks.lead!.id, need)).status).toBe("no");
+    expect(await withdrawClosedEquity(deps())).toBe(0);
+    investorsOpen = false;
+    expect(await withdrawClosedEquity(deps())).toBe(1);
+    expect(await equity()).toEqual([]);
+
+    investorsOpen = true;
+    expect((await suggestEquity(deps(), sticks.lead!.id, need)).status).toBe("asked");
+    const [ask] = (await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE kind = 'equity'`, [])) as Array<{ run_id: string; message_id: string }>;
+    await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: ask!.run_id, messageId: ask!.message_id, answeredByUserId: sticks.lead!.userId, answer: "accept" });
+    expect(await equity()).toEqual(["lead:second-line:accept"]);
+    expect(started.slice(before)).toEqual([sticks.lead!.id]);
+    // The hourly look for accepts whose project is missing leaves investors alone.
+    const given = answers.length;
+    await openEarlierProjects(deps());
+    expect(answers.slice(given).filter(([, slug]) => slug === "second-line")).toEqual([]);
+  });
+
+  it("a recorded briefing starts its own business's chief, once, on a real database (Ray 2026-12-25)", async () => {
+    const before = started.length;
+    heard.push({ recording: "rec-1", slug: "bridge", title: "Bridge repairs", when: "2027-01-14 10:00", words: "Bring three references." });
+    const [again] = heard;
+    expect(await readBriefings(deps())).toBe(1);
+    expect(started.slice(before)).toEqual([sticks.lead!.id]);
+    heard.push(again!); // Pulsar missed the word that it was taken
+    expect(await readBriefings(deps())).toBe(0);
+    expect(heard).toEqual([]);
+    expect(started).toHaveLength(before + 1);
+  });
+
+  it("plans what was accepted and never planned: once each, one at a look, never what was accepted just now (Ray 2026-12-26)", async () => {
+    const before = started.length;
+    expect(await planAccepted(deps())).toBe(0); // an older Pulsar
+    unplanned = ["p1", "p2"].map((source) => ({ kind: "grant", source, name: `PROJ-${source}`, title: source }));
+    expect(await planAccepted(deps())).toBe(0); // seen now for the first time: its own run may still be planning
+    const hourLater = () => handles.sql(`UPDATE sticks_tender_planned SET seen_at = seen_at - interval '1 hour'`, []);
+    await hourLater();
+    expect(await planAccepted(deps())).toBe(1);
+    expect(await planAccepted(deps())).toBe(1);
+    await hourLater();
+    expect(await planAccepted(deps())).toBe(0); // still no plan there, and still not asked twice
+    expect(started.slice(before)).toEqual([sticks.lead!.id, sticks.lead!.id]);
+    unplanned = undefined;
+  });
+
+  it("Market watch stands in the business, never in the hub team (Ray 2026-12-25: \"Market watch should be in sticks not hub\")", async () => {
+    const pass = async () => ensureMarketWatchRoutines(handles.sql, await leadSticks(handles.sql), "Africa/Johannesburg", async () => {});
+    const hub = sticks.senior!.spaceId;
+    await pass();
+    expect(await marketWatchId(handles.sql, sticks.lead!.spaceId)).toBeTruthy();
+    expect(await marketWatchId(handles.sql, hub)).toBeUndefined();
+    // One the hub team had from before: left as it is, and once archived it is not brought back.
+    const old = await ensureMarketWatch(handles.sql, sticks.senior!);
+    const archived = async () => ((await handles.sql(`SELECT "archivedAt" AS at FROM bots WHERE id = $1`, [old])) as Array<{ at: Date | null }>)[0]!.at;
+    await pass();
+    expect(await archived()).toBeNull();
+    await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [old]);
+    await pass();
+    expect(await archived()).not.toBeNull();
   });
 });

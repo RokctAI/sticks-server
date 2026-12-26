@@ -5,6 +5,7 @@
 // /sticks:... -->) and replaces only the free text, the part the owner edits on the Stick's Instructions page.
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { clearNote, type StickNotes } from "./stick-notes.js";
 
 export const OFFER_PATH = "instructions-offer.md";
 export const MAX_OFFER_CHARS = 4000;
@@ -34,33 +35,42 @@ export function applyOffer(current: string, proposed: string): string {
 }
 
 /** Turns every Stick's filled offer note into one open offer (a newer note replaces an older open one). */
-export async function collectOffers(query: SqlQuery, now: Date = new Date()): Promise<number> {
+export async function collectOffers(query: SqlQuery, notes: Pick<StickNotes, "written">, now: Date = new Date()): Promise<number> {
   await query(INSTRUCTION_OFFERS_TABLE_SQL, []);
-  const notes = (await query(
-    `SELECT "botId" AS bot_id, content FROM memory_documents WHERE scope = 'bot' AND path = $1 AND content <> ''`,
-    [OFFER_PATH],
-  )) as Array<{ bot_id: string; content: string }>;
   let made = 0;
-  for (const n of notes) {
+  for (const n of await notes.written(OFFER_PATH)) {
     const proposed = freeText(n.content).slice(0, MAX_OFFER_CHARS);
-    await query(`UPDATE memory_documents SET content = '', "updatedAt" = $3 WHERE "botId" = $1 AND scope = 'bot' AND path = $2`, [n.bot_id, OFFER_PATH, now]);
+    await clearNote(query, n, now);
     if (!proposed) continue;
-    await query(`DELETE FROM sticks_instruction_offers WHERE bot_id = $1 AND decision IS NULL`, [n.bot_id]);
-    await query(`INSERT INTO sticks_instruction_offers (id, bot_id, proposed, created_at) VALUES ($1, $2, $3, $4)`, [randomUUID(), n.bot_id, proposed, now]);
+    await query(`DELETE FROM sticks_instruction_offers WHERE bot_id = $1 AND decision IS NULL`, [n.botId]);
+    await query(`INSERT INTO sticks_instruction_offers (id, bot_id, proposed, created_at) VALUES ($1, $2, $3, $4)`, [randomUUID(), n.botId, proposed, now]);
     made++;
   }
   return made;
 }
 
+type OfferRow = { id: string; bot_id: string; proposed: string; created_at: Date | string };
+const offerOf = (r: OfferRow): InstructionOffer => ({ id: r.id, botId: r.bot_id, proposed: r.proposed, decision: null, at: new Date(r.created_at).toISOString() });
+
 /** The open offer for one Stick, if any. */
 export async function openOffer(query: SqlQuery, botId: string): Promise<InstructionOffer | null> {
   await query(INSTRUCTION_OFFERS_TABLE_SQL, []);
   const rows = (await query(
-    `SELECT id, bot_id, proposed, decision, created_at FROM sticks_instruction_offers WHERE bot_id = $1 AND decision IS NULL ORDER BY created_at DESC LIMIT 1`,
+    `SELECT id, bot_id, proposed, created_at FROM sticks_instruction_offers WHERE bot_id = $1 AND decision IS NULL ORDER BY created_at DESC LIMIT 1`,
     [botId],
-  )) as Array<{ id: string; bot_id: string; proposed: string; decision: null; created_at: Date | string }>;
-  const r = rows[0];
-  return r ? { id: r.id, botId: r.bot_id, proposed: r.proposed, decision: null, at: new Date(r.created_at).toISOString() } : null;
+  )) as OfferRow[];
+  return rows[0] ? offerOf(rows[0]) : null;
+}
+
+/** The open offer of each Stick in a space, as `openOffer` gives it, the oldest first. */
+export async function openOffers(query: SqlQuery, spaceId: string): Promise<InstructionOffer[]> {
+  await query(INSTRUCTION_OFFERS_TABLE_SQL, []);
+  const rows = (await query(
+    `SELECT DISTINCT ON (o.bot_id) o.id, o.bot_id, o.proposed, o.created_at FROM sticks_instruction_offers o JOIN bots b ON b.id = o.bot_id
+      WHERE b."spaceId" = $1 AND b."archivedAt" IS NULL AND o.decision IS NULL ORDER BY o.bot_id, o.created_at DESC`,
+    [spaceId],
+  )) as OfferRow[];
+  return rows.map(offerOf).sort((a, b) => a.at.localeCompare(b.at));
 }
 
 /** The owner's answer. Update saves the instructions; Not now only closes the card. A repeat answer is a no-op. */

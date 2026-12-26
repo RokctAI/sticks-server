@@ -21,15 +21,6 @@ export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_gith
   updated_at timestamptz NOT NULL DEFAULT now()
 )`;
 
-/** The repos each Stick attached to itself (Ray 2026-12-07: like a Claude thread attaches a repo). */
-export const GITHUB_ATTACHED_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_github_attached (
-  stick_id text NOT NULL,
-  repo text NOT NULL,
-  name text,
-  attached_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (stick_id, repo)
-)`;
-
 export type SqlQuery = (text: string, values?: unknown[]) => Promise<unknown[]>;
 export type Fetch = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }>;
 
@@ -263,7 +254,7 @@ export async function installationsForStick(query: SqlQuery, stickId: string): P
 // ---- the tools -------------------------------------------------------------------------------------------------
 
 export const GITHUB_OPS = [
-  "list_repos", "attach_repo", "detach_repo", "get_repo", "read_file", "write_file", "list_issues", "create_issue",
+  "list_repos", "get_repo", "read_file", "write_file", "list_issues", "create_issue",
   "get_issue", "comment_on_issue", "list_pull_requests", "create_pull_request", "get_pull_request", "merge_pull_request",
   // Coding jobs (Ray 2026-12-11): a Stick codes with these tools only; no IDE and no builds on its computer. It
   // branches, writes files, opens a PR, then reads CI (GitHub runs builds and tests) and fixes what fails.
@@ -295,6 +286,53 @@ export function holdsKeys(path: string): boolean {
 }
 const KEYS_CLOSED = "That file usually holds passwords or keys, so a Stick does not open it. Nothing was read. An example file, such as .env.example, is fine.";
 
+/**
+ * What a person's Start on a code job lets its Stick do (code-jobs.ts). `done`: it handed the draft in, so only its own
+ * pull request is still open to it.
+ */
+export type JobPass = { repo: string; change: "look" | "draft"; branch: string | null; pr: number | null; done: boolean };
+
+const WRITES: readonly string[] = ["write_file", "create_branch", "create_pull_request", "create_issue", "comment_on_issue", "merge_pull_request"];
+/** What a Stick may still do with its own pull request after it handed the job in. */
+const AFTER: readonly string[] = ["get_pull_request", "get_checks", "merge_pull_request"];
+const NO_JOB = "No code job was started here. Call github_start_code_job first: its card asks the person, and you start when they press Start.";
+const nothing = (why: string, status: 400 | 403 = 403) => new GithubError(`${why} Nothing was done.`, status);
+
+/**
+ * One tool call as the job allows it: the arguments that go to GitHub, or a refusal. The branch is the job's own, so a
+ * Stick can never write on the main one, which may go live by itself (Ray 2026-12-26: nothing goes live from a job).
+ */
+export function withinJob(op: string, args: Record<string, unknown>, job: JobPass | undefined): Record<string, unknown> {
+  if (op === "list_repos") return args;
+  if (!job) throw nothing(NO_JOB);
+  const full = `${String(args.owner ?? "").trim()}/${String(args.repo ?? "").trim()}`;
+  if (full.toLowerCase() !== job.repo.toLowerCase()) throw nothing(`The person's Start was for ${job.repo} only. For another repository, ask with github_start_code_job.`);
+  if (job.done && !AFTER.includes(op)) throw nothing("That job is finished. For more work, ask with github_start_code_job.");
+  if (job.change === "look" && WRITES.includes(op)) throw nothing("The person chose Only look for this job, so nothing in the repository may be changed. Write in the chat what you would change.");
+  const branch = job.branch;
+  switch (op) {
+    case "create_branch": {
+      if (branch) throw nothing(`This job already has its branch, ${branch}. Write there.`);
+      const name = need(args, "branch", BRANCH).replace(/^refs\/heads\//, "");
+      return { ...args, branch: name.startsWith("stick/") ? name : `stick/${name}` };
+    }
+    case "write_file":
+      if (!branch) throw nothing("Make this job's branch first with github_create_branch.");
+      // GitHub runs these files by itself, with the business's own keys.
+      if (String(args.path ?? "").split("/").find((part) => part && part !== ".")?.toLowerCase() === ".github") throw nothing("A Stick does not change what is under .github, because GitHub runs it by itself. Say in the chat what should change there.");
+      return { ...args, branch };
+    case "create_pull_request":
+      if (!branch) throw nothing("Make this job's branch first with github_create_branch.");
+      if (job.pr) throw nothing(`This job already has its pull request, number ${job.pr}. What you write on ${branch} goes into it.`);
+      return { ...args, head: branch };
+    case "merge_pull_request":
+      if (!job.pr || String(args.pull_number ?? "").trim() !== String(job.pr)) throw nothing("A Stick merges only the pull request of its own code job.");
+      return args;
+    default:
+      return args;
+  }
+}
+
 function need(args: Record<string, unknown>, key: string, re: RegExp): string {
   const v = String(args[key] ?? "").trim();
   if (!re.test(v)) throw new GithubError(`${key} is required`, 400);
@@ -317,7 +355,6 @@ export function githubCall(op: string, args: Record<string, unknown>): Call {
   };
   switch (op as GithubOp) {
     case "get_repo":
-    case "attach_repo":
       return { method: "GET", path: repo };
     case "read_file":
       if (holdsKeys(String(args.path ?? ""))) throw new GithubError(KEYS_CLOSED, 403);
@@ -346,14 +383,12 @@ export function githubCall(op: string, args: Record<string, unknown>): Call {
       return {
         method: "POST",
         path: `${repo}/pulls`,
-        body: { title: need(args, "title", /^[\s\S]{1,256}$/), head: need(args, "head", /^[\w./:-]{1,200}$/), base: need(args, "base", /^[\w./-]{1,200}$/), ...(opt(args, "body") ? { body: opt(args, "body") } : {}) },
+        body: { title: need(args, "title", /^[\s\S]{1,256}$/), head: need(args, "head", /^[\w./:-]{1,200}$/), base: need(args, "base", /^[\w./-]{1,200}$/), ...(opt(args, "body") ? { body: opt(args, "body") } : {}), draft: true },
       };
     case "get_pull_request":
       return { method: "GET", path: `${repo}/pulls/${need(args, "pull_number", NUM)}` };
     case "merge_pull_request":
       return { method: "PUT", path: `${repo}/pulls/${need(args, "pull_number", NUM)}/merge`, body: {} };
-    case "detach_repo":
-      return { method: "GET", path: repo };
     case "get_branch":
       return { method: "GET", path: `${repo}/branches/${encodeURIComponent(need(args, "branch", BRANCH))}` };
     case "create_branch":
@@ -391,84 +426,76 @@ export function shapeReply(op: string, body: unknown): unknown {
   return body;
 }
 
-/** One GitHub tool call for a Stick, with its company's installation token. */
-export async function runGithubTool(
-  deps: { query: SqlQuery; fetcher: Fetch; tokens: InstallationTokens | undefined; installHint: string },
-  stickId: string,
-  op: string,
-  args: Record<string, unknown>,
-): Promise<unknown> {
+export type GithubDeps = { query: SqlQuery; fetcher: Fetch; tokens: InstallationTokens | undefined; installHint: string };
+
+const NOT_GIVEN = "the repo may not be one the company gave the Sticks App";
+
+/** One GitHub tool call for a Stick, with its company's installation token and within the code job a person started. */
+export async function runGithubTool(deps: GithubDeps, stickId: string, op: string, asked: Record<string, unknown>, job?: JobPass): Promise<unknown> {
   if (!deps.tokens) throw new GithubError("GitHub is not set up on this server (the Sticks GitHub App's secrets are missing). Nothing was done.", 503);
+  const args = withinJob(op, asked, job);
   const call = githubCall(op, args);
-  await deps.query(GITHUB_ATTACHED_TABLE_SQL, []);
-  const full = op === "list_repos" ? "" : `${String(args.owner).trim()}/${String(args.repo).trim()}`.toLowerCase();
-  const attached = async () =>
-    ((await deps.query(`SELECT repo FROM sticks_github_attached WHERE stick_id = $1`, [stickId])) as { repo: string }[]).map((r) => r.repo);
-  if (op === "detach_repo") {
-    await deps.query(`DELETE FROM sticks_github_attached WHERE stick_id = $1 AND repo = $2`, [stickId, full]);
-    return { detached: full };
-  }
-  if (op !== "list_repos" && op !== "attach_repo" && !(await attached()).includes(full)) {
-    throw new GithubError(`${full} is not attached to you. Attach it first with github_attach_repo (github_list_repos shows the repos you can attach). Nothing was done.`, 403);
-  }
   const installations = await installationsForStick(deps.query, stickId);
   if (!installations.length) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
-  const send = async (installation: string) => {
-    const token = await deps.tokens!.token(installation);
-    return deps.fetcher(`${API}${call.path}`, {
-      method: call.method,
-      headers: { ...ghHeaders(), authorization: `Bearer ${token}`, ...(call.body ? { "content-type": "application/json" } : {}) },
-      ...(call.body ? { body: JSON.stringify(call.body) } : {}),
+  const send = async (installation: string, c: Call): Promise<{ status: number; ok: boolean; body: unknown }> => {
+    const res = await deps.fetcher(`${API}${c.path}`, {
+      method: c.method,
+      headers: { ...ghHeaders(), authorization: `Bearer ${await deps.tokens!.token(installation)}`, ...(c.body ? { "content-type": "application/json" } : {}) },
+      ...(c.body ? { body: JSON.stringify(c.body) } : {}),
     });
+    const text = await res.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      // keep text
+    }
+    return { status: res.status, ok: res.ok, body };
+  };
+  const must = (r: { status: number; ok: boolean; body: unknown }): unknown => {
+    if (r.ok) return r.body;
+    const message = (r.body as { message?: string })?.message ?? `HTTP ${r.status}`;
+    throw new GithubError(r.status === 404 ? `${message}: ${NOT_GIVEN}` : message, r.status === 404 ? 404 : r.status === 403 ? 403 : 400);
   };
   if (op === "list_repos") {
     // Every connected account's repos, in one list.
     const all: unknown[] = [];
     for (const i of installations) {
-      const r = await send(i.id);
-      if (!r.ok) continue;
-      all.push(...(shapeReply(op, await r.json()) as unknown[]));
+      for (let page = 1; page <= 10; page++) {
+        const r = await send(i.id, { ...call, path: `${call.path}&page=${page}` });
+        if (!r.ok) break;
+        const some = shapeReply(op, r.body) as unknown[];
+        all.push(...some);
+        if (some.length < 100) break;
+      }
     }
-    const mine = new Set(await attached());
-    return (all as { full_name: string }[]).map((r) => ({ ...r, attached: mine.has(r.full_name.toLowerCase()) }));
+    return all;
   }
   // The installation on the repo's owner; the first one when none matches by name.
   const owner = String(args.owner ?? "").trim().toLowerCase();
   const installation = (installations.find((i) => i.account.toLowerCase() === owner) ?? installations[0]!).id;
-  const res = await send(installation);
-  const text = await res.text();
-  let body: unknown = text;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    // keep text
+  if (op === "merge_pull_request") return merge(args, job!, (c) => send(installation, c).then(must));
+  let res = await send(installation, call);
+  // A private repository on GitHub's free plan has no drafts: then it is an ordinary pull request, which goes live as little.
+  if (op === "create_pull_request" && res.status === 422 && /draft/i.test(JSON.stringify(res.body))) {
+    res = await send(installation, { ...call, body: { ...call.body, draft: false } });
   }
-  if (!res.ok) {
-    const message = (body as { message?: string })?.message ?? `HTTP ${res.status}`;
-    throw new GithubError(res.status === 404 ? `${message}: the repo may not be one the company gave the Sticks App` : message, res.status === 404 ? 404 : res.status === 403 ? 403 : 400);
-  }
-  if (op === "attach_repo") {
-    // The GET above proved the company's installation can see the repo.
-    const name = (body as { full_name?: string }).full_name ?? full;
-    await deps.query(`INSERT INTO sticks_github_attached (stick_id, repo, name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [stickId, full, name]);
-    return { attached: name, note: `Added ${name} to this chat` };
-  }
+  const body = must(res);
   // A link in the repo can lead to such a file under another name: GitHub's answer names the file it read.
   const readPath = op === "read_file" && !Array.isArray(body) ? (body as { path?: unknown })?.path : undefined;
   if (typeof readPath === "string" && holdsKeys(readPath)) throw new GithubError(KEYS_CLOSED, 403);
   return shapeReply(op, body);
 }
 
-/** A Stick's attached repos, oldest first, only when the signed-in session's active company owns the Stick. */
-export async function attachedForMember(query: SqlQuery, sessionToken: string, stickId: string, now = new Date()): Promise<{ repo: string; attached_at: string }[]> {
-  await query(GITHUB_ATTACHED_TABLE_SQL, []);
-  const rows = (await query(
-    `SELECT coalesce(a.name, a.repo) AS repo, a.attached_at FROM sticks_github_attached a
-       JOIN bots b ON b.id = a.stick_id JOIN spaces s ON s.id = b."spaceId"
-       JOIN session se ON se."activeOrganizationId" = s."organizationId"
-       JOIN member m ON m."userId" = se."userId" AND m."organizationId" = se."activeOrganizationId"
-     WHERE se.token = $1 AND se."expiresAt" > $2 AND a.stick_id = $3 ORDER BY a.attached_at`,
-    [sessionToken, now, stickId],
-  )) as { repo: string; attached_at: Date | string }[];
-  return rows.map((r) => ({ repo: r.repo, attached_at: new Date(r.attached_at).toISOString() }));
+/** Merges the job's own pull request, as it stands now: a draft is marked ready first, which only GraphQL can do. */
+async function merge(args: Record<string, unknown>, job: JobPass, send: (c: Call) => Promise<unknown>): Promise<unknown> {
+  const call = githubCall("merge_pull_request", args);
+  const pr = (await send(githubCall("get_pull_request", args))) as { draft?: boolean; node_id?: string; merged?: boolean; head?: { sha?: string; ref?: string } };
+  if (pr.merged) return { merged: true, note: "It was merged already." };
+  if (!pr.head?.sha || pr.head.ref !== job.branch) throw nothing("That pull request is not the one of this job.");
+  if (pr.draft) {
+    const answer = (await send({ method: "POST", path: "/graphql", body: { query: "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }", variables: { id: pr.node_id } } })) as { errors?: { message?: string }[] };
+    if (answer.errors?.length) throw nothing(`GitHub would not take it out of draft (${answer.errors[0]?.message ?? "no reason given"}).`);
+  }
+  return send({ ...call, body: { sha: pr.head.sha } });
 }

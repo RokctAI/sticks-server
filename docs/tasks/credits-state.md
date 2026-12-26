@@ -34,9 +34,34 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
   friendly text is the run's visible summary (`sticksRunErrors` in run-error.ts), proven in credits-run-hook.test.ts.
 
 ## Built (2026-12-01, low trigger)
-- `credits-low.ts`: after each chat run finishes, the engine asks `/credits/balance`; when `low` and the
-  `sticks_credit_low` marker is not set, it sets it and runs today's end-of-day summary for the active chats now.
-  `/internal/credits/renewed` clears the marker.
+- `credits-low.ts`: after each chat run finishes, the engine asks `/credits/balance` of the business whose credits the run
+  used; when `low` and that business has no `sticks_credit_low_org` marker, it sets it and summarises that business's chats
+  of today. `/internal/credits/renewed` clears the marker of the business it names (all of them without one: a bundled engine).
+- Until 2026-12-26 the shared engine asked without naming a business, so it was never low, and one marker stood for all
+  (agent queue item 956). The chats keep their messages: the summary is only written away.
+- A summary of a chat ("compaction", this one, the daily one, and upstream's own for a chat of 100 messages or more) is no
+  run, so `credits-run-hook.ts` lets it through without reserving. Before that the shared engine refused every one of them.
+- Order: core's hub update that keeps `/engram/remember` where no request can read it goes live before this does.
+- A summary goes with its chat (`chat-memory-forget.ts`, agent queue item 1019).
+
+## Built (2026-12-25, a Stick looks the credits up)
+
+Ray, 2026-12-24: "Sticks should be able to check it currently get nudged I think". `credits-look.ts`, patch 0106.
+
+- `check_credits` (every Stick): credits left, percent used, renewal date, the Stick's own day (`day-limit.ts`), its share
+  when it is assigned to a person, and with `steps` whether that much work fits. A step costs what a model call of the
+  business cost on average in the last 30 days, or one credit with fewer than 20 calls. "Fits" leaves out what is kept for the
+  wrap-up (the last 10%, or two of the business's big runs). It is an estimate, so the Stick says "may not fit".
+- No model turn for the look-up: a run note (patch 0075) carries the figures when the person asks about credits, names a
+  number of items that may not fit, or the credits are low. Otherwise a run gets no note, and Pulsar is asked at most once in
+  five minutes for a space. A Pulsar that is slow (1.5 seconds) means no note.
+- A big job's question (`tool-facts.ts`) says when the credits may not cover it.
+- Reads only. Nothing is reserved, charged, paused or answered, and how credits are counted did not change.
+- Who gets figures: a run somebody of the business asked for (`asker.ts`). A run with nobody behind it is told only whether to
+  start big work. A run that answers an outsider in a chat app does not get the tool.
+- "No limit": the hub's own Sticks, and a business whose plan sets no number (Pulsar answers `service_unavailable`).
+- With no credits left a run is still refused before the model is called, so the person reads the fixed text and the app's card
+  with the renewal date; a Stick cannot answer then.
 
 ## Was: waits for the v0.13.0 run hooks (items 1-2 now built above)
 1. Call `onCreditsRefused()` where a text-chat run reserves credits (`RunCredits.start`) and post the returned text in

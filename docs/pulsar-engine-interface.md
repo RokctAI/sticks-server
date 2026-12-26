@@ -200,7 +200,28 @@ an answer too) and `in_app` (only the app can take the answer: a password, a cod
 `POST /internal/waiting/answer` with `{message, option}` or `{message, text}` sends one answer as the person: 200 `{answered:
 true}`, 409 `not_waiting`, 400 `not_an_answer`, 502 `not_sent` with a `reason`. Code: `waiting.ts`.
 
-## 5c. Pulsar wakes a Stick (agent queue item 492; built)
+## 5c. A pupil asks for help in a live lesson (Ray, 2026-12-26; built)
+
+The engine calls Pulsar, at the school's own address and with the engine secret, when a pupil asks for a person in a lesson's
+chat or writes about danger (`lesson-help.ts`): `POST /lessons/help {"lesson_run_id", "student", "kind": "danger" | "person",
+"said"}`. `student` is the key the lesson's sign-in gave. The answer is `{"ok": true, "mailed": true | false, "page": address}`:
+kept, whether the owner's email is out, and where the owner reads it. Pulsar takes the same message twice for one. Without
+`ok` the engine keeps it, sealed, and asks again every minute for a day.
+
+## 5d. How a Stick did after a job (Ray, 2026-12-26; built)
+
+The app asks the engine with the person's own sign-in, never Pulsar (`job-feedback.ts`, agent queue item 1117):
+`POST /internal/job-feedback/ask {bot, message, thumb}` says `{ask}`; `/answer {bot, message, answer: "good" | "not_good" |
+"send" | "closed"}` gives `{id, until}`, both null when no chat went; `/line {id, line}`; `/take-back {id}`; `GET` and `POST
+/staff` for the owner's switch, `{available, on}`. The app sends ids, never a word of the chat: the engine reads it as that
+person may, and takes the private parts out.
+
+Pulsar reads what came in with the engine secret, for the platform's owner alone (core `stick_feedback.py`): `GET
+/internal/job-feedback/board?days=7` gives `{good, not_good, unread, rows}`, rows by role and without a name of a person or a
+business; `POST /internal/job-feedback/open {id, by}` gives one chat and writes down who opened it. After 30 days a chat is
+erased and only the count stays. Older sides: an engine without these answers 404, and card, switch and row stay away.
+
+## 5e. Pulsar wakes a Stick (agent queue item 492; built)
 
 Pulsar sees that a customer needs one letter (a booking they missed, an invoice still unpaid after its last reminder) and
 asks for a Stick to write it. Code: `wakes.ts`; Pulsar's side: core `pulsar/stick_wakes.py`.
@@ -227,7 +248,7 @@ requester), the last three as they left the letter on the card: `{sent, why}` cl
 A yes that sent nothing is refused to the app, so that it never shows the letter as sent. `words` marks the letter that was on the card, so a
 yes never reaches a newer one. The engine keeps the mark, not the letter.
 
-## 5d. What a Stick's question is for (agent queue item 759; built)
+## 5f. What a Stick's question is for (agent queue item 759; built)
 
 A step that asks first is put in plain words by the engine (`ask-words.ts`, patch 0094), and the whole of it stands in the
 question's text, because the apps draw nothing under a question. For a record in Pulsar the engine reads it first, with the
@@ -257,17 +278,63 @@ has no timer of its own. Implementation: `overlay/apps/sticks-engine/src/end-of-
 **Call (engine to Pulsar):** `engram.remember`, one per chat per day.
 
 ```json
-{ "tenant": "<tenant id>", "chat": "<chat id>", "day": "2026-11-15", "facts": "<summary text>" }
+{ "tenant": "<tenant id>", "chat": "<chat id>", "day": "2026-11-15", "facts": "<summary text>", "round": 0 }
 ```
+
+`round` is how often the chat was emptied (the thread's `historyCompactionGeneration`). A write of a new round replaces what
+stood from an older one.
 
 - Sent over the same unix socket as credits (`STICKS_PULSAR_SOCKET`), with the per-tenant secret.
 - Success: Pulsar stores the facts in Engram for that tenant. Failure: the engine keeps the chat's
   working context and retries on the next run. The context is cleared only after success.
 - Path: `POST /engram/remember`. Answer `{ok: true}`, or `{ok: false, reason}`.
 - Engine transport: `socketEngram` in `end-of-day-adapters.ts`, used when `STICKS_PULSAR_SOCKET` is set. The Pulsar endpoint is a core-side build.
+- Forgetting (agent queue item 1019, `chat-memory-forget.ts`): every 15 minutes the engine asks each tenant's Pulsar
+  `POST /engram/chats {tenant}` -> `{ok, chats: [{chat, round}]}` (ids only, never what is kept) and sends the chats that are
+  deleted or emptied since to `POST /engram/forget {tenant, chats: [ids]}` -> `{ok, forgotten}`. A Pulsar without these calls
+  answers `not_found` and is passed by.
+- No Stick reads this copy. In its own chat a Stick already gets the same summary, which the engine keeps on the thread.
 - External memory providers (Supermemory, Serenity, Honcho) stay switched off in the Sticks build, so
   memory does not leave the tenant.
 
 **Still open:** the summariser step. Upstream's `compactHistory` needs the agent runtime, which the engine
 does not expose at v0.11.0, so compaction fails with a clear message and every chat keeps its context. This is to be
 done with the run hooks on the v0.13.0 repin.
+
+### Rooms with other businesses
+
+Two businesses with different owners can ask each other for a price, a delivery time or stock (agent queue item 299). Core
+`pulsar/business_rooms.py` holds the rooms; code here: `rooms.ts`. Two businesses of one
+owner have a room for jobs instead (`pulsar/business_jobs.py`, code here `room-jobs.ts`, agent queue item 1004). The calls take
+the engine secret or the site's caller key.
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /internal/rooms/question` | `{site, question, try, stick, user, task}` | `{status}`: `woken` (that Stick has a run for it; the same `question` and `try` again starts nothing), `later` (an update, Claude is down, or the Stick is outside its hours), `nobody` (that Stick is gone or isn't that `user`'s or an owner's). Pulsar asks again every five minutes. |
+| `POST /internal/rooms/job` | `{site, job, try, user, task}` | `{status}`: `woken` (the chief of staff that belongs to `user` has a run for it, once for each `job` and `try`: a change is the next try), `later`, `nobody` (that person has no chief of staff there). |
+| `POST /internal/rooms/note` | `{site, note, user, text}` | `{status}`: `told` (once, in the chat of that owner's most senior Stick, with no model turn), `later`, `nobody`. |
+
+The Stick hands its answer in with `hand_in_answer` (patch 0098); the engine calls `api.rooms.hand_in {question, text, note}` as
+that Stick, and Pulsar keeps it in that Stick's own business. The owner reads and sends it in the app, straight to Pulsar
+(`api.rooms.answer`). Nothing in the engine can send an answer.
+
+The chiefs of staff use one tool for jobs, `business_job` (patch 0098): `brief` keeps a brief for the owner to read and send
+(`api.rooms.write_brief`), `hand_in` gives the work back (`api.rooms.hand_in_work`), and `list` and `read` show what was sent and
+came back (`api.rooms.read_jobs`), only while the owner is the one who asked. Sending a brief, asking for a change and saying yes
+are the owner's own presses in the app, straight to Pulsar. Files go along with `brief` and `hand_in` by their path on the chief's
+own computer, one to a call (`api.rooms.add_work_file {name, data}`, base64, 7 MB each, five at most), and `files` puts the ones that
+came with a job there, in `from-other-businesses/` (`api.rooms.job_files {job, file?}`). Pulsar keeps the files and says which kinds go.
+
+### The weekly briefing
+
+Once a week the chief of staff of each business a platform administrator runs briefs the hub's senior chief of staff, who
+makes one read of them for that person (Ray 2026-12-26: "Yes, weekly"). Core `pulsar/business_briefings.py` keeps the round;
+code here: `weekly-briefing.ts`. The calls take the engine secret or the site's caller key.
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /internal/briefings/ask` | `{site, briefing, user}` | `{status}`: `woken` (that person's chief of staff in this business has a run for it; the same `briefing` again starts nothing), `later`, `nobody` (that person has no chief of staff there). Never the senior chief of staff. |
+| `POST /internal/briefings/read` | `{site, week, user, task}` | `{status}`: `woken` (that person's senior chief of staff has a run for this `week`, once), `later`, `nobody`. |
+
+The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's three lists to Pulsar (`api.briefings.hand_in`);
+`leave_out` and `take_in` are the senior chief's, only while the owner is the one who asked (`api.briefings.choose`).

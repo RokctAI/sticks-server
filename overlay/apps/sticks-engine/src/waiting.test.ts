@@ -7,6 +7,7 @@ const row = (block: Block, above: Block[] = []): WaitingRow => ({
   waiting: { question: "Q", site: null, answer_by: null, message: "m1", asked_at: "2026-12-22T07:40:00.000Z", stick: { id: "s1", name: "Sipho", role: "Sales", color: null, pronouns: "he" } },
   space: "sp1",
   run: "r1",
+  team: null,
   block,
   blocks: [...above, block],
 });
@@ -16,6 +17,14 @@ describe("answerCard", () => {
   it("gives the whole question, what was written above it and the options", () => {
     const card = answerCard(row({ kind: "ask", text: "Send the quote?\n\nIt is for 120 rolls.", detail: "R2,150", actions }, [{ kind: "text", text: "They want it by noon." }]));
     expect(card).toMatchObject({ full: "Send the quote?\n\nIt is for 120 rolls.", said: "They want it by noon.", detail: "R2,150", draft: null, options: actions, typed: false, in_app: false });
+  });
+
+  it("shows the access question in words, without the facts meant for the app (agent queue item 402)", () => {
+    const text = "Ann, may Thandi open these?\nShe opens nothing until you say yes.";
+    const detail = JSON.stringify({ record_access: { name: "Thandi", access: [] } });
+    expect(answerCard(row({ kind: "ask", text, actions, detailFormat: "code", detail }))).toMatchObject({ full: text, detail: "", draft: null, options: actions });
+    // Any other code stays as it is.
+    expect(answerCard(row({ kind: "ask", text, actions, detailFormat: "code", detail: "SELECT 1" })).detail).toBe("SELECT 1");
   });
 
   it("shows a drafted email and a tender as drafts", () => {

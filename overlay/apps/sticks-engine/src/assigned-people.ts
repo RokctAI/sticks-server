@@ -88,6 +88,18 @@ export async function clearAssignment(query: SqlQuery, botId: string): Promise<v
   await setInstructions(query, botId, null);
 }
 
+/** Somebody was taken off the business: every Stick that worked with them there works with nobody again. With no space (the
+ *  one-tenant engine) it is every space. Returns the Sticks. */
+export async function clearAssignmentsOf(query: SqlQuery, person: string, spaceId?: string): Promise<string[]> {
+  await query(ASSIGNMENTS_TABLE_SQL, []);
+  const rows = (await query(
+    `SELECT bot_id FROM sticks_assignments WHERE person = $1 AND ($2::text IS NULL OR space_id = $2)`,
+    [person, spaceId ?? null],
+  )) as Array<{ bot_id: string }>;
+  for (const r of rows) await clearAssignment(query, r.bot_id);
+  return rows.map((r) => r.bot_id);
+}
+
 async function setInstructions(query: SqlQuery, botId: string, block: string | null): Promise<void> {
   const rows = (await query(`SELECT instructions FROM bots WHERE id = $1`, [botId])) as Array<{ instructions: string | null }>;
   if (!rows[0]) return;
@@ -95,15 +107,15 @@ async function setInstructions(query: SqlQuery, botId: string, block: string | n
   if (next !== (rows[0].instructions ?? "")) await query(`UPDATE bots SET instructions = $1, "updatedAt" = now() WHERE id = $2`, [next, botId]);
 }
 
-/** The space's assignments. */
-export async function listAssignments(query: SqlQuery, spaceId: string): Promise<Assignment[]> {
+/** The space's assignments, each with its Stick's name (usesticks.com's People page shows it). */
+export async function listAssignments(query: SqlQuery, spaceId: string): Promise<Array<Assignment & { botName: string }>> {
   await query(ASSIGNMENTS_TABLE_SQL, []);
   const rows = (await query(
-    `SELECT a.bot_id, a.space_id, a.person, a.person_name, a.kind, a.credit_cap FROM sticks_assignments a
+    `SELECT a.bot_id, a.space_id, a.person, a.person_name, a.kind, a.credit_cap, b.name FROM sticks_assignments a
      JOIN bots b ON b.id = a.bot_id AND b."archivedAt" IS NULL WHERE a.space_id = $1 ORDER BY a.person_name`,
     [spaceId],
-  )) as Array<{ bot_id: string; space_id: string; person: string; person_name: string; kind: AssignKind; credit_cap: number | null }>;
-  return rows.map((r) => ({ botId: r.bot_id, spaceId: r.space_id, person: r.person, personName: r.person_name, kind: r.kind, creditCap: r.credit_cap }));
+  )) as Array<{ bot_id: string; space_id: string; person: string; person_name: string; kind: AssignKind; credit_cap: number | null; name: string }>;
+  return rows.map((r) => ({ botId: r.bot_id, botName: r.name, spaceId: r.space_id, person: r.person, personName: r.person_name, kind: r.kind, creditCap: r.credit_cap }));
 }
 
 /** Whether a Pulsar user has a live assigned Stick (in this space, when known). */

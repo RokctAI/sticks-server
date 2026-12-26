@@ -8,12 +8,14 @@
 // is then asked to end the access by upstream's own cleanup job, which tries again while the provider is down and
 // never holds up the delete. Connections a business shares have no user and are not touched. What a person connects
 // through Pulsar (Gmail, Xero and the rest) is kept there and goes with the Pulsar account (core plugin_connections.py).
+// A chat they sent to Sticks Platforms (job-feedback.ts) is erased.
 // The hub admin is never deleted (Ray 2026-12-12).
 // Leaving a business (agent queue item 454; POST /internal/users/leave {site, user, apps}): Pulsar posts it when somebody
 // is taken off the business, or their account there is switched off or holds a weaker Sticks role. It ends their sessions,
 // open chats, place and teach links there. Their user row stays, and with it the Sticks they made for the business and the
 // chats, so somebody who is let in again finds them. With apps, what they connected goes too, as with a deleted account.
 import { type BackgroundJob, connectionCleanupJob } from "../../../packages/adapter-kit/src/index.ts";
+import { forgetSender } from "./job-feedback.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { engineUserId, type Tenant } from "./tenants.js";
 
@@ -83,6 +85,7 @@ export async function deleteEngineAccount(
   if (found.length === 0) return { deleted: false, emptied: false };
   const connected = await dropSignIns(query, id);
   await endPlace(query, id);
+  await forgetSender(query, id);
   await query(`DELETE FROM account WHERE "userId" = $1`, [id]);
   const result = await dropUserRow(query, id);
   if (enqueue) await endAccess(connected, id, enqueue);
