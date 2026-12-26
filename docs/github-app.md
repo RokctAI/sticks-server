@@ -51,19 +51,29 @@ asks which repos to give Sticks, then sends them back to `/internal/github/setup
 - that the installation isn't already connected to another company. The engine makes an installation token for each call (cached for up to an
 hour), so nobody pastes a token and no Stick sees one.
 
-A "Connect GitHub" button in the app needs a light-mode render for Ray's yes first. Until that's done, the link
-comes from the route above.
+In the app that is Home, their photo, Plugins, then GitHub.
 
-## What a Stick can do
+## What a Stick can do: a code job
 
-Like a Claude thread (Ray 2026-12-07): the company gives the App all its repos, and each Stick attaches only the
-ones it needs with `github_attach_repo` (and `github_detach_repo`). Every other tool works only on attached repos.
-`github_list_repos` shows all the company's repos and marks the attached ones. The chat shows a one-line note,
-"Added owner/repo to this chat", when a Stick attaches one.
+A Stick asks before it works on code (Ray 2026-12-26). `github_list_repos` shows the repos the company gave the App; for
+anything else it calls `github_start_code_job`, which puts one card in its chat: what it wants to do, in which repo,
+whether it may only look or draft a change, and after how many credits it stops (100, 200 or 500). Only the owner or an
+admin can press Start, and can change all of that first. Code: `code-jobs.ts`; the rules are in `withinJob` (github-app.ts).
 
-`github_list_repos`, `github_get_repo`, `github_read_file` (files come back as text, folders as lists),
-`github_list_issues`, `github_get_issue`, `github_list_pull_requests` and `github_get_pull_request` run free.
-`github_write_file`, `github_create_issue`, `github_comment_on_issue`, `github_create_pull_request` and
-`github_merge_pull_request` ask the owner each time. A merge asks in "Never ask" too, and its card has no "Always
-allow" (patch 0125). `github_write_file` writes only on a branch of its own, never on the repository's main one. `github_read_file` does not open files that usually hold
-passwords or keys (`.env`, `.pem` and the like; `holdsKeys`); example files are fine. Stick runs can only reach the repos the company picked.
+- **Before Start** every other GitHub tool refuses, and so does one for another repo than the card's.
+- **Only look** refuses every write.
+- **Draft a change** gives the job one branch of its own (`stick/...`, never an existing one). The engine puts that branch
+  into every write, whatever the Stick names, so nothing lands on the main branch. Nothing under `.github` is written,
+  because GitHub runs that by itself. The pull request opens as a draft (as an ordinary one where the plan has no
+  drafts).
+- **Issues, comments and a merge** ask the owner each time. A merge asks in "Never ask" too, and its card has no "Always
+  allow" (patch 0125). A Stick merges only the pull request of its own job.
+- **Credits:** what the Stick and its helpers use from Start on. At the limit its GitHub tools close and a card asks
+  whether to go on, by the same amount again. A run that goes on without GitHub gets three more model calls, then ends.
+- **Stop** ends the Stick's run. What is on the branch stays.
+
+A company whose repo sends every branch or pull request live by itself (a preview site, say) gets that for a Stick's
+draft too: that is set in their repo, not here.
+
+`github_read_file` does not open files that usually hold passwords or keys (`.env`, `.pem` and the like; `holdsKeys`);
+example files are fine.
