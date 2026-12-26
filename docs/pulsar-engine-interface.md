@@ -257,7 +257,9 @@ that Stick, and Pulsar keeps it in that Stick's own business. The owner reads an
 The chiefs of staff use one tool for jobs, `business_job` (patch 0098): `brief` keeps a brief for the owner to read and send
 (`api.rooms.write_brief`), `hand_in` gives the work back (`api.rooms.hand_in_work`), and `list` and `read` show what was sent and
 came back (`api.rooms.read_jobs`), only while the owner is the one who asked. Sending a brief, asking for a change and saying yes
-are the owner's own presses in the app, straight to Pulsar.
+are the owner's own presses in the app, straight to Pulsar. Files go along with `brief` and `hand_in` by their path on the chief's
+own computer, one to a call (`api.rooms.add_work_file {name, data}`, base64, 7 MB each, five at most), and `files` puts the ones that
+came with a job there, in `from-other-businesses/` (`api.rooms.job_files {job, file?}`). Pulsar keeps the files and says which kinds go.
 
 ### The weekly briefing
 

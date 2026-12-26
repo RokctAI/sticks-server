@@ -35,7 +35,6 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     if (text.startsWith("SELECT space_id FROM sticks_onboarding_wait")) return waitNoted.has(String(v[0])) ? [{ space_id: v[0] }] : [];
     if (text.startsWith("INSERT INTO sticks_onboarding_wait")) { waitNoted.add(String(v[0])); return []; }
     if (text.startsWith("DELETE FROM sticks_onboarding_wait")) { waitNoted.delete(String(v[0])); return []; }
-    if (text.startsWith("SELECT content FROM memory_documents")) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ content: n.content }] : []; }
     if (text.startsWith(`SELECT "updatedAt" FROM memory_documents`)) { const n = notes[`${v[0]}:${v[1]}`]; return n ? [{ updatedAt: n.at }] : []; }
     if (text.startsWith("UPDATE memory_documents SET content = ''")) { setNote(`${v[0]}:${v[2]}`, ""); return []; }
     if (text.startsWith("INSERT INTO memory_documents")) { setNote(`${v[3]}:${v[4]}`, String(v[5])); return []; }
@@ -52,7 +51,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
     return [];
   };
   const deps: BoardDeps = {
-    query, leads: async () => [lead], isOperator: async () => true,
+    query, readNote: async (bot, path) => notes[`${bot}:${path}`]?.content ?? "", leads: async () => [lead], isOperator: async () => true,
     startStick: async (s, prompt) => { started.push({ id: s.id, prompt }); },
     postNote: async (_s, text) => { posted.push(text); },
     onboarding: async () => onboarding,
