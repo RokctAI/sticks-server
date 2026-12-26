@@ -58,12 +58,13 @@ describe("regular work offered on connect, on a real database (queue item 298)",
     leads: async () => [chief],
     apps: ["gmail"],
     label,
+    owners: async (lead) => [{ userId: lead.userId, name: "Offers tester" }],
     connected: async () => connected,
     startStick: async (stick, prompt) => void asked.push({ stick: stick.id, prompt }),
   });
   /** The way a Stick's memory tool keeps it: encrypted at rest. */
   const writeNote = async (stick: Stick, content: string) => {
-    const at = { botId: stick.id, scope: "bot", path: offerPath("gmail") } as const;
+    const at = { botId: stick.id, scope: "bot", path: offerPath("gmail", stick.userId) } as const;
     const there = await prisma.memoryDocument.findFirst({ where: at });
     if (there) await prisma.memoryDocument.update({ where: { id: there.id }, data: { content } });
     else await prisma.memoryDocument.create({ data: { ...at, spaceId: stick.spaceId, userId: stick.userId, content } });
@@ -117,7 +118,7 @@ describe("regular work offered on connect, on a real database (queue item 298)",
     connected = true;
     expect(await askOnConnect(deps())).toBe(1);
     expect(asked.map((a) => a.stick)).toEqual([care.id]);
-    expect(asked[0]!.prompt).toContain(offerPath("gmail"));
+    expect(asked[0]!.prompt).toContain(offerPath("gmail", care.userId));
     expect(await askOnConnect(deps())).toBe(0);
   });
 
@@ -138,7 +139,7 @@ describe("regular work offered on connect, on a real database (queue item 298)",
   });
 
   it("Start makes only the ticked job's routine, once; someone else cannot see or answer it", async () => {
-    const { id } = (await openRoutineOffer(handles.sql, care.id, label))!;
+    const { id } = (await openRoutineOffer(handles.sql, care.id, care.userId, label))!;
     expect((await asPerson(`/internal/routine-offers?bot=${care.id}`, undefined, "")).status).toBe(401);
     expect((await asPerson("/internal/routine-offers/answer", { id, decision: "start", jobs: [0] }, "")).status).toBe(401);
     expect((await asPerson("/internal/routine-offers/answer", { id, decision: "start" })).status).toBe(400);
@@ -151,13 +152,13 @@ describe("regular work offered on connect, on a real database (queue item 298)",
     expect(made!.prompt).toContain("I draft replies to new client emails.");
     expect(made!.nextRunAt!.getTime()).toBeGreaterThan(Date.now());
     expect(await (await asPerson("/internal/routine-offers/answer", { id, decision: "start", jobs: [0, 1] })).json()).toEqual({ ok: true, started: 0 });
-    expect(await openRoutineOffer(handles.sql, care.id, label)).toBeNull();
+    expect(await openRoutineOffer(handles.sql, care.id, care.userId, label)).toBeNull();
   });
 
   it("Not now makes nothing", async () => {
     await writeNote(care, "- Newsletter | mon 09:00 | I draft the newsletter.");
     expect(await collect()).toBe(1);
-    const { id } = (await openRoutineOffer(handles.sql, care.id, label))!;
+    const { id } = (await openRoutineOffer(handles.sql, care.id, care.userId, label))!;
     expect(await (await asPerson("/internal/routine-offers/answer", { id, decision: "not_now" })).json()).toEqual({ ok: true, started: 0 });
     expect(await routinesOf(care)).toHaveLength(1);
   });
@@ -172,7 +173,7 @@ describe("regular work offered on connect, on a real database (queue item 298)",
     expect(await collect()).toBe(1);
     connected = false;
     await askOnConnect(deps());
-    expect(await openRoutineOffer(handles.sql, care.id, label)).toBeNull();
+    expect(await openRoutineOffer(handles.sql, care.id, care.userId, label)).toBeNull();
     connected = true;
     expect(await askOnConnect(deps())).toBe(0);
     connected = false;

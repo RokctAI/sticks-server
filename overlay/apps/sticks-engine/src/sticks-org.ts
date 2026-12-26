@@ -28,6 +28,7 @@ import { STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
 import { ACCESS_TABLE_SQL } from "./record-access-tables.js";
 import { MAIL_LOOKS_TABLE_SQL, MAIL_TRACKING_TABLE_SQL } from "./mail-tracking-tables.js";
 import { MAILBOX_CHECK_TABLE_SQL } from "./mailbox-check-tables.js";
+import { OFFERED_ROUTINES_TABLE_SQL } from "./routine-offers-tables.js";
 import { CODE_JOBS_TABLE_SQL } from "./code-jobs-tables.js";
 import { CONNECT_CARD_TABLE_SQL } from "./connect-card-tables.js";
 import { RUN_FROM_TABLE_SQL } from "./run-from.js";
@@ -45,6 +46,7 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_pulsar_tokens: STICK_TOKENS_TABLE_SQL,
   sticks_record_access: ACCESS_TABLE_SQL,
   sticks_mailbox_check: MAILBOX_CHECK_TABLE_SQL,
+  sticks_offered_routines: OFFERED_ROUTINES_TABLE_SQL,
   sticks_mail_tracking: MAIL_TRACKING_TABLE_SQL,
   sticks_mail_looks: MAIL_LOOKS_TABLE_SQL,
   sticks_run_from: RUN_FROM_TABLE_SQL,

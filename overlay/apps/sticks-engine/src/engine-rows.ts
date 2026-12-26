@@ -1,7 +1,7 @@
 // The engine's own rows for one tenant, carried with a docker move (sticks-org export/import; Paramount thread).
 // The upstream rows move through org-move.ts by foreign key; the engine's sticks_* tables have no foreign keys, so
 // each is picked here by the tenant's organization: its sticks_tenants row, its Sticks' Pulsar tokens, what
-// their owner lets them open, which mailboxes they may check, which emails they wait for, their code jobs, which run a run came from, keep-going switches and credit pauses (by bot), the good jobs and v2 looks of its Sticks, its record cards (by thread), its guest marks (by user), whether its other people are asked how a Stick did, and what it was told of its rooms.
+// their owner lets them open, which mailboxes they may check, whose yes their offered routines run on, which emails they wait for, their code jobs, which run a run came from, keep-going switches and credit pauses (by bot), the good jobs and v2 looks of its Sticks, its record cards (by thread), its guest marks (by user), whether its other people are asked how a Stick did, and what it was told of its rooms.
 // Stick Pulsar tokens are sealed with the docker's engine secret, which differs per docker. Export opens them and
 // seals them again with a one-off move key (a file the move runner makes and gives to both sides, then deletes);
 // import opens them with that key and seals them with the target engine secret, so no token needs rotating.
@@ -28,6 +28,7 @@ export const PICKS: Array<{ table: string; keys: string[]; where: string }> = [
   { table: "sticks_code_jobs", keys: ["id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_record_access", keys: ["bot_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_mailbox_check", keys: ["bot_id", "user_id", "app"], where: `bot_id IN (${BOTS})` },
+  { table: "sticks_offered_routines", keys: ["routine_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_mail_tracking", keys: ["id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_mail_looks", keys: ["user_id", "app"], where: `user_id IN (${USERS}) OR user_id = $1` },
   { table: "sticks_run_from", keys: ["run_id"], where: `run_id IN (SELECT r.id FROM runs r JOIN spaces s ON s.id = r."spaceId" WHERE s."organizationId" = $1)` },

@@ -29,6 +29,7 @@ import { PLUGIN_TOOL_INDEX } from "./plugin-tools.js";
 import { ensureTable } from "./pulsar-link.js";
 import { ownerName } from "./record-access.js";
 import type { Lead } from "./tender-asks.js";
+import { startedBy } from "./routine-offers-tables.js";
 import { REVIEW_NAME } from "./weekly-review.js";
 
 /** What a check may call: the tools of that mailbox that only read. */
@@ -103,7 +104,8 @@ export type Caller = { userId: string; covers: (tool: string) => boolean };
 
 /**
  * Who a run's calls are for. A person who asked: all their apps. A check: the owner who switched it on, for reading that
- * mailbox only, and only by the chief of staff they switched it on for. A routine the engine gave the chief of staff: its
+ * mailbox only, and only by the chief of staff they switched it on for. Regular work an owner said yes to on a card
+ * (routine-offers.ts): that owner, while they own the business. A routine the engine gave the chief of staff: its
  * person, without their mail unless they switched a check of it on, and with nothing set up for later.
  */
 export async function callerFor(query: SqlQuery, stick: string, asked: Asked | undefined): Promise<Caller | undefined> {
@@ -114,6 +116,8 @@ export async function callerFor(query: SqlQuery, stick: string, asked: Asked | u
     if (check.bot_id !== stick || !(await saidYes(query, check.bot_id, check.user_id, check.app))) return undefined;
     return { userId: check.user_id, covers: (tool) => CHECK_TOOLS[check.app].has(tool) };
   }
+  const starter = await startedBy(query, asked.routineId);
+  if (starter) return (await ownsBusinessOf(query, stick, starter)) ? { userId: starter, covers: () => true } : undefined;
   const [routine] = (await query(`SELECT "botId", name FROM routines WHERE id = $1`, [asked.routineId])) as Array<{ botId: string; name: string }>;
   if (!routine || !OWN_ROUTINES.has(routine.name) || !(await isChiefOfStaff(query, routine.botId))) return { userId: asked.userId, covers: () => true };
   const mail: App[] = [];
@@ -124,7 +128,11 @@ export async function callerFor(query: SqlQuery, stick: string, asked: Asked | u
 
 /** Whether this owner's switch is on now, and they are still an owner of the Stick's business. */
 export async function saidYes(query: SqlQuery, stick: string, userId: string, app: App): Promise<boolean> {
-  if ((await rowOf(query, stick, userId, app))?.state !== "on") return false;
+  return (await rowOf(query, stick, userId, app))?.state === "on" && ownsBusinessOf(query, stick, userId);
+}
+
+/** Whether this person is an owner of the Stick's business now. */
+async function ownsBusinessOf(query: SqlQuery, stick: string, userId: string): Promise<boolean> {
   const [at] = (await query(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1 AND b."archivedAt" IS NULL`, [stick])) as Array<{ org: string }>;
   return at !== undefined && (await ownerName(query, at.org, userId)) !== undefined;
 }

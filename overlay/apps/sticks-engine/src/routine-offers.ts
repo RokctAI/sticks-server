@@ -1,26 +1,33 @@
-// A Stick offers the recurring work it could take on when the owner connects an app (queue item 298, Ray 2026-12-21).
-// Every few minutes plain code asks Pulsar which apps each space's owner has connected. When one turns connected, the
+// A Stick offers the recurring work it could take on when an owner connects an app (queue item 298, Ray 2026-12-21).
+// Every few minutes plain code asks Pulsar which apps each owner of a business has connected. When one turns connected, the
 // Sticks whose role can use it are each asked once to write up to two regular jobs to a memory note (one model turn
 // per Stick). Plain code turns the note into one card in that Stick's chat, with each time moved inside the Stick's
 // working hours. Nothing is scheduled before the owner's yes: Start makes the routines the owner left ticked, Not now
 // drops the offer. What the card shows is what is saved: the job's own words on the card become the routine's prompt.
 //
-// The first look at a space only writes down what is already connected, so apps connected long ago raise nothing. A
+// An app belongs to the person who connected it, so all of this goes by owner (item 827): the look, the card, which only
+// that owner sees and answers, and the routine, which opens the apps of whoever pressed Start (startedBy). A Stick made at
+// sign-up runs under a stand-in with no apps, so asking about the Stick's own user never found any in such a business.
+//
+// The first look at an owner only writes down what is already connected, so apps connected long ago raise nothing. A
 // space made in the last day is the exception: whatever its owner has connected by the first look counts as new.
 // An app is asked about again at most every REASK_DAYS, so a reconnect does not bring the same offer back.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { DAYS, type Day, type Hours } from "./duty.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 import { ROLE_END, ROLE_START } from "./role-training.js";
+import { APP_CONNECTIONS_TABLE_SQL, OFFERED_ROUTINES_TABLE_SQL, ROUTINE_OFFERS_TABLE_SQL } from "./routine-offers-tables.js";
 import { clearNote, type StickNotes } from "./stick-notes.js";
 
-/** The memory note a Stick writes its offer to, one per app, so two apps connected together never share a note. */
+/** The memory note a Stick writes its offer to, one per app and owner, so two connected together never share a note. */
 export const ROUTINE_OFFER_PREFIX = "routine-offer-";
-export const offerPath = (app: string) => `${ROUTINE_OFFER_PREFIX}${app}.md`;
+const ownerMark = (userId: string) => createHash("sha256").update(userId).digest("hex").slice(0, 10);
+export const offerPath = (app: string, userId: string) => `${ROUTINE_OFFER_PREFIX}${app}-${ownerMark(userId)}.md`;
 /** The most jobs one card offers. */
 export const MAX_JOBS = 2;
 /** The most Sticks asked when one app is connected, so one tap never fills every chat. */
@@ -32,27 +39,9 @@ const NEW_SPACE_MS = 24 * 60 * 60_000;
 const MAX_NAME = 60;
 const MAX_WHAT = 300;
 
-export const APP_CONNECTIONS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_app_connections (
-  space_id text NOT NULL,
-  app text NOT NULL,
-  connected boolean NOT NULL,
-  due boolean NOT NULL DEFAULT false,
-  asked_at timestamptz,
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (space_id, app)
-)`;
-export const ROUTINE_OFFERS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_routine_offers (
-  id text PRIMARY KEY,
-  bot_id text NOT NULL,
-  app text NOT NULL,
-  jobs jsonb NOT NULL,
-  timezone text NOT NULL,
-  decision text,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  answered_at timestamptz
-)`;
-
 export type Stick = { id: string; spaceId: string; userId: string };
+/** An owner of a business, by the name a Stick calls them. */
+export type OfferOwner = { userId: string; name: string };
 /** One regular job on a card: `what` is shown to the owner and is what the Stick is told to do. */
 export type Job = { name: string; days: Day[]; time: string; what: string };
 export type RoutineOffer = { id: string; botId: string; app: string; label: string; jobs: Job[]; at: string };
@@ -90,14 +79,14 @@ export type Candidate = Stick & { spawnKey: string | null; description: string |
 /**
  * The Sticks to ask about one app: those whose role suits it, oldest first, at most MAX_STICKS_PER_APP; when none does,
  * the space's lead. The platform's own Sticks (boards, market watch, lesson hosts, onboarding) are never asked, except
- * the owner's PA; nor is a Stick assigned to a person, whose regular work comes from that person. Pure; tested.
+ * this owner's own PA; nor is a Stick assigned to a person, whose regular work comes from that person. Pure; tested.
  */
-export function sticksFor(app: string, leadId: string, team: Candidate[]): Candidate[] {
+export function sticksFor(app: string, leadId: string, team: Candidate[], ownerId: string): Candidate[] {
   const open = team.filter((s) => {
     const key = s.spawnKey ?? "";
     if (s.id === leadId) return false;
     if (s.assigned || key.startsWith("lesson-host:")) return false;
-    return !key.startsWith("sticks-") || key.startsWith(OWNER_PA_SPAWN_PREFIX);
+    return !key.startsWith("sticks-") || (key.startsWith(OWNER_PA_SPAWN_PREFIX) && s.userId === ownerId);
   });
   const suited = open.filter((s) => SUITS[app]?.test(roleOf(s.description, s.instructions))).slice(0, MAX_STICKS_PER_APP);
   if (suited.length) return suited;
@@ -172,14 +161,16 @@ export function parseJobs(note: string, hours: Hours | null): Job[] {
 
 // ---- prompts --------------------------------------------------------------------------------------
 
-/** Asks one Stick for its offer. It only writes a note: no job is done and nothing is scheduled. Pure; tested. */
-export function offerPrompt(app: string, label: string, routines: string[]): string {
+/** Asks one Stick for its offer. It only writes a note: no job is done and nothing is scheduled. `owner` is named only
+ * when the business has more than one. Pure; tested. */
+export function offerPrompt(app: string, label: string, routines: string[], owner: { userId: string; called?: string }): string {
+  const who = owner.called ? `${owner.called}, one of the owners,` : "Your owner";
   return [
-    `Your owner has just connected ${label}, so you can use it from now on. Is there regular work in your role that you`,
-    `could take on with it, the kind worth doing again every day or every week? Pick at most ${MAX_JOBS} jobs that would save your`,
+    `${who} has just connected ${label}, so you can use it for them from now on. Is there regular work in your role that you`,
+    `could take on with it${owner.called ? `, for ${owner.called}` : ""}, the kind worth doing again every day or every week? Pick at most ${MAX_JOBS} jobs that would save your`,
     "owner real time in this business. Do not start any work now, schedule nothing yourself, and do not open the owner's",
     `messages or files for this. ${routines.length ? `You already do these, so do not offer them again: ${routines.join("; ")}.` : ""}`.trim(),
-    `Write the jobs to your memory note ${offerPath(app)}, one line each and nothing else in it, exactly like this:`,
+    `Write the jobs to your memory note ${offerPath(app, owner.userId)}, one line each and nothing else in it, exactly like this:`,
     "\n- short name | when | what you will do each time\n",
     "'when' is weekdays, daily, or days such as mon,thu, then a time as HH:MM inside your working hours, for example",
     `'weekdays 09:00'. The last part is one or two plain sentences, at most ${MAX_WHAT} characters, starting with 'I': your owner reads it on a card, and`,
@@ -208,16 +199,19 @@ export type OfferDeps = {
   /** The plugin apps, by id. */
   apps: string[];
   label: (app: string) => string;
-  /** Whether the lead's owner has this app connected and may use it; undefined when Pulsar does not say. */
-  connected: (lead: Stick, app: string) => Promise<boolean | undefined>;
+  /** The people who own the business of this Stick. */
+  owners: (lead: Stick) => Promise<OfferOwner[]>;
+  /** Whether this owner has this app connected and may use it; undefined when Pulsar does not say. */
+  connected: (lead: Stick, ownerId: string, app: string) => Promise<boolean | undefined>;
   startStick: (stick: Stick, prompt: string) => Promise<void>;
   /** The Stick's app list is read again at its next run, so it sees the app it was just asked about. */
   forget?: () => void;
 };
 
 async function ensureTables(query: SqlQuery): Promise<void> {
-  await query(APP_CONNECTIONS_TABLE_SQL, []);
-  await query(ROUTINE_OFFERS_TABLE_SQL, []);
+  await ensureTable(query, APP_CONNECTIONS_TABLE_SQL);
+  await ensureTable(query, ROUTINE_OFFERS_TABLE_SQL);
+  await ensureTable(query, OFFERED_ROUTINES_TABLE_SQL);
 }
 
 async function teamOf(query: SqlQuery, spaceId: string): Promise<Candidate[]> {
@@ -232,62 +226,80 @@ async function teamOf(query: SqlQuery, spaceId: string): Promise<Candidate[]> {
   return rows.map((r) => ({ ...r, assigned: assigned.has(r.id) }));
 }
 
-/** Notes which apps turned connected in each space and asks the Sticks they suit. Returns how many Sticks were asked. */
+/** Notes which apps turned connected for each owner and asks the Sticks they suit. Returns how many Sticks were asked. */
 export async function askOnConnect(deps: OfferDeps, now: Date = new Date()): Promise<number> {
   const { query } = deps;
   await ensureTables(query);
+  await query(`DELETE FROM sticks_offered_routines o WHERE NOT EXISTS (SELECT 1 FROM routines r WHERE r.id = o.routine_id)`, []);
   let asked = 0;
   for (const lead of await deps.leads()) {
-    const known = new Map(
-      ((await query(`SELECT app, connected, due, asked_at FROM sticks_app_connections WHERE space_id = $1`, [lead.spaceId])) as Array<{
-        app: string;
-        connected: boolean;
-        due: boolean;
-        asked_at: Date | string | null;
-      }>).map((r) => [r.app, r]),
-    );
-    const born = known.size
-      ? undefined
-      : ((await query(`SELECT "createdAt" AS at FROM spaces WHERE id = $1`, [lead.spaceId])) as Array<{ at: Date | string }>)[0]?.at;
-    const newSpace = born !== undefined && now.getTime() - new Date(born).getTime() < NEW_SPACE_MS;
-    for (const app of deps.apps) {
-      const is = await deps.connected(lead, app).catch(() => undefined);
-      if (is === undefined) continue;
-      const was = known.get(app);
-      const askedLately = was?.asked_at != null && now.getTime() - new Date(was.asked_at).getTime() < REASK_DAYS * 86_400_000;
-      const turnedOn = is && (was ? !was.connected : newSpace);
-      const due = is && !askedLately && (turnedOn || was?.due === true);
-      if (!was || was.connected !== is || was.due !== due) {
-        await query(
-          `INSERT INTO sticks_app_connections (space_id, app, connected, due, updated_at) VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (space_id, app) DO UPDATE SET connected = EXCLUDED.connected, due = EXCLUDED.due, updated_at = EXCLUDED.updated_at`,
-          [lead.spaceId, app, is, due, now],
-        );
-      }
-      // An offer that needs an app no longer connected could not be carried out: its card goes.
-      if (!is && was?.connected) {
-        await query(
-          `DELETE FROM sticks_routine_offers o USING bots b WHERE b.id = o.bot_id AND b."spaceId" = $1 AND o.app = $2 AND o.decision IS NULL`,
-          [lead.spaceId, app],
-        );
-      }
-      if (!due) continue;
-      const sticks = sticksFor(app, lead.id, await teamOf(query, lead.spaceId));
-      if (!sticks.length) continue;
-      // Marked before the runs start, so a failure never asks (and bills) the same Sticks again every pass.
-      await query(`UPDATE sticks_app_connections SET due = false, asked_at = $3 WHERE space_id = $1 AND app = $2`, [lead.spaceId, app, now]);
-      deps.forget?.();
-      for (const s of sticks) {
-        const routines = (await query(`SELECT name FROM routines WHERE "botId" = $1 AND active = true ORDER BY name LIMIT 20`, [s.id])) as Array<{ name: string }>;
-        await deps.startStick({ id: s.id, spaceId: s.spaceId, userId: s.userId }, offerPrompt(app, deps.label(app), routines.map((r) => r.name)));
-        asked++;
-      }
+    const owners = await deps.owners(lead);
+    // Somebody who owns the business no more: their open cards go, and what was written down of their apps.
+    const ids = owners.map((o) => o.userId);
+    await query(`DELETE FROM sticks_routine_offers o USING bots b WHERE b.id = o.bot_id AND b."spaceId" = $1 AND o.decision IS NULL AND NOT (o.user_id = ANY($2))`, [lead.spaceId, ids]);
+    await query(`DELETE FROM sticks_app_connections WHERE space_id = $1 AND NOT (user_id = ANY($2))`, [lead.spaceId, ids]);
+    for (const owner of owners) asked += await askForOwner(deps, lead, { userId: owner.userId, ...(owners.length > 1 ? { called: owner.name } : {}) }, now);
+  }
+  return asked;
+}
+
+async function askForOwner(deps: OfferDeps, lead: Stick, owner: { userId: string; called?: string }, now: Date): Promise<number> {
+  const { query } = deps;
+  const of = [lead.spaceId, owner.userId];
+  let asked = 0;
+  const known = new Map(
+    ((await query(`SELECT app, connected, due, asked_at FROM sticks_app_connections WHERE space_id = $1 AND user_id = $2`, of)) as Array<{
+      app: string;
+      connected: boolean;
+      due: boolean;
+      asked_at: Date | string | null;
+    }>).map((r) => [r.app, r]),
+  );
+  const born = known.size
+    ? undefined
+    : ((await query(`SELECT "createdAt" AS at FROM spaces WHERE id = $1`, [lead.spaceId])) as Array<{ at: Date | string }>)[0]?.at;
+  const newSpace = born !== undefined && now.getTime() - new Date(born).getTime() < NEW_SPACE_MS;
+  for (const app of deps.apps) {
+    const is = await deps.connected(lead, owner.userId, app).catch(() => undefined);
+    if (is === undefined) continue;
+    const was = known.get(app);
+    const askedLately = was?.asked_at != null && now.getTime() - new Date(was.asked_at).getTime() < REASK_DAYS * 86_400_000;
+    const turnedOn = is && (was ? !was.connected : newSpace);
+    const due = is && !askedLately && (turnedOn || was?.due === true);
+    if (!was || was.connected !== is || was.due !== due) {
+      await query(
+        `INSERT INTO sticks_app_connections (space_id, user_id, app, connected, due, updated_at) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (space_id, user_id, app) DO UPDATE SET connected = EXCLUDED.connected, due = EXCLUDED.due, updated_at = EXCLUDED.updated_at`,
+        [...of, app, is, due, now],
+      );
+    }
+    // An offer that needs an app no longer connected could not be carried out: its card goes.
+    if (!is && was?.connected) {
+      await query(
+        `DELETE FROM sticks_routine_offers o USING bots b WHERE b.id = o.bot_id AND b."spaceId" = $1 AND o.user_id = $2 AND o.app = $3 AND o.decision IS NULL`,
+        [...of, app],
+      );
+    }
+    if (!due) continue;
+    const sticks = sticksFor(app, lead.id, await teamOf(query, lead.spaceId), owner.userId);
+    if (!sticks.length) continue;
+    // Marked before the runs start, so a failure never asks (and bills) the same Sticks again every pass.
+    await query(`UPDATE sticks_app_connections SET due = false, asked_at = $4 WHERE space_id = $1 AND user_id = $2 AND app = $3`, [...of, app, now]);
+    deps.forget?.();
+    for (const s of sticks) {
+      // What it does for another owner may be offered to this one too.
+      const routines = (await query(
+        `SELECT name FROM routines r WHERE "botId" = $1 AND active = true AND NOT EXISTS (SELECT 1 FROM sticks_offered_routines o WHERE o.routine_id = r.id AND o.user_id <> $2) ORDER BY name LIMIT 20`,
+        [s.id, owner.userId],
+      )) as Array<{ name: string }>;
+      await deps.startStick({ id: s.id, spaceId: s.spaceId, userId: s.userId }, offerPrompt(app, deps.label(app), routines.map((r) => r.name), owner));
+      asked++;
     }
   }
   return asked;
 }
 
-/** Turns every filled offer note into one open card per Stick and app (a newer note replaces an open card). */
+/** Turns every filled offer note into one open card per Stick, app and owner (a newer note replaces an open card). */
 export async function collectRoutineOffers(
   query: SqlQuery,
   notes: Pick<StickNotes, "written">,
@@ -299,60 +311,61 @@ export async function collectRoutineOffers(
   let made = 0;
   for (const n of await notes.written({ startsWith: ROUTINE_OFFER_PREFIX })) {
     await clearNote(query, n, now);
-    const app = n.path.slice(ROUTINE_OFFER_PREFIX.length, -".md".length);
     const there = (await query(
-      `SELECT 1 FROM bots b JOIN sticks_app_connections c ON c.space_id = b."spaceId" WHERE b.id = $1 AND c.app = $2 AND c.connected LIMIT 1`,
-      [n.botId, app],
-    )) as unknown[];
-    if (!there.length) continue;
+      `SELECT c.app, c.user_id FROM bots b JOIN sticks_app_connections c ON c.space_id = b."spaceId" WHERE b.id = $1 AND c.connected`,
+      [n.botId],
+    )) as Array<{ app: string; user_id: string }>;
+    const of = there.find((c) => offerPath(c.app, c.user_id) === n.path);
+    if (!of) continue;
     const hours = await hoursOf(n.botId);
     const jobs = parseJobs(n.content, hours);
     if (!jobs.length) continue;
-    await query(`DELETE FROM sticks_routine_offers WHERE bot_id = $1 AND app = $2 AND decision IS NULL`, [n.botId, app]);
-    await query(`INSERT INTO sticks_routine_offers (id, bot_id, app, jobs, timezone, created_at) VALUES ($1, $2, $3, $4::jsonb, $5, $6)`, [
-      randomUUID(), n.botId, app, JSON.stringify(jobs), hours?.tz ?? timezone, now,
+    await query(`DELETE FROM sticks_routine_offers WHERE bot_id = $1 AND user_id = $2 AND app = $3 AND decision IS NULL`, [n.botId, of.user_id, of.app]);
+    await query(`INSERT INTO sticks_routine_offers (id, bot_id, user_id, app, jobs, timezone, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`, [
+      randomUUID(), n.botId, of.user_id, of.app, JSON.stringify(jobs), hours?.tz ?? timezone, now,
     ]);
     made++;
   }
   return made;
 }
 
-type OfferRow = { id: string; bot_id: string; app: string; jobs: Job[] | string; timezone: string; created_at: Date | string };
+type OfferRow = { id: string; bot_id: string; user_id: string; app: string; jobs: Job[] | string; timezone: string; created_at: Date | string };
 const jobsOf = (r: Pick<OfferRow, "jobs">): Job[] => (typeof r.jobs === "string" ? (JSON.parse(r.jobs) as Job[]) : r.jobs);
 
 const offerOf = (r: OfferRow, label: (app: string) => string): RoutineOffer => ({ id: r.id, botId: r.bot_id, app: r.app, label: label(r.app), jobs: jobsOf(r), at: new Date(r.created_at).toISOString() });
 
-/** The oldest open offer of one Stick, if any; the next one shows once it is answered. */
-export async function openRoutineOffer(query: SqlQuery, botId: string, label: (app: string) => string): Promise<RoutineOffer | null> {
+/** This owner's oldest open offer of one Stick, if any; the next one shows once it is answered. */
+export async function openRoutineOffer(query: SqlQuery, botId: string, userId: string, label: (app: string) => string): Promise<RoutineOffer | null> {
   await ensureTables(query);
   const rows = (await query(
-    `SELECT id, bot_id, app, jobs, timezone, created_at FROM sticks_routine_offers WHERE bot_id = $1 AND decision IS NULL ORDER BY created_at ASC, id ASC LIMIT 1`,
-    [botId],
+    `SELECT id, bot_id, user_id, app, jobs, timezone, created_at FROM sticks_routine_offers WHERE bot_id = $1 AND user_id = $2 AND decision IS NULL ORDER BY created_at ASC, id ASC LIMIT 1`,
+    [botId, userId],
   )) as OfferRow[];
   return rows[0] ? offerOf(rows[0], label) : null;
 }
 
-/** The oldest open offer of each Stick in a space, as `openRoutineOffer` gives it, the oldest first. */
-export async function openRoutineOffers(query: SqlQuery, spaceId: string, label: (app: string) => string): Promise<RoutineOffer[]> {
+/** This owner's oldest open offer of each Stick in a space, as `openRoutineOffer` gives it, the oldest first. */
+export async function openRoutineOffers(query: SqlQuery, spaceId: string, userId: string, label: (app: string) => string): Promise<RoutineOffer[]> {
   await ensureTables(query);
   const rows = (await query(
-    `SELECT DISTINCT ON (o.bot_id) o.id, o.bot_id, o.app, o.jobs, o.timezone, o.created_at FROM sticks_routine_offers o JOIN bots b ON b.id = o.bot_id
-      WHERE b."spaceId" = $1 AND b."archivedAt" IS NULL AND o.decision IS NULL ORDER BY o.bot_id, o.created_at ASC, o.id ASC`,
-    [spaceId],
+    `SELECT DISTINCT ON (o.bot_id) o.id, o.bot_id, o.user_id, o.app, o.jobs, o.timezone, o.created_at FROM sticks_routine_offers o JOIN bots b ON b.id = o.bot_id
+      WHERE b."spaceId" = $1 AND b."archivedAt" IS NULL AND o.user_id = $2 AND o.decision IS NULL ORDER BY o.bot_id, o.created_at ASC, o.id ASC`,
+    [spaceId, userId],
   )) as OfferRow[];
   return rows.map((r) => offerOf(r, label)).sort((a, b) => a.at.localeCompare(b.at));
 }
 
-/** Which Stick an offer belongs to, for the route's ownership check. */
-export async function routineOfferBot(query: SqlQuery, id: string): Promise<string | null> {
+/** Which Stick this owner's offer belongs to, for the route's ownership check. Null when the offer is not theirs. */
+export async function routineOfferBot(query: SqlQuery, id: string, userId: string): Promise<string | null> {
   await ensureTables(query);
-  const rows = (await query(`SELECT bot_id FROM sticks_routine_offers WHERE id = $1`, [id])) as Array<{ bot_id: string }>;
+  const rows = (await query(`SELECT bot_id FROM sticks_routine_offers WHERE id = $1 AND user_id = $2`, [id, userId])) as Array<{ bot_id: string }>;
   return rows[0]?.bot_id ?? null;
 }
 
 /**
  * The owner's answer: "start" with the positions of the jobs left ticked, or "not_now". Start makes one routine per
- * job, unless the Stick already has one of that name. A repeat answer changes nothing.
+ * job, unless the Stick already has one of that name that is not another owner's. The routine is the Stick's own; whose
+ * apps it opens is written down beside it. A repeat answer changes nothing.
  */
 export async function answerRoutineOffer(
   query: SqlQuery,
@@ -369,7 +382,7 @@ export async function answerRoutineOffer(
   await ensureTables(query);
   const rows = (await query(
     `UPDATE sticks_routine_offers SET decision = $2, answered_at = $3 WHERE id = $1 AND decision IS NULL
-     RETURNING id, bot_id, app, jobs, timezone, created_at`,
+     RETURNING id, bot_id, user_id, app, jobs, timezone, created_at`,
     [id, decision, now],
   )) as OfferRow[];
   const r = rows[0];
@@ -379,15 +392,21 @@ export async function answerRoutineOffer(
     const bot = ((await query(`SELECT "spaceId", "userId" FROM bots WHERE id = $1 AND "archivedAt" IS NULL`, [r.bot_id])) as Array<{ spaceId: string; userId: string }>)[0];
     if (!bot) return { ok: true, started };
     for (const job of jobsOf(r).filter((_, i) => ticked!.has(i))) {
-      const same = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [r.bot_id, job.name])) as unknown[];
+      const same = (await query(
+        `SELECT id FROM routines r WHERE "botId" = $1 AND name = $2 AND NOT EXISTS (SELECT 1 FROM sticks_offered_routines o WHERE o.routine_id = r.id AND o.user_id <> $3) LIMIT 1`,
+        [r.bot_id, job.name, r.user_id],
+      )) as unknown[];
       if (same.length) continue;
       const cron = cronOf(job);
       const next = nextCronDate(cron, now, r.timezone);
       const routineId = randomUUID();
+      const prompt = routinePrompt(job, label(r.app));
+      // Written first: a routine never exists without the owner it runs for.
+      await query(`INSERT INTO sticks_offered_routines (routine_id, bot_id, user_id, prompt) VALUES ($1, $2, $3, $4)`, [routineId, r.bot_id, r.user_id, prompt]);
       await query(
         `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-        [routineId, bot.spaceId, r.bot_id, bot.userId, job.name, routinePrompt(job, label(r.app)), [cron], r.timezone, next, now],
+        [routineId, bot.spaceId, r.bot_id, bot.userId, job.name, prompt, [cron], r.timezone, next, now],
       );
       await wake(routineId, next);
       started++;

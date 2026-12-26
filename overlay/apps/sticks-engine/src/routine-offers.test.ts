@@ -16,27 +16,29 @@ describe("regular work a Stick offers when an app is connected (queue item 298)"
     const books = stick("books", "Bookkeeper");
     const maker = stick("maker", "Warehouse packer");
     const team = [chief, care, books, maker];
-    expect(sticksFor("gmail", "chief", team).map((s) => s.id)).toEqual(["care", "books"]);
-    expect(sticksFor("xero", "chief", team).map((s) => s.id)).toEqual(["books"]);
-    expect(sticksFor("whatsapp", "chief", team).map((s) => s.id)).toEqual(["care"]);
-    expect(sticksFor("slack", "chief", team).map((s) => s.id)).toEqual(["chief"]);
-    expect(sticksFor("an-app-nobody-listed", "chief", team).map((s) => s.id)).toEqual(["chief"]);
+    expect(sticksFor("gmail", "chief", team, "u1").map((s) => s.id)).toEqual(["care", "books"]);
+    expect(sticksFor("xero", "chief", team, "u1").map((s) => s.id)).toEqual(["books"]);
+    expect(sticksFor("whatsapp", "chief", team, "u1").map((s) => s.id)).toEqual(["care"]);
+    expect(sticksFor("slack", "chief", team, "u1").map((s) => s.id)).toEqual(["chief"]);
+    expect(sticksFor("an-app-nobody-listed", "chief", team, "u1").map((s) => s.id)).toEqual(["chief"]);
   });
 
   it("asks at most three, never the platform's own Sticks or one assigned to a person, but does ask the owner's PA", () => {
     const chief = stick("chief", "Chief of staff");
     const many = ["a", "b", "c", "d"].map((id) => stick(id, "Sales"));
-    expect(sticksFor("gmail", "chief", [chief, ...many]).map((s) => s.id)).toEqual(["a", "b", "c"]);
+    expect(sticksFor("gmail", "chief", [chief, ...many], "u1").map((s) => s.id)).toEqual(["a", "b", "c"]);
     const own = [
       stick("watch", "Marketing", { spawnKey: "sticks-market-watch:s1" }),
       stick("junior", "Sales", { assigned: true }),
       stick("pa", "PA", { spawnKey: "sticks-owner-pa:s1" }),
     ];
-    expect(sticksFor("gmail", "chief", [chief, ...own]).map((s) => s.id)).toEqual(["pa"]);
+    expect(sticksFor("gmail", "chief", [chief, ...own], "u1").map((s) => s.id)).toEqual(["pa"]);
+    // Another owner's app is not for this owner's PA.
+    expect(sticksFor("gmail", "chief", [chief, ...own], "u2").map((s) => s.id)).toEqual(["chief"]);
   });
 
   it("waits while the lead is still the onboarding Stick", () => {
-    expect(sticksFor("gmail", "o", [stick("o", "Onboarding", { spawnKey: "sticks-onboarding:acme" })])).toEqual([]);
+    expect(sticksFor("gmail", "o", [stick("o", "Onboarding", { spawnKey: "sticks-onboarding:acme" })], "u1")).toEqual([]);
   });
 
   it("reads the role from the description's first line and the training block, not from the purpose under it", () => {
@@ -88,8 +90,12 @@ describe("regular work a Stick offers when an app is connected (queue item 298)"
   });
 
   it("the ask starts no work, and the routine carries the owner's words and what their yes does not cover", () => {
-    const ask = offerPrompt("gmail", "Gmail", ["Morning brief"]);
-    expect(ask).toContain(offerPath("gmail"));
+    const ask = offerPrompt("gmail", "Gmail", ["Morning brief"], { userId: "u1" });
+    expect(ask).toContain(offerPath("gmail", "u1"));
+    expect(ask).toMatch(/^Your owner has just connected Gmail/);
+    // With more than one owner the Stick is told whose app it is, and each has a note of their own.
+    expect(offerPrompt("gmail", "Gmail", [], { userId: "u2", called: "Ann" })).toMatch(/^Ann, one of the owners, has just connected Gmail/);
+    expect(offerPath("gmail", "u2")).not.toBe(offerPath("gmail", "u1"));
     expect(ask).toContain("schedule nothing yourself");
     expect(ask).toContain("Morning brief");
     const run = routinePrompt({ name: "Client enquiries", days: ["mon"], time: "09:00", what: "I answer new client emails." }, "Gmail");
