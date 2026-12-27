@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type AskedRun, type AskerDeps, askerOfRun, pulsarNameFor, sendableName } from "./asker.js";
+import { BY_ITSELF } from "./run-from.js";
 
 const ANN = "acme/ann@acme.co";
 const BEN = "acme/ben@acme.co";
@@ -100,6 +101,20 @@ describe("who asked for a run (agent queue item 393)", () => {
     expect(await after(run("b", { trigger: "messaging" }))).toEqual({ userId: ANN });
     expect(await after(run("b", { trigger: "routine", routineId: "brief" }))).toEqual({ userId: ANN, routineId: "brief" });
     expect(await askerOfRun(deps([pushed], {}, 1, { p: "gone" }), "sam", "p", false)).toBeUndefined();
+  });
+});
+
+describe("a run the engine starts by itself (agent queue item 1154)", () => {
+  it("is nobody's ask, nor is a helper of it, a Stick it writes to, a ticket it writes or a push after it", async () => {
+    const board = run("board", { trigger: "follow_up", sourceMessageId: null });
+    const helper = run("helper", { trigger: "helper", delegatedFromRunId: "board", sourceMessageId: null });
+    const told = run("told", { botId: "lebo", trigger: "bot_message", sourceMessageId: "to-lebo" });
+    const ticket = run("ticket", { trigger: "tickets", sourceMessageId: null });
+    const pushed = run("pushed", { trigger: "follow_up", sourceMessageId: null });
+    const all = deps([board, helper, told, ticket, pushed], { "to-lebo": "board" }, 1, { board: BY_ITSELF, ticket: "board", pushed: BY_ITSELF });
+    for (const [stick, id] of [["sam", "board"], ["sam", "helper"], ["lebo", "told"], ["sam", "ticket"], ["sam", "pushed"]] as const) {
+      expect(await askerOfRun(all, stick, id, false), id).toEqual({ userId: ANN, unasked: true });
+    }
   });
 });
 

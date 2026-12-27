@@ -189,7 +189,8 @@ export type TenderAskDeps = {
   /** Takes an open card out of its chat, unanswered, and ends its waiting run. */
   withdrawAsk: (a: PostedAsk) => Promise<void>;
   /** Starts the Stick (a normal queued run) with this prompt. */
-  startStick: (lead: Lead, prompt: string) => Promise<void>;
+  /** Starts a run of a Stick. `asked`: on a person's own yes (tender-ask-store.ts). */
+  startStick: (lead: Lead, prompt: string, asked?: boolean) => Promise<void>;
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -500,7 +501,7 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
   // or the app drops the "You accepted this opportunity" card and the owner cannot tell which offer the Stick is answering.
   if (answer === "accept") {
     try {
-      await deps.startStick(lead, acceptedPrompt(ask.kind, got.project ?? got));
+      await deps.startStick(lead, acceptedPrompt(ask.kind, got.project ?? got), true);
     } catch (error) {
       console.error("tender accept: the Stick did not start after the answer was saved", { bot: ask.bot_id, kind: ask.kind, error: String(error) });
     }
@@ -547,7 +548,7 @@ async function answerEquity(deps: TenderAskDeps, ask: { bot_id: string; slug: st
   if (answer !== "accept") return;
   try {
     // Switched off since, or Pulsar could not say: then nothing starts, and the owner reads why.
-    if (got?.status === "accepted") await deps.startStick(lead, equityPrompt(got.project));
+    if (got?.status === "accepted") await deps.startStick(lead, equityPrompt(got.project), true);
     else await deps.postNote(lead, "I haven't started on investors: \"Open to investors\" is off, or I couldn't check it. Switch it on in Tenders and grants if you want me to.");
   } catch (error) {
     console.error("investor yes: the Stick did not start after the answer was saved", { bot: ask.bot_id, error: String(error) });
@@ -643,7 +644,7 @@ export async function planAccepted(deps: TenderAskDeps): Promise<number> {
         if (!mine.length) continue;
         one = true;
         try {
-          await deps.startStick(chief, `${NOT_PLANNED_YET} ${acceptedPrompt(kind, brief)}`);
+          await deps.startStick(chief, `${NOT_PLANNED_YET} ${acceptedPrompt(kind, brief)}`, true);
           started++;
         } catch (error) {
           await deps.query(`UPDATE sticks_tender_planned SET started_at = NULL WHERE org_id = $1 AND kind = $2 AND slug = $3`, key);

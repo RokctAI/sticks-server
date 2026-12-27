@@ -8,6 +8,7 @@ import { notifyRealtime } from "../../../packages/db/src/threads/event-stream.ts
 import { appendEventInTransaction } from "../../../packages/db/src/threads/events.ts";
 import { changeMessageBlocks, storedMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
 import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
+import { BY_ITSELF_SQL } from "./run-from.js";
 import { TENDER_ACTIONS, type Lead, type PostedAsk, type TenderDetails } from "./tender-asks.js";
 
 // Rakazo's run trigger is a closed enum (threads/get fails "Output validation failed" on any other value), so a card
@@ -123,7 +124,11 @@ export function tenderAskStore(deps: Deps) {
       });
       if (seq !== undefined) await notifyRealtime(realtime, run.threadId, seq);
     },
-    startStick: async (lead: Lead, prompt: string) => {
+    /**
+     * Starts a run of a Stick, with no card and no wait. `asked`: a person asked for it, or pressed a button that starts
+     * it, so it opens what they connected. Without it nobody did, and it opens no mail (mailbox-check.ts callerFor).
+     */
+    startStick: async (lead: Lead, prompt: string, asked = false) => {
       const threadId = await threadOf(prisma, lead.id);
       if (!threadId) return;
       const runId = await prisma.$transaction(async (tx) => {
@@ -132,6 +137,7 @@ export function tenderAskStore(deps: Deps) {
           data: { spaceId: lead.spaceId, botId: lead.id, threadId, taskId: task.id, userId: lead.userId, status: "queued", trigger: "follow_up" },
           select: { id: true },
         });
+        if (!asked) await tx.$executeRawUnsafe(BY_ITSELF_SQL, run.id);
         return run.id;
       });
       await deps.enqueue(runId);

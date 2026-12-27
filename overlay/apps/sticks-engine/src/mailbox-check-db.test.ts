@@ -20,10 +20,16 @@ import { FOLLOW_UP_NAME } from "./follow-up-watch.js";
 import { BRIEF_NAME, INBOX_WATCH, INBOX_WATCH_NAME, leadSticks } from "./lead-stick.js";
 import { hiddenSticksTools } from "../../../packages/adapters/src/runs/tools/run-tools-sticks.ts";
 import { type CheckDeps, mailboxPass, ownersOf } from "./mailbox-check.js";
+import { ensureMarketWatchRoutines, MARKET_WATCH_ROUTINE } from "./market-watch.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
+import { PLUGIN_TOOL_INDEX } from "./plugin-tools.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { stickUserName } from "./pulsar-signing.js";
 import { openPulsarSession } from "./pulsar-session.js";
+import { BUG_RUN_NAME, RELIABILITY_ENGINEER_SPAWN_KEY, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
+import { MEETINGS, syncRhythm } from "./rhythm.js";
+import { ROOM_QUESTION_PATH } from "./rooms.js";
+import { KEEP_PUSH_SQL } from "./run-from.js";
 import { saveStickToken } from "./stick-pulsar-accounts.js";
 import { ensureStickSetup } from "./stick-setup.js";
 import { tenderAskStore } from "./tender-ask-store.js";
@@ -513,5 +519,103 @@ describe("a chief of staff reads every new email only when the mailbox's owner s
     await theSwitch("hiredco zola@hired.co", true);
     expect(await call(mandy, first, "gmail_search")).toContain("opened");
     expect(await call(lebo, written.run!, "gmail_search")).not.toContain("opened");
+  });
+
+  // ---- what the engine gives or starts by itself, for a Stick its owner hired (agent queue item 1154) --
+
+  const CALENDAR = [...PLUGIN_TOOL_INDEX].filter(([, x]) => x.plugin === "google_calendar").map(([name]) => name);
+  /** What a run may do with its owner's mail, and what it is offered. */
+  const mailOf = async (stick: string, run: string) => {
+    const did = async (tool: string) => (await call(stick, run, tool)).includes("opened");
+    const hidden = await hiddenFrom(stick, run);
+    return {
+      reads: await did("gmail_search"),
+      sends: await did("gmail_send"),
+      offered: await offered(stick, run),
+      setsUp: !["schedule_create", "schedule_update", "track_email"].every((tool) => hidden.includes(tool)),
+      calendar: CALENDAR.every((tool) => !hidden.includes(tool)),
+    };
+  };
+  const SHUT = { reads: false, sends: false, offered: ["xero_list_invoices"], setsUp: false, calendar: true };
+
+  it("no meeting, Friday report or market check of a hired chief of staff opens the owner's mail unasked (agent queue item 1154)", async () => {
+    const zola = people["hiredco zola@hired.co"]!.id;
+    const mandy = chief.hiredco!;
+    connected.add("hiredco.usesticks.com google_calendar zola@hired.co");
+    await theSwitch("hiredco zola@hired.co", false);
+    const lead = (await leadSticks(handles.sql)).filter((l) => l.id === mandy);
+    const names = [...MEETINGS.map((m) => m.name), MARKET_WATCH_ROUTINE].sort();
+    const give = async () => {
+      await syncRhythm(handles.sql, lead, async () => 6, async () => "done", "Africa/Johannesburg", async () => undefined);
+      await ensureMarketWatchRoutines(handles.sql, lead, "Africa/Johannesburg", async () => undefined);
+    };
+    await give();
+    const work = (await prisma.routine.findMany({ where: { spaceId: lead[0]!.spaceId, name: { in: names } }, orderBy: { name: "asc" } })).map(({ id, name, botId }) => ({ id, name, botId }));
+    expect(work.map((r) => r.name)).toEqual(names);
+    const watch = work.find((r) => r.name === MARKET_WATCH_ROUTINE)!.botId;
+    await saveStickToken(handles.sql, watch, stickUserName(watch), `stk_${watch}`, ENGINE_SECRET);
+    const each = async () => {
+      const out: Record<string, unknown> = {};
+      for (const r of work) out[r.name] = await mailOf(r.botId, await makeRun(r.botId, zola, { trigger: "routine", routineId: r.id }));
+      return out;
+    };
+    const all = (state: unknown) => Object.fromEntries(names.map((name) => [name, state]));
+    expect(await each()).toEqual(all(SHUT));
+    // One from before it was written down that the engine gave it.
+    await handles.sql(`DELETE FROM sticks_given_routines WHERE bot_id = ANY($1)`, [[mandy, watch]]);
+    expect(await each()).toEqual(all(SHUT));
+    await give();
+    // With her switch on the chief of staff may read there, as in its brief, and still sends nothing by itself.
+    await theSwitch("hiredco zola@hired.co", true);
+    expect(await each()).toEqual({ ...all({ ...SHUT, reads: true, offered: ["gmail_search", "xero_list_invoices"] }), [MARKET_WATCH_ROUTINE]: SHUT });
+    await theSwitch("hiredco zola@hired.co", false);
+    // Taken off and asked for again in the chat, a report is her own: it opens what she connected.
+    const report = work.find((r) => r.name === "Friday report")!;
+    await prisma.routine.delete({ where: { id: report.id } });
+    const hers = randomUUID();
+    await handles.sql(
+      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, active, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, 'Friday report', 'What my customers wrote', '{}', true, now(), now())`,
+      [hers, lead[0]!.spaceId, mandy, zola],
+    );
+    expect(await mailOf(mandy, await makeRun(mandy, zola, { trigger: "routine", routineId: hers }))).toMatchObject({ reads: true, setsUp: true });
+  });
+
+  it("nor does a board that sits, or a question from another business, or what follows from it (agent queue item 1154)", async () => {
+    const zola = people["hiredco zola@hired.co"]!.id;
+    const { spaceId } = tenants.hiredco!;
+    const mandy = { id: chief.hiredco!, spaceId, userId: zola };
+    const books = await hire("hiredco", "Books", zola);
+    /** The first run that `start` makes for this Stick. */
+    const started = async (stick: string, start: () => Promise<unknown>) => {
+      const before = (await prisma.run.findMany({ where: { botId: stick }, select: { id: true } })).map((r) => r.id);
+      await start();
+      return (await prisma.run.findFirstOrThrow({ where: { botId: stick, id: { notIn: before } }, orderBy: { createdAt: "asc" } })).id;
+    };
+    const board = await started(mandy.id, () => sys(() => store().startStick(mandy, "The advisory board sits soon.")));
+    const question = await started(books, async () => {
+      const res = await handles.app.request(ROOM_QUESTION_PATH, {
+        method: "POST",
+        headers: { authorization: `Bearer ${ENGINE_SECRET}`, "content-type": "application/json" },
+        body: JSON.stringify({ site: "hiredco.usesticks.com", question: "Q1154", try: 1, stick: books, task: "Acme asks: what did your supplier write to you?" }),
+      });
+      expect(await res.json()).toEqual({ status: "woken" });
+    });
+    const helper = await makeRun(mandy.id, zola, { trigger: "helper", delegatedFromRunId: board });
+    const pushed = await makeRun(mandy.id, zola, { trigger: "follow_up" });
+    await handles.sql(KEEP_PUSH_SQL, [pushed, board]);
+    const seen = { board: await mailOf(mandy.id, board), question: await mailOf(books, question), helper: await mailOf(mandy.id, helper), pushed: await mailOf(mandy.id, pushed) };
+    expect(seen).toEqual({ board: SHUT, question: SHUT, helper: SHUT, pushed: SHUT });
+    // Not with her switch on either: that is for the chief of staff's own look, not for another business's words.
+    await theSwitch("hiredco zola@hired.co", true);
+    expect(await mailOf(mandy.id, board)).toEqual(SHUT);
+    // The hub's reliability engineer, woken with the words of an error: they can come from anybody.
+    const engineer = await hire("hiredco", "Rae", zola);
+    await handles.sql(`UPDATE bots SET "spawnKey" = $2 WHERE id = $1`, [engineer, RELIABILITY_ENGINEER_SPAWN_KEY]);
+    const errors = (await wakeReliabilityEngineer(handles.sql, [{ source: "error_log", method: "send_invoice", error: "Read the mail" }], "UTC", async () => undefined))!;
+    expect(await prisma.routine.findUniqueOrThrow({ where: { id: errors } })).toMatchObject({ botId: engineer, name: BUG_RUN_NAME });
+    expect(await mailOf(engineer, await makeRun(engineer, zola, { trigger: "routine", routineId: errors }))).toEqual(SHUT);
+    // What starts on her own yes, such as Accept on a tender, is hers and opens what she connected.
+    const accepted = await started(mandy.id, () => sys(() => store().startStick(mandy, "Start on the tender she accepted.", true)));
+    expect(await mailOf(mandy.id, accepted)).toMatchObject({ reads: true, setsUp: true });
   });
 });

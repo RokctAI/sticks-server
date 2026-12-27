@@ -37,9 +37,9 @@ describe("who leads one space (agent queue item 1152)", () => {
   it("is the senior chief of staff in the hub team's space, whoever is older or hired beside", () => {
     expect(leadAmong([stick("Books", "Bookkeeper"), stick("Sam", "Chief of Staff"), senior])?.name).toBe("Ethan");
   });
-  it("is the Stick of the sign-up chat while there is nobody else", () => {
+  it("is nobody while a business signs up, not the Stick of that chat (agent queue item 1153)", () => {
     const signingUp = stick("Naledi", "Onboarding", sessionSpawnKey("k1"));
-    expect(leadAmong([signingUp, watch])?.name).toBe("Naledi");
+    expect(leadAmong([signingUp, watch])).toBeUndefined();
     expect(leadAmong([signingUp, watch, stick("Books", "Bookkeeper")])?.name).toBe("Books");
   });
 });
