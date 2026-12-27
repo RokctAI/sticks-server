@@ -40,3 +40,13 @@ export const JOB_FEEDBACK_OPENED_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_
   by_person text NOT NULL,
   at timestamptz NOT NULL DEFAULT now()
 )`;
+
+/** SQL: the name in an engine user id, "acme/ann@shop.example" or "acme/#1/ann@shop.example", as `personKey` (job-feedback.ts) keeps it. */
+const NAME_IN = `lower(regexp_replace(u.id, '^.*/', ''))`;
+
+/**
+ * SQL: the card's turns (sticks_job_feedback_asks, kept by email) of the accounts `whose` picks from "user" u, but not of
+ * somebody who still has an account in another business.
+ */
+export const askedSql = (whose: string) => `EXISTS (SELECT 1 FROM "user" u WHERE (${whose}) AND person IN (${NAME_IN}, u.id))
+  AND NOT EXISTS (SELECT 1 FROM "user" u WHERE NOT (${whose}) AND u.email NOT LIKE '%@deleted.sticks.invalid' AND person IN (${NAME_IN}, lower(u.email)))`;

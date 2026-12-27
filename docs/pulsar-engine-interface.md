@@ -70,6 +70,12 @@ this: a business is a tenant keyed by its own address, exactly as before. What P
   Sticks, chats and team space. In any other business, and for any other platform administrator, the token names the
   email (core `pulsar.engine_registration`). Tested in `platform-owner-switch-db.test.ts`.
 
+- **A business that leaves:** `POST /internal/tenants/leave` with the engine secret. `{site}` when it is switched off:
+  its Sticks stop and its people are signed out, nothing is erased. `{site, keep_days}` once Pulsar has erased its rows:
+  after that many days (0: now) its Sticks, chats, memories, shared app connections, people and tenant row are erased.
+  The answer is `{erase_at, erased}`; 404 `{error: "unknown site"}` when the engine has no such business; 403 for the
+  platform's own. It may be sent again (`tenant-leave.ts`, core `pulsar.business_leaving`).
+
 Tested in `pulsar-front.test.ts` ("one Pulsar site for every business").
 
 ## 2. Roles (task 9)

@@ -4,6 +4,7 @@ import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
 import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
 import { FORGET_EVERY_MS, forgetGoneChats } from "./chat-memory-forget.js";
+import { forgetChatRest, REST_EVERY_MS, restMode } from "./chat-rest.js";
 import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { gatewayAnswer } from "./pulsar-answer.js";
 import { requesterHeaders } from "./pulsar-signing.js";
@@ -78,6 +79,7 @@ import {
 } from "./mail-tracking.js";
 import { incoming as gmailIncoming } from "./plugins/gmail.js";
 import { AssignError, clearAssignment, clearAssignmentsOf, listAssignments, saveAssignment } from "./assigned-people.js";
+import { eraseDueTenants, keepDays, LEAVING_TABLE_SQL, type LeaveHooks, LeaveRefused, LeaveUnknownSite, tenantLeaves } from "./tenant-leave.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
@@ -222,6 +224,7 @@ import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/
 import { type RunFinishedEvent, runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
 import { sticksRoutineReads } from "../../../packages/db/src/threads/messages.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { cancelPausedSpaceRuns, setSpacePaused } from "../../../packages/db/src/spaces/space-pause.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { HELPER_LOOK_EVERY_MS, HelperWait } from "./helper-wait.js";
@@ -759,6 +762,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     setInterval(forgetGone, FORGET_EVERY_MS).unref();
   }
 
+  // What our own tables keep of a chat goes with it too (chat-rest.ts, agent queue item 1098 (c)). The first look comes at
+  // once: it writes down since when, and leaves alone what was stored before.
+  const chatRest = restMode(env);
+  const restLook = () =>
+    void forgetChatRest(sql, chatRest)
+      .then((gone) => {
+        if (Object.keys(gone).length > 0) logger.info("what was left of deleted or emptied chats is gone", gone as never);
+      })
+      .catch((error) => logger.error("the look for what is left of chats failed", error));
+  restLook();
+  setInterval(restLook, REST_EVERY_MS).unref();
+
   // Settings from Pulsar (brief task 11): stored settings first, then a pull from STICKS_SETTINGS_URL when set.
   // A failed pull keeps the stored settings. Pulsar also pushes changes to POST /internal/settings.
   const settings = new SettingsStore(sql);
@@ -1112,6 +1127,48 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json(result);
     } catch (e) {
       if (e instanceof AccountDeleteRefused) return c.json({ error: e.message }, 403);
+      throw e;
+    }
+  });
+
+  // A business that leaves (tenant-leave.ts): its Pulsar posts {site} when it is switched off and {site, keep_days} once
+  // its rows are gone; what the engine holds for it is erased after those days.
+  await ownerSql(LEAVING_TABLE_SQL);
+  const leaveHooks: LeaveHooks = {
+    pause: (spaceId) =>
+      runAsSystem("sticks business left", async () => {
+        await setSpacePaused(handles.prisma, spaceId, true);
+        // Nobody of the business is signed in any more, so there is no open chat to tell.
+        await cancelPausedSpaceRuns(handles.prisma, { notify: async () => {} }, spaceId);
+      }),
+    deleteOrganization: handles.deleteOrganization,
+  };
+  let erasing: Promise<unknown> | undefined; // one at a time
+  const eraseLeavers = () =>
+    (erasing ??= eraseDueTenants(sql, leaveHooks)
+      .then((done) => {
+        if (done.erased.length) console.log(JSON.stringify({ msg: "businesses that left were erased", sites: done.erased }));
+      })
+      .catch((error) => logger.error("erasing a business that left failed", error))
+      .finally(() => {
+        erasing = undefined;
+      }));
+  const leaversTimer = setInterval(() => void eraseLeavers(), 60 * 60_000);
+  leaversTimer.unref();
+  handles.app.post("/internal/tenants/leave", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
+    if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; keep_days?: unknown };
+    if (typeof body.site !== "string" || !body.site) return c.json({ error: "site required" }, 400);
+    try {
+      const days = keepDays(body.keep_days);
+      const out = await tenantLeaves(sql, body.site, days, leaveHooks);
+      if (days === 0) void eraseLeavers();
+      return c.json(out);
+    } catch (e) {
+      if (e instanceof LeaveUnknownSite) return c.json({ error: e.message }, 404);
+      if (e instanceof LeaveRefused) return c.json({ error: e.message }, 403);
       throw e;
     }
   });
@@ -4454,6 +4511,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       clearInterval(defaultsTimer);
       clearInterval(briefTimer);
       clearInterval(waitsTimer);
+      clearInterval(leaversTimer);
       clearInterval(pruneJobsTimer);
       clearTimeout(routineCheckFirst);
       clearInterval(routineCheckTimer);

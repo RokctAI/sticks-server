@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { pulsarNameFor } from "./asker.js";
 import { roleFor, wordsLock } from "./corrections.js";
 import {
-  JOB_FEEDBACK_ASKS_TABLE_SQL, JOB_FEEDBACK_OPENED_TABLE_SQL, JOB_FEEDBACK_STAFF_TABLE_SQL, JOB_FEEDBACK_TABLE_SQL,
+  askedSql, JOB_FEEDBACK_ASKS_TABLE_SQL, JOB_FEEDBACK_OPENED_TABLE_SQL, JOB_FEEDBACK_STAFF_TABLE_SQL, JOB_FEEDBACK_TABLE_SQL,
 } from "./job-feedback-tables.js";
 import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
@@ -272,10 +272,11 @@ export async function eraseOldChats(query: SqlQuery, now: Date = new Date()): Pr
   await query(`UPDATE sticks_job_feedback SET ${EMPTY} WHERE user_id IS NOT NULL AND at <= $1`, [new Date(now.getTime() - KEEP_DAYS * DAY_MS)]);
 }
 
-/** A deleted account takes along what it sent. */
+/** A deleted account takes along what it sent, and when it was last asked. */
 export async function forgetSender(query: SqlQuery, userId: string): Promise<void> {
   await ensureTables(query);
   await query(`UPDATE sticks_job_feedback SET ${EMPTY} WHERE user_id = $1`, [userId]);
+  await query(`DELETE FROM sticks_job_feedback_asks WHERE ${askedSql("u.id = $1")}`, [userId]);
 }
 
 // ---- the owner's switch ----------------------------------------------------------------------------------------
