@@ -129,6 +129,7 @@ import {
   type ExampleDeps,
 } from "./run-examples.js";
 import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
+import { sticksStepLooks } from "../../../packages/adapters/src/runs/tools/run-tools.ts";
 import { sticksRunLimits } from "../../../packages/adapters/src/runs/turn/sticks-run-limits.ts";
 import { parseProfileLimits, parseProfileRules, profileFor, runLimitsFor, threadProfile } from "./model-profile.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
@@ -913,6 +914,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     holds: secondLookHolds,
     hard: hardSteps,
   };
+  // What a run does itself, without the engine's tools (an email from a Stick's own address, an app of another maker),
+  // gets the same look (patch 0136).
+  sticksStepLooks.push(async ({ stick, thread, tool, args, app }) => {
+    const look = await secondLook(secondLookDeps, { stick, thread, tool, args, ...(app ? { app } : {}) });
+    return look.ok ? undefined : look.reply;
+  });
 
   let codeJobs: CodeJobs | undefined;
   if (runCredits) {
