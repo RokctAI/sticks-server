@@ -44,6 +44,7 @@ import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
 import { ensureMorningBrief, leadSticks, moveInboxWatches } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
+import { briefWeatherForRun } from "./brief-weather.js";
 import { businessChiefs } from "./business-chiefs.js";
 import { companyName, ensureSpaceNames } from "./company-name.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
@@ -2985,6 +2986,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           startStick: (lead, prompt, asked) => tenderSys(() => store.startStick(lead, prompt, asked)),
         };
         askAnswerHooks.push((input) => answerTenderAsk(tenderDeps, input));
+        // The weather line of the morning brief (brief-weather.ts, agent queue item 895): plain code reads today's weather
+        // from Pulsar and the morning run of the senior chief of staff (else the business's chief) gets it as a note.
+        sticksRunNotes.push((r) =>
+          briefWeatherForRun(
+            { query: sql, isChief: async (botId) => (await businessChiefs(sql)).some((c) => c.id === botId), pulsar: (botId, cmd, payload) => tenderPulsar(botId, cmd, payload) },
+            r,
+          ),
+        );
         askInvestors = (stick, need) => suggestEquity(tenderDeps, stick, need);
         const look = () => {
           const local = new Date(Date.now() + offset * 60_000);
