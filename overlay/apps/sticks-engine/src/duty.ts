@@ -22,6 +22,7 @@ import { DEFAULT_TIME_ZONE, readLocale } from "./company-locale.js";
 import { hiringKind } from "./hiring.js";
 import { HUB_TEAM_SPACE_TABLE_SQL } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 
 export const DUTY_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_duty (
   bot_id text PRIMARY KEY,
@@ -144,11 +145,9 @@ type DutyRow = {
 
 export class DutyStore {
   constructor(private readonly query: SqlQuery) {}
+  /** Its tables, made once for everybody who asks: Postgres fails one of two that make the same table at once. */
   async ensure(): Promise<void> {
-    await this.query(DUTY_TABLE_SQL, []);
-    await this.query(DUTY_ALWAYS_ON_SQL, []);
-    await this.query(COMPANY_HOURS_TABLE_SQL, []);
-    await this.query(HUB_TEAM_SPACE_TABLE_SQL, []);
+    for (const sql of [DUTY_TABLE_SQL, DUTY_ALWAYS_ON_SQL, COMPANY_HOURS_TABLE_SQL, HUB_TEAM_SPACE_TABLE_SQL]) await ensureTable(this.query, sql);
   }
   /** The Stick's duty as it applies now: its own hours, else its company's when it follows them (see the top). */
   async get(botId: string): Promise<Duty> {
