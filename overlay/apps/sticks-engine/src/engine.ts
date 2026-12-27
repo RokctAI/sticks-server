@@ -57,7 +57,8 @@ import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-sti
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { PLAN_QUESTIONS_PATH, PLAN_SAVE_PATH, planAnswersCall } from "./plan-answers.js";
-import { askWords, wordsForRules } from "./ask-words.js";
+import { askWords, type Look, wordsForRules } from "./ask-words.js";
+import { changedSinceAsked } from "./as-shown.js";
 import { AUTOMATION_ACTIONS, AUTOMATIONS_PATH, automationsCall, automationsDeps } from "./automations.js";
 import {
   answerLetter, DRAFTS_PATH, handInDraft, LETTER_ACTIONS, LETTER_TASK, readWake, WAKES_PATH, wakeStick, type CardDeps, type WakeDeps,
@@ -116,6 +117,7 @@ import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembl
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
 import { figuresOf } from "./figure-sources.js";
+import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
@@ -3479,6 +3481,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
+        // When the owner who asks is free, over all their businesses (owner-time.ts, patch 0132, queue item 782).
+        const freeDeps = { isChief: briefDeps.isChief, gateway: stickGateway, facts: async (s: string) => timeFacts(sql, s, await clock(s)) };
+        fromStick(OWNER_TIME_PATH, (stick, asked, body) => ownerFreeTime(freeDeps, stick, asked, body));
         // A new business of the platform's owner and its team: their senior chief of staff says so once (new-business-news.ts).
         const newsOnce = once(() =>
           drainFlag.draining
@@ -3974,8 +3979,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
   // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
-  sticksAskWords.write = (asked) =>
-    askWords(asked, async (tool, args) => {
+  const readFor =
+    (asked: { stick: string; thread: string; run: string; someoneElse: boolean }): Look =>
+    async (tool, args) => {
       if (tool === "own_emails") {
         const ids = args.ids as string[];
         return runAsSystem("ask words: a Stick's own emails", async () =>
@@ -4000,7 +4006,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         ...(r.body ? { body: JSON.stringify(r.body) } : {}),
       });
       return res.ok ? await res.json() : undefined;
-    });
+    };
+  sticksAskWords.write = (asked) => askWords(asked, readFor(asked));
   handles.app.post("/internal/stick-tools/call", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -4036,6 +4043,22 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       }
       const r = stickToolRequest(String(body.tool ?? ""), body.args, { stickId, threadId }, await approvedPlugins(sql));
+      // A yes counts for the record as the card showed it (as-shown.ts, queue item 760).
+      {
+        const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
+        const run = typeof body.run_id === "string" ? body.run_id : "";
+        const changed = await changedSinceAsked(
+          {
+            chat: () =>
+              runAsSystem("as shown: this run's cards", async () =>
+                (await handles.prisma.message.findMany({ where: { threadId, runId: run, role: "bot" }, orderBy: { seq: "desc" }, select: { blocks: true } })).map((m) => m.blocks),
+              ),
+            look: readFor({ stick: stickId, thread: threadId, run, someoneElse: body.someone_else !== false }),
+          },
+          { stick: stickId, thread: threadId, run, tool: String(body.tool ?? ""), args },
+        );
+        if (changed) return c.json({ error: changed }, 409);
+      }
       // Second look (second-look.ts): a step that cannot be undone or moves money is checked against what the
       // person asked before it runs; a held step is not run, and the run's next model call thinks harder.
       {

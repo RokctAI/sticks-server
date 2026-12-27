@@ -276,6 +276,10 @@ The ask block also has `about`: what the answer is for, on one line ("Make sales
 R2,450.00"). Once the person picked, the app keeps the pick in the chat with that line on it, as it does for an answered
 tender, and draws it from the block's own `answer` on every device. An app that doesn't know `about` shows the question.
 
+A yes counts for the record as the card showed it (agent queue item 760, `as-shown.ts`): just before a record is made final or
+cancelled the engine reads it once more. When its `about` line is another one, or it can't be read, the step isn't run and the
+Stick asks again. A step that a rule or an "always" lets through without a question isn't looked at.
+
 A rule a Stick offers has the block field `rule` too: `{change: ask | allow | block | remove, kind, value}`, with the rule's own
 kind and value, so the app can take it off again. `POST /internal/approval-rules/words` with a person's own sign-in and
 `{rules: [{kind, value}]}` answers `{words: [...]}` in the same order: the rules in plain words, for the app's list.
@@ -354,3 +358,7 @@ code here: `weekly-briefing.ts`. The calls take the engine secret or the site's 
 
 The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's three lists to Pulsar (`api.briefings.hand_in`);
 `leave_out` and `take_in` are the senior chief's, only while the owner is the one who asked (`api.briefings.choose`).
+
+The chief of staff looks up when the owner is free with `owner_free_time` (patch 0132, code here `owner-time.ts`, agent queue item 782).
+The engine calls `api.my_calendar.days {day, count}` as the Stick, with the owner who asks named and signed; nobody asked, nothing is read.
+Pulsar gives of another business only from when to when and its name, and the engine leaves the name out where colleagues can read the chat.

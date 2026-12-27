@@ -94,15 +94,27 @@ export function pulsarCall(target: PulsarTarget, path: string, secret: string, b
 // Per-call DDL cost a round trip on every Pulsar and credits call. Each CREATE TABLE IF NOT EXISTS now runs once per
 // query function (one per engine process); a failed run is retried on the next call.
 const ensured = new WeakMap<SqlQuery, Map<string, Promise<unknown>>>();
+
+/** Postgres fails one of two that make the same table at the same moment, also with IF NOT EXISTS. The other one made it. */
+const madeBesideUs = (err: unknown): boolean => {
+  const e = err as { code?: string; cause?: { code?: string; message?: string } } | undefined;
+  return /^(23505|42P07|42710)$/.test(e?.code ?? e?.cause?.code ?? "") || /pg_(type|class)_\w+_index|tuple concurrently updated/.test(`${String(err)} ${e?.cause?.message ?? ""}`);
+};
 export function ensureTable(query: SqlQuery, sql: string): Promise<unknown> {
   let done = ensured.get(query);
   if (!done) ensured.set(query, (done = new Map()));
   let p = done.get(sql);
   if (!p) {
-    p = query(sql, []).catch((err) => {
-      done!.delete(sql);
-      throw err;
-    });
+    // Not everybody who makes a table comes through here (day-limit.ts), so the one that lost the race asks once more.
+    p = query(sql, [])
+      .catch((err) => {
+        if (madeBesideUs(err)) return query(sql, []);
+        throw err;
+      })
+      .catch((err) => {
+        done!.delete(sql);
+        throw err;
+      });
     done.set(sql, p);
   }
   return p;

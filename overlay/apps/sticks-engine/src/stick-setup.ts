@@ -25,9 +25,11 @@ export async function ensureStickSetup(
   );
   const { scopeKey, homeKey } = teamComputerKeys(bot.spaceId, bot.userId);
   const kind = (env.SANDBOX_PROVIDER ?? "").trim() || "docker";
+  // No key is named after ON CONFLICT: a computer has two, scopeKey and homeKey. With one named, Postgres fails one of
+  // two sign-ins at the same moment on the other, and what came after this for the new Stick was never done.
   await query(
     `INSERT INTO computers (id, "spaceId", "userId", scope, "scopeKey", "homeKey", kind, "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, 'team', $4, $5, $6, $7, $7) ON CONFLICT ("scopeKey") DO NOTHING`,
+     VALUES ($1, $2, $3, 'team', $4, $5, $6, $7, $7) ON CONFLICT DO NOTHING`,
     [randomUUID(), bot.spaceId, bot.userId, scopeKey, homeKey, kind, now],
   );
   await query(
