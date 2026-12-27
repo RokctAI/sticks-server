@@ -8,6 +8,7 @@ import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { openPulsarSession } from "./pulsar-session.js";
+import { stickUserName } from "./pulsar-signing.js";
 import { pulsarNameOf } from "./stick-access.js";
 import { sticksWithDirectors } from "./stick-account-ensure.js";
 import { saveStickToken } from "./stick-pulsar-accounts.js";
@@ -180,6 +181,31 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
     expect((await leave("acme.usesticks.com", "cleo@x.co", true)).status).toBe(200);
     expect(await kept(cleo)).toEqual({ user: 1, connections: 0, signIns: 0, secrets: 0 });
     expect(await kept(elsewhere)).toEqual({ user: 1, connections: 1, signIns: 1, secrets: 1 });
+  });
+
+  // Agent queue item 1130: Pulsar adds whoever is named here to the people a Stick takes orders from, every 15 minutes.
+  it("somebody who made a Stick may direct it only while they are in the business", async () => {
+    const dudu = engineUserId(tenants.acme!, "dudu@x.co");
+    await signIn("acme", "dudu@x.co");
+    await signIn("acme", "ben@acme.co");
+    const stick = randomUUID();
+    await handles.sql(
+      `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "createdAt", "updatedAt") VALUES ($1, $2, $3, 'Lindi', 'Works', '', '#A97EFE', now(), now())`,
+      [stick, tenants.acme!.spaceId, dudu],
+    );
+    await saveStickToken(handles.sql, stick, stickUserName(stick), `stk_${stick}`, ENGINE_SECRET);
+    const directors = async () => (await sticksWithDirectors(handles.sql)).find((s) => s.id === stick)?.people ?? [];
+    expect(await directors()).toEqual(expect.arrayContaining(["ben@acme.co", "dudu@x.co"]));
+
+    expect((await leave("acme.usesticks.com", "dudu@x.co", true)).status).toBe(200);
+    expect(await directors()).not.toContain("dudu@x.co");
+    expect(await directors()).toContain("ben@acme.co");
+
+    await signIn("acme", "dudu@x.co"); // let in again
+    expect(await directors()).toContain("dudu@x.co");
+
+    await deleteAccount("acme.usesticks.com", "dudu@x.co");
+    expect(await directors()).toEqual(expect.not.arrayContaining(["dudu@x.co"]));
   });
 
   it("who signs up next with a deleted account's email is somebody else: its Sticks and chats don't become theirs (agent queue item 1130)", async () => {
