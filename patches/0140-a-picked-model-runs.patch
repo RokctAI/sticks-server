@@ -1,12 +1,12 @@
 From 220e100b1817b3411cd4c7dc65126ab6517e85ef Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 09:03:18 +0000
-Subject: [PATCH] Sticks: a model picked for a Stick runs, and Auto can start
- on the cheapest
+Subject: [PATCH] Sticks: a model picked for a Stick runs, and Auto starts on
+ the cheapest
 
 Behind the model gateway the hub pays and the engine's own billing is off, so no provider counted as funded: a model
 picked for a Stick was saved and shown, and its runs went to the default model all the same. A model the gateway runs
-now needs no connection of the member's own. With STICKS_AUTO_START=cheapest (off unless set) a deployment without a
+now needs no connection of the member's own. Unless STICKS_AUTO_START=off a deployment without a
 default of its own starts on the first of STICKS_AUTO_MODELS, so that the Auto router has its say, and the default a
 member saved counts; before, it started on the provider's own default. Built by Claude Duet.
 ---
@@ -35,9 +35,9 @@ index 492280d..b15aa46 100644
    };
  }
  
-+/** Sticks (patch 0140): whether Auto starts on the cheapest model of STICKS_AUTO_MODELS. Off unless switched on. */
++/** Sticks (patch 0140): whether Auto starts on the cheapest model of STICKS_AUTO_MODELS, as it was meant to. */
 +export function sticksAutoStartsCheapest(env: NodeJS.ProcessEnv = process.env): boolean {
-+  return env.STICKS_AUTO_START?.trim() === "cheapest";
++  return env.STICKS_AUTO_START?.trim() !== "off";
 +}
 +
 +/** The first of STICKS_AUTO_MODELS, a comma-separated list of `provider/model-id`. */
@@ -98,7 +98,7 @@ index 7d17f48..6c50132 100644
      (Boolean(main.credentialId || main.creditOfferingId || main.organizationConnectionId) ||
 -      runnable(main.provider, main.credential, main.modelId));
 +      runnable(main.provider, main.credential, main.modelId) ||
-+      // The default a member saved counts once Auto starts on the cheapest model (STICKS_AUTO_START).
++      // The default a member saved counts too, unless STICKS_AUTO_START is "off".
 +      (sticksAutoStartsCheapest() && gatewayRuns(main.provider, main.modelId)));
    const fallback = deploymentModelRole("main", input.defaults).primary;
    const selected = useOverride

@@ -8,9 +8,8 @@
 //
 // The model is the second of STICKS_AUTO_MODELS (cheapest first), which the app calls Everyday.
 //
-// STICKS_CHIEFS_ON_EVERYDAY says where: "hub" (when unset) is the platform's own organization, which pays no credits;
-// tenant names beside it, with commas, add businesses, such as the owner's own that have no limit; "all" is every
-// business, whose credits it uses far faster than the cheapest model does; "off" is nowhere.
+// STICKS_CHIEFS_ON_EVERYDAY says where: "all" (when unset; Ray 2026-12-27: "Every business's chief too") is every business;
+// "hub" is the platform's own organization alone; tenant names beside it, with commas, add businesses; "off" is nowhere.
 import { isHubOrg } from "./credits-wrap-up.js";
 import { CHIEF_MODELS_TABLE_SQL } from "./chief-model-tables.js";
 import { effectiveKind } from "./hiring.js";
@@ -21,9 +20,9 @@ import { ensureTenantsTable } from "./tenants.js";
 
 export type ChiefsOnEveryday = { all: boolean; hub: boolean; tenants: readonly string[] };
 
-/** Reads STICKS_CHIEFS_ON_EVERYDAY. A word that is no tenant's name matches nobody: never a business's credits by a typo. */
+/** Reads STICKS_CHIEFS_ON_EVERYDAY. A word that is no tenant's name matches nobody. */
 export function chiefsOnEveryday(raw: string | undefined): ChiefsOnEveryday {
-  const words = (raw?.trim() || "hub").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
+  const words = (raw?.trim() || "all").split(",").map((w) => w.trim().toLowerCase()).filter(Boolean);
   if (words.includes("off")) return { all: false, hub: false, tenants: [] };
   const all = words.includes("all");
   return { all, hub: all || words.includes("hub"), tenants: words.filter((w) => w !== "all" && w !== "hub") };

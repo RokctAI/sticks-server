@@ -54,6 +54,29 @@ describe("number guard", () => {
     expect(uncalculatedNumbers("80 × R100 = R8,000 and the VAT is R1,250.", told)).toEqual(["1250"]);
   });
 
+  it("lets a number stand that is part of a name, never an amount behind a word with a capital (Ray 2026-12-27)", () => {
+    for (const name of [
+      "Connect a Google or Microsoft 365 calendar plugin under Plugins.",
+      "Microsoft\u00a0365, Office 365 and Dynamics 365.",
+      "They print on a LaserJet 4100 and fly on a Boeing 737.",
+      "Section 129 of the National Credit Act, Act 34 of 2005, and form 14.01.",
+      "It is ISO 9001 certified. The page gives HTTP 404, in version 2.15.3 and in v1.44.0.",
+      "We meet in Room 214, at 340 Nelson Mandela Drive, off the Route 523.",
+    ]) expect(uncalculatedNumbers(name, [])).toEqual([]);
+    for (const [amount, bad] of [
+      ["Total 365.", ["365"]],
+      ["Revenue R4,120.", ["4120"]],
+      ["Office 4120, Rent 9050.", ["4120", "9050"]],
+      ["Microsoft R365 a month.", ["365"]],
+      ["Section 129,500 and page 4 120.", ["4120", "129500"]],
+      ["Room 950, breakfast 120.", ["120", "950"]],
+      ["Sales 340, Main Road 350.", ["340", "350"]],
+      ["Microsoft 365 costs 365.", ["365"]],
+      ["Business 365 x 12 = 4380.", ["365", "4380"]],
+      ["Sage 455 per month.", ["455"]],
+    ] as const) expect(uncalculatedNumbers(amount, [])).toEqual(bad);
+  });
+
   it("skips figures quoted as code, like an error message", () => {
     expect(uncalculatedNumbers("The error is `A RenderFlex overflowed by 42 pixels`.", [])).toEqual([]);
     expect(uncalculatedNumbers("Overflow of 42 pixels.", [])).toEqual(["42"]);

@@ -15,6 +15,7 @@
 // person in the same space, so one person's requests never reach another person's chat. A thumbs-down on the reply
 // drops the example; a thumbs-up ranks it higher.
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
+import { CORRECT_TOOL } from "./correction-limit.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ROLE_END, ROLE_START, parseRoles } from "./role-training.js";
 
@@ -125,6 +126,8 @@ export function judgeRun(r: RunFacts): Judged {
   }
   if (r.outcome !== "completed") return { kind: "skip", why: `run ${r.outcome}` };
   if (!r.steps.length) return { kind: "skip", why: "no tool steps" };
+  // Going over an answer that was sent is nothing to learn from (Ray 2026-12-27).
+  if (r.steps.some((s) => s.tool === CORRECT_TOOL)) return { kind: "skip", why: "it corrected itself" };
   if (r.steps.some((s) => s.failed)) return { kind: "skip", why: "a tool call failed" };
   if (r.events.some((e) => NOT_CLEAN_KINDS.has(e.kind))) return { kind: "skip", why: "the harness stepped in" };
   if (r.events.some((e) => e.kind === "second_look" && ["held", "still held"].includes(String(e.detail?.verdict ?? "")))) {

@@ -209,29 +209,29 @@ describe("the model a Stick works on", () => {
     expect(rows.sticks_chief_models).toEqual([expect.objectContaining({ bot_id: id, model: `anthropic/${EVERYDAY}` })]);
   });
 
-  it("Auto starts on the cheapest model and goes higher for a harder task, once that is switched on", async () => {
+  it("Auto starts on the cheapest model and goes higher for a harder task; the setting goes back", async () => {
     const tumi = await hire("acme", "Tumi", "Sales");
     const HARD = "Write a proposal for the harbour tender and compare it with last year's";
     answer = "opus";
-    // Today: Anthropic's own default, and nobody asks which model fits.
-    expect([await ranOn("acme", tumi), await ranOn("acme", tumi, HARD)]).toEqual([EVERYDAY, EVERYDAY]);
-    process.env.STICKS_AUTO_START = "cheapest";
+    expect(await ranOn("acme", tumi)).toBe(CHEAPEST);
+    expect(await ranOn("acme", tumi, HARD)).toBe(STRONGEST);
+    expect(await ranOn("hub", ethan, undefined, team)).toBe(STRONGEST);
+    // The way back: Anthropic's own default, and nobody asks which model fits.
+    process.env.STICKS_AUTO_START = "off";
     try {
-      expect(await ranOn("acme", tumi)).toBe(CHEAPEST);
-      expect(await ranOn("acme", tumi, `${HARD}, step by step`)).toBe(STRONGEST);
-      expect(await ranOn("hub", ethan, undefined, team)).toBe(STRONGEST);
+      expect([await ranOn("acme", tumi), await ranOn("acme", tumi, `${HARD}, step by step`)]).toEqual([EVERYDAY, EVERYDAY]);
     } finally {
       delete process.env.STICKS_AUTO_START;
     }
   }, 90_000);
 
-  it("the setting: the hub when unset, businesses by name, everywhere, nowhere", async () => {
+  it("the setting: every business when unset, the hub alone, businesses by name, nowhere", async () => {
     tenants.juvo = await registerTenant(handles.sql, { tenant: "juvo", site: "juvo.usesticks.com", company: "Juvo", publicKey: PUBLIC_KEY });
     await signIn("juvo", "thabo@juvo.co");
     const id = await hire("juvo", "Zanele", "Chief of Staff");
-    for (const nobody of ["", "off", "off,juvo", "hub", "juvoo"]) expect(await give(nobody)).not.toContain(id);
+    for (const nobody of ["off", "off,juvo", "hub", "juvoo"]) expect(await give(nobody)).not.toContain(id);
     expect(await modelOf(id)).toBeNull();
     expect(await give("hub, Juvo")).toEqual([id]);
-    expect(chiefsOnEveryday(undefined)).toEqual({ all: false, hub: true, tenants: [] });
+    for (const unset of [undefined, "", " "]) expect(chiefsOnEveryday(unset)).toEqual({ all: true, hub: true, tenants: [] });
   });
 });
