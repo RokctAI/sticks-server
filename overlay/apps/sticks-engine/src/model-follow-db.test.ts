@@ -73,7 +73,7 @@ describe("a new model version", () => {
   const stream = (res: ServerResponse, model: string, block: { text: string } | { tool: string; input: unknown }) => {
     const send = (event: string, data: Record<string, unknown>) => res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
     res.setHeader("content-type", "text/event-stream");
-    send("message_start", { message: { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 1 } } });
+    send("message_start", { message: { id: `msg_${randomUUID()}`, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
     if ("tool" in block) {
       send("content_block_start", { index: 0, content_block: { type: "tool_use", id: `toolu_${randomBytes(6).toString("hex")}`, name: block.tool, input: {} } });
       send("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } });
