@@ -82,14 +82,15 @@ export async function orgOfBot(query: SqlQuery, botId: string): Promise<string |
 
 /**
  * The tenant's big run: the 90th percentile of what its settled runs used in the last 30 days, in micro-dollars.
- * Undefined with fewer than MIN_RUNS_FOR_SIZE runs, so a new tenant goes by the percent alone.
+ * Undefined with fewer than MIN_RUNS_FOR_SIZE runs, so a new tenant goes by the percent alone. A small call outside any
+ * chat run has credits of its own under an id with a colon (credits-run-hook.ts); it is no run, so it isn't counted.
  */
 export async function bigRunMicros(query: SqlQuery, org: string, now: Date = new Date()): Promise<number | undefined> {
   const since = new Date(now.getTime() - RUN_SIZE_DAYS * 86_400_000);
   const rows = (await query(
     `SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY r.used_micros) AS p90, count(*) AS n
      FROM sticks_credit_runs r JOIN bots b ON b.id = r.stick_id JOIN spaces s ON s.id = b."spaceId"
-     WHERE s."organizationId" = $1 AND r.settled_at IS NOT NULL AND r.created_at >= $2`,
+     WHERE s."organizationId" = $1 AND r.settled_at IS NOT NULL AND r.created_at >= $2 AND r.run_id NOT LIKE '%:%'`,
     [org, since],
   ).catch(() => [])) as Array<{ p90: number | string | null; n: number | string }>;
   const n = Number(rows[0]?.n ?? 0);

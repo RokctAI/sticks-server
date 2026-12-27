@@ -12,6 +12,12 @@
 // Calls with no run id (not part of a chat run) pass through unmetered, as before. So does the summary of a long chat
 // ("compaction"): it carries an id of its own that is no run's, so no Stick and no business is found for it, and on the
 // shared engine Pulsar was never reached and every such summary was refused (found 2026-12-26, agent queue item 956).
+// Four more kinds of small call carried such an id and were refused in the same way (agent queue item 1018):
+//   - The check of an action before it goes out ("auto-review") belongs to its chat's run and is paid from its credits. A
+//     check that is refused leaves the action to the person, as upstream does when a checker fails; the run itself is not
+//     refused by it.
+//   - A question about a meeting, a spoken reply in one, the spoken summary of a long reply and a change of a page belong to
+//     no run. The call names its Stick (patch 0133), so its business pays: a block for that one call, settled when it ends.
 import type { ModelCallObserver } from "../../../packages/adapter-kit/src/index.ts";
 import { creditCapReached, recordRunBot } from "./assigned-credits.js";
 import { bigRunMicros, hubAllowsCredit, isHubOrg, orgOfBot, WRAP_UP_NOTE, WRAP_UP_PERCENT_DEFAULT, wrapUpDue } from "./credits-wrap-up.js";
@@ -27,6 +33,8 @@ const RECHECK_MS = 5 * 60_000;
 const SIZE_TTL_MS = 10 * 60_000;
 /** Wrap-up marks are kept this long after a run starts, so keep-going (another finish hook) still sees them. */
 const MARK_TTL_MS = 6 * 60 * 60_000;
+/** What upstream's checker puts behind the id of the run whose action it checks (auto-review.ts). */
+const CHECK_TAIL = ":auto-review";
 
 export type WrapUpOptions = { percent?: number; now?: () => number; isHub?: (org: string | undefined) => Promise<boolean> };
 
@@ -55,6 +63,8 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
   const sizes = new Map<string, { at: number; micros: number | undefined }>();
   const stickOfRun = new Map<string, string>();
   const userOfRun = new Map<string, string>();
+  /** Reservation -> the id under which a call outside any chat run has its own credits. */
+  const ownCalls = new Map<string, string>();
 
   const prune = () => {
     const old = now() - MARK_TTL_MS;
@@ -88,17 +98,18 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
     return { ...(balance === undefined ? {} : { balance }), onCredit };
   };
 
-  const credits = (runId: string, userId: string): Promise<RunCredits> => {
+  const credits = (runId: string, userId: string, stick?: string): Promise<RunCredits> => {
     let started = runs.get(runId);
     if (!started) {
       prune();
-      started = botOfRun(runId).then(async (stickId) => {
+      started = (stick ? Promise.resolve(stick) : botOfRun(runId)).then(async (stickId) => {
         // An assigned Stick over its share of the plan's credits stops here (assigned-credits.ts).
         if (!(await isHubStick(stickId ?? "")) && (await creditCapReached(query, t, stickId ?? ""))) throw new CreditsRefused("stick_credit_cap");
         const rc = await RunCredits.start(t, query, { runId, stickId: stickId ?? "", userId });
         await recordRunBot(query, runId, stickId ?? "");
         // No wait for Pulsar on the first call: the note comes after the run's tools, by when this has answered.
-        void check(runId, stickId ?? "").catch(() => undefined);
+        // A call with credits of its own is over by then, and has nothing to wrap up.
+        if (!stick) void check(runId, stickId ?? "").catch(() => undefined);
         rc.beforeExtend = async () => {
           const at = await check(runId, stickId ?? "");
           if (at.onCredit || at.balance === undefined) return undefined;
@@ -113,25 +124,66 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
     }
     return started;
   };
+  /** Forgets a call that had credits of its own. */
+  const forget = (own: string) => {
+    for (const m of [runs, stickOfRun, userOfRun, zone, checkedAt]) m.delete(own);
+  };
+
+  /** A call outside any chat run: its Stick's business holds a block for this call alone. */
+  const ownCall = async (own: string, stick: string, userId: string, call: Parameters<ModelCallObserver["beforeCall"]>[0]): Promise<string> => {
+    try {
+      const rc = await credits(own, userId, stick);
+      const id = await rc.beforeCall(call).catch(async (error: unknown) => {
+        // The block was held and the call never starts: give all of it back.
+        await rc.afterCall(own, { costUsd: 0 }).then(() => rc.settle()).catch(() => undefined);
+        throw error;
+      });
+      reservations.set(id, rc);
+      ownCalls.set(id, own);
+      return id;
+    } catch (error) {
+      forget(own);
+      throw error;
+    }
+  };
+
   const observer = (scope: Scope): ModelCallObserver => ({
     async beforeCall(call) {
       if (!call.runId || call.operationKind === "compaction") return "unmetered";
+      const checking = call.runId.endsWith(CHECK_TAIL);
+      const runId = checking ? call.runId.slice(0, -CHECK_TAIL.length) : call.runId;
+      // An id that is no run's, on a call that names its Stick. One without a Stick is refused below, as before.
+      if (call.botId && call.callId && !runs.has(runId) && !(await botOfRun(runId)))
+        return ownCall(`${runId.split(":")[0]}:${call.callId}`, call.botId, scope.userId, call);
       try {
-        const rc = await credits(call.runId, scope.userId);
-        const last = checkedAt.get(call.runId);
-        if (last !== undefined && now() - last >= RECHECK_MS) void check(call.runId, stickOfRun.get(call.runId) ?? "").catch(() => undefined);
+        const rc = await credits(runId, scope.userId);
+        const last = checkedAt.get(runId);
+        if (last !== undefined && now() - last >= RECHECK_MS) void check(runId, stickOfRun.get(runId) ?? "").catch(() => undefined);
         const id = await rc.beforeCall(call);
         reservations.set(id, rc);
         return id;
       } catch (error) {
-        if (error instanceof CreditsRefused && !refused.has(call.runId)) refused.set(call.runId, { userId: scope.userId, error });
+        if (error instanceof CreditsRefused && !checking && !refused.has(runId)) refused.set(runId, { userId: scope.userId, error });
         throw error;
       }
     },
     async afterCall(reservationId, usage) {
       const rc = reservations.get(reservationId);
       reservations.delete(reservationId);
-      if (rc) await rc.afterCall(reservationId, usage as Parameters<RunCredits["afterCall"]>[1]);
+      const own = ownCalls.get(reservationId);
+      ownCalls.delete(reservationId);
+      if (!rc) return;
+      if (own === undefined) return rc.afterCall(reservationId, usage as Parameters<RunCredits["afterCall"]>[1]);
+      try {
+        // No usage: the call never started, so it costs nothing.
+        await rc.afterCall(reservationId, (usage ?? { costUsd: 0 }) as Parameters<RunCredits["afterCall"]>[1]);
+        await rc.settle();
+      } catch (error) {
+        // The answer is there already; the next boot settles what is left open (settleLeftovers).
+        console.error(JSON.stringify({ level: "warn", event: "credits_settle_failed", run: own, error: String(error) }));
+      } finally {
+        forget(own);
+      }
     },
   });
 

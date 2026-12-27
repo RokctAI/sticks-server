@@ -1,0 +1,119 @@
+From 8bbd686b27498ff892bb514d45a2470b4931f186 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 01:34:01 +0000
+Subject: [PATCH] Sticks: a model call says which bot it is for
+
+The engine counts a model call for the business of the Stick it is for, and finds that by the call's run. The check of a
+page's change, a question about a meeting, a spoken reply in one and the spoken summary of a reply carry an id of their
+own that is no run's, so on an engine shared by businesses they were refused. The call now carries its bot too (agent
+queue item 1018). Built by Claude Duet.
+---
+ packages/adapter-kit/src/agent-runtime.ts     |  2 +
+ .../runtime/pi/pi-runtime-call-bot.test.ts    | 47 +++++++++++++++++++
+ .../adapters/src/runtime/pi/pi-runtime.ts     |  1 +
+ .../adapters/src/runtime/pi/usage/pi-usage.ts |  3 ++
+ 4 files changed, 53 insertions(+)
+ create mode 100644 packages/adapters/src/runtime/pi/pi-runtime-call-bot.test.ts
+
+diff --git a/packages/adapter-kit/src/agent-runtime.ts b/packages/adapter-kit/src/agent-runtime.ts
+index 21f4bf7..bce56da 100644
+--- a/packages/adapter-kit/src/agent-runtime.ts
++++ b/packages/adapter-kit/src/agent-runtime.ts
+@@ -381,6 +381,8 @@ export interface ModelCallObserver {
+   beforeCall(call: {
+     callId?: string;
+     runId?: string;
++    /** Sticks (patch 0133): the bot the call is for; some calls carry an id that is no run's. */
++    botId?: string;
+     operationKind?: UsageOperationKind;
+     provider: string;
+     modelId: string;
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime-call-bot.test.ts b/packages/adapters/src/runtime/pi/pi-runtime-call-bot.test.ts
+new file mode 100644
+index 0000000..ee8a61d
+--- /dev/null
++++ b/packages/adapters/src/runtime/pi/pi-runtime-call-bot.test.ts
+@@ -0,0 +1,47 @@
++// Sticks (patch 0133): each model call says which bot it is for, so a call that is no run's still finds its business.
++import type { ModelCallObserver } from "@rakazo/adapter-kit";
++import { expect, it, vi } from "vitest";
++import { PiAgentRuntime } from "./pi-runtime.js";
++
++it("a model call names the bot it is for", async () => {
++  const beforeCall = vi.fn<ModelCallObserver["beforeCall"]>(async () => "reservation");
++  const reply = { id: "fixture", choices: [{ index: 0, delta: { content: "Ok." }, finish_reason: "stop" }] };
++  const runtime = new PiAgentRuntime({
++    modelFetch: async () =>
++      new Response(`data: ${JSON.stringify(reply)}\n\ndata: [DONE]\n\n`, {
++        headers: { "content-type": "text/event-stream" },
++      }),
++  });
++  for await (const _event of runtime.run(
++    {
++      botId: "bot-1",
++      threadId: "speech-summary:1",
++      runId: "speech-summary:1",
++      prompt: "Say it shorter.",
++      instructions: "Answer briefly.",
++      history: [],
++      tools: [],
++      model: {
++        provider: "openai-compatible",
++        id: "fixture",
++        baseUrl: "http://127.0.0.1:9/v1",
++        allowPrivateEndpoint: true,
++        contextWindow: 128_000,
++        maxTokens: 1024,
++        callObserver: { beforeCall, afterCall: async () => undefined },
++      },
++    },
++    {
++      operationId: "speech-summary:1",
++      traceId: "speech-summary:1",
++      spaceId: "space",
++      userId: "user",
++      signal: new AbortController().signal,
++    },
++  )) {
++    // Exhaust the run.
++  }
++  expect(beforeCall).toHaveBeenCalledWith(
++    expect.objectContaining({ botId: "bot-1", runId: "speech-summary:1", callId: expect.any(String) }),
++  );
++});
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime.ts b/packages/adapters/src/runtime/pi/pi-runtime.ts
+index cfecd77..a7d8a00 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime.ts
+@@ -387,6 +387,7 @@ export class PiAgentRuntime implements AgentRuntime {
+                       operationKind: request.usageOperationKind ?? "answer",
+                       userId: context?.userId,
+                       runId: request.runId,
++                      botId: request.botId,
+                       billing: target.config.billing,
+                     },
+                     {
+diff --git a/packages/adapters/src/runtime/pi/usage/pi-usage.ts b/packages/adapters/src/runtime/pi/usage/pi-usage.ts
+index 0c26bbf..5ab1b3a 100644
+--- a/packages/adapters/src/runtime/pi/usage/pi-usage.ts
++++ b/packages/adapters/src/runtime/pi/usage/pi-usage.ts
+@@ -378,6 +378,8 @@ export function observedPiStream(
+     agentId?: string;
+     userId?: string;
+     runId?: string;
++    /** Sticks (patch 0133). */
++    botId?: string;
+     billing?: ModelBilling;
+   } = {
+     operationKind: "answer",
+@@ -497,6 +499,7 @@ export function observedPiStream(
+           ? await observer.beforeCall({
+               callId,
+               runId: attribution.runId,
++              botId: attribution.botId,
+               operationKind: attribution.operationKind,
+               provider: model.provider,
+               modelId: model.id,
+-- 
+2.43.0
+
