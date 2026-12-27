@@ -36,13 +36,17 @@ describe("tenders plugin", () => {
     expect(() => tendersGatewayRequest("plan", "GET", new URLSearchParams({ slug: "t1" }), {})).toThrow(TendersProxyError);
   });
 
-  it("seeds once and keeps an approved copy approved", async () => {
+  it("is on from the start, for no screen could switch it on, and an older copy is brought up to date (agent queue item 963)", async () => {
     const store = new Map<string, any>();
     expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(true);
-    expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(false);
-    store.set("tenders", { name: "tenders", status: "approved", operations: [{ operationId: "tenders_matches" }] });
-    expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(true);
     expect(store.get("tenders").status).toBe("approved");
+    expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(false);
+    const fresh = store.get("tenders");
+    for (const old of [{ ...fresh, status: "draft" }, { ...fresh, operations: [{ operationId: "tenders_matches" }] }]) {
+      store.set("tenders", old);
+      expect(await seedTendersPlugin(repoOver(store), "https://e.example")).toBe(true);
+      expect(store.get("tenders")).toEqual(fresh);
+    }
   });
 
   it("maps prefs to the gateway and passes only kind", () => {

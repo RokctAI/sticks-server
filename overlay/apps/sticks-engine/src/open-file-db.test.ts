@@ -136,7 +136,6 @@ describe("a Stick opens a file attached to an email", () => {
     );
     await ensureStickSetup(handles.sql, { id: stick, spaceId: tenant.spaceId, userId: people.ann! });
     await saveStickToken(handles.sql, stick, stickUserName(stick), `stk_${stick}`, ENGINE_SECRET);
-    await handles.sql(`UPDATE plugin_draft SET status = 'approved' WHERE name = 'email'`, []);
   }, 600_000);
 
   afterAll(async () => {

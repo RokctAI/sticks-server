@@ -110,6 +110,10 @@ describe("activeChatsWhere: the query's day bounds", () => {
       },
     });
   });
+
+  it("with a business, only that business's chats (the early summary when its credits run low)", () => {
+    expect(activeChatsWhere("2026-11-15", 120, "org-acme")).toEqual({ ...activeChatsWhere("2026-11-15", 120), space: { organizationId: "org-acme" } });
+  });
 });
 
 describe("Engram over the Pulsar socket (task 18)", () => {

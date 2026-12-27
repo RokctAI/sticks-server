@@ -34,9 +34,15 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
   friendly text is the run's visible summary (`sticksRunErrors` in run-error.ts), proven in credits-run-hook.test.ts.
 
 ## Built (2026-12-01, low trigger)
-- `credits-low.ts`: after each chat run finishes, the engine asks `/credits/balance`; when `low` and the
-  `sticks_credit_low` marker is not set, it sets it and runs today's end-of-day summary for the active chats now.
-  `/internal/credits/renewed` clears the marker.
+- `credits-low.ts`: after each chat run finishes, the engine asks `/credits/balance` of the business whose credits the run
+  used; when `low` and that business has no `sticks_credit_low_org` marker, it sets it and summarises that business's chats
+  of today. `/internal/credits/renewed` clears the marker of the business it names (all of them without one: a bundled engine).
+- Until 2026-12-26 the shared engine asked without naming a business, so it was never low, and one marker stood for all
+  (agent queue item 956). The chats keep their messages: the summary is only written away.
+- A summary of a chat ("compaction", this one, the daily one, and upstream's own for a chat of 100 messages or more) is no
+  run, so `credits-run-hook.ts` lets it through without reserving. Before that the shared engine refused every one of them.
+- Order: core's hub update that keeps `/engram/remember` where no request can read it goes live before this does.
+- A summary goes with its chat (`chat-memory-forget.ts`, agent queue item 1019).
 
 ## Built (2026-12-25, a Stick looks the credits up)
 
@@ -88,3 +94,14 @@ Ray, 2026-12-24: "Sticks should be able to check it currently get nudged I think
   reserve/extend/settle (`pulsar-credits.ts:130-187`) and `creditsView` (`:276`), so nothing changes here.
 - NOT built: the paid top-up purchase flow (who calls `top_up` after a payment), the fixed prices per action (no action
   calls `/credits/charge` yet), plan grant amounts (settings, for Ray), and the run hooks above.
+
+## Built (2026-12-27, AI work that no credit is taken for is counted)
+Agent queue item 753. Picking the model on Auto, the second look, the summary of a sign-up's chat and new names for Sticks go
+straight to the gateway; summaries of chats go through the engine without credits. The platform pays for all five.
+- `uncharged-calls.ts` keeps one row an hour for each kind, model and business: how many, tokens, cost. No words, people, Sticks
+  or chats. Summaries of chats are read from upstream's own `usage_records`.
+- `GET /internal/home` gives the platform's owner the sums (`platform.not_charged`), and `claude_spent_usd` holds them, so what is
+  left of the typed Anthropic balance is no longer shown too high. Nobody is charged, asked or stopped by it.
+- A question that got no answer isn't counted, though the model may have cost something by then.
+- Summaries of chats run on the cheapest Auto model (patch 0135), also when the Stick is set to a dearer one; a model somebody
+  connected themselves stays.

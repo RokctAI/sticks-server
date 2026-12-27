@@ -101,12 +101,15 @@ export class HelperWait {
     return rows.length > 0;
   }
 
-  /** Upstream leaves the error of a run empty when a person stopped it, and fills it when it ended a stuck one itself. */
+  /**
+   * Upstream leaves the error of a run empty when a person stopped it, and fills it when it ended a stuck one itself. A
+   * push that never started may have been taken back for a person's message (patch 0121): that is no Stop.
+   */
   private async stopped(e: Waiting, since: string): Promise<boolean> {
     const rows = (await this.query(
       `SELECT 1 FROM runs r LEFT JOIN messages m ON m.id = r."sourceMessageId"
         WHERE r."botId" = $1 AND (r."threadId" = $2 OR (r.trigger = 'helper' AND m."threadId" = $2))
-          AND r.status = 'cancelled' AND COALESCE(r.error, '') = '' AND r."completedAt" >= $3::timestamptz AT TIME ZONE 'UTC' LIMIT 1`,
+          AND r.status = 'cancelled' AND COALESCE(r.error, '') = '' AND NOT (r.trigger = 'follow_up' AND r."startedAt" IS NULL AND r."sourceMessageId" IS NULL) AND r."completedAt" >= $3::timestamptz AT TIME ZONE 'UTC' LIMIT 1`,
       [e.botId, e.threadId, since],
     )) as unknown[];
     return rows.length > 0;

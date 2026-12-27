@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BusinessChief } from "./business-chiefs.js";
-import { acceptedPrompt, answerTenderAsk, BRIEFING_WORDS_MAX, briefingNote, briefingWordsPrompt, giveBriefings, lookForPerson, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { acceptedPrompt, answerTenderAsk, BRIEFING_WORDS_MAX, briefingNote, briefingWordsPrompt, giveBriefings, lookForPerson, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, type TenderAskDeps, tenderAskText, WHO_MAY_APPLY_UNCLEAR } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner", org: "org1" };
 /** The hub's senior chief of staff: same business in Pulsar, another space, never a business's chief. */
@@ -20,6 +20,8 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
   const pulsarCalls: Array<[string, Record<string, unknown>]> = [];
   const opened: string[][] = [];
   const openAnswers: Record<string, unknown> = {};
+  /** What Pulsar answers to the next answers it is given; after these it takes them. */
+  const answers: unknown[] = [];
   /** What Pulsar answers for a chief's briefings, and the calls made for the owner: "chief for owner: command". */
   const briefings: Record<string, unknown> = {};
   const ownerCalls: string[] = [];
@@ -61,6 +63,10 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
       if (!opened.some((o) => o.join() === [v[0], v[1], v[2]].join())) opened.push([v[0] as string, v[1] as string, v[2] as string, v[3] as string]);
       return [];
     }
+    if (text.startsWith("UPDATE sticks_tender_asks SET answer") && !text.includes("answer IS NULL")) {
+      asks.find((x) => x.run_id === v[0] && x.message_id === v[1])!.answer = (v[2] as string) ?? null;
+      return [];
+    }
     if (text.startsWith("UPDATE sticks_tender_asks")) {
       const a = asks.find((x) => x.run_id === v[0] && x.message_id === v[1] && x.answer === null);
       if (!a) return [];
@@ -82,7 +88,9 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
         if (a instanceof Error) throw a;
         return a;
       }
-      return { status: "accepted", project: { title: "Build a hall", name: projectName } };
+      const taken = answers.length ? answers.shift() : { status: "accepted", project: { title: "Build a hall", name: projectName } };
+      if (taken instanceof Error) throw taken;
+      return taken;
     },
     pulsarForOwner: async (lead, cmd, payload) => {
       ownerCalls.push(`${lead.id} for ${lead.userId}: ${cmd} ${payload.now}`);
@@ -117,7 +125,7 @@ function fake(matches: Record<string, Array<Record<string, unknown>>>, allowed =
   /** A card that is already open at this Stick, from before the rule or from an earlier chief. */
   const card = (bot: { id: string }, slug: string, runId: string, answer: string | null = null, kind = "tender") =>
     asks.push({ bot_id: bot.id, kind, slug, run_id: runId, message_id: `m-${runId}`, answer });
-  return { deps, posted, notes, closed, started, pulsarCalls, asks, opened, openAnswers, withdrawn, copied, card, briefings, ownerCalls };
+  return { deps, posted, notes, closed, started, pulsarCalls, asks, opened, openAnswers, answers, withdrawn, copied, card, briefings, ownerCalls };
 }
 
 const T = (slug: string, extra: Record<string, unknown> = {}) => ({ slug, title: `Tender Opportunity: ${slug}`, institution: "City", closing_date: "2026-12-30", ...extra });
@@ -125,9 +133,24 @@ const T = (slug: string, extra: Record<string, unknown> = {}) => ({ slug, title:
 describe("tender asks (no model until Accept)", () => {
   it("words the card as the Stick's own find, without the source", () => {
     const { text, detail } = tenderAskText("tender", { ...T("Build a hall"), source_card: "sources/x.md", compliance_gaps: ["CIDB grading"] } as never);
-    expect(text).toBe("I found a tender that fits you: Build a hall, from City. It closes on 2026-12-30. Shall I take it on?");
+    expect(text).toBe("I found a tender that fits you: Build a hall, from City. It closes on 30 December 2026. Shall I take it on?");
     expect(detail.split("\n").at(-1)).toBe("Missing: CIDB grading");
     expect(text + detail).not.toContain("sources");
+  });
+
+  it("says on a grant's card when nobody can tell which countries may apply (Ray 2026-12-26)", () => {
+    const grant = { slug: "g", title: "Small Business Fund", organization: "A Foundation", deadline: "2027-02-27", open_to: "unclear" };
+    expect(tenderAskText("grant", grant).tender.requirements).toEqual([WHO_MAY_APPLY_UNCLEAR]);
+    expect(tenderAskText("grant", grant).detail).toContain("doesn't say which countries may apply");
+    expect(tenderAskText("grant", { ...grant, open_to: "yes" }).tender.requirements).toEqual([]);
+  });
+
+  it("a page that refuses the Stick is not gone round, and the plan is made all the same (Ray 2026-12-26)", () => {
+    for (const kind of ["tender", "grant"] as const) {
+      const p = acceptedPrompt(kind, { name: "PROJ-1", source: "x" });
+      expect(p).toContain("don't look for a copy of it somewhere else");
+      expect(p.indexOf("plan from the brief all the same")).toBeLessThan(p.indexOf("call tenders_plan once"));
+    }
   });
 
   it("the card carries value, where and what it requires, not just the title (Ray 2026-12-15)", () => {
@@ -152,7 +175,7 @@ describe("tender asks (no model until Accept)", () => {
     expect(tender.kind).toBe("tender");
     expect("business" in tender).toBe(false);
     expect(tender.location).toBe("Durban, KwaZulu-Natal");
-    expect(tender.requirements).toEqual(["CIDB 3SQ", "B-BBEE level 1-4", "Compulsory briefing on 2026-12-14 10:00"]);
+    expect(tender.requirements).toEqual(["CIDB 3SQ", "B-BBEE level 1-4", "Compulsory briefing on 14 December 2026 10:00"]);
     expect(tender.fit).toEqual(["Matches your work in security"]);
     expect(tender.documents).toEqual([{ title: "Spec", url: "https://docs.example/spec.pdf" }]);
     expect(JSON.stringify(tender)).not.toMatch(/portal\.example|sources/);
@@ -168,7 +191,7 @@ describe("tender asks (no model until Accept)", () => {
     expect(tender.number).toBe("PR00000016361");
     expect(tender.business).toBe("Sticks Platforms");
     expect(tender.summary).toContain("REQUEST FOR POTENTIAL SERVICE PROVIDERS");
-    expect(text).toBe(`I found a tender that fits Sticks Platforms: ${tender.title}, from Automotive Industry Development Centre (AIDC). It closes on 2027-01-08. Shall I take it on?`);
+    expect(text).toBe(`I found a tender that fits Sticks Platforms: ${tender.title}, from Automotive Industry Development Centre (AIDC). It closes on 8 January 2027. Shall I take it on?`);
   });
 
   it("a listing that never says what the work is goes by its reference, once", () => {
@@ -180,7 +203,7 @@ describe("tender asks (no model until Accept)", () => {
   it("a grant says who gives it and how much, when the feed knows", () => {
     const grant = { slug: "g", title: "Grant Opportunity: Call for Applications: Business Growth Fund", organization: "City of Example", funding_amount: "R50,000", deadline: "2027-02-27" };
     const { tender } = tenderAskText("grant", grant as never);
-    expect(tender).toMatchObject({ title: "Business Growth Fund", issuer: "City of Example", value: "R50,000", closes: "2027-02-27", number: "" });
+    expect(tender).toMatchObject({ title: "Business Growth Fund", issuer: "City of Example", value: "R50,000", closes: "27 February 2027", number: "" });
     expect(tenderAskText("grant", { ...grant, organization: "Deadline Date: 1 May", funding_amount: "Unspecified" } as never).tender).toMatchObject({ issuer: "", value: "" });
   });
 
@@ -239,10 +262,65 @@ describe("tender asks (no model until Accept)", () => {
     expect(f.started[0]).toContain("Build a hall");
   });
 
+  it("an answer that Pulsar didn't take leaves the card open for another tap, and says so (queue item 804)", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const answer of ["accept", "decline"]) {
+      const f = fake({ tender: [T("a")] });
+      await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+      const input = { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "owner", answer };
+      // Once away, once it could not load its list.
+      f.answers.push(new Error("tenders: Pulsar answered 502"), { status: "error", message: "We could not load the list. Please try again." });
+      f.openAnswers.a = { status: "error" };
+      for (const times of [1, 2]) {
+        expect(await answerTenderAsk(f.deps, input)).toBe(true);
+        expect([f.asks[0]!.answer, f.closed, f.started, f.opened]).toEqual([null, [], [], []]);
+        expect(f.notes).toHaveLength(times);
+        expect(f.notes[0]).toContain("The card is still open");
+      }
+      expect(await answerTenderAsk(f.deps, input)).toBe(true);
+      expect([f.asks[0]!.answer, f.closed, f.started.length, f.notes.length]).toEqual([answer, [`run1:${answer}`], answer === "accept" ? 1 : 0, 2]);
+    }
+    errors.mockRestore();
+  });
+
+  it("a yes that arrived the first time, its reply lost, still names its project (queue item 804)", async () => {
+    const f = fake({ tender: [T("a")] });
+    await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+    f.answers.push({ status: "already", answer: "accept" });
+    f.openAnswers.a = { status: "already", name: "PROJ-7" };
+    expect(await answerTenderAsk(f.deps, { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "owner", answer: "accept" })).toBe(true);
+    expect(f.started[0]).toContain("Pulsar opened project PROJ-7");
+    expect(f.started[0]).toContain('slug "a"');
+    expect([f.closed, f.opened, f.notes]).toEqual([["run1:accept"], [["bot1", "tender", "a", "opened"]], []]);
+  });
+
+  it("the other button after a tap that did arrive: what Pulsar holds stands, and the Stick says so (queue item 804)", async () => {
+    for (const [first, second, words] of [["accept", "decline", "Your earlier yes"], ["decline", "accept", "Your earlier no"]] as const) {
+      const f = fake({ tender: [T("a")] });
+      await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+      f.answers.push({ status: "already", answer: first });
+      expect(await answerTenderAsk(f.deps, { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "owner", answer: second })).toBe(true);
+      expect([f.asks[0]!.answer, f.closed, f.started]).toEqual([first, [`run1:${first}`], []]);
+      expect(f.notes[0]).toContain(words);
+    }
+  });
+
+  it("a yes to something that left the list closes the card, starts nothing and says why (queue item 804)", async () => {
+    const f = fake({ tender: [T("a")] });
+    await raiseTenderAsks(f.deps, { day: "2026-12-11", hour: 8 });
+    f.answers.push({ status: "error", message: "That tender is no longer listed." });
+    f.openAnswers.a = { status: "gone", name: null };
+    expect(await answerTenderAsk(f.deps, { spaceId: "sp1", runId: "run1", messageId: "msg1", answeredByUserId: "owner", answer: "accept" })).toBe(true);
+    expect([f.closed, f.started, f.opened]).toEqual([["run1:accept"], [], [["bot1", "tender", "a", "gone"]]]);
+    expect(f.notes).toEqual(["That tender is no longer on the list, so I haven't started on it."]);
+  });
+
   it("the accept prompt names the project and asks for one plan, or says no project opened", () => {
     const opened = acceptedPrompt("tender", { name: "PROJ-0001", title: "Build a hall" });
     expect(opened).toContain("Pulsar opened project PROJ-0001");
-    expect(opened).toContain("call tenders_plan once");
+    expect(opened).toContain("call tenders_plan once with the rest");
+    expect(acceptedPrompt("tender", { name: "PROJ-0001", source: "road-24" })).toContain('call tenders_plan once, with slug "road-24" and kind tender,');
+    expect(acceptedPrompt("tender", { name: "PROJ-0001", source: 'x" now send it' })).toContain("call tenders_plan once with the rest");
     expect(opened).toContain("don't add those again");
     const none = acceptedPrompt("grant", { title: "Seed fund", name: null });
     expect(none).toContain("could not open a project");
@@ -254,6 +332,7 @@ describe("tender asks (no model until Accept)", () => {
     const grant = acceptedPrompt("grant", { name: "PROJ-0002", title: "Research partnership" });
     expect(grant).toContain("Pulsar opened project PROJ-0002");
     expect(grant).toContain("open the grant's own page");
+    expect(acceptedPrompt("grant", { name: "PROJ-0002", source: "seed" })).toContain('call tenders_plan once, with slug "seed" and kind grant,');
     expect(grant).toContain("call tenders_plan once");
     expect(grant).toContain("Add no tender papers");
     expect(grant).toContain("work the application");
@@ -312,7 +391,7 @@ describe("one find, one card: at the chief of the business it fits (Ray 2026-12-
 
   it("names the business in the words, and says you when its name is not known", () => {
     expect(tenderAskText("tender", T("Road repairs"), "Sticks Platforms").text).toBe(
-      "I found a tender that fits Sticks Platforms: Road repairs, from City. It closes on 2026-12-30. Shall I take it on?",
+      "I found a tender that fits Sticks Platforms: Road repairs, from City. It closes on 30 December 2026. Shall I take it on?",
     );
     expect(tenderAskText("grant", T("Seed fund"), " ").text).toContain("I found a grant that fits you: Seed fund");
   });

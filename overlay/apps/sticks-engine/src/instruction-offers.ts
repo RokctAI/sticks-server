@@ -5,6 +5,7 @@
 // /sticks:... -->) and replaces only the free text, the part the owner edits on the Stick's Instructions page.
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { clearNote, type StickNotes } from "./stick-notes.js";
 
 export const OFFER_PATH = "instructions-offer.md";
 export const MAX_OFFER_CHARS = 4000;
@@ -34,19 +35,15 @@ export function applyOffer(current: string, proposed: string): string {
 }
 
 /** Turns every Stick's filled offer note into one open offer (a newer note replaces an older open one). */
-export async function collectOffers(query: SqlQuery, now: Date = new Date()): Promise<number> {
+export async function collectOffers(query: SqlQuery, notes: Pick<StickNotes, "written">, now: Date = new Date()): Promise<number> {
   await query(INSTRUCTION_OFFERS_TABLE_SQL, []);
-  const notes = (await query(
-    `SELECT "botId" AS bot_id, content FROM memory_documents WHERE scope = 'bot' AND path = $1 AND content <> ''`,
-    [OFFER_PATH],
-  )) as Array<{ bot_id: string; content: string }>;
   let made = 0;
-  for (const n of notes) {
+  for (const n of await notes.written(OFFER_PATH)) {
     const proposed = freeText(n.content).slice(0, MAX_OFFER_CHARS);
-    await query(`UPDATE memory_documents SET content = '', "updatedAt" = $3 WHERE "botId" = $1 AND scope = 'bot' AND path = $2`, [n.bot_id, OFFER_PATH, now]);
+    await clearNote(query, n, now);
     if (!proposed) continue;
-    await query(`DELETE FROM sticks_instruction_offers WHERE bot_id = $1 AND decision IS NULL`, [n.bot_id]);
-    await query(`INSERT INTO sticks_instruction_offers (id, bot_id, proposed, created_at) VALUES ($1, $2, $3, $4)`, [randomUUID(), n.bot_id, proposed, now]);
+    await query(`DELETE FROM sticks_instruction_offers WHERE bot_id = $1 AND decision IS NULL`, [n.botId]);
+    await query(`INSERT INTO sticks_instruction_offers (id, bot_id, proposed, created_at) VALUES ($1, $2, $3, $4)`, [randomUUID(), n.botId, proposed, now]);
     made++;
   }
   return made;

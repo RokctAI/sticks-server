@@ -51,25 +51,15 @@ function onlyTheDraft(detail: string, values: Block): boolean {
   return !/[\p{L}\p{N}]/u.test(rest.replace(/\b(to|subject|body|text|message|recipient)\b/gi, " "));
 }
 
-/** What an email tool can also be given: one of these beside the draft, or a line that looks like one, is for the app. */
-const MORE = /^(to|from|subject|c\.?c|b\.?c\.?c|reply[ _]to|in[ _]reply[ _]to|attachments?|files?)[ \t]*:/im;
-
-/** An email as the engine writes it out for approval: "To: ...", "Subject: ...", "Body: ...". Null when it says more than that. */
+/** An email as the engine writes it out in the question itself (ask-words.ts): whom it goes to, the subject, and after an
+ *  empty line every word of it, with the reason when it was held for one. Null when it says more than that above the
+ *  words (a copy to somebody, another sender, files) or can't be sent from here. */
+const WRITTEN = /^Send this email to ([^\n]+?)(?: from your (?:Gmail|mailbox))?\?\n\nSubject: ([^\n]+)\n\n(\S[\s\S]*)$/;
 function mailOf(b: Block): Block | null {
-  if ((b.app !== "Gmail" && b.app !== "Email") || b.detailFormat === "code") return null;
-  // The number of the email it answers says nothing to a person.
-  const lines = words(b.detail).split("\n").filter((l) => !/^in[ _]reply[ _]to: \S+$/i.test(l));
-  const head: Record<string, string> = {};
-  let at = 0;
-  for (; at < 2; at++) {
-    const m = /^(To|Subject): (.*)$/.exec(lines[at] ?? "");
-    if (!m || !m[2]!.trim() || head[m[1]!] !== undefined) return null;
-    head[m[1]!] = m[2]!.trim();
-  }
-  const rest = lines.slice(at).join("\n");
-  if (!rest.startsWith("Body: ")) return null;
-  const body = rest.slice("Body: ".length).trim();
-  return MORE.test(body) ? null : { kind: "email", to: head.To, subject: head.Subject, body };
+  if ((b.app !== "Gmail" && b.app !== "Email") || !empty(b.detail) || typeof b.text !== "string") return null;
+  const m = WRITTEN.exec(b.text);
+  if (!m || / with a copy to | from my own address$/.test(m[1]!)) return null;
+  return { kind: "email", to: m[1], subject: m[2], body: m[3]!.trimEnd() };
 }
 
 /** What the notification may do with this question. Pure; tested. */

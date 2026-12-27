@@ -1,6 +1,9 @@
 // Runs a platform skill's own tool outside the engine, for the skill evals (tests/test_role_evals.py). Reads one JSON
 // request from stdin: {"skill": "bbbee", "definition": true} answers the tool as a Stick sees it;
 // {"skill": "bbbee", "today": "2026-12-25", "args": {...}} answers what the engine would, without making a file.
+// {"draft": "...", "asked": "...", "told": [...], "tools": [...]} answers what the engine's look at a reply finds before a
+// person has it (plain-answer.ts): the kinds of fault, and the note that has it written again.
+// {"seat": "directors.finance"} answers what that board member knows (board-knowledge.ts) in a South African company.
 import { register } from "node:module";
 import { readFileSync } from "node:fs";
 
@@ -15,6 +18,16 @@ register(
     ),
 );
 const src = "../overlay/apps/sticks-engine/src";
+const request = JSON.parse(readFileSync(0, "utf8"));
+if (request.draft !== undefined) {
+  const { faultsOf, draftNote, shopTalk } = await import(`${src}/plain-answer.ts`);
+  const { uncalculatedNumbers } = await import(`${src}/number-guard.ts`);
+  const tools = new Set(request.tools);
+  const bad = { figures: uncalculatedNumbers(request.draft, request.told), talk: shopTalk(request.draft, request.asked, tools) };
+  const kinds = faultsOf(bad, tools);
+  process.stdout.write(JSON.stringify({ kinds, bad: kinds.length ? [...bad.figures, ...bad.talk] : undefined, note: kinds.length ? draftNote(bad) : "" }));
+  process.exit(0);
+}
 const { PLATFORM_SKILLS } = await import(`${src}/skills.generated.ts`);
 
 const TOOLS = {
@@ -35,7 +48,14 @@ const TOOLS = {
   },
 };
 
-const request = JSON.parse(readFileSync(0, "utf8"));
+if (request.seat) {
+  const { BOARD_KNOWLEDGE, seatKnowledge } = await import(`${src}/board-knowledge.ts`);
+  const own = PLATFORM_SKILLS.find((s) => s.key === BOARD_KNOWLEDGE);
+  const [board, seat] = request.seat.split(".");
+  const za = { country: "ZA", countryName: "South Africa", currency: "ZAR", timeZone: "Africa/Johannesburg" };
+  process.stdout.write(JSON.stringify(seatKnowledge(own.versions.find((v) => v.version === own.current).rules, board, seat, za)));
+  process.exit(0);
+}
 const tool = await TOOLS[request.skill]();
 const skill = PLATFORM_SKILLS.find((s) => s.key === request.skill);
 const rules = skill.versions.find((v) => v.version === skill.current).rules;

@@ -9,7 +9,9 @@
 //   - The hub's own Sticks (Sticks Platforms) have no limit: none of the above, nor the assigned share, applies to them.
 //   - At zero, unless the hub lets the tenant run on credit, the engine asks for no more and never adds more to the
 //     block than is left, so the run stops before its next model call: between steps, never inside one.
-// Calls with no run id (not part of a chat run) pass through unmetered, as before.
+// Calls with no run id (not part of a chat run) pass through unmetered, as before. So does the summary of a long chat
+// ("compaction"): it carries an id of its own that is no run's, so no Stick and no business is found for it, and on the
+// shared engine Pulsar was never reached and every such summary was refused (found 2026-12-26, agent queue item 956).
 import type { ModelCallObserver } from "../../../packages/adapter-kit/src/index.ts";
 import { creditCapReached, recordRunBot } from "./assigned-credits.js";
 import { bigRunMicros, hubAllowsCredit, isHubOrg, orgOfBot, WRAP_UP_NOTE, WRAP_UP_PERCENT_DEFAULT, wrapUpDue } from "./credits-wrap-up.js";
@@ -113,7 +115,7 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
   };
   const observer = (scope: Scope): ModelCallObserver => ({
     async beforeCall(call) {
-      if (!call.runId) return "unmetered";
+      if (!call.runId || call.operationKind === "compaction") return "unmetered";
       try {
         const rc = await credits(call.runId, scope.userId);
         const last = checkedAt.get(call.runId);

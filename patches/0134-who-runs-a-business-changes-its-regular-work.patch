@@ -1,0 +1,165 @@
+From 0bd2d616ec8a227a25a937db1c659a082dd63b6f Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 03:07:42 +0000
+Subject: [PATCH] Sticks: who runs a business may have its Sticks' regular work
+ changed
+
+A business that signed up has its Sticks under a stand-in that nobody signs in as, so nobody could have the
+morning brief or the weekly review changed: schedule_update answered that only the routine's owner may, and to
+make the person a copy. Who runs the business may now. Regular work an owner started from a card stays that
+owner's, also when the Stick is somebody else's, and still opens their apps after they had its words changed. The
+check of an owner's mailbox is changed by nobody here (agent queue items 827 and 1148).
+---
+ .../src/routines/sticks-routine-change.ts     | 68 +++++++++++++++++++
+ .../src/tools/schedule/schedule-update.ts     | 41 +++++++----
+ 2 files changed, 95 insertions(+), 14 deletions(-)
+ create mode 100644 packages/adapters/src/routines/sticks-routine-change.ts
+
+diff --git a/packages/adapters/src/routines/sticks-routine-change.ts b/packages/adapters/src/routines/sticks-routine-change.ts
+new file mode 100644
+index 0000000..5f7b57b
+--- /dev/null
++++ b/packages/adapters/src/routines/sticks-routine-change.ts
+@@ -0,0 +1,68 @@
++import type { PrismaClient } from "@rakazo/db";
++
++/**
++ * Sticks (agent queue items 827 and 1148): who may change what a routine does. A business that signed up has its Sticks,
++ * and with them the morning brief and the weekly review, under a stand-in that nobody signs in as, so upstream's rule
++ * (only the routine's owner) left them to nobody. Here they are for whoever runs the business. It opens nothing: a stand-in
++ * has no apps, and neither has an account that was deleted, whose routines stay with the business too.
++ *
++ * Two kinds run on somebody's own apps, and stay theirs:
++ * - regular work an owner started from a card (the overlay's sticks_offered_routines): only that owner changes it, also
++ *   when the Stick is somebody else's;
++ * - the check of an owner's mailbox (sticks_mailbox_check): no other owner changes it; its switch is in the app.
++ */
++
++/** Accounts nobody signs in as: the stand-in of a sign-up, and what is left of a deleted account (often no row at all). */
++const NOBODY = ["onboarding.sticks.invalid", "deleted.sticks.invalid"];
++
++export type SticksRoutine = { id: string; botId: string; userId: string; spaceId: string };
++/** `started`: it is the regular work this person started. `keepsName`: the engine finds this routine by its name. */
++export type SticksChange = { may: false } | { may: true; started: boolean; keepsName: boolean };
++
++export async function sticksRoutineChange(
++  prisma: Pick<PrismaClient, "$queryRaw">,
++  routine: SticksRoutine,
++  userId: string,
++): Promise<SticksChange> {
++  const own: SticksChange =
++    routine.userId === userId ? { may: true, started: false, keepsName: false } : { may: false };
++  if (typeof prisma.$queryRaw !== "function") return own;
++  const [there] = await prisma.$queryRaw<Array<{ offered: boolean; checks: boolean }>>`
++    SELECT to_regclass('sticks_offered_routines') IS NOT NULL AS offered, to_regclass('sticks_mailbox_check') IS NOT NULL AS checks`;
++  if (there?.offered) {
++    const [starter] = await prisma.$queryRaw<Array<{ user_id: string }>>`
++      SELECT o.user_id FROM sticks_offered_routines o
++        JOIN space_members m ON m."userId" = o.user_id AND m."spaceId" = ${routine.spaceId} AND m.role = 'owner'
++       WHERE o.routine_id = ${routine.id} AND o.bot_id = ${routine.botId}`;
++    // While its starter owns the business it is theirs alone; after that it opens nobody's apps any more.
++    if (starter)
++      return starter.user_id === userId
++        ? { may: true, started: true, keepsName: false }
++        : { may: false };
++  }
++  if (own.may) return own;
++  if (there?.checks) {
++    const check = await prisma.$queryRaw<unknown[]>`
++      SELECT 1 FROM sticks_mailbox_check WHERE bot_id = ${routine.botId} AND ${routine.id} IN (inbox_routine, replies_routine)`;
++    if (check.length) return own;
++  }
++  const [free] = await prisma.$queryRaw<Array<{ ok: boolean }>>`
++    SELECT NOT EXISTS (SELECT 1 FROM "user" u WHERE u.id = ${routine.userId} AND split_part(u.email, '@', 2) <> ALL(${NOBODY}::text[]))
++       AND EXISTS (SELECT 1 FROM space_members m WHERE m."userId" = ${userId} AND m."spaceId" = ${routine.spaceId} AND m.role IN ('owner', 'admin')) AS ok`;
++  return free?.ok ? { may: true, started: false, keepsName: true } : own;
++}
++
++/**
++ * The owner who started this work had its words changed: these are the words of their yes now (startedBy in the engine
++ * compares them). With only a part changed the rest must have been theirs already.
++ */
++export async function sticksStarterReworded(
++  prisma: Pick<PrismaClient, "$executeRaw">,
++  routine: { id: string; before: string; after: string },
++  userId: string,
++  whole: boolean,
++): Promise<void> {
++  await prisma.$executeRaw`
++    UPDATE sticks_offered_routines SET prompt = ${routine.after}
++     WHERE routine_id = ${routine.id} AND user_id = ${userId} AND (${whole}::boolean OR prompt = ${routine.before})`;
++}
+diff --git a/packages/adapters/src/tools/schedule/schedule-update.ts b/packages/adapters/src/tools/schedule/schedule-update.ts
+index 2ab14ff..ac4b1a3 100644
+--- a/packages/adapters/src/tools/schedule/schedule-update.ts
++++ b/packages/adapters/src/tools/schedule/schedule-update.ts
+@@ -33,6 +33,10 @@ import {
+   watchBinding,
+ } from "../../routines/routine-watch-binding.js";
+ import { stableStringify } from "../../routines/routine-watch-reading.js";
++import {
++  sticksRoutineChange,
++  sticksStarterReworded,
++} from "../../routines/sticks-routine-change.js";
+ import {
+   isScheduleValueProvided,
+   resolveScheduleTiming,
+@@ -154,25 +158,30 @@ export async function updateScheduleFromTool(
+     return { error: "The schedule changed while saving. Call schedule_list and try again." };
+   }
+   // A routine runs with its owner's accounts, so only they change what it does; anyone may pause
+-  // or resume it, which keeps it theirs.
+-  if (
+-    existing.userId !== input.userId &&
+-    (input.name !== undefined ||
+-      input.prompt !== undefined ||
+-      editsPrompt ||
+-      input.inChat !== undefined ||
+-      input.timezone !== undefined ||
+-      input.on !== undefined ||
+-      input.endAt !== undefined ||
+-      input.everyMinutes !== undefined ||
+-      input.watch !== undefined ||
+-      Object.values(input.schedule).some(isScheduleValueProvided))
+-  ) {
++  // or resume it, which keeps it theirs. Sticks: see sticks-routine-change.ts for whose it is.
++  const setsEvents =
++    input.on !== undefined || input.everyMinutes !== undefined || input.watch !== undefined;
++  const changes =
++    setsEvents ||
++    input.name !== undefined ||
++    input.prompt !== undefined ||
++    editsPrompt ||
++    input.inChat !== undefined ||
++    input.timezone !== undefined ||
++    input.endAt !== undefined ||
++    Object.values(input.schedule).some(isScheduleValueProvided);
++  const theirs = changes
++    ? await sticksRoutineChange(deps.prisma, existing, input.userId)
++    : ({ may: true, started: false, keepsName: false } as const);
++  if (!theirs.may || (setsEvents && existing.userId !== input.userId)) {
+     return {
+       error:
+         "Only the person who owns this routine can change it. You can still pause or resume it with active, or make the user their own copy with schedule_create.",
+     };
+   }
++  if (theirs.keepsName && name !== undefined && name !== existing.name) {
++    return { error: `"${existing.name}" keeps its name. Send the other changes without name.` };
++  }
+ 
+   if (editsPrompt) {
+     const edited = editText(existing.prompt, input.promptEdits, "promptEdits", "the prompt");
+@@ -436,6 +445,10 @@ export async function updateScheduleFromTool(
+           : "Schedule not found.",
+     };
+   }
++  if (theirs.started && prompt !== undefined) {
++    const words = { id: existing.id, before: existing.prompt, after: prompt };
++    await sticksStarterReworded(deps.prisma, words, input.userId, !editsPrompt);
++  }
+   await deps.events.publishSpaceChange?.(input.spaceId, "routines");
+ 
+   if (timingChanged) {
+-- 
+2.43.0
+

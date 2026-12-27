@@ -50,20 +50,20 @@ describe("every Stick gets its own Pulsar account (the hub's Sticks never go thr
 });
 
 describe("the right people may direct each Stick", () => {
-  it("sends each Stick its organization's people and skips Sticks with nobody or no Pulsar", async () => {
+  it("sends each Stick's name and its organization's people, and skips Sticks with nobody or no Pulsar", async () => {
     const asked: Array<Record<string, unknown>> = [];
     const q: SqlQuery = async (sql: string): Promise<unknown[]> => {
       if (/^\s*CREATE/.test(sql)) return [];
       if (sql.includes("LEFT JOIN LATERAL"))
         return [
-          { id: "watch", org: "org-hub", people: ["ray@example.com"] },
-          { id: "lonely", org: "org-hub", people: null },
+          { id: "watch", name: "Market watch", org: "org-hub", people: ["ray@example.com"] },
+          { id: "lonely", name: "Lonely", org: "org-hub", people: null },
         ];
       if (sql.includes("JOIN sticks_tenant_pulsar")) return [{ url: "http://hub-app:8001", site: "platform.usesticks.com" }];
       return [];
     };
     const done = await syncStickDirectors(q, "s", async (_t, body) => (asked.push(body), { ok: true, directors: body.directors }));
     expect(done).toEqual(["watch"]);
-    expect(asked).toEqual([{ stick: "watch", directors: ["ray@example.com"] }]);
+    expect(asked).toEqual([{ stick: "watch", name: "Market watch", directors: ["ray@example.com"] }]);
   });
 });

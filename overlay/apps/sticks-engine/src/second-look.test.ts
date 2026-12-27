@@ -52,6 +52,45 @@ describe("second look before risky steps", () => {
     expect(riskyStep("calculate")).toBeUndefined();
   });
 
+  it("looks at every way out of the business alike: another mailbox, Gmail, Outlook, the Stick's own address, invites, posts", () => {
+    for (const tool of [
+      "email_send", "gmail_send", "m365_send_mail", "send_email", "slack_post_message", "slack_reply_thread", "whatsapp_send_text", "whatsapp_send_template", "whatsapp_send_file",
+      "gmail_unsubscribe", "github_create_issue", "github_comment_on_issue", "github_merge_pull_request", "send_mac_message", "place_call", "delete_email",
+    ]) expect(riskyStep(tool, { to: "x@example.com" }), tool).toBe("irreversible");
+    for (const tool of ["qbo_create_invoice", "sage_create_invoice", "xero_create_invoice"]) expect(riskyStep(tool), tool).toBe("money");
+  });
+
+  it("an event is looked at once somebody is invited to it", () => {
+    for (const tool of ["calendar_create_event", "m365_create_event"]) {
+      expect(riskyStep(tool, { attendees: ["thandi@example.com"] }), tool).toBe("irreversible");
+      for (const args of [{}, { attendees: [] }, { attendees: [" "] }, { attendees: null }]) expect(riskyStep(tool, args as never), tool).toBeUndefined();
+    }
+  });
+
+  it("leaves what only reads or can be undone alone", () => {
+    for (const tool of ["gmail_send_as", "gmail_search", "gmail_senders", "gmail_awaiting_reply", "gmail_sort", "gdrive_create_text_file", "m365_list_mail", "slack_read_channel", "qbo_list_invoices", "github_write_file", "email_move", "read_email"])
+      expect(riskyStep(tool), tool).toBeUndefined();
+  });
+
+  it("knows a step of an app we didn't write by its name, in a batch too, and by its guests", () => {
+    const app = (steps: string[], readOnly?: boolean) => ({ steps, ...(readOnly === undefined ? {} : { readOnly }) });
+    expect(riskyStep("GMAIL_SEND_EMAIL", {}, app(["GMAIL_SEND_EMAIL"]))).toBe("irreversible");
+    expect(riskyStep("GMAIL_FORWARD_MESSAGE", {}, app(["GMAIL_FORWARD_MESSAGE"]))).toBe("irreversible");
+    expect(riskyStep("drive_share_file", {}, app(["drive_share_file"], false))).toBe("irreversible");
+    expect(riskyStep("run_many", {}, app(["run_many", "NOTION_GET_PAGE", "OUTLOOK_REPLY_EMAIL"]))).toBe("irreversible");
+    expect(riskyStep("acme_create_event", { guests: ["x@example.com"] }, app(["acme_create_event"]))).toBe("irreversible");
+    expect(riskyStep("acme_create_event", {}, app(["acme_create_event"]))).toBeUndefined();
+    expect(riskyStep("acme_list_messages", {}, app(["acme_list_messages"], true))).toBeUndefined();
+  });
+
+  it("who it goes to is in the question, however long the text before it is", () => {
+    const p = secondLookPrompt(["Send it"], "gmail_send", { body: "y".repeat(5000), subject: "Quote", to: "thandi@example.com" }, "irreversible");
+    expect(p).toContain("thandi@example.com");
+    expect(p).toContain("Quote");
+    expect(p).toContain("yyy");
+    expect(p.length).toBeLessThan(2400);
+  });
+
   it("asks one short question with the request and the step", () => {
     const p = secondLookPrompt(["Pay Sipho R500"], "pulsar_create", { area: "accounts", doctype: "Payment Entry" }, "money");
     expect(p).toContain("Pay Sipho R500");

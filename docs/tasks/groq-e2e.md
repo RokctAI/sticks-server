@@ -24,9 +24,10 @@ scripted model. A Groq version needs these first:
    branch of this repo, like the live check, unless Ray wants a key in `ci.yml` for same-repo PRs.
 3. **Remember and forget tools.** This repo has no such tool and no way to read memory back. Memory is Engram
    (`/engram/remember`, `end-of-day-adapters.ts:71`); Pulsar now serves `/engram/remember` (core PR, 2026-12-01) but
-   `engram` is write-only (no recall, forget or search, `core/pulsar/pulsar/engram.py`), and the summariser is not wired
-   at Pulsar v0.11.0 (`docs/pulsar-engine-interface.md:138-140`). Needed: Pulsar `/engram/recall` and `/engram/forget`
-   routes, and Stick tools that call them (Pulsar or upstream).
+   `engram` can't be read back (no recall or search, `core/pulsar/pulsar/engram.py`; since 2026-12-26 `/engram/forget`
+   drops a deleted chat's), and the summariser is not wired
+   at Pulsar v0.11.0 (`docs/pulsar-engine-interface.md:138-140`). Needed: a Pulsar `/engram/recall`
+   route, and Stick tools that call them (Pulsar or upstream).
 4. **Run hooks (v0.13.0 repin).** Credits renewal cannot wake a stopped Stick (`engine.ts:228-229`) and a refusal is
    not recorded from a text-chat run (`docs/tasks/credits-state.md:14-20`), so `out` and `back` cannot be reached
    end to end yet; `e2e-steps.test.ts` covers `ok`, the ack no-op and the renewal auth.

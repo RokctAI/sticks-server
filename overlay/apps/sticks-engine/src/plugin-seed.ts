@@ -21,3 +21,18 @@ export async function seedBuiltinPlugin(
   await repo.put(approved);
   return "seeded";
 }
+
+/**
+ * Stores one of our own plugins whose tools go to Sticks (tenders, email) as approved, and brings a stored copy up to
+ * date. They used to be stored as drafts for an admin to switch on, but no screen or route could, so no Stick ever had
+ * these tools (agent queue items 963 and 1011). Who has them is the plan's say (features.ts) and, for a mailbox, whoever
+ * connected it.
+ */
+export async function seedOwnPlugin(repo: DraftRepository, name: string, document: unknown): Promise<boolean> {
+  const fresh: DraftPlugin = { ...draftFromOpenApi(name, document), status: "approved" };
+  const stored = await repo.get(name);
+  const ids = (ops: Array<{ operationId?: string }>) => ops.map((o) => o.operationId ?? "").sort().join(",");
+  if (stored?.status === "approved" && ids(stored.operations as never) === ids(fresh.operations)) return false;
+  await repo.put(fresh);
+  return true;
+}

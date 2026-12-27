@@ -204,6 +204,22 @@ describe("a Stick earns its v2 look", () => {
     expect((await look(id)).jobs).toBe(2);
   });
 
+  it("putting an own answer right is no job (Ray 2026-12-27: a Stick isn't rewarded for a correction)", async () => {
+    const id = await newStick();
+    const answered = await run(id);
+    const again = await run(id);
+    const { threadId } = await prisma.run.findUniqueOrThrow({ where: { id: again.runId } });
+    await handles.sql(
+      `INSERT INTO sticks_message_edits (message_id, thread_id, bot_id, original_blocks, what_changed, edited_at)
+       SELECT $1, $2, $3, '[]', 'the total', ("completedAt" AT TIME ZONE 'UTC') - interval '1 second' FROM runs WHERE id = $4`,
+      [answered.messageId, threadId, id, again.runId],
+    );
+    // Both runs of this test end at the same moment; the first one is an hour older.
+    await handles.sql(`UPDATE runs SET "startedAt" = "startedAt" - interval '1 hour', "completedAt" = "completedAt" - interval '1 hour' WHERE id = $1`, [answered.runId]);
+    await ensureV2Looks(handles.sql);
+    expect(await handles.sql(`SELECT run_id FROM sticks_v2_jobs WHERE bot_id = $1`, [id])).toEqual([{ run_id: answered.runId }]);
+  });
+
   it("timed work counts once a day", async () => {
     const id = await newStick();
     for (const daysAgo of [3, 3, 3, 5, 6]) await run(id, { trigger: "routine", daysAgo });

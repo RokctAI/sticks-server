@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { fakeGivenRoutines } from "./given-routines-fake.js";
 import { briefPrompt } from "./lead-stick.js";
 import { OperatorError, hubSite, operatorAllowed, parseShareholders, shareholderBriefPrompt, syncBriefAudience } from "./operator.js";
 
 function fakeDb(opts: { operator?: boolean; op?: { bot_id: string; shareholders: unknown[] }; prompt: string }) {
   const updates: unknown[][] = [];
+  const given = fakeGivenRoutines();
   const query = async (text: string, values: unknown[] = []) => {
+    const known = given(text, values);
+    if (known) return known;
     if (text.startsWith("CREATE TABLE")) return [];
     if (text.includes("FROM sticks_operator")) return opts.op ? [{ space_id: "s1", site: "acme", ...opts.op }] : [];
     if (text.includes("FROM bots")) return [{ id: "kabelo", spaceId: "s1", userId: "u1" }];

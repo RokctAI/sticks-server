@@ -42,3 +42,27 @@ describe("a chat run refused credits", () => {
     expect(seen).toContainEqual(["bot1", "tenant_credits_exhausted", "r1", "t1", "s1", "u1"]);
   });
 });
+
+describe("the summary of a long chat", () => {
+  const call = (runId: string, operationKind?: "compaction") => ({ runId, ...(operationKind ? { operationKind } : {}), provider: "p", modelId: "m", inputTokensEstimate: 1, maxOutputTokens: 10 });
+  /** The shared engine: a call that names no Stick finds no business, so Pulsar isn't reached. */
+  const shared: CreditsTransport = {
+    call: async (path, body) => (path === "/credits/reserve" && !body.stick ? { ok: false, reason: "service_unavailable" } : { ok: true, block_micros: 500_000 }),
+  };
+  it("is no run of anybody: it is let through and nothing is reserved, also with no credits left", async () => {
+    for (const t of [shared, refusing]) {
+      const asked: string[] = [];
+      const hook = creditsRunHook({ call: (path, body) => (asked.push(path), t.call(path, body)) }, query, async () => undefined);
+      const observer = hook.observer({ userId: "u1", spaceId: "s1" });
+      expect(await observer.beforeCall(call("compact:t1:-1", "compaction"))).toBe("unmetered");
+      await observer.afterCall("unmetered", null);
+      expect(asked).toEqual([]);
+    }
+  });
+  it("a chat run still reserves, and a run that nobody knows is still refused", async () => {
+    const known = creditsRunHook(shared, query, async () => "bot1").observer({ userId: "u1", spaceId: "s1" });
+    expect(await known.beforeCall(call("r1"))).not.toBe("unmetered");
+    const unknown = creditsRunHook(shared, query, async () => undefined).observer({ userId: "u1", spaceId: "s1" });
+    await expect(Promise.resolve().then(() => unknown.beforeCall(call("r2")))).rejects.toBeInstanceOf(CreditsRefused);
+  });
+});

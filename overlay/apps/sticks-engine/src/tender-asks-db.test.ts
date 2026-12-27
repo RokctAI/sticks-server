@@ -13,11 +13,12 @@ import { suggestEquity, withdrawClosedEquity } from "./equity-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { leadSticks } from "./lead-stick.js";
+import { ensureMarketWatch, ensureMarketWatchRoutines, marketWatchId } from "./market-watch.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { ensureStickSetup } from "./stick-setup.js";
-import { answerTenderAsk, giveBriefings, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, openEarlierProjects, planAccepted, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { registerTenant } from "./tenants.js";
 
@@ -49,6 +50,8 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
   /** The calls made for a chief's owner: the chief and the name Pulsar is told. */
   const forOwner: Array<[string, string | undefined]> = [];
   const heard: Array<Record<string, unknown>> = [];
+  /** What Pulsar still has without a plan at the hub's own business. Undefined: a Pulsar that doesn't know the call. */
+  let unplanned: Array<Record<string, unknown>> | undefined;
 
   /** The engine from its start, as after a release. */
   const start = async () => {
@@ -94,6 +97,10 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
         if (cmd === "api.sticks.tenders.matches") {
           const done = answers.filter(([b]) => b === business).map(([, slug]) => slug);
           return { matches: (payload.kind === "tender" ? [T("road"), T("fence")] : [T("seed-fund")]).filter((m) => !done.includes(m.slug)) };
+        }
+        if (cmd === "api.sticks.tenders.unplanned") {
+          if (!unplanned) throw new Error("no such call");
+          return { unplanned: bot === sticks.lead!.id ? unplanned : [] };
         }
         if (cmd === "api.sticks.tenders.equity_check") return { status: "fits", slug: "second-line", offer: { title: "A second line", amount: "R2.5 million", funders: [{ name: "Made-up Fund", asks: ["Sales"] }] } };
         if (cmd === "api.sticks.tenders.equity_get") return { open: investorsOpen };
@@ -153,7 +160,7 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     await start();
     await registerTenant(handles.sql, { tenant: "hub", site: HUB, company: "Sticks", publicKey: publicRaw });
     await registerTenant(handles.sql, { tenant: "acme", site: ACME, company: "Acme", publicKey: publicRaw });
-    await signIn("hub", HUB, "ray@usesticks.com");
+    await signIn("hub", HUB, "Administrator");
     sticks.lead = await by("spawnKey", LEAD_SPAWN_KEY);
     sticks.senior = await by("spawnKey", SENIOR_CHIEF_SPAWN_KEY);
     await handles.sql(TENDER_ASKS_TABLE_SQL, []);
@@ -225,8 +232,17 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     expect((await onHome("acme", "acme")).words).toBe("3 opportunities for you");
 
     const road = ((await handles.sql(`SELECT run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND slug = 'road'`, [sticks.lead!.id])) as Array<{ run_id: string; message_id: string }>)[0]!;
+    const before = Date.now();
     await answerTenderAsk(deps(), { spaceId: sticks.lead!.spaceId, runId: road.run_id, messageId: road.message_id, answeredByUserId: sticks.lead!.userId, answer: "decline" });
     expect(answers).toEqual([["hub", "road", "decline"]]);
+    // The chat keeps when he answered, not only when the card came: that is where every phone puts the answer (Ray 2026-12-26).
+    const chat = await rpc<{ messages: Array<{ id: string; createdAt: string; blocks: Array<{ kind: string; answer?: string; answeredAt?: string }> }> }>("hub", sticks.lead!.spaceId, "threads/messages", { botId: sticks.lead!.id });
+    const card = chat.messages.find((m) => m.id === road.message_id)!;
+    const answered = card.blocks.find((b) => b.kind === "ask")!;
+    expect(answered.answer).toBe("decline");
+    expect(Date.parse(answered.answeredAt!)).toBeGreaterThanOrEqual(before);
+    expect(Date.parse(answered.answeredAt!)).toBeGreaterThan(Date.parse(card.createdAt));
+    expect(chat.messages.flatMap((m) => m.blocks).filter((b) => b.answeredAt)).toHaveLength(1);
     expect((await cards()).filter((c) => c.includes("road")).sort()).toEqual(["acme:road:null", "lead:road:decline"]);
     expect(started).toEqual([]);
   });
@@ -307,5 +323,36 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     expect(await readBriefings(deps())).toBe(0);
     expect(heard).toEqual([]);
     expect(started).toHaveLength(before + 1);
+  });
+
+  it("plans what was accepted and never planned: once each, one at a look, never what was accepted just now (Ray 2026-12-26)", async () => {
+    const before = started.length;
+    expect(await planAccepted(deps())).toBe(0); // an older Pulsar
+    unplanned = ["p1", "p2"].map((source) => ({ kind: "grant", source, name: `PROJ-${source}`, title: source }));
+    expect(await planAccepted(deps())).toBe(0); // seen now for the first time: its own run may still be planning
+    const hourLater = () => handles.sql(`UPDATE sticks_tender_planned SET seen_at = seen_at - interval '1 hour'`, []);
+    await hourLater();
+    expect(await planAccepted(deps())).toBe(1);
+    expect(await planAccepted(deps())).toBe(1);
+    await hourLater();
+    expect(await planAccepted(deps())).toBe(0); // still no plan there, and still not asked twice
+    expect(started.slice(before)).toEqual([sticks.lead!.id, sticks.lead!.id]);
+    unplanned = undefined;
+  });
+
+  it("Market watch stands in the business, never in the hub team (Ray 2026-12-25: \"Market watch should be in sticks not hub\")", async () => {
+    const pass = async () => ensureMarketWatchRoutines(handles.sql, await leadSticks(handles.sql), "Africa/Johannesburg", async () => {});
+    const hub = sticks.senior!.spaceId;
+    await pass();
+    expect(await marketWatchId(handles.sql, sticks.lead!.spaceId)).toBeTruthy();
+    expect(await marketWatchId(handles.sql, hub)).toBeUndefined();
+    // One the hub team had from before: left as it is, and once archived it is not brought back.
+    const old = await ensureMarketWatch(handles.sql, sticks.senior!);
+    const archived = async () => ((await handles.sql(`SELECT "archivedAt" AS at FROM bots WHERE id = $1`, [old])) as Array<{ at: Date | null }>)[0]!.at;
+    await pass();
+    expect(await archived()).toBeNull();
+    await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [old]);
+    await pass();
+    expect(await archived()).not.toBeNull();
   });
 });
