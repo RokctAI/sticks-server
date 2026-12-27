@@ -162,7 +162,7 @@ import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
 import { LESSON_RUNS_TABLE_SQL, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
-import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
+import { isGuestSession, isHubAdminSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { tzOffsetFromEnv } from "./tz-offset.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
@@ -189,6 +189,7 @@ import {
 } from "./weekly-briefing.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
+import { CLAUDE_CODE_TOOL, CLAUDE_CODE_TOOL_PATH, ClaudeTeam, claudeTeamOn, PASS_EVERY_MS as CLAUDE_TEAM_EVERY_MS } from "./claude-team.js";
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
@@ -4293,6 +4294,76 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json(r.body, r.status);
     });
   }
+  // The hub's dev team hands coding to Claude Code (claude-team.ts, patch 0146), for the platform's administrator alone. It
+  // does nothing until they connect their own task there.
+  const claudeTeam = ((): ClaudeTeam | undefined => {
+    if (!claudeTeamOn(env)) return undefined;
+    const teamSys = <T>(fn: () => Promise<T>) => runAsSystem("the hub's dev team", fn);
+    const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+    return new ClaudeTeam({
+      query: sql,
+      secret: () => engineSecretFrom(dir),
+      // Never followed to another address, because the token goes with it.
+      fetcher: (url, init) => fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(60_000) }),
+      github: async (path, accept) => {
+        const space = await hubTeamSpace(sql);
+        if (!githubTokens || !space) return undefined;
+        const [at] = (await sql(
+          `SELECT g.installation_id::text AS id FROM sticks_github_installs g JOIN spaces s ON s."organizationId" = g.org_id WHERE s.id = $1 AND lower(g.account) = lower($2) LIMIT 1`,
+          [space, path.split("/")[2] ?? ""],
+        ).catch(() => [])) as Array<{ id: string }>;
+        if (!at) return undefined;
+        try {
+          const res = await fetch(`https://api.github.com${path}`, { headers: { accept, "x-github-api-version": "2022-11-28", "user-agent": "sticks-engine", authorization: `Bearer ${await githubTokens.token(at.id)}` }, signal: AbortSignal.timeout(30_000) });
+          return res.ok ? await res.text() : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      space: () => hubTeamSpace(sql),
+      isAdmin: async (userId) => {
+        const admin = (env.HUB_ADMIN_EMAIL ?? "").trim().toLowerCase();
+        return admin.includes("@") && ((await sql(`SELECT 1 FROM "user" WHERE id = $1 AND lower(email) = $2`, [userId, admin])) as unknown[]).length > 0;
+      },
+      startStick: (stick, prompt) => teamSys(() => store.startStick(stick, prompt)),
+      postNote: (stick, text) => teamSys(() => store.postNote(stick, text)),
+      busy: async (stick) => ((await sql(`SELECT 1 FROM runs WHERE "botId" = $1 AND status::text NOT IN ('completed', 'failed', 'cancelled') LIMIT 1`, [stick])) as unknown[]).length > 0,
+      timezone: clock,
+    });
+  })();
+  if (claudeTeam) {
+    const team = claudeTeam;
+    // Both locks: the platform's administrator, in the hub team's own space. Anybody else is told that there is nothing here.
+    const adminOf = async (headers: Headers): Promise<string | undefined> => {
+      const raw = sessionTokenFrom(headers);
+      if (!raw || !(await isHubAdminSession(sql, raw, env)) || !(await hubTeamSpaceFor(sql, raw))) return undefined;
+      return (await signedPersonOf(sql, raw))?.userId;
+    };
+    const notHere = { error: "not found" };
+    handles.app.get("/internal/dev-team", async (c) => {
+      const user = await adminOf(c.req.raw.headers);
+      return user ? c.json(await team.view(user), 200, { "cache-control": "no-store" }) : c.json(notHere, 404);
+    });
+    const press = (path: string, act: (user: string, body: Record<string, unknown>) => ReturnType<ClaudeTeam["run"]>) =>
+      handles.app.post(`/internal/dev-team/${path}`, async (c) => {
+        const user = await adminOf(c.req.raw.headers);
+        if (!user) return c.json(notHere, 404);
+        const r = await act(user, (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+        return c.json(r.body, r.status);
+      });
+    press("connect", (user, body) => team.connect(user, body.url, body.token));
+    press("disconnect", (user) => team.disconnect(user));
+    press("start", (user) => team.run(user, true));
+    press("stop", (user) => team.run(user, false));
+    handles.app.post(CLAUDE_CODE_TOOL_PATH, async (c) => {
+      const secret = engineSecretFrom(dir);
+      if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+      const r = await team.tool(c.req.header("x-sticks-stick") ?? "", (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+      return c.json(r.body, r.status);
+    });
+    const look = once(() => (drainFlag.draining ? Promise.resolve() : team.pass()).catch((error) => logger.error("the dev team's look failed", error)));
+    setInterval(() => void look(), CLAUDE_TEAM_EVERY_MS).unref();
+  }
   const orgAdminOf = async (headers: Headers): Promise<string | undefined> => {
     const raw = sessionTokenFrom(headers);
     if (!raw) return undefined;
@@ -4422,6 +4493,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
     // Nobody's mailbox can be waited in: neither Gmail nor another one is connected.
     if (extra.includes("gmail_search") && extra.includes("email_search")) extra.push("track_email");
+    // Only the hub's dev lead and security reviewer, and only while somebody connected Claude Code (claude-team.ts).
+    if (!claudeTeam || !valid || !(await claudeTeam.offered(stick).catch(() => false))) extra.push(CLAUDE_CODE_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).
