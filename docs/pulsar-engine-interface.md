@@ -288,12 +288,14 @@ kind and value, so the app can take it off again. `POST /internal/approval-rules
 
 - Engram (task 18): the end-of-day memory call, section 7.
 
-## 7. Engram: the end-of-day memory call (task 18; engine side built, Pulsar side not built)
+## 7. Engram: the end-of-day memory call (task 18; built, on for every business)
 
-Once a day per tenant the engine summarises each chat active that day, writes the lasting facts to Engram
-through Pulsar, then clears that chat's working context. The job is held in `next_wake_at` (spec 7.6); it
-has no timer of its own. Implementation: `overlay/apps/sticks-engine/src/end-of-day.ts` (`runEndOfDay`,
-`nextEndOfDayAt`), tested against a fake of every dependency.
+A Stick starts each day from a summary of its chat; the person keeps the whole chat (the owner's ruling of 14 November 2026
+and his words of 27 December). In the night of a business's own clock, between midnight and six, the engine puts what was said
+before that midnight in each chat's summary and writes the summary to Engram through Pulsar. Which chats wait for a later look,
+and why, stands at the top of `overlay/apps/sticks-engine/src/end-of-day.ts`. It looks every 15 minutes and keeps no list: a
+night that was missed is made up for in the next one. `STICKS_DAY_SUMMARY=off` switches it off. A chat's summary is also made
+early, once, when a business's credits run low (`credits-low.ts`).
 
 **Call (engine to Pulsar):** `engram.remember`, one per chat per day.
 
@@ -305,10 +307,10 @@ has no timer of its own. Implementation: `overlay/apps/sticks-engine/src/end-of-
 stood from an older one.
 
 - Sent over the same unix socket as credits (`STICKS_PULSAR_SOCKET`), with the per-tenant secret.
-- Success: Pulsar stores the facts in Engram for that tenant. Failure: the engine keeps the chat's
-  working context and retries on the next run. The context is cleared only after success.
-- Path: `POST /engram/remember`. Answer `{ok: true}`, or `{ok: false, reason}`.
-- Engine transport: `socketEngram` in `end-of-day-adapters.ts`, used when `STICKS_PULSAR_SOCKET` is set. The Pulsar endpoint is a core-side build.
+- Success: Pulsar stores the facts in Engram for that tenant. Failure: it is logged; the chat's own summary stands, and the
+  next night's write replaces what is there.
+- Path: `POST /engram/remember`. Answer `{ok: true}`, or `{ok: false, reason}`. Engine side: `tenantEngram` in `pulsar-link.ts`.
+- A member's private chat with a Stick is summarised for that Stick, but no copy of it is written to Pulsar.
 - Forgetting (agent queue item 1019, `chat-memory-forget.ts`): every 15 minutes the engine asks each tenant's Pulsar
   `POST /engram/chats {tenant}` -> `{ok, chats: [{chat, round}]}` (ids only, never what is kept) and sends the chats that are
   deleted or emptied since to `POST /engram/forget {tenant, chats: [ids]}` -> `{ok, forgotten}`. A Pulsar without these calls
@@ -316,10 +318,6 @@ stood from an older one.
 - No Stick reads this copy. In its own chat a Stick already gets the same summary, which the engine keeps on the thread.
 - External memory providers (Supermemory, Serenity, Honcho) stay switched off in the Sticks build, so
   memory does not leave the tenant.
-
-**Still open:** the summariser step. Upstream's `compactHistory` needs the agent runtime, which the engine
-does not expose at v0.11.0, so compaction fails with a clear message and every chat keeps its context. This is to be
-done with the run hooks on the v0.13.0 repin.
 
 ### Rooms with other businesses
 
