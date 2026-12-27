@@ -1,4 +1,4 @@
-From c6b1f19fa3a09483b9508a8ef1dca63bb3f8bcba Mon Sep 17 00:00:00 2001
+From 3cf83d41c4b94f424cb109be7df24b9e4b1a3b32 Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Sun, 27 Dec 2026 07:21:26 +0000
 Subject: [PATCH] Sticks: a press in a web page waits for the person's yes
@@ -12,8 +12,8 @@ nothing changes. Built by Claude Duet.
  .../adapters/src/runs/tools/run-tool-gate.ts  |  13 ++-
  .../src/runs/tools/run-tool-request.ts        |  59 ++++++++++
  .../adapters/src/runs/tools/web-step-gate.ts  | 101 ++++++++++++++++++
- .../tools/builtin-computer.tool-definition.ts |   2 +-
- 4 files changed, 171 insertions(+), 4 deletions(-)
+ .../tools/builtin-computer.tool-definition.ts |   2 +
+ 4 files changed, 172 insertions(+), 3 deletions(-)
  create mode 100644 packages/adapters/src/runs/tools/web-step-gate.ts
 
 diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
@@ -279,18 +279,18 @@ index 0000000..5898791
 +  return JSON.stringify([site, ...(presses ?? []).map((p) => `${p.does} ${p.name}`)]);
 +}
 diff --git a/packages/adapters/src/tools/builtin-computer.tool-definition.ts b/packages/adapters/src/tools/builtin-computer.tool-definition.ts
-index 99258ff..1b0b7cf 100644
+index 99258ff..4664274 100644
 --- a/packages/adapters/src/tools/builtin-computer.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-computer.tool-definition.ts
-@@ -166,7 +166,7 @@ export const computerTools: ConnectorTool[] = [
-   },
-   {
-     name: "browser_act",
--    description: `Click or fill page elements by ref from browser_snapshot (kinds: ${BROWSER_ACT_KINDS.join(", ")}). click is a real mouse click, and fill on a dropdown takes one of its options' visible labels or values. The result shows the page after the action, and a snapshot covers the whole page, so scrolling is rarely needed. upload attaches your files to a "file upload" element; use it instead of clicking upload buttons. fill_secret types one field of a login saved with request_secret, by its label, only on its sites (in a frame: only its own site); you never see the value. fill_card types an approved purchase's card or a saved card, only on its approved site; leave out ref to find the field, even in a payment frame. fill_code types a oneTimeCode once on its site, or with secret a login's authenticatorCode. fill_pay_token hands an approved purchase's pay token to its checkout; no ref. type presses keys like a keyboard and replaces the field's text; use it for code boxes and fields that ignore fill. For a code split into one box per digit, type the whole code once into the first box, and to correct it type it again. A file download, or a PDF a tab shows, is saved to Downloads and listed in downloads with its path; if its state is downloading, the file appears there when done. Prefer this over computer_act for web pages. If the result includes fallback:"computer_act", use computer_act instead.`,
-+    description: `Click or fill page elements by ref from browser_snapshot (kinds: ${BROWSER_ACT_KINDS.join(", ")}). click is a real mouse click, and fill on a dropdown takes one of its options' visible labels or values. The result shows the page after the action, and a snapshot covers the whole page, so scrolling is rarely needed. upload attaches your files to a "file upload" element; use it instead of clicking upload buttons. fill_secret types one field of a login saved with request_secret, by its label, only on its sites (in a frame: only its own site); you never see the value. fill_card types an approved purchase's card or a saved card, only on its approved site; leave out ref to find the field, even in a payment frame. fill_code types a oneTimeCode once on its site, or with secret a login's authenticatorCode. fill_pay_token hands an approved purchase's pay token to its checkout; no ref. type presses keys like a keyboard and replaces the field's text; use it for code boxes and fields that ignore fill. For a code split into one box per digit, type the whole code once into the first box, and to correct it type it again. A file download, or a PDF a tab shows, is saved to Downloads and listed in downloads with its path; if its state is downloading, the file appears there when done. Prefer this over computer_act for web pages. Links, fields, choices and search boxes ask nobody; a press on a button, menu item or switch, and an upload, may ask the user first, each time, so fill everything in and press in one call. If the result includes fallback:"computer_act", use computer_act instead.`,
-     inputSchema: {
-       type: "object",
+@@ -172,6 +172,8 @@ export const computerTools: ConnectorTool[] = [
        properties: {
+         actions: {
+           type: "array",
++          description:
++            "Buttons, menus, switches and uploads may ask the user each time: fill in and press in one call.",
+           items: {
+             type: "object",
+             properties: {
 -- 
 2.43.0
 
