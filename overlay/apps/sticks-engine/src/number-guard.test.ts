@@ -39,6 +39,21 @@ describe("number guard", () => {
     expect(uncalculatedNumbers("Ratio 57:310 and R15:530.", [])).not.toEqual([]);
   });
 
+  it("lets a sum through that is written out and right, from figures that were given", () => {
+    const told = ["100 boxes, R11,500 incl VAT. The order says 80 boxes at R100 each excl VAT. VAT is 15%."];
+    for (const right of [
+      "The order comes to 80 × R100 = R8,000, and 15% of R8,000 = **R1,200**.",
+      "80 boxes x R100 = R8,000, and R8,000 + 15% = R9,200. So R9,200 against R11,500.",
+      "R11,500 ÷ 1.15 = R10,000 excl VAT, and R11,500 - R10,000 = R1,500.",
+    ]) expect(uncalculatedNumbers(right, told)).toEqual([]);
+    // A wrong answer, a figure that nobody gave, and an answer with no sum beside it.
+    expect(uncalculatedNumbers("80 × R100 = R8,500.", told)).toEqual(["8500"]);
+    expect(uncalculatedNumbers("80 × R135 = R10,800.", told)).toEqual(["135", "10800"]);
+    expect(uncalculatedNumbers("The order comes to R8,000.", told)).toEqual(["8000"]);
+    expect(uncalculatedNumbers("R11,500 / 1.25 = R9,200.", told)).toEqual(["1.25", "9200"]);
+    expect(uncalculatedNumbers("80 × R100 = R8,000 and the VAT is R1,250.", told)).toEqual(["1250"]);
+  });
+
   it("skips figures quoted as code, like an error message", () => {
     expect(uncalculatedNumbers("The error is `A RenderFlex overflowed by 42 pixels`.", [])).toEqual([]);
     expect(uncalculatedNumbers("Overflow of 42 pixels.", [])).toEqual(["42"]);
