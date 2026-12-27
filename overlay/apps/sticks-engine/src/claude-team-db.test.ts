@@ -79,7 +79,8 @@ describe("the hub's dev team hands coding to Claude Code", () => {
     };
     const hub = await registerTenant(handles.sql, { tenant: "hub", site: "platform.example.com", company: "Hub", publicKey: PUBLIC_KEY });
     const acme = await registerTenant(handles.sql, { tenant: "acme", site: "acme.example.com", company: "Acme", publicKey: PUBLIC_KEY });
-    await signIn(hub, "ray", ADMIN, "owner");
+    // Pulsar names the platform's owner so; their email comes from the server's own setting.
+    await signIn(hub, "ray", "Administrator", "owner");
     await signIn(hub, "helper", "helper@hub.example", "admin");
     await signIn(acme, "lebo", "lebo@acme.example", "owner");
     await signIn(acme, "sam", "sam@acme.example", "admin");
