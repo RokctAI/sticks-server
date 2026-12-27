@@ -115,6 +115,7 @@ import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFir
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
+import { CORRECT_TOOL, noMoreCorrections } from "./correction-limit.js";
 import { Corrections, CORRECTIONS_PATH, correctionsReport, correctionWords, ensureCorrections, standsOutLine } from "./corrections.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, triesLeft, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
@@ -4197,6 +4198,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (extra.includes("gmail_search") && extra.includes("email_search")) extra.push("track_email");
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
+    // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).
+    const limit = { query: sql, prisma: handles.prisma, asSystem: <T>(fn: () => Promise<T>) => runAsSystem("a Stick's corrections today", fn) };
+    if (valid && (await noMoreCorrections(limit, stick, c.req.query("run") ?? "").catch(() => false))) extra.push(CORRECT_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
     return c.json({ hidden });
   });

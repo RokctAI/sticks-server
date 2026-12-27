@@ -38,7 +38,7 @@ Ray: "Yes, weekends too"; "Maybe ask if I need morning brief this weekend. If I 
 
 - The morning brief comes every day at 07:30 in the business's own time zone. Hours don't stop it, also when an ordinary Stick leads the business. Nothing else of that Stick starts outside its hours. A Stick its owner put off duty gives no brief. A brief for the shareholders stays on weekdays.
 - Right after the Friday report (after Friday's brief where there is no report) the Stick that gives the brief asks on the usual question card whether the owner wants it that weekend (weekend-brief.ts). No model runs for the question. No answer means it comes, and the card closes when Saturday's brief is due.
-- A no in the chat, in any words: the Stick calls `set_duty` with `weekend_brief` (`send`, `skip`, `skip_saturday`, `skip_sunday`; patch 0138). `POST /internal/duty` takes the same field.
+- A no in the chat, in any words: the Stick calls `set_duty` with `weekend_brief` (`send`, `skip`, `skip_saturday`, `skip_sunday`; patch 0139). `POST /internal/duty` takes the same field.
 - The answer is kept for that one weekend (`sticks_weekend_brief`). The routine itself is never changed by it.
 
 ## Whose clock regular work runs on (Ray 2026-12-27)

@@ -34,6 +34,21 @@ describe("each time a Stick puts itself right (Ray 2026-12-26)", () => {
     expect(r.roles).toEqual([{ role: "Accounts Manager", count: 2 }, { role: "Other", count: 1 }, { role: "Sales User", count: 1 }]);
   });
 
+  it("reads each model's corrections as a share of its own answers (Ray 2026-12-27)", () => {
+    const by = (model: string, kind = "figure", days = 1): CorrectionRow => ({ ...row("draft_check", "Sales User", days, { kinds: [kind], right: true }), model });
+    const r = countCorrections(
+      [by("openai/small-1"), by("small-1"), by("small-1", "tool"), by("big-2"), by("big-2"), by("big-2"), by("big-2"), by("small-1", "figure", 9), row("draft_check", "", 1, { kinds: ["figure"] })],
+      450, 7, NOW, [{ model: "small-1", n: 50 }, { model: "big-2", n: 400 }, { model: "quiet-3", n: 30 }, { model: null, n: 5 }],
+    );
+    expect(r.models).toEqual([
+      { model: "small-1", answers: 50, count: 3, share: 6 },
+      { model: "big-2", answers: 400, count: 4, share: 1 },
+      { model: "quiet-3", answers: 30, count: 0, share: 0 },
+    ]);
+    expect(r.kinds.find((k) => k.kind === "figure")!.models).toEqual([{ model: "big-2", count: 4 }, { model: "small-1", count: 2 }]);
+    expect(standsOutLine(r)).toContain(" By model: small-1 6% of its 50 answers, big-2 1% of its 400 answers, quiet-3 0% of its 30 answers. The numbers");
+  });
+
   it("has a line for the weekly read only when one kind stands out", () => {
     const many = (n: number, kind: string, days = 1) => Array.from({ length: n }, () => row("draft_check", "Sales User", days, { kinds: [kind], right: true }));
     const line = (rows: CorrectionRow[]) => standsOutLine(countCorrections(rows, 100, 7, NOW));

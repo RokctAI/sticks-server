@@ -6,7 +6,7 @@
 //   gets anyway. Without a report that day it comes after Friday's own brief. No model turn.
 // - No answer: the brief comes, and the card closes itself when Saturday's is due. A no is for that Saturday and Sunday only.
 // - A no in the chat counts as well, in any words and on any day: the Stick is told of the open question at the start of a
-//   run (sticksRunNotes, patch 0075) and writes the answer down with set_duty (weekend_brief, patch 0138).
+//   run (sticksRunNotes, patch 0075) and writes the answer down with set_duty (weekend_brief, patch 0139).
 // - Not asked: about a brief that wouldn't come at the weekend anyway, because its owner paused it or picked other days.
 // - Working hours don't stop the brief, or a Stick that rests at the weekend would never give it. They stop everything else
 //   as before: on a day off the brief is told to start nothing. A Stick that its owner sent off duty gives no brief either.
