@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearLowMarker, earlySummaryDeps, payingOrg, summariseOnceWhenLow, type ChatWindow } from "./credits-low.js";
-import { runEndOfDay, type EndOfDayDeps } from "./end-of-day.js";
+import { type ChatWindow, clearLowMarker, type EarlyDeps, payingOrg, summariseEarly, summariseOnceWhenLow } from "./credits-low.js";
 import type { CreditsTransport } from "./pulsar-credits.js";
 
 /** The marker table: one row for each business. */
@@ -83,50 +82,40 @@ describe("the early summary leaves the chats as they are", () => {
   function fake() {
     const windows: Record<string, ChatWindow> = { t1: { upToSeq: null, generation: 0 }, t2: { upToSeq: 40, generation: 2 } };
     const written: string[] = [];
-    const endOfDay: EndOfDayDeps = {
-      activeChats: async () => [{ id: "t1" }, { id: "t2" }, { id: "somebody else's" }],
+    const deps: EarlyDeps = {
       summarise: async (id) => {
         windows[id] = { ...windows[id]!, upToSeq: 99 };
         return `summary of ${id}`;
       },
       remember: async ({ chatId, facts }) => void written.push(`${chatId}: ${facts}`),
-      clearWorkingContext: async () => undefined,
-    };
-    const deps = earlySummaryDeps(endOfDay, {
-      active: async () => [{ id: "t1" }, { id: "t2" }],
       window: async (id) => ({ ...windows[id]! }),
       putBack: async (id, now, before) => {
         expect(windows[id]).toEqual(now);
         windows[id] = before;
       },
-    });
-    return { windows, written, endOfDay, deps };
+    };
+    return { windows, written, deps };
   }
 
-  it("writes this business's chats away and puts each chat's messages back", async () => {
+  it("writes the chats away and puts each chat's messages back", async () => {
     const f = fake();
-    const r = await runEndOfDay("2026-12-26", f.deps);
-    expect(r).toEqual({ day: "2026-12-26", remembered: ["t1", "t2"], failed: [] });
+    expect(await summariseEarly(["t1", "t2"], "2026-12-26", f.deps)).toEqual({ remembered: ["t1", "t2"], failed: [] });
     expect(f.written).toEqual(["t1: summary of t1", "t2: summary of t2"]);
     expect(f.windows).toEqual({ t1: { upToSeq: null, generation: 0 }, t2: { upToSeq: 40, generation: 2 } });
   });
 
   it("also when the summary stops halfway, and never over a chat that was cleared meanwhile", async () => {
     const f = fake();
-    const summarise = f.endOfDay.summarise;
-    const deps = earlySummaryDeps(
-      {
-        ...f.endOfDay,
-        summarise: async (id, day) => {
-          await summarise(id, day);
-          if (id === "t2") f.windows.t2 = { upToSeq: 120, generation: 3 };
-          else throw new Error("gateway 402");
-          return "summary";
-        },
+    const deps: EarlyDeps = {
+      ...f.deps,
+      summarise: async (id) => {
+        await f.deps.summarise(id);
+        if (id === "t2") f.windows.t2 = { upToSeq: 120, generation: 3 };
+        else throw new Error("gateway 402");
+        return "summary";
       },
-      { active: f.deps.activeChats, window: async (id) => ({ ...f.windows[id]! }), putBack: async (id, _now, before) => void (f.windows[id] = before) },
-    );
-    expect((await runEndOfDay("2026-12-26", deps)).failed).toEqual([{ chatId: "t1", step: "summarise", message: "gateway 402" }]);
+    };
+    expect((await summariseEarly(["t1", "t2"], "2026-12-26", deps)).failed).toEqual([{ chatId: "t1", message: "gateway 402" }]);
     expect(f.windows).toEqual({ t1: { upToSeq: null, generation: 0 }, t2: { upToSeq: 120, generation: 3 } });
   });
 });

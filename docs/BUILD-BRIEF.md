@@ -337,6 +337,7 @@ Do each as its own draft PR. After each one, record the idle RSS [measured] from
 - You build no images on this computer.
 
 ### Task 18: end-of-day memory into Engram (the owner's ruling of 14 Nov; needs 7 and 13)
+- **Built, and on since 27 Dec 2026** (`end-of-day.ts`; how it works now: `docs/pulsar-engine-interface.md` section 7). What follows is the first plan.
 - Once a day per tenant, at the tenant's end of day, an item due at that time does the following:
   1. for each chat active that day, summarise it with the engine's own history-summary code, through the gateway;
   2. write the lasting facts to Engram through a new memory-provider adapter (`rokct`), beside upstream's Supermemory, Serenity and Honcho;

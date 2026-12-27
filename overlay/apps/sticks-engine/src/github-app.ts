@@ -134,6 +134,9 @@ async function managesInstallation(fetcher: Fetch, tokens: InstallationTokens, u
   return typeof all === "number" && administers >= all;
 }
 
+/** The person signed in at GitHub, and none of their owners could be taken in. */
+export class NothingInstalled extends GithubError {}
+
 const NOT_YOURS = "Only the owner of that GitHub account, or someone who is an admin of every repository Sticks was given there, can connect it. Nothing was saved.";
 
 /** Moves a table made when a company could hold one installation to one row per (company, installation). */
@@ -216,6 +219,8 @@ export async function saveInstallation(
     saved.push(account ?? "");
   }
   if (!saved.length) {
+    // From GitHub's plain sign-in, with no owner that has Sticks: next is the page where Sticks is put on one.
+    if (!installationId && !setupAction) throw new NothingInstalled(notTheirs ? NOT_YOURS : "Sticks is not on any GitHub account of yours yet.", 400);
     throw new GithubError(
       setupAction === "request"
         ? "GitHub sent your request to the organization's owner. Once they approve it, open Connect GitHub again."
