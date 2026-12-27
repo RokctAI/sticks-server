@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { isChiefOfStaff } from "./company-vat.js";
+import { OLD_ZONE, reschedule, type Scheduled, SCHEDULED_SQL } from "./given-routines.js";
 import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
 import { FOLLOW_UP_CRON, FOLLOW_UP_NAME, FOLLOW_UP_PROMPT } from "./follow-up-watch.js";
 import { BRIEF_NAME, INBOX_WATCH_FILTER, INBOX_WATCH_NAME, inboxWatch, inboxWatchPrompt } from "./lead-stick.js";
@@ -86,7 +87,8 @@ export type CheckDeps = {
   leads: () => Promise<Lead[]>;
   /** Whether this owner has that mailbox connected and the plan has it; undefined when Pulsar does not say. Reads no mail. */
   connected: (stick: string, userId: string, app: App) => Promise<boolean | undefined>;
-  timezone: string;
+  /** The clock of the business this Stick is in (day-limit.ts clockOf). */
+  timezone: (stickId: string) => Promise<string>;
   wake: (routineId: string, at: Date) => Promise<unknown>;
   closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
 };
@@ -179,12 +181,13 @@ const whose = (owner: string, app: App) =>
 
 async function startRoutine(deps: CheckDeps, stick: Lead, had: string | null, make: { name: string; prompt: string; cron?: string; watch?: unknown; filter?: unknown }, now: Date): Promise<string> {
   const { query } = deps;
-  const next = make.cron ? nextCronDate(make.cron, now, deps.timezone) : new Date(now.getTime() + 2_000);
+  const timezone = await deps.timezone(stick.id);
+  const next = make.cron ? nextCronDate(make.cron, now, timezone) : new Date(now.getTime() + 2_000);
   // The watch starts from a fresh reading, so mail that came while it was off does not wake it.
   const again = had
     ? ((await query(
-        `UPDATE routines SET active = true, prompt = $2, "nextRunAt" = $3, "watchState" = NULL, "updatedAt" = $4, "eventFilters" = $7::jsonb WHERE id = $1 AND "botId" = $5 AND "userId" = $6 RETURNING id`,
-        [had, make.prompt, next, now, stick.id, stick.userId, JSON.stringify(make.filter ?? {})],
+        `UPDATE routines SET active = true, prompt = $2, "nextRunAt" = $3, "watchState" = NULL, "updatedAt" = $4, "eventFilters" = $7::jsonb, timezone = $8 WHERE id = $1 AND "botId" = $5 AND "userId" = $6 RETURNING id`,
+        [had, make.prompt, next, now, stick.id, stick.userId, JSON.stringify(make.filter ?? {}), timezone],
       )) as unknown[])
     : [];
   const id = again.length ? had! : randomUUID();
@@ -192,7 +195,7 @@ async function startRoutine(deps: CheckDeps, stick: Lead, had: string | null, ma
     await query(
       `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, watch, "nextRunAt", "createdAt", "updatedAt", "eventFilters")
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, false, $9::jsonb, $10, $11, $11, $12::jsonb)`,
-      [id, stick.spaceId, stick.id, stick.userId, make.name, make.prompt, make.cron ? [make.cron] : [], deps.timezone, make.watch ? JSON.stringify(make.watch) : null, next, now, JSON.stringify(make.filter ?? {})],
+      [id, stick.spaceId, stick.id, stick.userId, make.name, make.prompt, make.cron ? [make.cron] : [], timezone, make.watch ? JSON.stringify(make.watch) : null, next, now, JSON.stringify(make.filter ?? {})],
     );
   }
   await deps.wake(id, next);
@@ -253,6 +256,18 @@ async function onlyNewMail(query: SqlQuery): Promise<void> {
   );
 }
 
+/** Waiting on replies from before 27 Dec 2026 ran on UTC: 10:00 there was noon in South Africa (given-routines.ts). */
+async function repliesOnOwnClock(deps: CheckDeps, now: Date): Promise<void> {
+  const rows = (await deps.query(
+    `SELECT ${SCHEDULED_SQL}, c.bot_id FROM sticks_mailbox_check c JOIN routines r ON r.id = c.replies_routine WHERE r.timezone = $1 AND r.crons = $2`,
+    [OLD_ZONE, [FOLLOW_UP_CRON]],
+  )) as Array<Scheduled & { bot_id: string }>;
+  for (const r of rows) {
+    const timezone = await deps.timezone(r.bot_id);
+    if (timezone !== OLD_ZONE) await reschedule(deps.query, r, { cron: FOLLOW_UP_CRON, timezone }, deps.wake, now);
+  }
+}
+
 /** Whether a check that is on has lost its inbox watch, so that nothing reads new mail any more. */
 const watchGone = async (query: SqlQuery, row: Row): Promise<boolean> =>
   row.state === "on" && !((await query(`SELECT 1 FROM routines WHERE id = $1`, [row.inbox_routine])) as unknown[]).length;
@@ -262,6 +277,7 @@ export async function mailboxPass(deps: CheckDeps, now: Date = new Date()): Prom
   const { query } = deps;
   await ensureTable(query, MAILBOX_CHECK_TABLE_SQL);
   await onlyNewMail(query);
+  await repliesOnOwnClock(deps, now);
   const owners = new Set<string>();
   for (const stick of await chiefs(query, await deps.leads())) {
     await stopOldChecks(query, stick, now);

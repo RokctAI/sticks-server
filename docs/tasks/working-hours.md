@@ -32,6 +32,19 @@ Ray: "Other sticks have to get working hours from company working hours"; "some 
 - `GET /internal/company/hours` (any member) and `POST /internal/company/hours {hours | null}` (owner or admin): the app's read and edit.
 - Meetings (rhythm.ts) use the chief of staff's own hours, else the company's, else 08:00 to 17:00.
 
+## The morning brief at the weekend (Ray 2026-12-27)
+
+Ray: "Yes, weekends too"; "Maybe ask if I need morning brief this weekend. If I don't answer you give me anyway. Could ask friday".
+
+- The morning brief comes every day at 07:30 in the business's own time zone. Hours don't stop it, also when an ordinary Stick leads the business. Nothing else of that Stick starts outside its hours. A Stick its owner put off duty gives no brief. A brief for the shareholders stays on weekdays.
+- Right after the Friday report (after Friday's brief where there is no report) the Stick that gives the brief asks on the usual question card whether the owner wants it that weekend (weekend-brief.ts). No model runs for the question. No answer means it comes, and the card closes when Saturday's brief is due.
+- A no in the chat, in any words: the Stick calls `set_duty` with `weekend_brief` (`send`, `skip`, `skip_saturday`, `skip_sunday`; patch 0138). `POST /internal/duty` takes the same field.
+- The answer is kept for that one weekend (`sticks_weekend_brief`). The routine itself is never changed by it.
+
+## Whose clock regular work runs on (Ray 2026-12-27)
+
+Work the engine gives (brief, Friday report, Monday review, meetings, Waiting on replies, work started from an offer card) runs in the business's time zone: its company hours', else the Stick's own hours', else Pulsar's, else `STICKS_TIMEZONE`, else Africa/Johannesburg (`clockOf` in day-limit.ts). It moves along when the business's zone changes. A time, day or zone that somebody picked stays (given-routines.ts writes down what the engine set last).
+
 ## Overtime (Ray 2026-12-20)
 
 Ray: Sticks given working hours refused jobs given after them; "Can't we give them overtime?" (overtime.ts).

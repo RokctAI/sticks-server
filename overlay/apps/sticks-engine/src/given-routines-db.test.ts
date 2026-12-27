@@ -20,6 +20,7 @@ import { callerFor } from "./mailbox-check.js";
 import { ensureMarketWatch, ensureMarketWatchRoutines, MARKET_WATCH_ROUTINE } from "./market-watch.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { ensurePersonalizeOffer, PERSONALIZE_NAME } from "./personalize.js";
+import { offeredOnOwnClock } from "./routine-offers.js";
 import { openPulsarSession } from "./pulsar-session.js";
 import { MEETINGS, syncRhythm } from "./rhythm.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -296,6 +297,86 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
     expect(await works(books)).toEqual([BRIEF_NAME]);
   });
 
+  // ---- its schedule: every day, on the business's own clock (Ray 2026-12-27) ------------------------------
+
+  /** As main's code left it: weekdays only, in UTC, and what was given not written down. */
+  const asBefore = async (tenant: string) => {
+    await handles.sql(`UPDATE routines SET crons = $2, "nextRunAt" = now() + interval '9 days' WHERE "botId" = $1 AND name = $3`, [chief[tenant], ["30 7 * * 1-5"], BRIEF_NAME]);
+    await handles.sql(`UPDATE routines SET timezone = 'UTC' WHERE "botId" = $1`, [chief[tenant]]);
+    await handles.sql(`DELETE FROM sticks_given_routines WHERE bot_id = $1`, [chief[tenant]]);
+  };
+  const scheduleOf = async (tenant: string, name: string) => {
+    const r = await named(tenant, name);
+    return [r.crons, r.timezone, r.active];
+  };
+  const localTime = (at: Date) => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
+
+  it("a brief from before comes at the weekend too and at 07:30 at home, all other work at its own time there", async () => {
+    await signUp("umbrella");
+    await signIn("umbrella", "uma@umbrella.co");
+    await pass();
+    await asBefore("umbrella");
+    await pass();
+    const all = (await work("umbrella")).filter((r) => r.botId === chief.umbrella && r.name !== PERSONALIZE_NAME);
+    expect(all.map((r) => r.timezone)).toEqual(all.map(() => TZ));
+    const brief = await named("umbrella", BRIEF_NAME);
+    expect([brief.crons, localTime(brief.nextRunAt!)]).toEqual([["30 7 * * *"], "07:30"]);
+    expect(brief.nextRunAt!.getTime() - Date.now()).toBeLessThan(25 * 3_600_000);
+    expect(localTime((await named("umbrella", "Friday report")).nextRunAt!)).toBe("15:00");
+    expect(localTime((await named("umbrella", REVIEW_NAME)).nextRunAt!)).toBe("07:00");
+    expect((await work("umbrella")).filter((r) => r.name === BRIEF_NAME)).toHaveLength(1);
+  });
+
+  it("a time somebody picked stays, and so do a pause, a name and words of their own", async () => {
+    await asBefore("umbrella");
+    const id = (await named("umbrella", BRIEF_NAME)).id;
+    await handles.sql(`UPDATE routines SET crons = $2 WHERE id = $1`, [id, ["0 6 * * 1-5"]]);
+    await pass();
+    expect(await scheduleOf("umbrella", BRIEF_NAME)).toEqual([["0 6 * * 1-5"], "UTC", true]);
+    await asBefore("umbrella");
+    await handles.sql(`UPDATE routines SET active = false, "nextRunAt" = NULL, name = 'My day', prompt = 'Three lines on today.' WHERE id = $1`, [id]);
+    await handles.sql(`INSERT INTO sticks_given_routines (bot_id, name, routine_id) VALUES ($1, $2, $3)`, [chief.umbrella, BRIEF_NAME, id]);
+    await pass();
+    expect(await scheduleOf("umbrella", "My day")).toEqual([["30 7 * * *"], TZ, false]);
+    expect(await named("umbrella", "My day")).toMatchObject({ prompt: "Three lines on today.", nextRunAt: null });
+  });
+
+  it("an owner who then wants weekdays only keeps that, and the clock follows the business when it moves", async () => {
+    const id = (await named("umbrella", "My day")).id;
+    await app("umbrella", "routines/update", { routineId: id, active: true });
+    const lagos = async (z: string) => ensureMorningBrief(handles.sql, async () => z, wake);
+    await lagos("Africa/Lagos");
+    expect(await scheduleOf("umbrella", "My day")).toEqual([["30 7 * * *"], "Africa/Lagos", true]);
+    await handles.sql(`UPDATE routines SET crons = $2 WHERE id = $1`, [id, ["30 7 * * 1-5"]]);
+    await lagos(TZ);
+    await lagos(TZ);
+    expect(await scheduleOf("umbrella", "My day")).toEqual([["30 7 * * 1-5"], "Africa/Lagos", true]);
+  });
+
+  it("work an owner started from a card, and Waiting on replies, get the business's clock too", async () => {
+    const [bot, user] = [chief.umbrella!, people.umbrella!.id];
+    const spaceId = tenants.umbrella!.spaceId;
+    const make = async (name: string, cron: string) => {
+      const id = randomUUID();
+      await handles.sql(
+        `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, 'As told.', $6, 'UTC', true, true, now() + interval '1 day', now(), now())`,
+        [id, spaceId, bot, (await prisma.bot.findUniqueOrThrow({ where: { id: bot } })).userId, name, [cron]],
+      );
+      return id;
+    };
+    const clock = async () => TZ;
+    await offeredOnOwnClock(handles.sql, clock, wake); // makes the tables
+    const [kept, moved] = [await make("Client enquiries", "0 9 * * 1-5"), await make("Weekly recap", "0 10 * * 5")];
+    for (const id of [kept, moved]) await handles.sql(`INSERT INTO sticks_offered_routines (routine_id, bot_id, user_id, prompt) VALUES ($1, $2, $3, 'As told.')`, [id, bot, user]);
+    const jobs = [{ name: "Client enquiries", days: ["mon", "tue", "wed", "thu", "fri"], time: "09:00", what: "I look." }, { name: "Weekly recap", days: ["fri"], time: "15:00", what: "I list." }];
+    await handles.sql(`INSERT INTO sticks_routine_offers (id, bot_id, user_id, app, jobs, timezone, decision) VALUES ('o1', $1, $2, 'gmail', $3::jsonb, 'UTC', 'start')`, [bot, user, JSON.stringify(jobs)]);
+    expect(await offeredOnOwnClock(handles.sql, clock, wake)).toBe(1);
+    expect(await offeredOnOwnClock(handles.sql, clock, wake)).toBe(0);
+    expect(await scheduleOf("umbrella", "Client enquiries")).toEqual([["0 9 * * 1-5"], TZ, true]);
+    // The owner moved the other one to 10:00 themselves.
+    expect(await scheduleOf("umbrella", "Weekly recap")).toEqual([["0 10 * * 5"], "UTC", true]);
+  });
+
   // ---- a business that is still signing up (agent queue item 1153) --------------------------------------
 
   it("a sign-up that nobody finishes gets none of it and runs nothing, and all of it once it is finished", async () => {
@@ -324,8 +405,7 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
     const id = await beginSignUp("older");
     const { spaceId, userId } = await prisma.bot.findUniqueOrThrow({ where: { id } });
     const stick = { id, spaceId, userId };
-    const next = new Date(Date.now() + 86_400_000);
-    const gift = (name: string, leads: boolean) => ({ name, prompt: "As before.", cron: "30 7 * * 1-5", timezone: TZ, next, notify: true, leads });
+    const gift = (name: string, leads: boolean) => ({ name, prompt: "As before.", cron: "30 7 * * 1-5", timezone: TZ, notify: true, leads });
     const brief = await giveRoutine(handles.sql, stick, gift(BRIEF_NAME, true), wake, new Date());
     const watch = await ensureMarketWatch(handles.sql, stick);
     const check = await giveRoutine(handles.sql, { ...stick, id: watch }, gift(MARKET_WATCH_ROUTINE, false), wake, new Date());
