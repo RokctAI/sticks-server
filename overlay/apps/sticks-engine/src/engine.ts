@@ -91,7 +91,7 @@ import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
-import { disconnectOwner, ownersLink, ownersOf } from "./github-owners.js";
+import { disconnectOwner, githubOwners, ownersLink } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
@@ -4218,7 +4218,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // The owners one by one, and whether this person may change them, for the page's Disconnect (github-owners.ts).
     const status = await githubStatus(sql, org, Boolean(githubConfig));
     if (!githubConfig) return c.json(status);
-    return c.json({ ...status, installations: await ownersOf(sql, org), can_change: (await orgAdminOf(c.req.raw.headers)) === org });
+    return c.json({ ...status, installations: await githubOwners(sql, org), can_change: (await orgAdminOf(c.req.raw.headers)) === org });
   });
   handles.app.get("/internal/github/install-link", async (c) => {
     const secret = engineSecretFrom(dir);

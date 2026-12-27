@@ -4,7 +4,7 @@
 import { appJwt, ensureInstallsTable, type Fetch, type GithubAppConfig, GithubError, signState, type SqlQuery } from "./github-app.js";
 
 /** What the app needs to show a Disconnect beside each owner: the installation's id with its name. */
-export async function ownersOf(query: SqlQuery, org: string): Promise<{ id: string; account: string }[]> {
+export async function githubOwners(query: SqlQuery, org: string): Promise<{ id: string; account: string }[]> {
   await ensureInstallsTable(query);
   return (await query(
     `SELECT installation_id::text AS id, account FROM sticks_github_installs WHERE org_id = $1 AND coalesce(account, '') <> '' ORDER BY updated_at`,
