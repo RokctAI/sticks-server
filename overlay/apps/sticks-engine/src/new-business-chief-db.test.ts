@@ -7,6 +7,7 @@ import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { isChiefOfStaff } from "./company-vat.js";
+import { COMPANY_TEMPLATES_PATH } from "./company-templates.js";
 import { DutyStore } from "./duty.js";
 import { CHIEF_OF_STAFF_SPAWN_KEY, startOnboardingSession, VAT_REGISTRATION_ASK, WORKING_HOURS_ASK } from "./onboarding-sessions.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -190,6 +191,32 @@ describe("the chief of staff of a business made without the onboarding chat", ()
     expect((await sticks("polaris")).find((b) => b.id === chief.id)!.computerId).not.toBeNull();
     expect(await handles.sql(`SELECT 1 FROM threads WHERE "botId" = $1`, [chief.id])).toHaveLength(1);
     expect(await sticks("polaris")).toHaveLength(2);
+  });
+
+  it("gives a chief whose making stopped halfway its hours and templates at the next sign-in, and leaves the owner's hours alone", async () => {
+    const chief = (await sticks("polaris")).find((b) => b.description.startsWith("Chief of staff"))!;
+    const [{ org_id: org }] = (await handles.sql(`SELECT org_id FROM sticks_tenants WHERE tenant = 'polaris'`)) as [{ org_id: string }];
+    const duty = new DutyStore(handles.sql);
+    const templates = () => handles.sql(`SELECT 1 FROM memory_documents WHERE "botId" = $1 AND path = $2`, [chief.id, COMPANY_TEMPLATES_PATH]);
+    const undo = async () => {
+      await duty.setCompanyHours(org, null);
+      await handles.sql(`DELETE FROM memory_documents WHERE "botId" = $1 AND path = $2`, [chief.id, COMPANY_TEMPLATES_PATH]);
+    };
+    await undo();
+    // The hours fail once: he is signed in, and nothing says that the chief is finished.
+    const down = async (sql: string, values: unknown[] = []) => {
+      if (sql.includes("INSERT INTO sticks_company_hours")) throw new Error("no room");
+      return handles.sql(sql, values);
+    };
+    await signIn("polaris", RAY, "Sticks Admin", PLATFORM, down as SqlQuery);
+    expect(await templates()).toHaveLength(0);
+    await signIn("polaris", RAY, "Sticks Admin", PLATFORM);
+    expect((await duty.companyHours(org))?.source).toBe("default");
+    expect(await templates()).toHaveLength(1);
+    // Finished: hours the owner takes away stay away.
+    await duty.setCompanyHours(org, null);
+    await signIn("polaris", RAY, "Sticks Admin", PLATFORM);
+    expect(await duty.companyHours(org)).toBeNull();
   });
 
   it("signs him in even when the chief can't be made", async () => {
