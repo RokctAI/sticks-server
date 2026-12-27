@@ -110,6 +110,20 @@ def stands(figure, allowed):
     return given(size, decimals, allowed)
 
 
+# A number that is part of a name, such as Microsoft 365 (NAMES in number-guard.ts, the same list).
+NAME_ENDS = r"""(?![\d.,]*\d|[ \t]?%|[ \t]\d{3}\b|[ \t]*[×x*+÷=][ \t]*R?\d|[ \t]+(?:per|each|times|rand|zar|usd|units?|items?|boxes|hours?|days?|sold|paid|km|kg|m2|m²)\b)"""
+NAMES = [re.compile(name + NAME_ENDS, 0 if re.search(r"[A-Z]", re.sub(r"\\[a-zA-Z]", "", name)) else re.I) for name in (
+    r"""\b(?:Microsoft|MS|Office|Dynamics|Windows|Outlook|Teams|Business|Copilot|SharePoint)[ \t]365""",
+    r"""\b(?:Boeing|Airbus|Peugeot|LaserJet|OfficeJet|DeskJet|PIXMA|EcoTank|Latitude|Inspiron|OptiPlex|RTX|GTX|Sage)[ \t](?:Pro[ \t])?\d{2,4}[a-z]{0,2}""",
+    r"""\b(?:ISO|IEC|IFRS|IAS|SANS|DIN|SOC|RFC|HTTP|ICAO|IATA|UN)[ \t-]\d{1,5}""",
+    r"""\b(?:form|vorm|section|artikel|article|clause|klousule|regulation|regulasie|schedule|bylae|annexure|chapter|hoofstuk|page|bladsy|version|weergawe|error|status code)[ \t](?:no\.?[ \t]|nr\.?[ \t]|number[ \t])?\d{1,5}(?:\.\d{1,3}){0,3}""",
+    r"""\b(?:Act|Wet)[ \t](?:No\.?[ \t]|Nr\.?[ \t])?\d{1,3}(?=[ \t](?:of|van)[ \t](?:19|20)\d\d)""",
+    r"""\bv\d{1,3}(?:\.\d{1,3}){1,3}""",
+    r"""\b(?:in|at|to|from|outside|near|on|of|op|na|the|die)[ \t](?:Room|Kamer|Suite|Unit|Eenheid|Flat|Stand|Erf|Block|Blok|Floor|Gate|Hek|Platform|Route|Roete|Highway|Plan)[ \t]\d{1,4}""",
+    r"""\b\d{1,4}[A-Z]?(?=(?:[ \t][A-Z][\w'’-]+){1,3}[ \t](?:Street|St|Road|Rd|Avenue|Ave|Drive|Lane|Close|Crescent|Boulevard|Straat|Weg|Laan|Rylaan)\b)""",
+)]
+
+
 AMOUNT = r"R?\s?\d{1,3}(?:[ ,]\d{3}(?!\d))*\d*(?:\.\d+)?%?"
 UNIT = r"(?:[ \t]+\(?(?!(?:x|of)\b)[a-z]+\)?){0,3}"
 SIGN = r"[×x*+÷/−–-]|of\b"
@@ -158,6 +172,9 @@ def uncalculated_numbers(reply, prompt_texts, tool_results):
     said = re.sub(r"```[\s\S]*?```|`[^`\n]*`", " ", reply)
     # A time of day is nobody's sum (same as number-guard.ts).
     said = re.sub(r"(?<![\w.:])(?:[01]?\d|2[0-4])[:h][0-5]\d(?::[0-5]\d)?(?![\w:])", " ", said, flags=re.I)
+    said = SPACES.sub(" ", said)
+    for name in NAMES:
+        said = name.sub(" ", said)
     allow_right_sums(said, allowed)
     return sorted({f[0] for f in figures_in(said) if not stands(f, allowed)})
 
@@ -321,7 +338,15 @@ class OfflineTests(unittest.TestCase):
                       "R11,500 ÷ 1.15 = R10,000 excl VAT, and R11,500 - R10,000 = R1,500."):
             self.assertEqual(uncalculated_numbers(right, told, []), [])
         self.assertEqual(uncalculated_numbers("80 × R100 = R8,500.", told, []), [Decimal("8500")])
+        # The same list of names on both sides.
+        ts = open(os.path.join(os.path.dirname(__file__), "../overlay/apps/sticks-engine/src/number-guard.ts"), encoding="utf-8").read()
+        self.assertEqual([n.pattern.removesuffix(NAME_ENDS) for n in NAMES], re.findall(r"^  String\.raw`(.*?)`,$", ts, re.M))
+        self.assertIn("String.raw`" + NAME_ENDS + "`", ts)
         self.assertEqual(uncalculated_numbers("80 × R135 = R10,800.", told, []), [Decimal("135"), Decimal("10800")])
+        for name in ("Connect a Google or Microsoft 365 calendar plugin under Plugins.", "Section 129 of the Act, Act 34 of 2005, form 14.01.",
+                     "ISO 9001, HTTP 404, version 2.15.3.", "We meet in Room 214, at 340 Nelson Mandela Drive."):
+            self.assertEqual(uncalculated_numbers(name, [], []), [])
+        self.assertEqual(uncalculated_numbers("Total 365, revenue R4,120, Office 455, Room 950.", [], []), [Decimal(n) for n in (365, 455, 950, 4120)])
         self.assertEqual(uncalculated_numbers("Step 2 of 3, back on 2026.", [], []), [])
         # Restated prompt numbers, special thousands spaces and round figures are not maths.
         self.assertEqual(uncalculated_numbers("R7\u202f935 incl, 80 vs 100 boxes, R92 000, 200 extra.",

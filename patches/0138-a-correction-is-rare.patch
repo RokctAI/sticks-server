@@ -1,0 +1,141 @@
+From 8c6c615a43e819f556d184a2306cfd0feef0887f Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 08:47:08 +0000
+Subject: [PATCH] Sticks: putting an own answer right is rare, never fails and
+ earns nothing
+
+Ray 2026-12-27, on a morning brief that came twice: "Sticks keep reaching for correction tool".
+
+- correct_last_reply passes over a small notice row of the system and the Stick's own words of the run that corrects; both
+  stood between it and the reply, so the step failed and the Stick sent the whole reply again.
+- A long line on what changed is cut, and a missing one gets a plain one, where the step failed before.
+- When a reply can't be changed any more the Stick is told to say one short line, never the whole reply once more.
+- The tool says that a correction earns nothing, and that a reply isn't gone over to look for something to change.
+---
+ .../runs/tools/run-tools-messaging.test.ts    | 30 +++++++++++++++----
+ .../src/runs/tools/run-tools-messaging.ts     | 19 +++++++-----
+ .../builtin-conversation.tool-definition.ts   |  6 ++--
+ 3 files changed, 38 insertions(+), 17 deletions(-)
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.test.ts b/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
+index de11d82..9ae452a 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.test.ts
+@@ -467,13 +467,13 @@ describe("a member's private chat", () => {
+ });
+ 
+ describe("Sticks: putting its own last reply right (patches 0056 and 0130)", () => {
+-  type Row = { id: string; role: string; botId?: string; blocks: unknown[] };
+-  const said = (id: string, text: string): Row => ({ id, role: "bot", botId: "bot-coder", blocks: [{ kind: "text", text }] });
++  type Row = { id: string; role: string; botId?: string; blocks: unknown[]; runId?: string };
++  const said = (id: string, text: string): Row => ({ id, role: "bot", botId: "bot-coder", blocks: [{ kind: "text", text }], runId: "run-before" });
+   const card = (id: string): Row => ({ id, role: "bot", botId: "bot-coder", blocks: [{ kind: "ask", question: "Allow?" }] });
+   const person = (id: string): Row => ({ id, role: "user", blocks: [{ kind: "text", text: "No" }] });
+-  const correct = async (newestFirst: Row[], edits = 0) => {
++  const correct = async (newestFirst: Row[], edits = 0, what = "the total") => {
+     const { ctx } = context("computer-team");
+-    const update = vi.fn(async (_args: { where: { id: string } }) => ({}));
++    const update = vi.fn(async (_args: { where: { id: string }; data: { blocks: Array<{ editedNote?: string }> } }) => ({}));
+     Object.assign(ctx.deps, {
+       prisma: {
+         message: { findMany: async (q: { take: number }) => newestFirst.slice(0, q.take), update },
+@@ -483,9 +483,10 @@ describe("Sticks: putting its own last reply right (patches 0056 and 0130)", ()
+     });
+     const result = await messagingTools.correct_last_reply!(
+       ctx,
+-      callWith("correct_last_reply", { corrected_text: "It is 42.", what_changed: "the total" }),
++      callWith("correct_last_reply", { corrected_text: "It is 42.", what_changed: what }),
+     );
+-    return { result, changed: update.mock.calls[0]?.[0].where.id, done: ctx.state.reply.correctedLastReply };
++    const edit = update.mock.calls[0]?.[0];
++    return { result, changed: edit?.where.id, line: edit?.data.blocks[0]?.editedNote, done: ctx.state.reply.correctedLastReply };
+   };
+ 
+   it("passes over a card in its own name, also with the person's one message since", async () => {
+@@ -493,6 +494,23 @@ describe("Sticks: putting its own last reply right (patches 0056 and 0130)", ()
+     expect(await correct([card("c2"), person("u1"), card("c1"), said("m1", "It is 57.")])).toMatchObject({ changed: "m1" });
+   });
+ 
++  it("passes over a notice row and its own words of this run, as after a morning brief (patch 0138, Ray 2026-12-27)", async () => {
++    const notice: Row = { id: "s1", role: "system", botId: "bot-coder", blocks: [{ kind: "routine_event", change: "edited", name: "Morning brief" }] };
++    const { ctx } = context("computer-team");
++    const now = { ...said("m2", "One moment."), runId: ctx.runId };
++    expect(await correct([notice, said("m1", "Morning brief. It is 57.")])).toMatchObject({ changed: "m1", done: true });
++    expect(await correct([now, notice, notice, notice, said("m1", "Morning brief. It is 57.")])).toMatchObject({ changed: "m1" });
++    // Another Stick's reply is not its own.
++    expect((await correct([{ ...said("m3", "It is 57."), botId: "bot-other" }, said("m1", "Hi.")])).changed).toBeUndefined();
++  });
++
++  it("cuts a long line on what changed, and does without one, instead of a failed step (patch 0138)", async () => {
++    const long = await correct([said("m1", "It is 57.")], 0, "the number in the name of a calendar product, which nobody worked out ".repeat(4));
++    expect(long.changed).toBe("m1");
++    expect(long.line!.length).toBeLessThanOrEqual(140);
++    expect(await correct([said("m1", "It is 57.")], 0, "")).toMatchObject({ changed: "m1", line: "put right" });
++  });
++
+   it("leaves a reply that the person has answered twice, or that was corrected before, and calls that no failure", async () => {
+     for (const { result, changed } of [
+       await correct([person("u2"), person("u1"), said("m1", "It is 57.")]),
+diff --git a/packages/adapters/src/runs/tools/run-tools-messaging.ts b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+index 64d57a3..f13f1b0 100644
+--- a/packages/adapters/src/runs/tools/run-tools-messaging.ts
++++ b/packages/adapters/src/runs/tools/run-tools-messaging.ts
+@@ -379,11 +379,10 @@ export const messagingTools: ToolHandlers = {
+   // sticks_message_edits for audit; the app shows the new text with the Stick's "Edited: ..." line.
+   async correct_last_reply(ctx, call) {
+     const text = sticksWords(redactSecrets(String(call.args.corrected_text ?? ""), ctx.secrets).trim());
+-    const what = String(call.args.what_changed ?? "").replace(/\s+/g, " ").trim().replace(/^edited:\s*/i, "");
++    // Sticks (patch 0138): a long line is cut and a missing one gets a plain one. Refusing it showed as a "failed" step.
++    const line = String(call.args.what_changed ?? "").replace(/\s+/g, " ").trim().replace(/^edited:\s*/i, "") || "put right";
++    const what = line.length > 140 ? `${line.slice(0, 139).replace(/\s+\S*$/, "")}…` : line;
+     if (!text) return call.finish({ error: "corrected_text is required: the whole reply as it should read. Nothing was changed." });
+-    if (!what || what.length > 140) {
+-      return call.finish({ error: "what_changed is required, one short line (140 characters at most). Nothing was changed." });
+-    }
+     // The newest two messages: the Stick's reply, and at most the person's one message since, which is the one
+     // pointing out the mistake (a turn always starts with the person writing, so their message is usually newest;
+     // Ray 2026-12-14: "stick failed to use correct last reply tool"). Any more and the reply is locked as proof.
+@@ -392,15 +391,19 @@ export const messagingTools: ToolHandlers = {
+     const recent = await ctx.deps.prisma.message.findMany({
+       where: { threadId: ctx.thread.id },
+       orderBy: { seq: "desc" },
+-      take: 12,
+-      select: { id: true, role: true, botId: true, blocks: true },
++      take: 24,
++      select: { id: true, role: true, botId: true, blocks: true, runId: true },
+     });
+     const isReply = (m: (typeof recent)[number]) => Array.isArray(m.blocks) && (m.blocks as Array<{ kind?: string }>).some((b) => b?.kind === "text");
+-    const [newest, before] = recent.filter((m) => m.role !== "bot" || m.botId !== ctx.bot.id || isReply(m));
++    // Sticks (patch 0138): so is a small notice row of the system (a routine that was changed, a computer that slept), and
++    // what the Stick said on the way in this very run. Neither is the reply, and neither is the person writing since.
++    const [newest, before] = recent.filter(
++      (m) => m.role !== "system" && (m.role !== "bot" || m.botId !== ctx.bot.id || (isReply(m) && m.runId !== ctx.runId)),
++    );
+     const own = (m: (typeof recent)[number] | undefined) => Boolean(m && m.role === "bot" && m.botId === ctx.bot.id);
+     const last = own(newest) ? newest : newest?.role === "user" && own(before) ? before : undefined;
+     // Not a failure: the correction reaches the person in the next reply, so the step must not read "failed".
+-    const sayItInstead = (why: string) => call.finish({ changed: false, note: `${why} Nothing was changed. Say the correction in your next reply instead, as the one right answer, without a word about this tool.` });
++    const sayItInstead = (why: string) => call.finish({ changed: false, note: `${why} Nothing was changed. Never send the whole reply again: say in one or two short sentences what was wrong and what is right, without a word about this tool.` });
+     if (!last) return sayItInstead("You can only correct your own newest reply, before the person has written more than once since.");
+     const done = (await ctx.deps.prisma.$queryRawUnsafe(
+       "SELECT count(*)::int AS n FROM sticks_message_edits WHERE message_id = $1",
+diff --git a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+index cffb57f..f034688 100644
+--- a/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-conversation.tool-definition.ts
+@@ -298,9 +298,9 @@ export const conversationTools: ConnectorTool[] = [
+   {
+     name: "correct_last_reply",
+     description: [
+-      "Fix a mistake in your own last reply in this chat. Rules:",
+-      "- Only for a real mistake: a wrong fact, a wrong number or date, a broken link, or a claim a check showed you had not verified. Never to reword, shorten or restyle.",
+-      "- Use it as soon as you find the mistake, for example when you read back what a tool did and it differs from what you told the person.",
++      "Fix a mistake in your own last reply in this chat. A correction earns you nothing: a good answer is right the first time, so make sure of your facts and figures before you send. Rules:",
++      "- Only for a real mistake in a reply that was sent: a wrong fact, a wrong number or date, a broken link, or a claim you turned out not to have verified. Never to polish, reword, shorten or restyle, and never to take out something that was right, such as the number in a product's name.",
++      "- Don't go over an earlier reply just to look for something to change. It is for when the person points out a mistake, or when what a tool did differs from what you told them.",
+       "- It works on your newest reply while the person has written at most one message since (for example the one telling you about the mistake). When they point out a mistake in that reply, use this tool. After that the reply is locked as a record: own the mistake and correct it in a new reply. Never try to change an older message.",
+       "- At most once per reply. The person can always see what it said before.",
+       "- corrected_text is the whole reply as it should read. what_changed is one short line, like \"removed a release date I had not checked\". The person sees it as \"Edited: <what_changed>\".",
+-- 
+2.43.0
+

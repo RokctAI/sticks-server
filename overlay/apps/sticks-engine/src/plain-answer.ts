@@ -84,6 +84,12 @@ export function draftNote(bad: { figures: string[]; talk: string[] }): string {
   ].join(" ");
 }
 
+/** The answer to the look after the run is a line about a figure at most, because the person has the reply already. Longer
+ *  than this it is that reply once more (Ray 2026-12-27: his morning brief came a second time). */
+const AFTERWARDS = 300;
+export const ONCE_MORE_NOTE =
+  "[Automated message from Sticks, not from your owner] This has not been sent. The person already has your reply, so don't send it again. If a figure in it was wrong, write one or two short sentences: which one, and what it should be. If none was, answer with only NO_RESPONSE. Say nothing about a check.";
+
 type Draft = { runId: string; draft: string; asked: string; told: string[]; pictures?: boolean };
 /** The kinds of fault this look finds. */
 export type Fault = "figure" | "tool" | "sum" | "setup";
@@ -102,6 +108,7 @@ const MAX_RUNS = 2000;
 /** Looks at each run's reply, and sends it back once at most. `after` tells the look after the run which figures the Stick was already asked about. */
 export class PlainAnswer {
   private runs = new Map<string, Kept>();
+  private onceMore = new Set<string>();
   private tools: ReadonlySet<string>;
   private now: () => Date;
 
@@ -118,8 +125,14 @@ export class PlainAnswer {
   }
 
   check = ({ runId, draft, asked, told, pictures }: Draft): string | undefined => {
+    if (!runId || this.onceMore.has(runId)) return undefined;
     // The check's own follow-up talks about figures and tools; its answer goes in the place of the last reply.
-    if (!runId || asked.includes(NUMBER_GUARD_MARKER)) return undefined;
+    if (asked.includes(NUMBER_GUARD_MARKER)) {
+      if (draft.trim().length <= AFTERWARDS) return undefined;
+      if (this.onceMore.size >= MAX_RUNS) this.onceMore.clear();
+      this.onceMore.add(runId);
+      return ONCE_MORE_NOTE;
+    }
     const kept = this.runs.get(runId);
     if (kept) {
       // The second try goes out as it is. The note that asked for it names the figures, so it allows none of them.
@@ -145,6 +158,7 @@ export class PlainAnswer {
   finished({ runId }: { runId: string }): Mended | undefined {
     const kept = this.runs.get(runId);
     this.runs.delete(runId);
+    this.onceMore.delete(runId);
     return kept && { at: kept.at, kinds: kept.kinds, right: kept.second?.right ?? false, first: kept.draft, second: kept.second?.text ?? "" };
   }
 }
