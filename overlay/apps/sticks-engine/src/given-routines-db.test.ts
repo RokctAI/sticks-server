@@ -167,6 +167,8 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
   it("the Stick that leads after it doesn't bring back what was removed, and gets the rest", async () => {
     await app("globex", "routines/remove", { routineId: (await named("globex", BRIEF_NAME)).id });
     const next = await hire("globex", "Thandi", "Customer care", people.globex!.id);
+    // The Stick made first after the chief of staff leads next, so she was there before the Market watch.
+    await handles.sql(`UPDATE bots SET "createdAt" = (SELECT "createdAt" FROM bots WHERE id = $2) + interval '1 millisecond' WHERE id = $1`, [next, chief.globex]);
     await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [chief.globex]);
     await pass();
     await pass();
