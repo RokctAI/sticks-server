@@ -110,6 +110,44 @@ def stands(figure, allowed):
     return given(size, decimals, allowed)
 
 
+AMOUNT = r"R?\s?\d{1,3}(?:[ ,]\d{3}(?!\d))*\d*(?:\.\d+)?%?"
+UNIT = r"(?:[ \t]+\(?(?!(?:x|of)\b)[a-z]+\)?){0,3}"
+SIGN = r"[×x*+÷/−–-]|of\b"
+SUM = re.compile(rf"(?<![\w.,]){AMOUNT}(?:{UNIT}[ \t]*(?:{SIGN})[ \t]*{AMOUNT}){{1,6}}{UNIT}[ \t]*=[ \t]*{AMOUNT}", re.I)
+PART = re.compile(rf"({SIGN})?[ \t]*({AMOUNT})", re.I)
+
+
+def comes_to(parts):
+    """What a sum comes to (comesTo in number-guard.ts)."""
+    terms = []
+    for sign, (size, _, percent) in parts:
+        value = size / 100 if percent else size
+        if not terms or sign in "+−–-":
+            terms.append([-value if sign and sign in "−–-" else value, percent])
+        else:
+            terms[-1] = [terms[-1][0] / value if sign in "÷/" else terms[-1][0] * value, False]
+    total = Decimal(0)
+    for i, (value, percent) in enumerate(terms):
+        total = total * (1 + value) if i and percent and not terms[0][1] else total + value
+    return total
+
+
+def allow_right_sums(text, allowed):
+    """A sum written out in the reply, right and from figures that were given, allows its answer (allowRightSums)."""
+    for m in SUM.finditer(SPACES.sub(" ", text.replace("**", ""))):
+        left, _, right = m.group(0).rpartition("=")
+        parts = [(p.group(1) or "", figures_in(p.group(2))[0]) for p in PART.finditer(left)]
+        size, decimals, percent = figures_in(right)[0]
+        if not all(stands(f, allowed) or (1 < f[0] < 2 and f[0] - 1 in allowed) for _, f in parts):
+            continue
+        try:
+            value = abs(comes_to(parts))
+        except ArithmeticError:
+            continue
+        if given(size / 100 if percent else size, decimals + (2 if percent else 0), [value]):
+            allowed.update([f[0] for _, f in parts] + [value])
+
+
 def uncalculated_numbers(reply, prompt_texts, tool_results):
     """Numbers in the reply that are neither in what the person wrote nor returned by the calculate tool. A figure may be
     written as a person writes it: without the sign, or rounded (agent queue item 982)."""
@@ -120,6 +158,7 @@ def uncalculated_numbers(reply, prompt_texts, tool_results):
     said = re.sub(r"```[\s\S]*?```|`[^`\n]*`", " ", reply)
     # A time of day is nobody's sum (same as number-guard.ts).
     said = re.sub(r"(?<![\w.:])(?:[01]?\d|2[0-4])[:h][0-5]\d(?::[0-5]\d)?(?![\w:])", " ", said, flags=re.I)
+    allow_right_sums(said, allowed)
     return sorted({f[0] for f in figures_in(said) if not stands(f, allowed)})
 
 
@@ -276,6 +315,13 @@ class OfflineTests(unittest.TestCase):
     def test_uncalculated_number_check(self):
         self.assertEqual(uncalculated_numbers("The VAT is R1,035.00.", ["R7,935 incl VAT"], []), [Decimal("1035")])
         self.assertEqual(uncalculated_numbers("The VAT is R1,035.00.", ["R7,935 incl VAT"], ['{"result": "1035.00"}']), [])
+        told = ["100 boxes, R11,500 incl VAT. The order says 80 boxes at R100 each excl VAT. VAT is 15%."]
+        for right in ("The order comes to 80 × R100 = R8,000, and 15% of R8,000 = **R1,200**.",
+                      "80 boxes x R100 = R8,000, and R8,000 + 15% = R9,200. So R9,200 against R11,500.",
+                      "R11,500 ÷ 1.15 = R10,000 excl VAT, and R11,500 - R10,000 = R1,500."):
+            self.assertEqual(uncalculated_numbers(right, told, []), [])
+        self.assertEqual(uncalculated_numbers("80 × R100 = R8,500.", told, []), [Decimal("8500")])
+        self.assertEqual(uncalculated_numbers("80 × R135 = R10,800.", told, []), [Decimal("135"), Decimal("10800")])
         self.assertEqual(uncalculated_numbers("Step 2 of 3, back on 2026.", [], []), [])
         # Restated prompt numbers, special thousands spaces and round figures are not maths.
         self.assertEqual(uncalculated_numbers("R7\u202f935 incl, 80 vs 100 boxes, R92 000, 200 extra.",
@@ -891,8 +937,8 @@ def run_case(model, s, case, judge=None):
             DRAFTS["right"] += not again["note"]
             for kind in found["kinds"]:
                 DRAFTS["kinds"][kind] = DRAFTS["kinds"].get(kind, 0) + 1
-            print(f"WRITTEN AGAIN {case['id']} [{model}]: {', '.join(found['kinds'])}; second try "
-                  f"{'right' if not again['note'] else ', '.join(again['kinds'])}", flush=True)
+            print(f"WRITTEN AGAIN {case['id']} [{model}]: {', '.join(found['kinds'])} ({', '.join(found['bad'])}); second try "
+                  f"{'right' if not again['note'] else ', '.join(again['kinds'] + again['bad'])}", flush=True)
             messages[:] = [m for m in messages if m.get("content") != found["note"]]
     # The engine's number guard (number-guard.ts): a reply with figures nothing allowed gets one follow-up.
     guarded = uncalculated_numbers(state["reply"], case["turns"] + [messages[0]["content"]], tool_results)

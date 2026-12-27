@@ -25,7 +25,7 @@ if (request.draft !== undefined) {
   const tools = new Set(request.tools);
   const bad = { figures: uncalculatedNumbers(request.draft, request.told), talk: shopTalk(request.draft, request.asked, tools) };
   const kinds = faultsOf(bad, tools);
-  process.stdout.write(JSON.stringify({ kinds, note: kinds.length ? draftNote(bad) : "" }));
+  process.stdout.write(JSON.stringify({ kinds, bad: kinds.length ? [...bad.figures, ...bad.talk] : undefined, note: kinds.length ? draftNote(bad) : "" }));
   process.exit(0);
 }
 const { PLATFORM_SKILLS } = await import(`${src}/skills.generated.ts`);
