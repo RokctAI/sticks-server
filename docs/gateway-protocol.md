@@ -68,6 +68,35 @@ picked by hand, that model gets the user's latest task and answers with one fami
 maps the family to the full id and runs the turn on it, once per task. Off unless two or more models are listed and
 `STICKS_GATEWAY_URL` is set. Any failure stays on the cheapest model. The app keeps showing "Auto".
 
+## Always the newest version of a family (2026-12-27, patch 0141)
+
+An entry of `STICKS_AUTO_MODELS` or `STICKS_BACKUP_MODELS` without a version follows that family: `anthropic/haiku`,
+`anthropic/sonnet`, `anthropic/opus`. An entry with a version (`anthropic/claude-opus-5-5`, `groq/openai/gpt-oss-120b`) is
+held to exactly that model. With no family named, nothing on this page happens.
+
+A minute after the start and every 6 hours the engine reads the provider's own list (`/v1/models` through the gateway). A
+version is a candidate when it is active, of that family (the list's `line`, and the same words in its id), higher than the
+one that runs, and neither a preview nor a dated trial. Then, newest first (`model-follow.ts`):
+
+1. **Price.** From the library's card, else from the provider's price page. The page counts only when it also gives the price
+   we charge for the version that runs now. A price that can't be read: it stays out, and the platform's owner hears it once.
+2. **Dearer?** Input, output, cache reads and writes are compared at every prompt length, times the extra tokens the same
+   text takes. One that costs more anywhere waits for the owner's tap on a card (Move up, Stay) in the chat of their senior
+   chief of staff. It is asked once for a price.
+3. **Test.** Two questions with the platform's key: use a tool; then use its answer and read a picture, with less and more
+   thinking. Failed: it stays out, is said once and is tried again daily. Busy or down: no verdict, the next look tries again.
+4. **Switch.** The card with its price goes into the catalogue first, so credits are right from the first call. Runs under way
+   finish on the version they started on. Sticks stay saved as they were; any version of the family means the one of now.
+
+Every 5 minutes, for a week after a switch, the runs on the new version are looked at (failed, or helped out by a backup
+model; out of credit doesn't count). Trouble has it tested again; a failed test, or half of at least four runs in two hours in
+trouble while other models do well, takes everything back to the version before, and the owner is told. It may come back after
+a week, twice at most.
+
+`sticks_model_versions` holds the state. Way back by hand: put the version in the setting. `STICKS_MODEL_LOOK=off` keeps every
+family on the version it runs now. The test's cost is counted under `version_test` in `sticks_uncharged_calls`. Providers with
+no price page in `model-follow-live.ts` (all but Anthropic) take a new version only once the library itself knows its price.
+
 ## Second look before risky steps (queue item 60, 2026-12-18)
 
 Before a Stick runs a step that cannot be undone (`irreversible` in tool-facts.ts: send an email, unsubscribe, submit
@@ -158,6 +187,6 @@ building is off and the platform key is untouched. Every other engine refuses to
 
 ## Backup models (patch 0046, 2026-12-11)
 
-`STICKS_BACKUP_MODELS` (same spelling as `STICKS_AUTO_MODELS`, comma separated) lists the models a run moves to when its main model fails (overloaded, down). The running model is skipped. A switch loses that conversation's prompt cache, so the next call costs more. A run whose model was picked by hand keeps it (upstream rule).
+`STICKS_BACKUP_MODELS` (same spelling as `STICKS_AUTO_MODELS`, families too, comma separated) lists the models a run moves to when its main model fails (overloaded, down). The running model is skipped. A switch loses that conversation's prompt cache, so the next call costs more. A run whose model was picked by hand keeps it (upstream rule).
 
 Order (Ray 2026-12-11): the other Claude models first, for when one model is overloaded, then Groq (`groq/openai/gpt-oss-120b`) last, for a full Anthropic outage. Providers named here are hosted by the gateway (the hub's wallet pays); the gateway holds the Groq key (occultation `GROQ_API_KEY`, copied to the gateway only), never the engine. With no Groq key the gateway answers 503 at `/groq/` and that backup is skipped.

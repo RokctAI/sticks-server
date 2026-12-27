@@ -78,6 +78,24 @@ export function teamState(business: Pick<Business, "tenant" | "space" | "owner">
   return state;
 }
 
+const ownerEmail = (env: NodeJS.ProcessEnv = process.env) => (env.HUB_ADMIN_EMAIL ?? "").trim().toLowerCase();
+
+/** The senior chief of staff of the platform's owner: whose chat the platform's own news goes to. */
+export async function seniorChiefOfOwner(query: SqlQuery, env?: NodeJS.ProcessEnv): Promise<Lead | undefined> {
+  const owner = ownerEmail(env);
+  if (!owner.includes("@")) return undefined;
+  await ensureTenantsTable(query);
+  // The hub's own Administrator has this email on their row (pulsar-session.ts userIdentity); a sign-in by email has it in the id.
+  const [senior] = (await query(
+    `SELECT b.id, b."spaceId", b."userId" FROM bots b JOIN "user" u ON u.id = b."userId" JOIN spaces s ON s.id = b."spaceId"
+       JOIN sticks_tenants t ON t.org_id = s."organizationId"
+      WHERE b."spawnKey" = $1 AND b."archivedAt" IS NULL AND t.platform
+        AND (lower(u.email) = $2 OR lower(u.id) = lower(t.user_prefix) || '/' || $2 OR (t.legacy AND lower(u.id) = $2)) LIMIT 1`,
+    [SENIOR_CHIEF_SPAWN_KEY, owner],
+  )) as Lead[];
+  return senior;
+}
+
 /** One look; answers how many messages it wrote. */
 export async function newBusinessNewsPass(deps: NewBusinessNewsDeps): Promise<number> {
   const { query } = deps;
@@ -89,16 +107,8 @@ export async function newBusinessNewsPass(deps: NewBusinessNewsDeps): Promise<nu
      INSERT INTO sticks_new_business_news (org_id, told) SELECT org_id, 'before' FROM sticks_tenants WHERE EXISTS (SELECT 1 FROM first) ON CONFLICT DO NOTHING`,
     [FIRST_LOOK],
   );
-  const owner = ((deps.env ?? process.env).HUB_ADMIN_EMAIL ?? "").trim().toLowerCase();
-  if (!owner.includes("@")) return 0;
-  // The hub's own Administrator has this email on their row (pulsar-session.ts userIdentity); a sign-in by email has it in the id.
-  const [senior] = (await query(
-    `SELECT b.id, b."spaceId", b."userId" FROM bots b JOIN "user" u ON u.id = b."userId" JOIN spaces s ON s.id = b."spaceId"
-       JOIN sticks_tenants t ON t.org_id = s."organizationId"
-      WHERE b."spawnKey" = $1 AND b."archivedAt" IS NULL AND t.platform
-        AND (lower(u.email) = $2 OR lower(u.id) = lower(t.user_prefix) || '/' || $2 OR (t.legacy AND lower(u.id) = $2)) LIMIT 1`,
-    [SENIOR_CHIEF_SPAWN_KEY, owner],
-  )) as Lead[];
+  const owner = ownerEmail(deps.env);
+  const senior = await seniorChiefOfOwner(query, deps.env);
   if (!senior) return 0;
   const businesses = (await query(
     `SELECT * FROM (

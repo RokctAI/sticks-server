@@ -1,7 +1,7 @@
-// AI work that no credit is taken for, counted (agent queue item 753). Four kinds of short question go straight to the model
+// AI work that no credit is taken for, counted (agent queue item 753). Five kinds of short question go straight to the model
 // gateway beside a chat run: picking the model for a task on Auto (model-chooser.ts), the second look before a risky step
-// (second-look.ts), the summary of a sign-up's chat (onboarding-sessions.ts) and new names for Sticks (names-stick.ts). The
-// platform pays for them, and nothing said how much they are. Summaries of chats are on the platform too; upstream keeps
+// (second-look.ts), the summary of a sign-up's chat (onboarding-sessions.ts), new names for Sticks (names-stick.ts) and the
+// test of a new model version (model-follow.ts). The platform pays for them, and nothing said how much they are. Summaries of chats are on the platform too; upstream keeps
 // those itself (usage_records, "compaction"), so they are read from there.
 //
 // Counted only: no business is charged, asked or stopped. One row holds an hour of one kind for one business: how many, how
@@ -12,7 +12,7 @@ import type { AnsweredCall } from "./model-chooser.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
 
-export type UnchargedKind = "model_choice" | "second_look" | "setup_summary" | "names";
+export type UnchargedKind = "model_choice" | "second_look" | "setup_summary" | "names" | "version_test";
 /** What upstream calls the summary of a chat in usage_records. */
 const COMPACTION = "compaction";
 
@@ -65,7 +65,7 @@ export function costMicros(t: Tokens, price: Tokens): number {
 export async function recordUncharged(query: SqlQuery, kind: UnchargedKind, call: AnsweredCall, now: Date = new Date()): Promise<void> {
   const used = tokensIn(call.answer);
   if (!used) return;
-  const price = priceOf(call.tier.provider, call.tier.id);
+  const price = call.price ?? priceOf(call.tier.provider, call.tier.id);
   await ensureTable(query, UNCHARGED_CALLS_TABLE_SQL);
   await query(
     `INSERT INTO sticks_uncharged_calls AS c (org_id, kind, model, hour, calls, tokens, used_micros)
