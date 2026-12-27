@@ -6,12 +6,11 @@
 //
 // The invite is a one-shot routine (like the morning brief in lead-stick.ts), so the Stick writes it in its own
 // words, in the owner's language. The guide block in its instructions says how to run the questions later.
-import { randomUUID } from "node:crypto";
-
+import { giveRoutine } from "./given-routines.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
-/** The routine's name; also how it is found again, so the invite is offered once per Stick, ever. */
+/** The name the invite is given under, once per Stick, ever (given-routines.ts). */
 export const PERSONALIZE_NAME = "Personalise me";
 export const ONCE_CRON = "@once";
 /** A short wait, so a Stick just made (or just finished onboarding) is ready first. */
@@ -58,7 +57,7 @@ async function firstSticks(query: SqlQuery): Promise<Array<{ id: string; spaceId
 
 /**
  * Gives each Stick made for an owner the personalise guide and, once ever, the invite. Returns how many invites were
- * queued. A routine of that name (run, paused or renamed back) means it was offered, so it never comes again.
+ * queued. That it was offered is written down, because upstream deletes a one-time routine once it has run.
  */
 export async function ensurePersonalizeOffer(
   query: SqlQuery,
@@ -72,17 +71,9 @@ export async function ensurePersonalizeOffer(
     if (guided !== (stick.instructions ?? "")) {
       await query(`UPDATE bots SET instructions = $2, "updatedAt" = $3 WHERE id = $1`, [stick.id, guided, now]);
     }
-    const offered = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [stick.id, PERSONALIZE_NAME])) as unknown[];
-    if (offered.length) continue;
-    const id = randomUUID();
-    const at = new Date(now.getTime() + DELAY_MS);
-    await query(
-      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-      [id, stick.spaceId, stick.id, stick.userId, PERSONALIZE_NAME, PERSONALIZE_PROMPT, [ONCE_CRON], timezone, at, now],
-    );
-    await wake(id, at);
-    queued++;
+    const next = new Date(now.getTime() + DELAY_MS);
+    const invite = { name: PERSONALIZE_NAME, prompt: PERSONALIZE_PROMPT, cron: ONCE_CRON, timezone, next, notify: true, leads: false };
+    if ((await giveRoutine(query, stick, invite, wake, now)).made) queued++;
   }
   return queued;
 }

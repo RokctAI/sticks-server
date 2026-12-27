@@ -10,14 +10,14 @@
 // Stick is off duty. Nothing here polls: it runs with the 15-minute defaults pass in engine.ts, after the boot pass.
 
 import { boardCallRule } from "./boards.js";
-import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
+import { giveRoutine } from "./given-routines.js";
 import { hubTeamSpace } from "./hub-team.js";
 import type { App } from "./mail-tracking.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
-/** The routine's name; also how we find it again, so the owner may rename it to stop us re-adding it. */
+/** The name the brief is given under; the owner may give it another one (given-routines.ts). */
 export const BRIEF_NAME = "Morning brief";
 /** Weekdays, 07:30 local. */
 export const BRIEF_CRON = "30 7 * * 1-5";
@@ -90,8 +90,8 @@ export async function leadSticks(query: SqlQuery): Promise<Array<{ id: string; s
 }
 
 /**
- * Gives each space's lead Stick its morning brief once. Returns how many routines were added. A Stick that already has a
- * routine of that name (active or paused by the owner) is left alone, so turning it off sticks.
+ * Gives each space's lead Stick its morning brief, once ever (given-routines.ts). Returns how many were added. One the
+ * owner paused, renamed or deleted stays that way.
  */
 export async function ensureMorningBrief(
   query: SqlQuery,
@@ -104,29 +104,18 @@ export async function ensureMorningBrief(
   const hub = await hubTeamSpace(query);
   for (const lead of await leadSticks(query)) {
     const prompt = briefPrompt(audience, lead.spaceId !== hub);
-    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as Array<{ id: string }>;
-    if (existing.length) {
-      // An unedited owner brief gets the current wording (the old one reported tender cards, which the platform posts
-      // itself now); one the owner edited is left alone.
-      if (audience === "owner") {
-        await query(
-          `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%'
-             AND prompt LIKE '%End with one line on what you will keep watching.%'`,
-          [existing[0]!.id, prompt],
-        );
-      }
-      continue;
-    }
     const next = nextCronDate(BRIEF_CRON, now, timezone);
-    const id = randomUUID();
-    await query(
-      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-      [id, lead.spaceId, lead.id, lead.userId, BRIEF_NAME, prompt, [BRIEF_CRON], timezone, next, now],
-    );
-    // Same as upstream's routine create: queue its first wake-up, so it runs without waiting for a restart.
-    await wake(id, next);
-    added++;
+    const given = await giveRoutine(query, lead, { name: BRIEF_NAME, prompt, cron: BRIEF_CRON, timezone, next, notify: true, leads: true }, wake, now);
+    if (given.made) added++;
+    // An unedited owner brief gets the current wording (the old one reported tender cards, which the platform posts
+    // itself now); one the owner edited is left alone.
+    else if (given.id && audience === "owner") {
+      await query(
+        `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%'
+           AND prompt LIKE '%End with one line on what you will keep watching.%'`,
+        [given.id, prompt],
+      );
+    }
   }
   return added;
 }
