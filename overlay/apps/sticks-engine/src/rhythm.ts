@@ -17,7 +17,7 @@
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import type { Lead } from "./board-notes.js";
 import type { Hours } from "./duty.js";
-import { givenRoutine, giveRoutine } from "./given-routines.js";
+import { followLead, givenRoutine, giveRoutine } from "./given-routines.js";
 import { type OnboardingState, WAITS_FOR_ONBOARDING } from "./onboarding-gate.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -110,6 +110,7 @@ export async function syncRhythm(
   now: Date = new Date(),
 ): Promise<{ added: number; paused: number; resumed: number }> {
   await query(RHYTHM_TABLE_SQL, []);
+  await followLead(query, leads, MEETINGS.map((m) => m.name), wake, now);
   const out = { added: 0, paused: 0, resumed: 0 };
   for (const lead of leads) {
     const count = await people(lead).catch(() => undefined);

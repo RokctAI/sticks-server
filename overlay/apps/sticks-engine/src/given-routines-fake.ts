@@ -16,6 +16,8 @@ export function fakeGivenRoutines(there: (routineId: string) => boolean = () => 
       return [];
     }
     if (text.startsWith("SELECT 1 FROM sticks_given_routines")) return [];
+    // Who leads never changes here, so nothing stops or comes back.
+    if (text.startsWith("WITH stopped AS") || text.startsWith("SELECT r.id, r.active")) return [];
     if (text.startsWith("SELECT r.id FROM sticks_given_routines")) {
       const id = given.get(`${values[0]} ${values[1]}`);
       return id === undefined ? [] : [{ id: id !== null && there(id) ? id : null }];

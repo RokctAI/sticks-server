@@ -14,6 +14,8 @@
 // - A check only reads. Sorting and sending stay with the owner: they answer in the chat, and that run is theirs.
 // - Off stops it at once: every call looks here first, the routines stop, and a run that waits to start is dropped.
 // - Mailbox disconnected, or the owner no longer an owner: it is off.
+// - The inbox watch is the check. Removed on the Stick's Routines page or in the chat, the switch goes off with it, so it
+//   never says on while nobody reads the mail (agent queue item 1151). Without Waiting on replies the check goes on.
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
@@ -106,7 +108,7 @@ export type Caller = { userId: string; covers: (tool: string) => boolean };
 /**
  * Who a run's calls are for. A person who asked: all their apps. A check: the owner who switched it on, for reading that
  * mailbox only, and only by the chief of staff they switched it on for. Regular work an owner said yes to on a card
- * (routine-offers.ts): that owner, while they own the business. A routine the engine gave the chief of staff: its
+ * (routine-offers.ts): that owner, while they own the business. A routine the engine gave the Stick that leads: its
  * person, without their mail unless they switched a check of it on, and with nothing set up for later.
  */
 export async function callerFor(query: SqlQuery, stick: string, asked: Asked | undefined): Promise<Caller | undefined> {
@@ -121,8 +123,9 @@ export async function callerFor(query: SqlQuery, stick: string, asked: Asked | u
   if (starter) return (await ownsBusinessOf(query, stick, starter)) ? { userId: starter, covers: () => true } : undefined;
   // Under the name the engine gave it: one that was renamed is still nothing its person asked for.
   await ensureTable(query, GIVEN_ROUTINES_TABLE_SQL);
-  const [routine] = (await query(`SELECT r."botId", COALESCE(g.name, r.name) AS name FROM routines r LEFT JOIN sticks_given_routines g ON g.routine_id = r.id WHERE r.id = $1`, [asked.routineId])) as Array<{ botId: string; name: string }>;
-  if (!routine || !OWN_ROUTINES.has(routine.name) || !(await isChiefOfStaff(query, routine.botId))) return { userId: asked.userId, covers: () => true };
+  const [routine] = (await query(`SELECT r."botId", g.name AS given, COALESCE(g.name, r.name) AS name FROM routines r LEFT JOIN sticks_given_routines g ON g.routine_id = r.id WHERE r.id = $1`, [asked.routineId])) as Array<{ botId: string; given: string | null; name: string }>;
+  // Without a chief of staff another Stick leads (business-chiefs.ts): its brief is the engine's as much, by the note of it.
+  if (!routine || !OWN_ROUTINES.has(routine.name) || !(routine.given || (await isChiefOfStaff(query, routine.botId)))) return { userId: asked.userId, covers: () => true };
   const mail: App[] = [];
   if (routine.botId === stick) for (const app of APPS) if (await saidYes(query, stick, asked.userId, app)) mail.push(app);
   // What such a routine set up for later would run as that person's own wish, with their mail, also after a no or off.
@@ -222,6 +225,10 @@ async function onlyNewMail(query: SqlQuery): Promise<void> {
   );
 }
 
+/** Whether a check that is on has lost its inbox watch, so that nothing reads new mail any more. */
+const watchGone = async (query: SqlQuery, row: Row): Promise<boolean> =>
+  row.state === "on" && !((await query(`SELECT 1 FROM routines WHERE id = $1`, [row.inbox_routine])) as unknown[]).length;
+
 /** One pass: ends a check that no longer stands, and takes back the question cards of before. Nobody is asked anything. */
 export async function mailboxPass(deps: CheckDeps, now: Date = new Date()): Promise<void> {
   const { query } = deps;
@@ -235,7 +242,10 @@ export async function mailboxPass(deps: CheckDeps, now: Date = new Date()): Prom
   for (const row of await rowsOf(query, "true", [])) {
     // An owner who is one no more, a Stick that is no longer the chief of staff, or a mailbox that was disconnected.
     const stands = owners.has(`${row.bot_id} ${row.user_id}`) && (row.state === "off" || (row.state === "on" && (await deps.connected(row.bot_id, row.user_id, row.app).catch(() => undefined)) !== false));
-    if (stands) continue;
+    if (stands) {
+      if (await watchGone(query, row)) await turnOff(query, row.bot_id, row.user_id, row.app, now);
+      continue;
+    }
     await turnOff(query, row.bot_id, row.user_id, row.app, now);
     await closeCard(deps, row);
     await forget(query, row);
@@ -249,7 +259,11 @@ export async function checkSwitch(deps: CheckDeps, org: string, userId: string, 
   const owner = (await ownersOf(deps.query, org)).find((o) => o.userId === userId);
   const stick = owner && (await chiefs(deps.query, await deps.leads())).find((s) => s.org === org);
   if (!owner || !stick) return undefined;
-  if ((await rowOf(deps.query, stick.id, userId, app))?.state === "on") return { stick, owner, on: true };
+  const row = await rowOf(deps.query, stick.id, userId, app);
+  if (row?.state === "on") {
+    if (!(await watchGone(deps.query, row))) return { stick, owner, on: true };
+    await turnOff(deps.query, stick.id, userId, app, new Date());
+  }
   return (await deps.connected(stick.id, userId, app).catch(() => undefined)) === true ? { stick, owner, on: false } : undefined;
 }
 
