@@ -68,6 +68,21 @@ picked by hand, that model gets the user's latest task and answers with one fami
 maps the family to the full id and runs the turn on it, once per task. Off unless two or more models are listed and
 `STICKS_GATEWAY_URL` is set. Any failure stays on the cheapest model. The app keeps showing "Auto".
 
+A run starts on the cheapest model only with `STICKS_AUTO_START=cheapest` (patch 0140, 2026-12-27). Without it, and with
+no `PI_DEFAULT_MODEL`, Auto runs every task on the provider's own default (Sonnet for Anthropic) and the router is never
+asked. Found when a picked model turned out not to run either; that is mended without a setting. Switching the start on
+makes the Sticks on Auto cheaper and changes how they answer, so it waits for the owner's word.
+
+## Chiefs of staff on Everyday (STICKS_CHIEFS_ON_EVERYDAY)
+
+Every chief of staff works on Everyday, the second of `STICKS_AUTO_MODELS`, not on Auto (Ray 2026-12-27; chief-model.ts):
+the senior one in the hub, the one a sign-up leaves and one an owner hired, new and existing. It is given once ever and
+noted in `sticks_chief_models`, so what a person picks afterwards stays, Auto too. A chief with a model of its own keeps
+it, and where the owner connected a model of their own the chief goes on with that. Values: `hub` (when unset) gives it
+in the platform's own organization only, which pays no credits; `hub,juvo` adds businesses by their tenant name; `all`
+in every business; `off` in none. By estimate a small business's chief uses about 900 credits a month on Everyday and
+160 on Auto as it starts on the cheapest model, so `all` waits for the owner's word.
+
 ## Second look before risky steps (queue item 60, 2026-12-18)
 
 Before a Stick runs a step that cannot be undone (`irreversible` in tool-facts.ts: send an email, unsubscribe, submit
