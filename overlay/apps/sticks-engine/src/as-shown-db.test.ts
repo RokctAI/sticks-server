@@ -23,6 +23,7 @@ const ENGINE_SECRET = "engine-secret-for-tests-" + "0760";
 const AUTH_SECRET = "auth-secret-for-tests-" + "0760-0760-0760";
 const PUBLIC_KEY = (generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
 const INVOICE = { name: "INV-0142", doctype: "Sales Invoice", docstatus: 0, customer_name: "Sipho Nkosi", currency: "ZAR", grand_total: 2450 };
+const FINAL = "POST /api/resource/Sales%20Invoice/INV-0142/submit";
 const STEP = { area: "accounts", doctype: "Sales Invoice", name: "INV-0142" };
 
 describe("a yes counts for the record as it was shown, on a real database (queue item 760)", () => {
@@ -44,7 +45,7 @@ describe("a yes counts for the record as it was shown, on a real database (queue
         const body = JSON.parse(raw || "{}") as { stick?: string };
         let out: unknown = { message: { data: invoice } };
         if (req.url === "/sticks/account") out = { ok: true, user: `${body.stick}@sticks.local`, token: `stk_${body.stick}` };
-        else if (req.method !== "GET") written.push(raw);
+        else if (req.method !== "GET" && req.url?.startsWith("/api/resource/")) written.push(`${req.method} ${req.url}`);
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify(out));
       });
@@ -120,7 +121,7 @@ describe("a yes counts for the record as it was shown, on a real database (queue
     expect(about).toBe("Make sales invoice INV-0142 final: for Sipho Nkosi, R2,450.00");
     const r = await submit(run);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(written).toHaveLength(1);
+    expect(written).toEqual([FINAL]);
   }, 60_000);
 
   it("another amount or another customer after the question: nothing is made final, and the Stick hears what changed", async () => {
@@ -143,6 +144,6 @@ describe("a yes counts for the record as it was shown, on a real database (queue
     invoice = { ...INVOICE, grand_total: 24500 };
     const { run } = await asked();
     expect((await submit(run)).status).toBe(200);
-    expect(written).toHaveLength(1);
+    expect(written).toEqual([FINAL]);
   }, 60_000);
 });
