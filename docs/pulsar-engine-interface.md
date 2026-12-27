@@ -284,6 +284,10 @@ The ask block also has `about`: what the answer is for, on one line ("Make sales
 R2,450.00"). Once the person picked, the app keeps the pick in the chat with that line on it, as it does for an answered
 tender, and draws it from the block's own `answer` on every device. An app that doesn't know `about` shows the question.
 
+A yes counts for the record as the card showed it (agent queue item 760, `as-shown.ts`): just before a record is made final or
+cancelled the engine reads it once more. When its `about` line is another one, or it can't be read, the step isn't run and the
+Stick asks again. A step that a rule or an "always" lets through without a question isn't looked at.
+
 A rule a Stick offers has the block field `rule` too: `{change: ask | allow | block | remove, kind, value}`, with the rule's own
 kind and value, so the app can take it off again. `POST /internal/approval-rules/words` with a person's own sign-in and
 `{rules: [{kind, value}]}` answers `{words: [...]}` in the same order: the rules in plain words, for the app's list.
@@ -292,12 +296,14 @@ kind and value, so the app can take it off again. `POST /internal/approval-rules
 
 - Engram (task 18): the end-of-day memory call, section 7.
 
-## 7. Engram: the end-of-day memory call (task 18; engine side built, Pulsar side not built)
+## 7. Engram: the end-of-day memory call (task 18; built, on for every business)
 
-Once a day per tenant the engine summarises each chat active that day, writes the lasting facts to Engram
-through Pulsar, then clears that chat's working context. The job is held in `next_wake_at` (spec 7.6); it
-has no timer of its own. Implementation: `overlay/apps/sticks-engine/src/end-of-day.ts` (`runEndOfDay`,
-`nextEndOfDayAt`), tested against a fake of every dependency.
+A Stick starts each day from a summary of its chat; the person keeps the whole chat (the owner's ruling of 14 November 2026
+and his words of 27 December). In the night of a business's own clock, between midnight and six, the engine puts what was said
+before that midnight in each chat's summary and writes the summary to Engram through Pulsar. Which chats wait for a later look,
+and why, stands at the top of `overlay/apps/sticks-engine/src/end-of-day.ts`. It looks every 15 minutes and keeps no list: a
+night that was missed is made up for in the next one. `STICKS_DAY_SUMMARY=off` switches it off. A chat's summary is also made
+early, once, when a business's credits run low (`credits-low.ts`).
 
 **Call (engine to Pulsar):** `engram.remember`, one per chat per day.
 
@@ -309,10 +315,10 @@ has no timer of its own. Implementation: `overlay/apps/sticks-engine/src/end-of-
 stood from an older one.
 
 - Sent over the same unix socket as credits (`STICKS_PULSAR_SOCKET`), with the per-tenant secret.
-- Success: Pulsar stores the facts in Engram for that tenant. Failure: the engine keeps the chat's
-  working context and retries on the next run. The context is cleared only after success.
-- Path: `POST /engram/remember`. Answer `{ok: true}`, or `{ok: false, reason}`.
-- Engine transport: `socketEngram` in `end-of-day-adapters.ts`, used when `STICKS_PULSAR_SOCKET` is set. The Pulsar endpoint is a core-side build.
+- Success: Pulsar stores the facts in Engram for that tenant. Failure: it is logged; the chat's own summary stands, and the
+  next night's write replaces what is there.
+- Path: `POST /engram/remember`. Answer `{ok: true}`, or `{ok: false, reason}`. Engine side: `tenantEngram` in `pulsar-link.ts`.
+- A member's private chat with a Stick is summarised for that Stick, but no copy of it is written to Pulsar.
 - Forgetting (agent queue item 1019, `chat-memory-forget.ts`): every 15 minutes the engine asks each tenant's Pulsar
   `POST /engram/chats {tenant}` -> `{ok, chats: [{chat, round}]}` (ids only, never what is kept) and sends the chats that are
   deleted or emptied since to `POST /engram/forget {tenant, chats: [ids]}` -> `{ok, forgotten}`. A Pulsar without these calls
@@ -320,10 +326,6 @@ stood from an older one.
 - No Stick reads this copy. In its own chat a Stick already gets the same summary, which the engine keeps on the thread.
 - External memory providers (Supermemory, Serenity, Honcho) stay switched off in the Sticks build, so
   memory does not leave the tenant.
-
-**Still open:** the summariser step. Upstream's `compactHistory` needs the agent runtime, which the engine
-does not expose at v0.11.0, so compaction fails with a clear message and every chat keeps its context. This is to be
-done with the run hooks on the v0.13.0 repin.
 
 ### Rooms with other businesses
 
@@ -362,3 +364,7 @@ code here: `weekly-briefing.ts`. The calls take the engine secret or the site's 
 
 The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's three lists to Pulsar (`api.briefings.hand_in`);
 `leave_out` and `take_in` are the senior chief's, only while the owner is the one who asked (`api.briefings.choose`).
+
+The chief of staff looks up when the owner is free with `owner_free_time` (patch 0132, code here `owner-time.ts`, agent queue item 782).
+The engine calls `api.my_calendar.days {day, count}` as the Stick, with the owner who asks named and signed; nobody asked, nothing is read.
+Pulsar gives of another business only from when to when and its name, and the engine leaves the name out where colleagues can read the chat.

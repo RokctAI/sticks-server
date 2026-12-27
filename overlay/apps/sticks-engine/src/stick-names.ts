@@ -12,6 +12,7 @@
 //
 // A name can fit a man and a woman (Ray 2026-12-24: "A name can be in both sides"), so a name never says what a Stick is.
 // A Stick is always a man or a woman, by the pronouns in its own description, never both.
+import { LOCALE_TABLE_SQL } from "./company-locale.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
 
@@ -110,6 +111,24 @@ export async function ensureNamesList(query: SqlQuery): Promise<void> {
     for (const gender of ["man", "woman"] as const) await addNames(query, country, NAMES[country]![gender].map((name) => ({ name, gender })));
   }
   ready.add(query);
+}
+
+/** The country of a space's business, as last read for any of its Sticks; null while it isn't known. */
+export async function businessCountry(query: SqlQuery, spaceId: string): Promise<string | null> {
+  try {
+    await ensureTable(query, LOCALE_TABLE_SQL);
+    const rows = (await query(
+      `SELECT l.body->>'country' AS country FROM sticks_locale l JOIN bots b ON b.id = l.stick_id JOIN spaces s ON s.id = b."spaceId"
+        WHERE s."organizationId" = (SELECT "organizationId" FROM spaces WHERE id = $1) AND l.body->>'country' IS NOT NULL
+        ORDER BY l.updated_at DESC LIMIT 1`,
+      [spaceId],
+    )) as Array<{ country?: string }>;
+    return rows[0]?.country ?? null;
+  } catch (error) {
+    // It only chooses a new Stick's name: the Stick is made all the same.
+    console.error(JSON.stringify({ level: "warn", event: "business_country_not_read", error: String(error) }));
+    return null;
+  }
 }
 
 /** A name is held this long for a Stick that is being made, so that two made at the same moment never get the same one. */
