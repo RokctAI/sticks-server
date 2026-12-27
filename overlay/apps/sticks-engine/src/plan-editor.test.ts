@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
+import { MARKET_WATCH_ROLE, marketWatchSpawnKey } from "./market-watch.js";
 import { mayEditPlan, planEditor } from "./plan-editor.js";
 import { pulsarRequest } from "./pulsar-plugin-docs.js";
 import { hiddenStickTools, pluginOn, PULSAR_TOOL_NAMES } from "./stick-tools.js";
@@ -14,6 +15,12 @@ describe("only the top Stick changes the Plan On A Page (Ray 2026-12-10)", () =>
 
   it("falls back to the first Stick the owner made when there is no chief of staff", () => {
     expect(planEditor([row("child", "Clerk", "first"), row("first", "Bookkeeper"), row("second", "Sales")])).toBe("first");
+  });
+
+  it("passes over a Stick the platform made for another job, however old (agent queue item 1152)", () => {
+    const watch = row("watch", MARKET_WATCH_ROLE, null, marketWatchSpawnKey("s1"));
+    expect(planEditor([watch, row("first", "Bookkeeper")])).toBe("first");
+    expect(planEditor([watch])).toBeUndefined();
   });
 
   it("does not count a chief of staff made by another Stick", () => {
