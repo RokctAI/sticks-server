@@ -83,13 +83,21 @@ describe("the pass to the lessons", () => {
   });
 
   it("asks GitHub for the lessons only, to read only, as the hub's connection", async () => {
-    await connect(hub, 5, "RokctAI");
+    // Neither the first nor the newest account the hub connected, but the one that holds the lessons.
+    await connect(hub, 4, "an-account");
+    await connect(hub, 5, "rokctai");
     await connect(hub, 6, "another-account");
     expect((await maker().get()).token).toBe(PASS);
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ path: "/app/installations/5/access_tokens", body: { repositories: ["lessons"], permissions: { contents: "read" } } });
     const [head, claims, sig] = asked[0]!.authorization.replace("Bearer ", "").split(".");
     expect(createVerify("RSA-SHA256").update(`${head}.${claims}`).verify(createPublicKey(rsa), Buffer.from(sig!, "base64url"))).toBe(true);
+  });
+
+  it("gives nothing while the hub has connected only other accounts", async () => {
+    await connect(hub, 4, "an-account");
+    await expect(maker().get()).rejects.toMatchObject({ status: 404 });
+    expect(asked).toEqual([]);
   });
 
   it("gives nothing from another business's connection, even to the same account", async () => {
