@@ -34,6 +34,8 @@ import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { BOARD_KNOWLEDGE, type BoardRules, seatKnowledge } from "./board-knowledge.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { lastResults } from "./last-results.js";
+import { noteMail, ownTimes, readTimes, saveTimes } from "./own-times.js";
+import { answerFromPhone, phoneNotes } from "./phone-notes.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
 import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, offeredOnOwnClock, openRoutineOffer, routineOfferBot } from "./routine-offers.js";
@@ -140,6 +142,9 @@ import { sticksRunLimits } from "../../../packages/adapters/src/runs/turn/sticks
 import { parseProfileLimits, parseProfileRules, profileFor, runLimitsFor, threadProfile } from "./model-profile.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
+import { LOOK_EVERY_MS as VERSION_LOOK_MS, WATCH_EVERY_MS as VERSION_WATCH_MS } from "./model-follow.js";
+import { startModelFollower } from "./model-follow-live.js";
+import { sticksModelVersions } from "../../../packages/adapters/src/models/sticks-model-versions.ts";
 import { blocksText } from "./keep-going-wiring.js";
 import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/runs/wakeups/in-memory-job-queue.ts";
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
@@ -376,6 +381,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // default block in every active Stick. The block is re-applied every 15 minutes, so a new Stick or one
   // whose block was edited away gets it back (scripts/apply_stick_defaults.py ran nightly before).
   const sql = (text: string, values: unknown[] = []) => ownerSql<unknown[]>(text, values);
+  // A family named in STICKS_AUTO_MODELS or STICKS_BACKUP_MODELS runs on its newest tested version (model-follow.ts, patch
+  // 0141). Before anything reads those settings. Without such an entry nothing is looked at.
+  delete sticksModelVersions.current;
+  const versionsGateway = env.STICKS_GATEWAY_URL?.trim();
+  if (versionsGateway) {
+    const versionStore = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+    const versionSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks model versions", fn);
+    const follower = await startModelFollower({
+      query: sql,
+      env,
+      baseFor: (p) => gatewayUrlFor(versionsGateway, p),
+      headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)),
+      postNote: (lead, text) => versionSys(() => versionStore.postNote(lead, text)),
+      postAsk: (lead, text, detail, card) => versionSys(() => versionStore.postAsk(lead, text, detail, undefined, card)),
+      closeAsk: (a) => versionSys(() => versionStore.closeAsk(a)),
+      withdrawAsk: (a) => versionSys(() => versionStore.withdrawAsk(a)),
+      answered: countUncharged(sql, "version_test"),
+      log: (msg, fields) => logger.info(msg, fields as never),
+    });
+    if (follower) {
+      askAnswerHooks.push((input) => follower.answer(input));
+      // STICKS_MODEL_LOOK=off: every family stays on the version it runs now.
+      const looks = env.STICKS_MODEL_LOOK?.trim().toLowerCase() !== "off";
+      const lookAtVersions = once(() => (drainFlag.draining ? Promise.resolve() : follower.look()));
+      const watchVersions = once(() => (drainFlag.draining ? Promise.resolve() : follower.watch()));
+      // A turn that failed may be a new version's doing: looked into now, not in five minutes.
+      runFinishedHooks.push((e) => (e.outcome === "failed" ? watchVersions() : undefined));
+      if (looks) {
+        setTimeout(() => void lookAtVersions(), 60_000).unref();
+        setInterval(() => void lookAtVersions(), VERSION_LOOK_MS).unref();
+      }
+      setInterval(() => void watchVersions(), VERSION_WATCH_MS).unref();
+    }
+  }
   // Stick job VMs (sandbox/microvm.ts): each job carries its tenant's site and plan tier, so the VM queue holds each
   // tenant to 2 jobs at once, or 10 on Team/Ultra (Ray 2026-12-07). Team/Ultra = the plan that turns on operator or
   // assigning Sticks to people (features.ts); no plan name reaches the engine.
@@ -2388,6 +2427,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         ),
       );
     });
+    /** Upstream's own threads.answer, as the person who asks. */
+    const answerAs = (c: { req: { header: (name: string) => string | undefined } }) => async (space: string, input: unknown): Promise<Response> => {
+      // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
+      const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
+      for (const name of ["authorization", "cookie", "origin"]) {
+        const value = c.req.header(name);
+        if (value) headers.set(name, value);
+      }
+      return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
+    };
     // The page where they answer (waiting.ts): GET /internal/waiting -> every open question in full, and
     // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer, as the person.
     handles.app.get("/internal/waiting", async (c) => {
@@ -2400,16 +2449,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
       const rows = await runAsSystem("sticks waiting", () => waitingRows(handles.prisma, user));
-      const out = await answerWaiting(rows, given, async (space, input) => {
-        // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
-        const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
-        for (const name of ["authorization", "cookie", "origin"]) {
-          const value = c.req.header(name);
-          if (value) headers.set(name, value);
-        }
-        return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
-      });
+      const out = await answerWaiting(rows, given, answerAs(c));
       return c.json(out.body, out.status);
+    });
+    // What the phone's notifications may do with each question, and today's morning brief (phone-notes.ts, Ray 2026-12-25):
+    // GET /internal/phone-notes[?since=<start of the person's day>], and POST {message, yes, seal} for a tap on one.
+    handles.app.get("/internal/phone-notes", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const dayAgo = Date.now() - 24 * 3_600_000;
+      const since = new Date(Math.max(Date.parse(c.req.query("since") ?? "") || dayAgo, dayAgo));
+      return c.json(await phoneNotes({ prisma: handles.prisma, query: sql, asSystem: (fn) => runAsSystem("sticks phone notes", fn) }, user, since));
+    });
+    handles.app.post("/internal/phone-notes", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+      const out = await answerFromPhone(await runAsSystem("sticks phone notes", () => waitingRows(handles.prisma, user)), given, answerAs(c));
+      return c.json(out.body, out.status);
+    });
+    // The owner's own minutes for an invoice, a quote and an email, and the emails the Sticks sent, for "Hours saved" on the
+    // app's report (own-times.ts, Ray 2026-12-25). Everybody in the business reads them; only the owner sets them.
+    handles.app.get("/internal/own-times", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ ...(await ownTimes(sql, org, c.req.query("until"), c.req.query("tz"))), may_set: owner });
+    });
+    handles.app.post("/internal/own-times", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const times = readTimes(await c.req.json().catch(() => null));
+      if (!times) return c.json({ error: "invoice, quote and email must each be whole minutes, 480 at most" }, 400);
+      await saveTimes(sql, org, user, times);
+      return c.json({ times });
     });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
@@ -4014,6 +4087,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       } catch {
         // not JSON: pass the text on
       }
+      // Counted for the owner's report (own-times.ts).
+      if (res.ok) await noteMail(sql, stickId, String(body.tool ?? ""), result).catch((error) => logger.error("a sent email is not counted", error));
       // The answer to an email that went out is waited for by itself.
       if (res.ok && tracking && who && requestedBy && result && typeof result === "object") {
         const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
