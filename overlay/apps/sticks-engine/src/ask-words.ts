@@ -174,6 +174,15 @@ const dueLine = (r: Args): string[] => {
   return due ? [`${DUE_WORD[due]} ${when(r[due])}`] : [];
 };
 
+/** "Make sales invoice INV-0142 final" or "Cancel ...", when that is what the step does to a record in Pulsar. */
+export function finalStep(tool: string, args: Args): string | undefined {
+  const what = `${kindOf(args)} ${one(args.name)}`;
+  if (need(args, "doctype", "name").length) return undefined;
+  if (tool === "pulsar_submit") return `Make ${what} final`;
+  const status = tool === "pulsar_update" && isMap(args.fields) ? Number(args.fields.docstatus) : 0;
+  return status === 1 ? `Make ${what} final` : status === 2 ? `Cancel ${what}` : undefined;
+}
+
 async function record(args: Args, look: Look): Promise<Args | undefined> {
   return holding(await look("pulsar_get", { area: args.area, doctype: args.doctype, name: args.name }), ["docstatus", "owner", "creation", ...WHO, ...AMOUNT]);
 }
@@ -185,7 +194,7 @@ const pulsarSubmit = with_(["doctype", "name"], "Make a Pulsar record final", as
   const facts = about(r);
   const items = Array.isArray(r.items) ? (r.items as unknown[]).filter(isMap) : [];
   return {
-    ask: `Make ${what} final${facts ? `: ${facts}` : ""}?`,
+    ask: `${finalStep("pulsar_submit", args)}${facts ? `: ${facts}` : ""}?`,
     more: [
       ...(facts ? [] : lines(Object.fromEntries(Object.entries(r).filter(([k, v]) => typeof v !== "object" && !["owner", "creation", "modified", "modified_by", "docstatus", "idx", "name", "doctype"].includes(k) && one(v)).slice(0, 12)))),
       ...dueLine(r),
@@ -212,7 +221,7 @@ const pulsarUpdate = with_(["doctype", "name", "fields"], "Change a record in Pu
   const status = Number(fields.docstatus);
   if (status > 0 && !r) return { ask: "", unknown: `who ${what} is for and how much it is: I couldn't read it in Pulsar just now`, risky: true };
   const facts = r ? about(r) : "";
-  const verb = status === 1 ? `Make ${what} final` : status === 2 ? `Cancel ${what}` : `Change ${what}`;
+  const verb = finalStep("pulsar_update", args) ?? `Change ${what}`;
   return {
     ask: `${verb}${facts ? ` (${facts})` : ""}?`,
     more: Object.entries(fields).map(([k, v]) => {
