@@ -43,7 +43,7 @@ describe("weekly review (Ray 2026-12-11)", () => {
     const db = fakeDb([{ id: "r1", botId: "kabelo", name: REVIEW_NAME }]);
     const updates: unknown[][] = [];
     const query = async (text: string, values: unknown[] = []) => {
-      if (text.includes("UPDATE routines")) updates.push([text, ...values]);
+      if (text.startsWith("UPDATE routines")) updates.push([text, ...values]);
       return db.query(text, values);
     };
     expect(await ensureWeeklyReview(query, "UTC", async () => {})).toBe(0);
