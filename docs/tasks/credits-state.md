@@ -44,6 +44,15 @@ What the app shows: a strip on top of the nav, a chat card when credits are out,
 - Order: core's hub update that keeps `/engram/remember` where no request can read it goes live before this does.
 - A summary goes with its chat (`chat-memory-forget.ts`, agent queue item 1019).
 
+## Built (2026-12-27, the small calls beside a chat run)
+Agent queue item 1018. Each of these carries an id that is no run's, so the shared engine refused them.
+- The check of an action ("Let a checker give the OK", id `<run>:auto-review`) is paid from its chat run's credits. A refused
+  check leaves the action to the person and doesn't stop or pause the run.
+- A question about a meeting, a spoken reply in one, the spoken summary of a long reply and a change of a page: the call names
+  its Stick (patch 0133), its business holds a block under `<kind>:<call id>`, and it is settled when the call ends.
+- Those ids hold a colon and are left out of the business's "big run" size.
+- Summaries of chats stay without credits, as above.
+
 ## Built (2026-12-25, a Stick looks the credits up)
 
 Ray, 2026-12-24: "Sticks should be able to check it currently get nudged I think". `credits-look.ts`, patch 0106.
