@@ -94,3 +94,14 @@ Ray, 2026-12-24: "Sticks should be able to check it currently get nudged I think
   reserve/extend/settle (`pulsar-credits.ts:130-187`) and `creditsView` (`:276`), so nothing changes here.
 - NOT built: the paid top-up purchase flow (who calls `top_up` after a payment), the fixed prices per action (no action
   calls `/credits/charge` yet), plan grant amounts (settings, for Ray), and the run hooks above.
+
+## Built (2026-12-27, AI work that no credit is taken for is counted)
+Agent queue item 753. Picking the model on Auto, the second look, the summary of a sign-up's chat and new names for Sticks go
+straight to the gateway; summaries of chats go through the engine without credits. The platform pays for all five.
+- `uncharged-calls.ts` keeps one row an hour for each kind, model and business: how many, tokens, cost. No words, people, Sticks
+  or chats. Summaries of chats are read from upstream's own `usage_records`.
+- `GET /internal/home` gives the platform's owner the sums (`platform.not_charged`), and `claude_spent_usd` holds them, so what is
+  left of the typed Anthropic balance is no longer shown too high. Nobody is charged, asked or stopped by it.
+- A question that got no answer isn't counted, though the model may have cost something by then.
+- Summaries of chats run on the cheapest Auto model (patch 0135), also when the Stick is set to a dearer one; a model somebody
+  connected themselves stays.

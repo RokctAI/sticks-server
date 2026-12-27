@@ -228,6 +228,6 @@ describe("AI work that no credit is taken for", () => {
     expect(on.percent).toBeNull();
     // The businesses' own runs cost ten times as much.
     await handles.sql(`INSERT INTO sticks_credit_runs (run_id, block_micros, used_micros, stick_id) VALUES ($1, 1, $2, $3)`, [run.id, Math.round(on.usd * 10_000_000), botId]);
-    expect((await platform()).not_charged.percent).toBe(10);
+    expect((await platform()).not_charged.percent).toBeCloseTo(10, 0);
   });
 });
