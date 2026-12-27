@@ -56,6 +56,8 @@ describe("what the model is given", () => {
     expect(text).toContain("You are Lerato, an AI");
     expect(text).toContain("<website>\nA website is R2 500.\n</website>");
     expect(text).toContain("- Print is priced per job.");
+    expect(text).toContain("say that you are an AI");
+    expect(text).toContain('"Talk to a person" stands below');
     expect(text).not.toContain("What does a website cost?");
     expect(text).not.toContain("school pupils");
     expect(instructions(got({ pupils: true }))).toContain("Never ask a pupil's name, age, school");
