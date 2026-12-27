@@ -13,6 +13,7 @@ import { createThreadMessageInTransaction } from "../../../packages/db/src/threa
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { homeView } from "./home.js";
+import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { CREDIT_RUNS_STICK_SQL, CREDIT_RUNS_TABLE_SQL } from "./pulsar-credits.js";
 import { openPulsarSession } from "./pulsar-session.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -172,15 +173,19 @@ describe("AI work that no credit is taken for", () => {
 
   it("the second look before a risky step is counted", async () => {
     asked = [];
-    answer = "YES, that is what was asked.";
+    answer = "NO, nobody asked for an email.";
+    await ensurePluginDraftTable(handles.sql);
+    await handles.sql(`INSERT INTO plugin_draft (name, status, body) VALUES ('email', 'approved', '{}') ON CONFLICT (name) DO UPDATE SET status = 'approved'`);
     const { id, threadId } = sticks.Sam!;
     const was = (await platform()).claude_spent_usd;
-    await handles.app.request("/internal/stick-tools/call", {
+    const res = await handles.app.request("/internal/stick-tools/call", {
       method: "POST",
       headers: { authorization: `Bearer ${ENGINE_SECRET}`, "content-type": "application/json" },
       body: JSON.stringify({ stick_id: id, thread_id: threadId, run_id: "r1", tool: "email_send", args: { to: "thandi@example.com", subject: "Quote", body: "Here it is." } }),
     });
     expect(asked.map((a) => a.prompt)).toEqual([expect.stringContaining("cannot be undone")]);
+    // The step is held as before: counting the look changes nothing of it.
+    expect(res.status).toBe(409);
     await settled();
     const all = await platform();
     expect(kind(all.not_charged, "second_look")).toMatchObject({ calls: 1 });
