@@ -26,6 +26,7 @@ import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
 import { FIRST_NUMBER_PLUGIN, FIRST_NUMBER_TOOL, firstNumberPluginDocument } from "./first-number.js";
 import { goalPluginDocument } from "./keep-going-wiring.js";
 import { TRACKING_PLUGIN, trackingPluginDocument } from "./mail-tracking.js";
+import { OWNER_TIME_PLUGIN, OWNER_TIME_TOOL, ownerTimePluginDocument } from "./owner-time.js";
 import { areaPluginDocument, DOCUMENTS_AREA, pluginName, PULSAR_AREAS } from "./pulsar-plugin-docs.js";
 import { recordConfirmPluginDocument } from "./record-requests.js";
 import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
@@ -51,7 +52,8 @@ const LOCAL = "https://engine.local";
 // business-jobs: the chief of staff passes work between businesses of one owner (room-jobs.ts).
 // weekly-briefing: the chiefs of staff brief the senior one once a week (weekly-briefing.ts).
 // drafts: a Stick that Pulsar woke hands in the letter it was asked for (wakes.ts).
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN] as const;
+// owner-time: the chief of staff looks up when the owner who asks is free (owner-time.ts).
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -70,6 +72,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(ROOMS_PLUGIN, roomsPluginDocument, ["hand_in_answer"]),
   ...fixed(BUSINESS_JOBS_PLUGIN, businessJobsPluginDocument, ["business_job"]),
   ...fixed(WEEKLY_BRIEFING_PLUGIN, weeklyBriefingPluginDocument, ["weekly_brief"]),
+  ...fixed(OWNER_TIME_PLUGIN, ownerTimePluginDocument, [OWNER_TIME_TOOL]),
   ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
   ...fixed(DRAFTS_PLUGIN, draftsPluginDocument, ["hand_in_draft"]),
