@@ -34,6 +34,7 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { PLUGIN_TOOL_INDEX } from "./plugin-tools.js";
 import { ensureTable } from "./pulsar-link.js";
 import { ownerName } from "./record-access.js";
+import { BUG_RUN_NAME, RELIABILITY_ENGINEER_SPAWN_KEY } from "./reliability-engineer-stick.js";
 import { MEETINGS } from "./rhythm.js";
 import type { Lead } from "./tender-asks.js";
 import { startedBy } from "./routine-offers-tables.js";
@@ -67,7 +68,8 @@ async function engineGave(query: SqlQuery, routineId: string): Promise<{ botId: 
     [routineId],
   )) as Array<{ botId: string; name: string; key: string | null; given: boolean; noted: boolean }>;
   if (!r) return undefined;
-  if (r.given) return r;
+  // The hub's reliability engineer is woken with the words of an error, which can come from anybody.
+  if (r.given || (r.key === RELIABILITY_ENGINEER_SPAWN_KEY && r.name === BUG_RUN_NAME)) return r;
   if (r.name === MARKET_WATCH_ROUTINE) return !r.noted && r.key?.startsWith(MARKET_WATCH_SPAWN_PREFIX) ? r : undefined;
   if (!OWN_ROUTINES.has(r.name) && (r.noted || !MEETING_NAMES.has(r.name))) return undefined;
   return (await isChiefOfStaff(query, r.botId)) ? r : undefined;
