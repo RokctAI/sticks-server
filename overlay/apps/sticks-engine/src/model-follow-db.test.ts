@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
-import { InMemoryRealtimeFanout } from "../../../packages/adapters/src/index.ts";
+import { InMemoryRealtimeFanout, resolveDeploymentModel } from "../../../packages/adapters/src/index.ts";
 import { deploymentBackups } from "../../../packages/adapters/src/models/model-roles.ts";
 import { currentModelId, sticksModelVersions } from "../../../packages/adapters/src/models/sticks-model-versions.ts";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
@@ -47,7 +47,7 @@ describe("a new model version", () => {
   let env: NodeJS.ProcessEnv;
   let follower: ModelFollower;
   let clock = Date.now();
-  const before = { url: process.env.STICKS_GATEWAY_URL, dir: process.env.STICKS_SECRETS_DIR, backups: process.env.STICKS_BACKUP_MODELS };
+  const before = { url: process.env.STICKS_GATEWAY_URL, dir: process.env.STICKS_SECRETS_DIR, backups: process.env.STICKS_BACKUP_MODELS, auto: process.env.STICKS_AUTO_MODELS };
   const asked: Asked[] = [];
   const broken = new Set<string>();
   const prices: Record<string, [number, number]> = { "Claude Sonnet 9.1": [1, 5], "Claude Opus 9.1": [40, 200] };
@@ -156,6 +156,7 @@ describe("a new model version", () => {
     process.env.STICKS_GATEWAY_URL = gatewayUrl;
     process.env.STICKS_SECRETS_DIR = secrets;
     process.env.STICKS_BACKUP_MODELS = "anthropic/opus,anthropic/claude-sonnet-5-5";
+    process.env.STICKS_AUTO_MODELS = FAMILIES;
     env = {
       STICKS_DATABASE_URL: uri.toString(), STICKS_GATEWAY_URL: gatewayUrl, STICKS_AUTO_MODELS: FAMILIES, STICKS_BACKUP_MODELS: process.env.STICKS_BACKUP_MODELS,
       STICKS_MODEL_LOOK: "off", HUB_ADMIN_EMAIL: RAY,
@@ -181,7 +182,7 @@ describe("a new model version", () => {
     delete sticksModelVersions.current;
     sticksModelVersions.added = new Map();
     sticksModelVersions.revision += 1;
-    for (const [name, value] of [["STICKS_GATEWAY_URL", before.url], ["STICKS_SECRETS_DIR", before.dir], ["STICKS_BACKUP_MODELS", before.backups]] as const) {
+    for (const [name, value] of [["STICKS_GATEWAY_URL", before.url], ["STICKS_SECRETS_DIR", before.dir], ["STICKS_BACKUP_MODELS", before.backups], ["STICKS_AUTO_MODELS", before.auto]] as const) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
@@ -193,6 +194,8 @@ describe("a new model version", () => {
     expect(await listModels({ baseFor: () => `${gatewayUrl}/anthropic`, headersFor: () => ({}) }, "anthropic")).toHaveLength(4);
     expect(await follower.look()).toBe(0);
     expect(asked).toEqual([]);
+    // Auto starts on the cheapest family's version of now (patch 0140).
+    expect(resolveDeploymentModel().model).toBe("claude-haiku-5-5");
     expect(await chat(senior)).toEqual([]);
     const run = await work("Add milk to my list");
     expect(run).toMatchObject({ status: "completed", modelProvider: "anthropic", modelId: "claude-sonnet-5-5" });

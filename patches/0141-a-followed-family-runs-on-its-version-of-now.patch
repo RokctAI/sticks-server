@@ -1,6 +1,6 @@
-From a052351c1e2b6355672d1f15b5ba1e8b0d0e0fb5 Mon Sep 17 00:00:00 2001
+From 2129d14cb5c8691f4c1318a6c41eb468d88eb5a0 Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
-Date: Sun, 27 Dec 2026 09:08:44 +0000
+Date: Sun, 27 Dec 2026 10:19:59 +0000
 Subject: [PATCH] Sticks: a followed model family runs on its version of now
 
 A Stick is saved on one version of a model, and so are the deployment's backups and default. The engine can say which
@@ -9,14 +9,15 @@ checker take that one, a run that was started before keeps the version it ran on
 doesn't know yet get their card added. Nothing is followed until the engine says so. Built by Claude Duet.
 ---
  .../adapters/src/approvals/auto-review.ts     |  7 ++-
+ .../adapters/src/models/deployment-model.ts   |  7 ++-
  packages/adapters/src/models/model-roles.ts   |  7 ++-
  packages/adapters/src/models/model-vision.ts  | 11 ++++-
  .../src/models/sticks-model-versions.ts       | 47 +++++++++++++++++++
- .../assembly/run-assembly-capabilities.ts     | 14 +++++-
+ .../assembly/run-assembly-capabilities.ts     | 13 ++++-
  packages/adapters/src/runs/turn/run-model.ts  |  4 ++
  .../src/runtime/pi/models/pi-models.ts        | 14 +++++-
  .../src/runtime/pi/pi-runtime-models.ts       | 17 +++++--
- 8 files changed, 109 insertions(+), 12 deletions(-)
+ 9 files changed, 114 insertions(+), 13 deletions(-)
  create mode 100644 packages/adapters/src/models/sticks-model-versions.ts
 
 diff --git a/packages/adapters/src/approvals/auto-review.ts b/packages/adapters/src/approvals/auto-review.ts
@@ -44,19 +45,44 @@ index 655a027..ffefa34 100644
  }
  
  /**
+diff --git a/packages/adapters/src/models/deployment-model.ts b/packages/adapters/src/models/deployment-model.ts
+index fb7ffd9..e7b7346 100644
+--- a/packages/adapters/src/models/deployment-model.ts
++++ b/packages/adapters/src/models/deployment-model.ts
+@@ -12,6 +12,7 @@ import { readModelCredential } from "./model-credential-read.js";
+ 
+ import { modelProviderDefinition, modelProviders } from "./model-provider-registry.js";
+ import { parseModelSecret } from "./model-secret.js";
++import { currentModelId } from "./sticks-model-versions.js";
+ 
+ export const DEFAULT_OPENROUTER_MODEL_ID = modelProviders.openrouter.deployment.defaultModel;
+ 
+@@ -101,7 +102,11 @@ function sticksCheapestModel(env: NodeJS.ProcessEnv): { provider: string; model:
+   const first = (env.STICKS_AUTO_MODELS ?? "").split(",")[0]!.trim();
+   const slash = first.indexOf("/");
+   return slash > 0 && slash < first.length - 1
+-    ? { provider: first.slice(0, slash), model: first.slice(slash + 1) }
++    ? {
++        provider: first.slice(0, slash),
++        // An entry that names a family (patch 0141) is that family's version of now.
++        model: currentModelId(first.slice(0, slash), first.slice(slash + 1)),
++      }
+     : undefined;
+ }
+ 
 diff --git a/packages/adapters/src/models/model-roles.ts b/packages/adapters/src/models/model-roles.ts
-index 89b2091..da41b56 100644
+index 6609dd8..d62d7f7 100644
 --- a/packages/adapters/src/models/model-roles.ts
 +++ b/packages/adapters/src/models/model-roles.ts
-@@ -31,6 +31,7 @@ import { adminDeploymentModel } from "./deployment-model.js";
- import { modelProviderDefinition } from "./model-provider-registry.js";
- import type { ConnectedModelResolution, ModelChoice, ModelCredential } from "./model-selection.js";
- import { findConnectedModelCredential } from "./model-selection.js";
+@@ -35,6 +35,7 @@ import {
+   isCatalogModelChoice,
+   sticksGatewayRunsProvider,
+ } from "./model-selection.js";
 +import { currentModelId } from "./sticks-model-versions.js";
  
  export const ORGANIZATION_MODEL_CONNECTION_PREFIX = "organization:";
  
-@@ -94,7 +95,8 @@ export function deploymentModelRole(
+@@ -98,7 +99,8 @@ export function deploymentModelRole(
  /**
   * Sticks (patch 0046): the deployment's backup models, tried in order when the main model fails (overloaded,
   * down). STICKS_BACKUP_MODELS="anthropic/claude-sonnet-5-5,anthropic/claude-haiku-5-5" (same spelling as STICKS_AUTO_MODELS); the running model is
@@ -66,7 +92,7 @@ index 89b2091..da41b56 100644
   */
  export function deploymentBackups(
    env: NodeJS.ProcessEnv | undefined,
-@@ -105,7 +107,8 @@ export function deploymentBackups(
+@@ -109,7 +111,8 @@ export function deploymentBackups(
    const out: Array<{ provider: string; modelId: string }> = [];
    for (const part of raw.split(",")) {
      const [p, ...rest] = part.trim().split("/");
@@ -162,21 +188,18 @@ index 0000000..8a11945
 +  return bundled.getProvider(provider)?.getModels() ?? [];
 +}
 diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-index 87aac2a..2b451ad 100644
+index 8cd584c..2f569a0 100644
 --- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
 +++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
-@@ -60,8 +60,10 @@ import {
-   findConnectedModelCredential,
-   PINNED_PROVIDER_NOT_CONNECTED,
-   pinnedModelCredentialError,
-+  sticksGatewayRunsProvider,
+@@ -63,6 +63,7 @@ import {
+   sticksGatewayRunsProvider,
  } from "../../models/model-selection.js";
  import { modelAcceptsImageInput } from "../../models/model-vision.js";
 +import { currentModelId } from "../../models/sticks-model-versions.js";
  import { paymentWalletConnected } from "../../payments/payment-wallets.js";
  import { macAppsAvailable } from "../../personal-calendar/native-calendar.js";
  import { PERSONAL_CALENDAR_TOOL_NAMES, personalCalendarsReachable } from "../../personal-calendar/sticks-calendars-reachable.js";
-@@ -186,6 +188,14 @@ export async function startTurnModel(
+@@ -189,6 +190,14 @@ export async function startTurnModel(
    let selectedModelId = selected.id ?? runtimeFallback?.id;
    let selectedCredential = selected.credential;
    let selectedConnectionId = selected.connectionId;
@@ -191,7 +214,7 @@ index 87aac2a..2b451ad 100644
    // Sticks (patch 0031): a Stick on Auto (no model of its own) may move to another model for this task. Never for a pinned run
    // or a computer's restored models; a chooser failure keeps the model selected above.
    if (!pinnedTurnModels && !run.modelPinned && !modelChoice.modelId && selectedProvider && selectedModelId && sticksModelChoosers[0]) {
-@@ -200,6 +210,7 @@ export async function startTurnModel(
+@@ -203,6 +212,7 @@ export async function startTurnModel(
        selectedConnectionId = undefined;
        selectedProvider = chosen.provider;
        selectedModelId = chosen.id;
@@ -199,7 +222,7 @@ index 87aac2a..2b451ad 100644
      }
    }
    // A missing or refused connection of the user's own fails every scheduled run alike.
-@@ -280,7 +291,8 @@ export async function startTurnModel(
+@@ -283,7 +293,8 @@ export async function startTurnModel(
    runSecrets.push(...resolved.redact);
    // A pin stays as it was created. Unpinned runs still record the model they
    // used; modelPinned is what keeps that record from becoming the next choice.

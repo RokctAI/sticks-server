@@ -1,0 +1,131 @@
+From 220e100b1817b3411cd4c7dc65126ab6517e85ef Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 09:03:18 +0000
+Subject: [PATCH] Sticks: a model picked for a Stick runs, and Auto starts on
+ the cheapest
+
+Behind the model gateway the hub pays and the engine's own billing is off, so no provider counted as funded: a model
+picked for a Stick was saved and shown, and its runs went to the default model all the same. A model the gateway runs
+now needs no connection of the member's own. Unless STICKS_AUTO_START=off a deployment without a
+default of its own starts on the first of STICKS_AUTO_MODELS, so that the Auto router has its say, and the default a
+member saved counts; before, it started on the provider's own default. Built by Claude Duet.
+---
+ .../adapters/src/models/deployment-model.ts   | 19 ++++++++++++++
+ packages/adapters/src/models/model-roles.ts   | 26 ++++++++++++++++---
+ .../assembly/run-assembly-capabilities.ts     |  5 +++-
+ 3 files changed, 45 insertions(+), 5 deletions(-)
+
+diff --git a/packages/adapters/src/models/deployment-model.ts b/packages/adapters/src/models/deployment-model.ts
+index 492280d..b15aa46 100644
+--- a/packages/adapters/src/models/deployment-model.ts
++++ b/packages/adapters/src/models/deployment-model.ts
+@@ -55,6 +55,11 @@ export function resolveDeploymentModel(env: NodeJS.ProcessEnv = process.env) {
+   // environment), so the default model counts as configured and its models show as managed.
+   const gatewayKey = sticksGatewayKey(env);
+   if (gatewayKey) {
++    // Sticks (patch 0140): with no default of its own a deployment ran Auto on the provider's own default, which is not
++    // the cheapest model, so the Auto router (it looks only at runs on the cheapest) never had a say.
++    const cheapest = sticksAutoStartsCheapest(env) ? sticksCheapestModel(env) : undefined;
++    if (cheapest && !env.PI_DEFAULT_PROVIDER?.trim() && !env.PI_DEFAULT_MODEL?.trim())
++      return { ...cheapest, key: gatewayKey, configured: true, hostCredentials: false };
+     const provider = env.PI_DEFAULT_PROVIDER?.trim() || "anthropic";
+     const deployment = modelProviderDefinition(provider)?.deployment;
+     return {
+@@ -87,6 +92,20 @@ export function resolveDeploymentModel(env: NodeJS.ProcessEnv = process.env) {
+   };
+ }
+ 
++/** Sticks (patch 0140): whether Auto starts on the cheapest model of STICKS_AUTO_MODELS, as it was meant to. */
++export function sticksAutoStartsCheapest(env: NodeJS.ProcessEnv = process.env): boolean {
++  return env.STICKS_AUTO_START?.trim() !== "off";
++}
++
++/** The first of STICKS_AUTO_MODELS, a comma-separated list of `provider/model-id`. */
++function sticksCheapestModel(env: NodeJS.ProcessEnv): { provider: string; model: string } | undefined {
++  const first = (env.STICKS_AUTO_MODELS ?? "").split(",")[0]!.trim();
++  const slash = first.indexOf("/");
++  return slash > 0 && slash < first.length - 1
++    ? { provider: first.slice(0, slash), model: first.slice(slash + 1) }
++    : undefined;
++}
++
+ /** The Sticks gateway key when STICKS_GATEWAY_URL is set; the builder engine reads only its builder key. */
+ function sticksGatewayKey(env: NodeJS.ProcessEnv): string | undefined {
+   if (!env.STICKS_GATEWAY_URL?.trim()) return undefined;
+diff --git a/packages/adapters/src/models/model-roles.ts b/packages/adapters/src/models/model-roles.ts
+index 7d17f48..6c50132 100644
+--- a/packages/adapters/src/models/model-roles.ts
++++ b/packages/adapters/src/models/model-roles.ts
+@@ -28,10 +28,14 @@ import {
+   modelCreditOfferings,
+ } from "../model-credits/offerings.js";
+ import type { SavedDeploymentModel } from "./deployment-model.js";
+-import { adminDeploymentModel } from "./deployment-model.js";
++import { adminDeploymentModel, sticksAutoStartsCheapest } from "./deployment-model.js";
+ import { modelProviderDefinition } from "./model-provider-registry.js";
+ import type { ConnectedModelResolution, ModelChoice, ModelCredential } from "./model-selection.js";
+-import { findConnectedModelCredential } from "./model-selection.js";
++import {
++  findConnectedModelCredential,
++  isCatalogModelChoice,
++  sticksGatewayRunsProvider,
++} from "./model-selection.js";
+ 
+ export const ORGANIZATION_MODEL_CONNECTION_PREFIX = "organization:";
+ 
+@@ -308,13 +312,27 @@ export function selectConfiguredModel(input: {
+             ? modelId && approvedModelCreditOffering(provider, modelId)
+             : provider === input.hostedProvider)),
+     );
++  // Sticks (patch 0140): behind the model gateway the hub pays and the engine's own billing is off, so no provider was
++  // funded here: a model picked for a Stick was saved and shown, and its runs went to the default model all the same.
++  const gatewayRuns = (provider: string | null | undefined, modelId: string | null | undefined) =>
++    Boolean(
++      provider &&
++        modelId &&
++        sticksGatewayRunsProvider(provider) &&
++        isCatalogModelChoice(provider, modelId),
++    );
+   // The override provider, model and credential must win together.
+-  const useOverride = hasOverride && runnable(bot?.modelProvider, overrideCredential, bot?.modelId);
++  const useOverride =
++    hasOverride &&
++    (runnable(bot?.modelProvider, overrideCredential, bot?.modelId) ||
++      gatewayRuns(bot?.modelProvider, usableModelId(bot?.modelId)));
+   const useMain =
+     !useOverride &&
+     main !== null &&
+     (Boolean(main.credentialId || main.creditOfferingId || main.organizationConnectionId) ||
+-      runnable(main.provider, main.credential, main.modelId));
++      runnable(main.provider, main.credential, main.modelId) ||
++      // The default a member saved counts too, unless STICKS_AUTO_START is "off".
++      (sticksAutoStartsCheapest() && gatewayRuns(main.provider, main.modelId)));
+   const fallback = deploymentModelRole("main", input.defaults).primary;
+   const selected = useOverride
+     ? {
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+index 37ac656..e34e616 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+@@ -61,6 +61,7 @@ import {
+   findConnectedModelCredential,
+   PINNED_PROVIDER_NOT_CONNECTED,
+   pinnedModelCredentialError,
++  sticksGatewayRunsProvider,
+ } from "../../models/model-selection.js";
+ import { modelAcceptsImageInput } from "../../models/model-vision.js";
+ import { paymentWalletConnected } from "../../payments/payment-wallets.js";
+@@ -162,7 +163,9 @@ export async function startTurnModel(
+         (modelChoice.modelProvider &&
+           modelChoice.modelId &&
+           approvedModelCreditOffering(modelChoice.modelProvider, modelChoice.modelId)))
+-    )
++    ) &&
++    // Sticks (patch 0140): a model the gateway runs needs no connection of the member's own.
++    !(!overrideCredential && modelChoice.modelProvider && sticksGatewayRunsProvider(modelChoice.modelProvider))
+       ? pinnedModelCredentialError(modelChoice, overrideCredential)
+       : undefined;
+   const selected = pinnedTurnModels
+-- 
+2.43.0
+

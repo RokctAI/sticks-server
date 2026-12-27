@@ -5,8 +5,7 @@
 // note with at most three decisions. When no goals cover today it proposes the next quarter's three goals as an ask.
 // The Goals page in the app reads what this keeps (productivity tenant.api.get_goals_board). Plan records are written
 // only by the chief of staff and each write still asks the owner (plan-editor.ts).
-import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
-import { followLead, giveRoutine } from "./given-routines.js";
+import { followLead, giveRoutine, type Zone, zoneFor } from "./given-routines.js";
 import { leadSticks } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -64,7 +63,7 @@ const PULSAR_ONLY_PROMPT = [
  */
 export async function ensureWeeklyReview(
   query: SqlQuery,
-  timezone: string,
+  zone: Zone,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
 ): Promise<number> {
@@ -72,8 +71,8 @@ export async function ensureWeeklyReview(
   const leads = await leadSticks(query);
   await followLead(query, leads, [REVIEW_NAME], wake, now);
   for (const lead of leads) {
-    const next = nextCronDate(REVIEW_CRON, now, timezone);
-    const given = await giveRoutine(query, lead, { name: REVIEW_NAME, prompt: REVIEW_PROMPT, cron: REVIEW_CRON, timezone, next, notify: true, leads: true }, wake, now);
+    const timezone = await zoneFor(zone, lead.id);
+    const given = await giveRoutine(query, lead, { name: REVIEW_NAME, prompt: REVIEW_PROMPT, cron: REVIEW_CRON, timezone, notify: true, leads: true }, wake, now);
     if (given.made) added++;
     else if (given.id) await query(`UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt = $3`, [given.id, REVIEW_PROMPT, PULSAR_ONLY_PROMPT]);
   }

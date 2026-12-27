@@ -323,7 +323,8 @@ export type BoardDeps = {
   accounts: () => Promise<void>;
   /** Whether the owner has switched on "open to investors"; false when Pulsar can't say. */
   investors: (lead: Lead) => Promise<boolean>;
-  timezone: string;
+  /** The clock of the business that a lead leads (day-limit.ts clockOf). */
+  timezone: (leadId: string) => Promise<string>;
 };
 
 type SittingRow = { id: string; space_id: string; board: BoardKind; reason: string; regular: boolean; seats: Record<string, string>; proxies?: Record<string, string>; agenda?: string; phase?: string; opened_at: Date; seated_at?: Date | null; closed_at: Date | null; minutes: string | null };
@@ -601,7 +602,7 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
       const lastRegular = mine.find((r) => r.regular)?.opened_at;
       const lastExtra = mine.find((r) => !r.regular)?.opened_at;
       const call = calls.filter((c) => c.board === board);
-      if (regularDue(board, lastRegular ? new Date(lastRegular) : undefined, now, deps.timezone)) {
+      if (regularDue(board, lastRegular ? new Date(lastRegular) : undefined, now, await deps.timezone(lead.id))) {
         await openSitting(deps, lead, board, call.map((c) => c.reason), true, now);
         opened++;
       } else if (call.length && (!lastExtra || now.getTime() - new Date(lastExtra).getTime() >= EXTRA_GAP_MS[board])) {

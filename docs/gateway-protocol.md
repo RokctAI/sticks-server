@@ -68,6 +68,20 @@ picked by hand, that model gets the user's latest task and answers with one fami
 maps the family to the full id and runs the turn on it, once per task. Off unless two or more models are listed and
 `STICKS_GATEWAY_URL` is set. Any failure stays on the cheapest model. The app keeps showing "Auto".
 
+A run on Auto starts on the cheapest model since patch 0140 (2026-12-27). Before, with no `PI_DEFAULT_MODEL` set, Auto ran
+every task on the provider's own default (Sonnet for Anthropic) and the router was never asked. `STICKS_AUTO_START=off`
+goes back to that; a `PI_DEFAULT_MODEL` wins over both.
+
+## Chiefs of staff on Everyday (STICKS_CHIEFS_ON_EVERYDAY)
+
+Every chief of staff works on Everyday, the second of `STICKS_AUTO_MODELS`, not on Auto (Ray 2026-12-27; chief-model.ts):
+the senior one in the hub, the one a sign-up leaves and one an owner hired, new and existing. It is given once ever and
+noted in `sticks_chief_models`, so what a person picks afterwards stays, Auto too. A chief with a model of its own keeps
+it, and where the owner connected a model of their own the chief goes on with that. Values: `all` (when
+unset; Ray 2026-12-27: "Every business's chief too") gives it in every business; `hub` in the platform's own organization
+only, which pays no credits; `hub,juvo` adds businesses by their tenant name; `off` in none. By estimate a small
+business's chief uses about 900 credits a month on Everyday and 160 on Auto.
+
 ## Always the newest version of a family (2026-12-27, patch 0141)
 
 An entry of `STICKS_AUTO_MODELS` or `STICKS_BACKUP_MODELS` without a version follows that family: `anthropic/haiku`,
