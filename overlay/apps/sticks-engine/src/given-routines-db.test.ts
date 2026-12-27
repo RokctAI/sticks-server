@@ -320,6 +320,7 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
   }, 60_000);
 
   it("one that had it from before stops, also its market check, and goes on with the same ones once finished", async () => {
+    // As main's code left it, before what the engine gives was written down.
     const id = await beginSignUp("older");
     const { spaceId, userId } = await prisma.bot.findUniqueOrThrow({ where: { id } });
     const stick = { id, spaceId, userId };
@@ -328,6 +329,7 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
     const brief = await giveRoutine(handles.sql, stick, gift(BRIEF_NAME, true), wake, new Date());
     const watch = await ensureMarketWatch(handles.sql, stick);
     const check = await giveRoutine(handles.sql, { ...stick, id: watch }, gift(MARKET_WATCH_ROUTINE, false), wake, new Date());
+    await handles.sql(`DELETE FROM sticks_given_routines WHERE bot_id = ANY($1)`, [[id, watch]]);
     await pass();
     await pass();
     expect((await work("older")).map((r) => [r.name, r.active, r.nextRunAt])).toEqual([[MARKET_WATCH_ROUTINE, false, null], [BRIEF_NAME, false, null]]);

@@ -104,11 +104,18 @@ export async function followLead(
      UPDATE sticks_given_routines SET stood_down = true WHERE routine_id IN (SELECT id FROM stopped)`,
     [ids, names, now],
   );
-  const back = (await query(
+  const back = await query(
     `SELECT r.id, r.active, r.crons, r.timezone FROM sticks_given_routines g JOIN routines r ON r.id = g.routine_id AND r."botId" = g.bot_id
       WHERE g.bot_id = ANY($1) AND g.name = ANY($2) AND (g.stood_down OR (NOT r.active AND r."resumeOnRestore"))`,
     [ids, names],
-  )) as Array<{ id: string; active: boolean; crons: string[]; timezone: string }>;
+  );
+  await goOn(query, back as Stopped[], wake, now);
+}
+
+export type Stopped = { id: string; active: boolean; crons: string[]; timezone: string };
+
+/** Work the engine stopped is on again, at its next time. */
+export async function goOn(query: SqlQuery, back: Stopped[], wake: (routineId: string, at: Date) => Promise<unknown>, now: Date): Promise<void> {
   for (const r of back) {
     const next = r.active ? null : nextCronDateAcross(r.crons, now, r.timezone);
     if (next) {

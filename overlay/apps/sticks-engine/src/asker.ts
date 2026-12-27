@@ -8,6 +8,7 @@
 // - pulsarNameFor: one person, for one Stick. Nobody when they are not in the Stick's own business any more.
 // - askerOfRun: the person who asked for a run, or nobody when that is someone else or cannot be told.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { BY_ITSELF } from "./run-from.js";
 import { ensureTenantsTable, withoutTimesSql } from "./tenants.js";
 
 /** Plain-id users that are no one in Pulsar: a sign-up's stand-in, a lesson's people, an emptied deleted account. */
@@ -74,8 +75,11 @@ export type AskedRun = {
   routineId: string | null;
 };
 
-/** The engine user who asked, and the routine the work started from, if it was one (mailbox-check.ts callerFor). */
-export type Asker = { userId: string; routineId?: string };
+/**
+ * The engine user who asked, and the routine the work started from, if it was one (mailbox-check.ts callerFor).
+ * `unasked`: nobody did. The engine started the Stick by itself, and this is the person it belongs to.
+ */
+export type Asker = { userId: string; routineId?: string; unasked?: true };
 
 export type AskerDeps = {
   run: (id: string) => Promise<AskedRun | null>;
@@ -83,7 +87,7 @@ export type AskerDeps = {
   senderRunOf: (messageId: string) => Promise<string | undefined>;
   /** How many people are in the space, sign-up stand-ins left out. */
   peopleIn: (spaceId: string) => Promise<number>;
-  /** The run that started this one (run-from.ts). null: a person did. undefined: not kept. */
+  /** The run that started this one, or BY_ITSELF (run-from.ts). null: a person did. undefined: not kept. */
   startedFrom: (runId: string) => Promise<string | null | undefined>;
 };
 
@@ -99,6 +103,8 @@ const MAX_STEPS = 12;
  *   that is them; with more nobody can tell. A ticket a Stick wrote is followed back to who asked that Stick, and one
  *   nobody knows the writer of has no person;
  * - a Stick with work left is pushed on by the engine: that run is for whoever the run before it was for.
+ * - the engine starts a Stick by itself, for a board that sits or a question from another business: nobody asked. Its own
+ *   person's name goes along, marked, because such a run opens less (mailbox-check.ts).
  * A routine runs for the person whose routine it is (only they can edit it). The answer names that routine, because what
  * the engine itself scheduled opens less (mailbox-check.ts).
  */
@@ -124,6 +130,7 @@ export async function askerOfRun(deps: AskerDeps, stickId: string, runId: string
     } else {
       // A run the engine pushed on goes back to the run before it. A follow-up with none is a person's own message.
       if (at.trigger === "follow_up") from = await deps.startedFrom(at.id);
+      if (from === BY_ITSELF) return { ...asker(at), unasked: true };
       // Upstream's check covered the run itself, not the run of a Stick that passed a chat app's message on.
       if (!from) return relayed && at.trigger === "messaging" ? undefined : asker(at);
     }

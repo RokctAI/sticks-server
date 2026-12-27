@@ -604,5 +604,11 @@ describe("a chief of staff reads every new email only when the mailbox's owner s
     await handles.sql(KEEP_PUSH_SQL, [pushed, board]);
     const seen = { board: await mailOf(mandy.id, board), question: await mailOf(books, question), helper: await mailOf(mandy.id, helper), pushed: await mailOf(mandy.id, pushed) };
     expect(seen).toEqual({ board: SHUT, question: SHUT, helper: SHUT, pushed: SHUT });
+    // Not with her switch on either: that is for the chief of staff's own look, not for another business's words.
+    await theSwitch("hiredco zola@hired.co", true);
+    expect(await mailOf(mandy.id, board)).toEqual(SHUT);
+    // What starts on her own yes, such as Accept on a tender, is hers and opens what she connected.
+    const accepted = await started(mandy.id, () => sys(() => store().startStick(mandy, "Start on the tender she accepted.", true)));
+    expect(await mailOf(mandy.id, accepted)).toMatchObject({ reads: true, setsUp: true });
   });
 });
