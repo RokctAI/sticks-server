@@ -86,7 +86,7 @@ export async function ensureNewBusinessChief(
   const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, team ? chiefInstructions(team.chief, team.ownHours) : NEW_BUSINESS_CHIEF_INSTRUCTIONS);
   const made = (await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT (id) DO NOTHING RETURNING id`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT DO NOTHING RETURNING id`,
     [stick.id, stick.spaceId, stick.userId, named.name, named.description, named.instructions, CHIEF_COLOR, `${CHIEF_OF_STAFF_SPAWN_KEY}:${stick.id}`, now],
   )) as unknown[];
   // Its chat and computer come first: a Stick without them breaks the whole team list.
