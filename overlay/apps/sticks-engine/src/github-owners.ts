@@ -1,0 +1,46 @@
+// The GitHub owners (a person's account or an organization) of a business, one by one, for GitHub's page in the app
+// (Ray 2026-12-27: "It shows sticksplatforms need rokct too and in it's page should have disconnect per repo owner").
+// Which owner may be connected, and by whom, is github-app.ts' own check (saveInstallation); nothing here loosens it.
+import { appJwt, ensureInstallsTable, type Fetch, type GithubAppConfig, GithubError, signState, type SqlQuery } from "./github-app.js";
+
+/** What the app needs to show a Disconnect beside each owner: the installation's id with its name. */
+export async function ownersOf(query: SqlQuery, org: string): Promise<{ id: string; account: string }[]> {
+  await ensureInstallsTable(query);
+  return (await query(
+    `SELECT installation_id::text AS id, account FROM sticks_github_installs WHERE org_id = $1 AND coalesce(account, '') <> '' ORDER BY updated_at`,
+    [org],
+  )) as { id: string; account: string }[];
+}
+
+/**
+ * GitHub's sign-in for this App. saveInstallation then takes in every owner of that person that has Sticks already.
+ * GitHub's install page can't do that: for an owner that has the App it sends nobody back to us.
+ */
+export function ownersLink(config: GithubAppConfig, org: string, secret: string): string {
+  return `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(config.clientId)}&state=${encodeURIComponent(signState(org, secret))}`;
+}
+
+/**
+ * Takes Sticks off one owner, at GitHub first: from then on GitHub refuses every key we made for it, also one that is
+ * still in use. Only taken off here, it would come back by itself with the next owner somebody connects. When GitHub
+ * doesn't do it, nothing changes and the person is told. The business's other owners stay.
+ */
+export async function disconnectOwner(query: SqlQuery, fetcher: Fetch, config: GithubAppConfig, org: string, installationId: string): Promise<string> {
+  if (!/^\d{1,20}$/.test(installationId)) throw new GithubError("Which GitHub owner to disconnect is missing. Nothing was changed.", 400);
+  await ensureInstallsTable(query);
+  const [row] = (await query(`SELECT account FROM sticks_github_installs WHERE org_id = $1 AND installation_id = $2`, [org, installationId])) as { account: string | null }[];
+  if (!row) throw new GithubError("That GitHub owner is not connected to this business. Nothing was changed.", 404);
+  const res = await fetcher(`https://api.github.com/app/installations/${installationId}`, {
+    method: "DELETE",
+    headers: {
+      accept: "application/vnd.github+json",
+      "x-github-api-version": "2022-11-28",
+      "user-agent": "sticks-engine",
+      authorization: `Bearer ${appJwt(config)}`,
+    },
+  }).catch(() => undefined);
+  // 404: somebody took it off at GitHub already.
+  if (!res || !(res.ok || res.status === 404)) throw new GithubError("GitHub did not take Sticks off. Nothing was changed. Try again in a minute.", 502);
+  await query(`DELETE FROM sticks_github_installs WHERE org_id = $1 AND installation_id = $2`, [org, installationId]);
+  return row.account ?? "";
+}

@@ -53,6 +53,12 @@ hour), so nobody pastes a token and no Stick sees one.
 
 In the app that is Home, their photo, Plugins, then GitHub.
 
+A business can connect several owners (a person's account or an organization), each with its own row on that page
+(`github-owners.ts`). `install-link` also gives `owners`, GitHub's plain sign-in: it brings in every owner of that person
+that has Sticks already, because GitHub's install page sends nobody back for one of those. **Disconnect** takes one owner
+off (`POST /internal/github/disconnect`, the owner or an admin): Sticks is uninstalled there at GitHub, so every key for it
+stops at once, and the others stay. When GitHub doesn't answer, nothing changes.
+
 ## What a Stick can do: a code job
 
 A Stick asks before it works on code (Ray 2026-12-26). `github_list_repos` shows the repos the company gave the App; for

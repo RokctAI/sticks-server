@@ -91,6 +91,7 @@ import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { disconnectOwner, ownersLink, ownersOf } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
@@ -4214,14 +4215,30 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     )) as { org: string }[];
     const org = rows[0]?.org;
     if (!org) return c.json({ error: "sign in first" }, 401);
-    return c.json(await githubStatus(sql, org, Boolean(githubConfig)));
+    // The owners one by one, and whether this person may change them, for the page's Disconnect (github-owners.ts).
+    const status = await githubStatus(sql, org, Boolean(githubConfig));
+    if (!githubConfig) return c.json(status);
+    return c.json({ ...status, installations: await ownersOf(sql, org), can_change: (await orgAdminOf(c.req.raw.headers)) === org });
   });
   handles.app.get("/internal/github/install-link", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!githubConfig || !secret) return c.json({ error: "GitHub is not set up on this server" }, 503);
     const org = await orgAdminOf(c.req.raw.headers);
     if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
-    return c.json({ url: installLink(githubConfig, org, secret) });
+    return c.json({ url: installLink(githubConfig, org, secret), owners: ownersLink(githubConfig, org, secret) });
+  });
+  // One GitHub owner off, the others stay. Before the Sticks' own /internal/github/:op, which takes the engine's secret.
+  handles.app.post("/internal/github/disconnect", async (c) => {
+    if (!githubConfig) return c.json({ error: "GitHub is not set up on this server" }, 503);
+    const org = await orgAdminOf(c.req.raw.headers);
+    if (!org) return c.json({ error: "Only the business's owner or an admin can disconnect GitHub. Nothing was changed." }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { installation?: unknown };
+    try {
+      return c.json({ disconnected: await disconnectOwner(sql, githubFetch, githubConfig, org, String(body?.installation ?? "")) });
+    } catch (error) {
+      if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
   });
   handles.app.get("/internal/github/setup", async (c) => {
     const secret = engineSecretFrom(dir);
