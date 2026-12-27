@@ -26,7 +26,6 @@ import { judgeWebCall, noteShown, ShownThings } from "./web-steps.js";
 import { sticksWebSteps } from "../../../packages/adapters/src/runs/tools/web-step-gate.ts";
 import type { BrowserProvider } from "../../../packages/adapter-kit/src/index.ts";
 import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
-import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { grantMessageEditsToRuntime, MESSAGE_EDITS_INDEX_SQL, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
@@ -104,8 +103,8 @@ import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsV
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay } from "./credits-look.js";
 import { creditsRunHook } from "./credits-run-hook.js";
-import { clearLowMarker, earlySummaryDeps, payingOrg, summariseOnceWhenLow } from "./credits-low.js";
-import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
+import { chatsOfToday, clearLowMarker, payingOrg, summariseEarly, summariseOnceWhenLow } from "./credits-low.js";
+import { daySummaryOn, KEEP, LOOK_EVERY_MS as NIGHT_LOOK_MS, type NightResult, NightSummaries, stampIn, summariseThrough } from "./end-of-day.js";
 import { sticksAskWords } from "../../../packages/adapters/src/approvals/approval-ask.ts";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
@@ -125,7 +124,7 @@ import { CORRECT_TOOL, noMoreCorrections } from "./correction-limit.js";
 import { Corrections, CORRECTIONS_PATH, correctionsReport, correctionWords, ensureCorrections, standsOutLine } from "./corrections.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, triesLeft, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
-import { answerStuckCard, raiseStuckCard, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
+import { answerStuckCard, raiseStuckCard, STUCK_CARDS_TABLE_SQL, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
 import { stuckCardStore } from "./stuck-card-store.js";
 import { SECOND_LOOK_TOKENS, secondLook, SecondLookHolds, ThinkHarder, thinkingBoost } from "./second-look.js";
 import {
@@ -151,17 +150,17 @@ import { blocksText } from "./keep-going-wiring.js";
 import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/runs/wakeups/in-memory-job-queue.ts";
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
-import { compactHistory, sticksSummaryModels } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
+import { compactHistory, sticksSummaryModels, sticksSummaryNotes } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, END_OLD_LESSONS_EVERY_MS, endLesson, endOldLessons, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError } from "./lesson-host.js";
 import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
-import { lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
+import { LESSON_RUNS_TABLE_SQL, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
 import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
-import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
+import { tzOffsetFromEnv } from "./tz-offset.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
@@ -218,6 +217,7 @@ import { ticketMovedHooks } from "../../../packages/adapters/src/tasks/ticket-ch
 import { ticketWakeHooks } from "../../../packages/adapters/src/tasks/ticket-wake.ts";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { type RunFinishedEvent, runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
+import { sticksRoutineReads } from "../../../packages/db/src/threads/messages.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
@@ -257,6 +257,8 @@ export type EngineHandles = AppHandles & {
   sql: (text: string, values?: unknown[]) => Promise<unknown[]>;
   /** Reads what a pupil of a live lesson just wrote to its host (lesson-help.ts). */
   pupilSaid: (userId: string, text: string) => Promise<void>;
+  /** One look of the night at which chats are to be summarised (end-of-day.ts). Unset when that is switched off. */
+  nightLook?: (now?: Date) => Promise<NightResult>;
 };
 
 export async function startEngine(options: EngineStartOptions = {}): Promise<EngineHandles> {
@@ -476,9 +478,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
 
   // Recover what a restart lost, before anything serves (spec 7.6, brief task 7). The one timer for
   // the nearest due item is held by the scheduler; stop() clears it before upstream shuts down.
-  // The end-of-day job (brief task 18) is held in the scheduler's one timer when STICKS_END_OF_DAY is set.
-  // Each active chat is summarised by upstream's compactHistory (its own model and memory deps) and the summary
-  // goes to Engram over the Pulsar socket. A chat that fails keeps its context and is tried again the next day.
   const offset = tzOffsetFromEnv(env);
   // The Pulsar unix socket (credits, Engram) and the per-tenant engine secret.
   const pulsarSocket = env.STICKS_PULSAR_SOCKET?.trim();
@@ -494,31 +493,31 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     useSiteOrigins((site) => siteWebOrigin(sql, site, webPort));
   }
   const deploymentModel = resolveDeploymentModel(env);
-  const endOfDayDeps = engineEndOfDayDeps({
-    ...(meterRuns
-      ? { engram: tenantEngram(sql, creditsSecret!, pulsarSocket ? { socketPath: pulsarSocket, tenant: env.STICKS_TENANT?.trim() ?? "" } : undefined) }
-      : {}),
-    compact: (threadId) =>
-      compactHistory(
-        {
-          prisma: handles.prisma,
-          runtime: handles.runtime,
-          jobs: handles.jobs,
-          memoryProviders: handles.memoryProviders,
-          deploymentModelKey: deploymentModel.key,
-          deploymentModelConfigured: deploymentModel.configured,
-          ...(handles.executor.resolveModel ? { resolveModel: handles.executor.resolveModel } : {}),
-        },
-        threadId,
-      ),
-    activeChats: (day) =>
-      handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset), select: { id: true }, take: 500 }),
-    readThread: (threadId) =>
-      handles.prisma.thread.findUniqueOrThrow({
-        where: { id: threadId },
-        select: { nextMessageSeq: true, historyCompactedUpToSeq: true, historyCompactionSummary: true },
-      }),
-  });
+  // A chat's summary (end-of-day.ts, credits-low.ts): upstream's compactHistory with the engine's own model and memory.
+  const compactChat = (threadId: string, through?: number) =>
+    compactHistory(
+      {
+        prisma: handles.prisma,
+        runtime: handles.runtime,
+        jobs: handles.jobs,
+        memoryProviders: handles.memoryProviders,
+        deploymentModelKey: deploymentModel.key,
+        deploymentModelConfigured: deploymentModel.configured,
+        ...(handles.executor.resolveModel ? { resolveModel: handles.executor.resolveModel } : {}),
+      },
+      threadId,
+      undefined,
+      through,
+    );
+  const readChat = (threadId: string) =>
+    handles.prisma.thread.findUniqueOrThrow({
+      where: { id: threadId },
+      select: { nextMessageSeq: true, historyCompactedUpToSeq: true, historyCompactionSummary: true },
+    });
+  // Where a summary is written away as well: the business's own Pulsar.
+  const engram = meterRuns
+    ? tenantEngram(sql, creditsSecret!, pulsarSocket ? { socketPath: pulsarSocket, tenant: env.STICKS_TENANT?.trim() ?? "" } : undefined)
+    : undefined;
   // Hold queued work and routines while the whole engine drains before an update (Hermes-style "wait until idle").
   routineHolds.push(() => drainFlag.draining);
   // Backup mode (claude-status.ts): while all of Anthropic is down, routines wait too (held, not skipped).
@@ -539,12 +538,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     jobs: handles.jobs,
     held: () => drainFlag.draining,
     asSystem: (fn) => runAsSystem("sticks boot pass", fn),
-    endOfDay: endOfDayHookFromEnv(
-      env,
-      endOfDayDeps,
-
-    ),
-    onError: (error) => logger.error("boot scheduler error (boot pass or end of day)", error),
+    onError: (error) => logger.error("boot scheduler error (boot pass)", error),
   });
   await scheduler.ready;
 
@@ -553,6 +547,31 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   /** Regular work goes by the clock of the Stick's own business (day-limit.ts). */
   await ensureDayStops(sql);
   const clock = (stickId: string) => clockOf(sql, stickId, env);
+  // Each Stick starts the day from a summary of its chat, and the person keeps the whole chat (end-of-day.ts, patch 0142).
+  sticksSummaryNotes[0] = async ({ botId }) => ({ keep: KEEP, stamp: stampIn(await clock(botId)) });
+  let nightLook: EngineHandles["nightLook"];
+  if (daySummaryOn(env)) {
+    // A routine is never given the summary, so the morning brief goes on reading the chat's latest messages themselves.
+    sticksRoutineReads.pastSummary = true;
+    for (const ddl of [LESSON_RUNS_TABLE_SQL, STUCK_CARDS_TABLE_SQL]) await sql(ddl);
+    const nights = new NightSummaries({
+      query: sql,
+      clock,
+      summarise: (chatId, through) => summariseThrough(compactChat, readChat, chatId, through),
+      ...(engram ? { remember: engram.remember } : {}),
+      stop: () => drainFlag.draining || claudeStatus.down,
+    });
+    nightLook = (now) => runAsSystem("the night's chat summaries", () => nights.look(now));
+    const look = () =>
+      nightLook!()
+        .then((r) => {
+          if (r.summarised || r.held) logger.info("the night's chat summaries", { summarised: r.summarised, held: r.held } as never);
+          if (r.failed.length) logger.warn("the night's chat summaries: some failed", { failed: r.failed } as never);
+        })
+        .catch((error) => logger.error("the night's chat summaries failed", error));
+    setTimeout(() => void look(), 5 * 60_000).unref();
+    setInterval(() => void look(), NIGHT_LOOK_MS).unref();
+  }
   const wakeRoutine = (id: string, at: Date) => handles.jobs.enqueue(routineWakeupJob(id, at));
   // Whose apps a Stick may open (asker.ts, agent queue item 393): Pulsar is told who asked, by the name it knows them by.
   const nameFor = (stick: string, userId: string) => pulsarNameFor(sql, stick, userId);
@@ -1001,10 +1020,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return { upToSeq: t.historyCompactedUpToSeq, generation: t.historyCompactionGeneration };
     };
     // As the system: the run that ended was one person's, and the summary is of all of the business's chats of today.
-    const summariseEarly = (org: string) =>
+    const early = (org: string) =>
       runAsSystem("credits low: a business's chats of today", async () => {
-        const deps = earlySummaryDeps(endOfDayDeps, {
-          active: (day) => handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset, org), select: { id: true }, take: 500 }),
+        const now = new Date();
+        const r = await summariseEarly(await chatsOfToday(sql, org, clock, now), now.toISOString().slice(0, 10), {
+          summarise: async (chatId) => (await summariseThrough(compactChat, readChat, chatId)).summary,
+          remember: engram!.remember,
           window,
           putBack: (id, now, before) =>
             handles.prisma.thread.updateMany({
@@ -1012,14 +1033,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
               data: { historyCompactedUpToSeq: before.upToSeq },
             }),
         });
-        const r = await runEndOfDay(dayEndingAt(new Date(), offset), deps);
         console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length }));
       });
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
       // The business's credits low: summarise its chats of today into Engram now, once per low event (credits-low.ts).
       const org = await payingOrg(sql, e.spaceId);
-      if (org) await summariseOnceWhenLow(orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket), sql, org, summariseEarly);
+      if (org) await summariseOnceWhenLow(orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket), sql, org, early);
     });
   }
   // "Done" only when a check ran (checked-before-done.ts, queue item 88): a run that made or changed something and has
@@ -4378,6 +4398,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     ...handles,
     sql,
     pupilSaid: (userId, text) => lessonHelp.said(userId, text),
+    ...(nightLook ? { nightLook } : {}),
     stop: async () => {
       scheduler.stop();
       clearInterval(defaultsTimer);
