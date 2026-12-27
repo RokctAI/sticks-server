@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { NUMBER_GUARD_MARKER } from "./number-guard.js";
-import { DRAFT_NOTE_START, PlainAnswer, plainDates, shopTalk } from "./plain-answer.js";
+import { DRAFT_NOTE_START, ONCE_MORE_NOTE, PlainAnswer, plainDates, shopTalk } from "./plain-answer.js";
 import { ALL_STICK_TOOL_NAMES } from "./stick-tools.js";
 
 const TOOLS = new Set<string>([...ALL_STICK_TOOL_NAMES, ...BUILTIN_TOOL_NAMES]);
@@ -52,6 +52,17 @@ describe("one finished answer in plain words (Ray 2026-12-26)", () => {
     expect(p.check({ ...draft, runId: "r2", told: ['{"result":"57310"}'] })).toBeUndefined();
     expect(p.check({ ...draft, runId: "r3", asked: `${NUMBER_GUARD_MARKER} Your last reply has figures` })).toBeUndefined();
     expect(p.check({ ...draft, runId: "r4", pictures: true })).toBeUndefined();
+  });
+
+  it("the look after the run never brings the whole reply a second time (Ray 2026-12-27, his morning brief)", () => {
+    const p = new PlainAnswer(TOOLS);
+    const asked = `${NUMBER_GUARD_MARKER} Your last reply has figures that did not come from the calculate tool: 365.`;
+    const brief = `Corrected: here is the morning brief again.\n\n${"- **Calendar:** I can't see it. Connect a calendar plugin.\n".repeat(8)}`;
+    expect(p.check({ runId: "r1", draft: brief, asked, told: [] })).toBe(ONCE_MORE_NOTE);
+    expect(p.check({ runId: "r1", draft: "NO_RESPONSE", asked: ONCE_MORE_NOTE, told: [] })).toBeUndefined();
+    // It isn't counted as an answer that was put right, and a short correction goes out at once.
+    expect(p.finished({ runId: "r1" })).toBeUndefined();
+    expect(p.check({ runId: "r2", draft: "The total I gave was wrong: it is R61,222, not R57,310.", asked, told: [] })).toBeUndefined();
   });
 
   it("the look after the run asks only what the Stick wasn't asked yet, and all of it when the draft went out after all", () => {

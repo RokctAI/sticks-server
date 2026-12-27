@@ -140,6 +140,52 @@ describe("a Stick's corrections on a real database", () => {
     expect((await events()).slice(n)).toMatchObject([{ kind: "own_correction", reason: "sent" }]);
   });
 
+  it("offers the tool three times a day, and always to a person who points out a mistake (Ray 2026-12-27)", async () => {
+    const c = corrections(false);
+    const offered = async (runId: string) => {
+      const q = new URLSearchParams({ stick: ids.botId, run: runId, someone_else: "0" });
+      const res = await handles.app.request(`/internal/stick-tools/hidden?${q}`, { headers: { authorization: `Bearer ${ENGINE_SECRET}` } });
+      return !((await res.json()) as { hidden: string[] }).hidden.includes("correct_last_reply");
+    };
+    const change = async (prompt: string) => {
+      const answer = await run("What is the total for this month? Please send it.");
+      const reply = await say(answer.runId, "It is R61,222.\n\n_Edited: the total_", { originalText: "It is R57,310." });
+      const e = await run(prompt);
+      await handles.sql(`INSERT INTO sticks_message_edits (message_id, thread_id, bot_id, original_blocks, what_changed) VALUES ($1, $2, $3, '[]', 'the total')`, [reply.id, ids.threadId, ids.botId]);
+      await c.finished(e);
+      return answer.runId;
+    };
+    await handles.sql(`DELETE FROM sticks_message_edits WHERE bot_id = $1`, [ids.botId]);
+    const quiet = await run("Please send me the list of invoices for this week.");
+    // Corrected because the person said so: it doesn't count.
+    for (let i = 0; i < 4; i += 1) await change("That's wrong, look at the invoices.");
+    expect(await offered(quiet.runId)).toBe(true);
+    // The run that wrote the wrong answer is what tells the model.
+    const wrote = await change("Please send me the list of invoices for this week.");
+    expect((await events()).at(-1)).toMatchObject({ kind: "own_correction", detail: { asked: false, answer_run: wrote } });
+    await change("Please send me the list of invoices for this week.");
+    expect(await offered(quiet.runId)).toBe(true);
+    await change("[Automated message from Sticks] Go on.");
+    expect(await offered(quiet.runId)).toBe(false);
+    expect(await offered("")).toBe(false);
+    expect(await offered((await run("That is not right")).runId)).toBe(true);
+    // The next day it starts again.
+    await handles.sql(`UPDATE sticks_message_edits SET edited_at = edited_at - interval '25 hours' WHERE bot_id = $1`, [ids.botId]);
+    expect(await offered(quiet.runId)).toBe(true);
+  });
+
+  it("says which model wrote the answers that were put right, from the usage records", async () => {
+    const answered = await run();
+    await prisma.usageRecord.create({ data: { spaceId: ids.spaceId, userId: ids.userId, botId: ids.botId, runId: answered.runId, provider: "p", model: "vendor/small-1", costUsd: 0.01 } });
+    // What the engine itself asked a model for in that run is no answer.
+    await prisma.usageRecord.create({ data: { spaceId: ids.spaceId, userId: ids.userId, botId: ids.botId, runId: answered.runId, provider: "p", model: "helper-9", costUsd: 0.01, operationKind: "title", createdAt: new Date(Date.now() + 1000) } });
+    await corrections(false).mended(answered, { at: new Date(), kinds: ["tool"], right: true, first: "a", second: "b" });
+    const { body } = await get();
+    expect(body.models.find((m) => m.model === "small-1")).toEqual({ model: "small-1", answers: 1, count: 1, share: 100 });
+    expect(JSON.stringify(body)).not.toContain("helper-9");
+    expect(body.kinds.find((k) => k.kind === "tool")!.models).toContainEqual({ model: "small-1", count: 1 });
+  });
+
   it("drops the words after 30 days, and answers only the engine secret", async () => {
     await handles.sql(`UPDATE sticks_correction_words SET at = now() - interval '${WORDS_DAYS} days' - interval '1 hour'`);
     expect((await get("&words=1")).body.words).toEqual([]);
