@@ -2943,7 +2943,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           closeAsk: (a) => tenderSys(() => store.closeAsk(a)),
           copyAsk: (a, to) => tenderSys(() => store.copyAsk(a, to)),
           withdrawAsk: (a) => tenderSys(() => store.withdrawAsk(a)),
-          startStick: (lead, prompt) => tenderSys(() => store.startStick(lead, prompt)),
+          startStick: (lead, prompt, asked) => tenderSys(() => store.startStick(lead, prompt, asked)),
         };
         askAnswerHooks.push((input) => answerTenderAsk(tenderDeps, input));
         askInvestors = (stick, need) => suggestEquity(tenderDeps, stick, need);
@@ -3236,7 +3236,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           postAsk: (stick, text, detail, actions) => connectSys(() => store.postAsk(stick, text, detail, undefined, { actions, task: CONNECT_TASK, json: true })),
           postNote: (stick, text) => connectSys(() => store.postNote(stick, text)),
           closeAsk: (a) => connectSys(() => store.closeAsk(a)),
-          startStick: (stick, prompt) => connectSys(() => store.startStick(stick, prompt)),
+          startStick: (stick, prompt) => connectSys(() => store.startStick(stick, prompt, true)),
           forget: forgetConnectedApps,
         };
         askAnswerHooks.push((input) => answerConnectCard(connectDeps, input));
@@ -3293,7 +3293,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           duty: async (stick) => dutyState(await duties.get(stick), new Date()),
           personName: nameFor,
           hasAccount: async (stick) => (await stickGateway(stick, undefined)) !== undefined,
-          startStick: (stick, prompt) => roomSys(() => store.startStick(stick, prompt)),
+          startStick: (stick, prompt, asked) => roomSys(() => store.startStick(stick, prompt, asked)),
           postNote: (stick, text) => roomSys(() => store.postNote(stick, text)),
         };
         const fromPulsar = (path: string, answer: (org: string, body: Record<string, unknown>) => Promise<{ status: string }> | undefined) =>
@@ -4008,7 +4008,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       postNote: (stick, text) => jobSys(() => store.postNote(stick, text)),
       closeAsk: (a) => jobSys(() => store.closeAsk(a)),
       withdrawAsk: (a) => jobSys(() => store.withdrawAsk(a)),
-      startStick: (stick, prompt) => jobSys(() => store.startStick(stick, prompt)),
+      startStick: (stick, prompt) => jobSys(() => store.startStick(stick, prompt, true)),
       busy: async (stick, run) => ((await sql(`SELECT 1 FROM runs WHERE "botId" = $1 AND id <> $2 AND status::text NOT IN ('completed', 'failed', 'cancelled') AND trigger <> 'routine' LIMIT 1`, [stick, run])) as unknown[]).length > 0,
       lastWords: (runId) =>
         jobSys(() => handles.prisma.message.findFirst({ where: { runId, role: "bot" }, orderBy: { seq: "desc" }, select: { blocks: true } })).then((m) => (m ? blocksText(m.blocks) : "")),

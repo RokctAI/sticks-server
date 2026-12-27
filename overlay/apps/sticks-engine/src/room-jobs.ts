@@ -56,7 +56,7 @@ export async function askChief(deps: RoomDeps, org: string, j: RoomJob): Promise
   for (const stick of await teamOf(query, org)) {
     if (kindOf(stick) !== "chief" || (await deps.personName(stick.id, stick.userId))?.trim().toLowerCase() !== j.user) continue;
     if (deps.held(org) || !(await deps.hasAccount(stick.id)) || !(await deps.duty(stick.id)).on_duty) return { status: "later" };
-    await once(query, org, call, stick.id, () => deps.startStick(lead(stick), jobPrompt(j)));
+    await once(query, org, call, stick.id, () => deps.startStick(lead(stick), jobPrompt(j), true));
     return { status: "woken" };
   }
   return { status: "nobody" };

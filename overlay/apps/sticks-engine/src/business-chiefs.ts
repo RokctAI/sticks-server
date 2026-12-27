@@ -11,7 +11,6 @@
 // with nobody left is not in the answer: its opportunities wait until it has a chief.
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { hiringKind } from "./hiring.js";
-import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import type { Lead } from "./tender-asks.js";
 import { ensureTenantsTable } from "./tenants.js";
@@ -32,12 +31,13 @@ export function chiefAmong<T extends Rank>(team: readonly T[]): T | undefined {
 
 /**
  * Who leads one engine space, its Sticks the oldest first (lead-stick.ts, plan-editor.ts): the senior chief of staff in
- * the hub team's space, else the business's chief as above, else, while a business signs up, the Stick of that chat,
- * which becomes its chief. Nobody else: once the chief is archived, the Market watch, a board member or the owner's PA
- * never leads for being the oldest one left (agent queue item 1152). Pure; tested.
+ * the hub team's space, else the business's chief as above. Nobody else: once the chief is archived, the Market watch, a
+ * board member or the owner's PA never leads for being the oldest one left (agent queue item 1152). Nor does the Stick of
+ * the sign-up chat, until the sign-up is finished and it becomes the chief: who stopped halfway had a brief every weekday
+ * and a market check every week, for nobody (agent queue item 1153). Pure; tested.
  */
 export function leadAmong<T extends Rank>(team: readonly T[]): T | undefined {
-  return team.find((s) => s.spawnKey === SENIOR_CHIEF_SPAWN_KEY) ?? chiefAmong(team) ?? team.find((s) => s.spawnKey?.startsWith(ONBOARDING_SPAWN_KEY));
+  return team.find((s) => s.spawnKey === SENIOR_CHIEF_SPAWN_KEY) ?? chiefAmong(team);
 }
 
 export async function businessChiefs(query: SqlQuery): Promise<BusinessChief[]> {

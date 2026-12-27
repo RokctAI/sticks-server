@@ -1,7 +1,8 @@
 // The lead Stick's morning brief (owner's ruling of 27 Nov: "the highest role is the one that need to be
 // proactive ... not every time a user will create a secretary"). The lead Stick is the top of the team: its chief of
 // staff, or, where there is none, the first Stick that somebody made ("first created leads"). A Stick that the platform
-// made for another job never leads, so a space can be without a lead, and then it gets no brief (business-chiefs.ts).
+// made for another job never leads, and neither does that of a sign-up chat that isn't finished, so a space can be without
+// a lead, and then it gets no brief (business-chiefs.ts).
 //
 // The brief is an ordinary upstream routine on the lead Stick: weekday mornings, in the tenant's zone, posting to
 // the owner. Its prompt tells the Stick to stay short, to ask before anything leaves (Sticks ask, never take),
