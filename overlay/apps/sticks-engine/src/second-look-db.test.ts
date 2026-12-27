@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { sticksStepLooks } from "../../../packages/adapters/src/runs/tools/run-tools.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { createThreadMessageInTransaction } from "../../../packages/db/src/threads/messages.ts";
@@ -207,5 +208,19 @@ describe("the second look before a step leaves the business", () => {
       const rows = (await handles.sql(`SELECT detail FROM sticks_harness_events WHERE kind = 'second_look' AND tool = 'gmail_send'`)) as Array<{ detail: { verdict: string } }>;
       expect(rows.map((r) => r.detail.verdict)).toEqual(expect.arrayContaining(["held", "still held", "person answered"]));
     });
+  });
+
+  it("an email from the Stick's own address and an app of another maker get the same look, by the run itself (patch 0136)", async () => {
+    const look = sticksStepLooks.at(-1)!;
+    answer = "NO, nobody asked for an email.";
+    const own = { stick, thread, tool: "send_email", args: { to: ["sipho@example.com"], text: "Please pay." } };
+    expect(await look(own)).toMatch(/^Second look: .*It was not run\./);
+    expect(await look({ stick, thread, tool: "GMAIL_REPLY_TO_THREAD", args: { to: "sipho@example.com" }, app: { steps: ["GMAIL_REPLY_TO_THREAD"] } })).toMatch(/It was not run/);
+    expect(asked).toHaveLength(2);
+    answer = "YES";
+    expect(await look({ ...own, args: { to: ["thandi@example.com"], text: "As asked." } })).toBeUndefined();
+    expect(asked).toHaveLength(3);
+    expect(await look({ stick, thread, tool: "read_file", args: {} })).toBeUndefined();
+    expect(asked).toHaveLength(3);
   });
 });

@@ -1,0 +1,243 @@
+From 51b031a410f48cc45733ea5acbdf29f6ba6f1c26 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 06:12:05 +0000
+Subject: [PATCH] Sticks: every email gets the same second look, whichever way
+ it leaves
+
+The engine looks once more at a step that can't be taken back, but only at the tools it answers itself. An email from a bot's
+own address, a phone call, and a step of a connected app or tool server went past it. Now each call that passed its gate comes
+by the engine's look before it runs (second-look.ts, agent queue item 1155). It only holds steps; the person's own yes is asked
+as before. Built by Claude Duet.
+---
+ .../runs/tools/run-tools-step-looks.test.ts   | 131 ++++++++++++++++++
+ packages/adapters/src/runs/tools/run-tools.ts |  51 ++++++-
+ 2 files changed, 181 insertions(+), 1 deletion(-)
+ create mode 100644 packages/adapters/src/runs/tools/run-tools-step-looks.test.ts
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-step-looks.test.ts b/packages/adapters/src/runs/tools/run-tools-step-looks.test.ts
+new file mode 100644
+index 000000000..7d573e81e
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/run-tools-step-looks.test.ts
+@@ -0,0 +1,131 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { createApprovedEffectReplayQueue } from "../../approvals/approval-effect.js";
++
++// Sticks (patch 0136): the engine's second look at the calls it doesn't answer itself. The approval gate has tests of its
++// own; here it lets every call through, as after the person's yes.
++const finished = vi.hoisted(() => [] as unknown[]);
++vi.mock("./run-tool-gate.js", async (importOriginal) => ({
++  ...(await importOriginal<typeof import("./run-tool-gate.js")>()),
++  gateToolCall: vi.fn(
++    async (_ctx: unknown, request: { name: string; args: unknown; connectorCall?: unknown }) => ({
++      call: {
++        name: request.name,
++        args: request.args,
++        executionId: "call-1",
++        connectorCall: request.connectorCall ?? { tool: request.name, args: request.args },
++        effectKey: `effect-${request.name}`,
++        applied: { effect: { id: `effect-${request.name}` } },
++        bypassApproval: false,
++        claimedEffect: true,
++        persistEffectResult: async () => true,
++        finish: async (result: unknown) => {
++          finished.push(result);
++          return result;
++        },
++        claimOrReturn: async () => undefined,
++      },
++    }),
++  ),
++}));
++vi.mock("./run-tool-audit.js", () => ({ auditToolCall: vi.fn(async () => undefined) }));
++
++import { type SticksStep, applyTool, sticksStepLooks } from "./run-tools.js";
++
++const mail = { to: "thandi@example.com", text: "Your quote is ready." };
++
++function context(execute = vi.fn()) {
++  return {
++    deps: { prisma: { spacePolicy: { findUnique: async () => null } }, connector: { execute } },
++    run: { userId: "user-1", spaceId: "space-1" },
++    bot: { id: "bot-1", userId: "user-1" },
++    thread: { id: "thread-1" },
++    source: { ownerStartedRun: true },
++    runId: "run-1",
++    state: { tainted: false, handedOff: false },
++    trust: {
++      loadOwnerWords: async () => "",
++      loadAutoReviewPreference: async () => ({ enabled: true, skipApprovals: false }),
++      receivedOutsideMessage: async () => false,
++    },
++    tools: {
++      offered: [],
++      disabled: new Set<string>(),
++      approvedReplays: createApprovedEffectReplayQueue([]),
++      connector: new Map(),
++    },
++    context: { signal: new AbortController().signal },
++    secrets: [],
++  };
++}
++
++describe("Sticks: every email gets the same second look, whichever way it leaves", () => {
++  let seen: SticksStep[] = [];
++  let why: string | undefined;
++
++  beforeEach(() => {
++    seen = [];
++    why = "Second look: nobody asked for this. It was not run.";
++    finished.length = 0;
++    sticksStepLooks.push(async (step) => {
++      seen.push(step);
++      return why;
++    });
++  });
++  afterEach(() => {
++    sticksStepLooks.length = 0;
++  });
++
++  it("holds an email from the bot's own address, and stores why", async () => {
++    const result = await applyTool(context() as never, "send_email", mail, "call-1");
++    expect(result).toEqual({ error: why });
++    expect(finished).toEqual([{ error: why }]);
++    expect(seen).toEqual([{ stick: "bot-1", thread: "thread-1", tool: "send_email", args: mail }]);
++  });
++
++  it("runs it when the look has nothing against it, and without any look as upstream does", async () => {
++    why = undefined;
++    const sent = { error: "This server can't send email." };
++    expect(await applyTool(context() as never, "send_email", mail, "call-1")).toEqual(sent);
++    expect(seen).toHaveLength(1);
++    sticksStepLooks.length = 0;
++    expect(await applyTool(context() as never, "send_email", mail, "call-1")).toEqual(sent);
++  });
++
++  it("holds a step of a connected app before the app hears of it, and says what it is called there", async () => {
++    const execute = vi.fn();
++    const ctx = context(execute);
++    ctx.tools.connector.set("mail__send", {
++      name: "mail__send",
++      readOnly: false,
++      route: { connectorId: "remote", resourceId: "server-1", toolName: "GMAIL_SEND_EMAIL" },
++    });
++    expect(await applyTool(ctx as never, "mail__send", mail, "call-1")).toEqual({ error: why });
++    expect(execute).not.toHaveBeenCalled();
++    expect(seen[0]!.app).toEqual({ steps: ["GMAIL_SEND_EMAIL"], readOnly: false });
++  });
++
++  it("names every step in a batch", async () => {
++    const execute = vi.fn();
++    const ctx = context(execute);
++    ctx.tools.connector.set("run_many", {
++      name: "run_many",
++      batch: { items: "tools", action: "tool_slug" },
++      route: { connectorId: "remote", resourceId: "server-1", toolName: "run_many" },
++    });
++    const tools = [{ tool_slug: "NOTION_GET_PAGE" }, { tool_slug: "OUTLOOK_REPLY_EMAIL" }];
++    await applyTool(ctx as never, "run_many", { tools }, "call-1");
++    expect(seen[0]!.app!.steps).toEqual(["run_many", "NOTION_GET_PAGE", "OUTLOOK_REPLY_EMAIL"]);
++    expect(execute).not.toHaveBeenCalled();
++  });
++
++  it("leaves the tools the engine answers to the engine, which looks itself", async () => {
++    vi.stubEnv("STICKS_SECRETS_DIR", "/nowhere");
++    try {
++      const result = await applyTool(context() as never, "gmail_send", mail, "call-1");
++      expect(result).toEqual({ error: expect.stringContaining("not set up on this server") });
++      expect(seen).toEqual([]);
++    } finally {
++      vi.unstubAllEnvs();
++    }
++  });
++});
+diff --git a/packages/adapters/src/runs/tools/run-tools.ts b/packages/adapters/src/runs/tools/run-tools.ts
+index 13cbe8e2d..570918768 100644
+--- a/packages/adapters/src/runs/tools/run-tools.ts
++++ b/packages/adapters/src/runs/tools/run-tools.ts
+@@ -1,9 +1,11 @@
+ import type { AgentToolExecutionObserver } from "@rakazo/adapter-kit";
++import { STICKS_TOOL_NAMES } from "@rakazo/contracts";
+ import {
+   addSenderChecks,
+   blockAttachments,
+   blockedAttachmentCall,
+   BACKGROUND_HELPER_TRIGGER,
++  batchActions,
+   dropSpamMessages,
+   linksIn,
+   mailCallTargetsSpam,
+@@ -53,8 +55,9 @@ import { noteComputerTaskStep } from "../lifecycle/run-progress.js";
+ import { logToolRefusal } from "../turn/tool-completion-audit.js";
+ import { locationInputRefusal, refusal, refusalCode } from "../turn/tool-refusal.js";
+ import { auditToolCall } from "./run-tool-audit.js";
+-import type { ToolHandler } from "./run-tool-gate.js";
++import type { ToolCall, ToolHandler } from "./run-tool-gate.js";
+ import { gateToolCall } from "./run-tool-gate.js";
++import type { ToolRequest } from "./run-tool-request.js";
+ import { prepareToolRequest, resolveToolRequest } from "./run-tool-request.js";
+ import {
+   BUILTIN_AGENT_TOOL_NAMES,
+@@ -167,6 +170,50 @@ function toolHandler(name: string): ToolHandler {
+   );
+ }
+ 
++/** Sticks (patch 0136): one step as the engine's second look sees it. `app`: a step of a connected app or tool server. */
++export type SticksStep = {
++  stick: string;
++  thread: string;
++  tool: string;
++  args: Record<string, unknown>;
++  app?: { steps: string[]; readOnly?: boolean };
++};
++
++/**
++ * Sticks (patch 0136): asked about each call that passed its gate, before it runs. Each answers why the step is held, or
++ * nothing. The engine looks itself at the tools it answers (STICKS_TOOL_NAMES); every other call comes by here, so an
++ * email gets the same look whichever way it leaves. Empty means upstream behaviour.
++ */
++export const sticksStepLooks: Array<(step: SticksStep) => Promise<string | undefined>> = [];
++
++async function sticksHeld(
++  ctx: RunContext,
++  request: ToolRequest,
++  call: ToolCall,
++): Promise<string | undefined> {
++  if (!sticksStepLooks.length || (STICKS_TOOL_NAMES as readonly string[]).includes(call.name))
++    return undefined;
++  const step: SticksStep = {
++    stick: ctx.bot.id,
++    thread: ctx.thread.id,
++    tool: call.name,
++    args: call.args,
++  };
++  if (!BUILTIN_AGENT_TOOL_NAMES.has(call.name)) {
++    const tool = request.resolvedTool ?? ctx.tools.connector.get(call.name);
++    const inBatch = tool?.batch ? batchActions(tool.batch, call.args).actions : [];
++    step.app = {
++      steps: [call.connectorCall.route?.toolName ?? call.name, ...inBatch],
++      readOnly: tool?.readOnly,
++    };
++  }
++  for (const look of sticksStepLooks) {
++    const why = await look(step);
++    if (why) return why;
++  }
++  return undefined;
++}
++
+ /** Run one tool call of this run's model: gate it, then hand it to its tool family. */
+ export async function applyTool(
+   ctx: RunContext,
+@@ -467,6 +514,8 @@ async function dispatchTool(
+   // Editing its own profile returns only what this run wrote; a child's profile is another bot's.
+   const outside = toolResultTaintsRun(name) && !(name === "update_bot" && !argumentGiven(args.bot_id));
+   const runHandler = async () => {
++    const held = await sticksHeld(ctx, request, gate.call);
++    if (held) return gate.call.finish({ error: held });
+     let result: unknown;
+     try {
+       result = await toolHandler(gate.call.name)(ctx, gate.call);
+-- 
+2.43.0
+
