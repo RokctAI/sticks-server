@@ -425,7 +425,8 @@ export class ModelFollower {
     this.log("model version moved up", { family: family.family, from: family.card.id, to: row.id });
     family.card = row.card;
     family.since = now;
-    family.checkedAt = now.getTime();
+    // The first trouble is looked into at once.
+    family.checkedAt = 0;
     this.publish();
     for (const r of this.rowsOf(family)) {
       if (!r.ask || compareVersions(versionOf(r.id)?.version ?? [], versionOf(row.id)?.version ?? []) > 0) continue;

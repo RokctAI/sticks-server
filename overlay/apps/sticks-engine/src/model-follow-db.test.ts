@@ -206,7 +206,9 @@ describe("a new model version", () => {
     expect(await follower.look()).toBe(1);
     // A tool, then its answer and the picture, with less and more thinking.
     expect(asked.map((a) => a.model)).toEqual(["claude-sonnet-9-1", "claude-sonnet-9-1"]);
-    expect(asked.map((a) => a.effort)).toEqual(["low", "high"]);
+    // The second effort goes as a message of its own, as the library has it in a chat.
+    expect(asked[0]).toMatchObject({ effort: "low", text: expect.not.stringContaining('"high"') });
+    expect(asked[1]!.text).toContain('"high"');
     expect(asked[1]!.text).toMatch(/K7-4192.*image\/png/);
     expect((await chat(senior)).map((b) => b.text)).toEqual([expect.stringContaining("Claude Sonnet 9.1 instead of Claude Sonnet 5.5, which costs less")]);
 
@@ -251,15 +253,22 @@ describe("a new model version", () => {
     expect(await sticksModelChoosers.at(-1)!({ runId: "x", threadId: sam.threadId, provider: "anthropic", id: "claude-opus-9-1" })).toBeUndefined();
   }, 120_000);
 
-  it("one that breaks after it took over: the turn is still answered, and everything goes back", async () => {
+  it("one that breaks after it took over: everything goes back, and the next turn is answered", async () => {
     broken.add("claude-sonnet-9-1");
     asked.length = 0;
     const run = await work("Add eggs to my list");
     expect(asked.some((a) => a.model === "claude-sonnet-9-1")).toBe(true);
-    const seen = await recentRuns(handles.sql, "anthropic", "claude-sonnet-9-1", new Date(Date.now() - HOUR));
-    expect(seen.mine.trouble).toBe(1);
-    expect(run.status).toBe("completed");
-    clock += HOUR;
+    expect(run).toMatchObject({ status: "failed", modelId: "claude-sonnet-9-1" });
+    const seen = () => recentRuns(handles.sql, "anthropic", "claude-sonnet-9-1", new Date(Date.now() - HOUR));
+    expect((await seen()).mine).toEqual({ runs: 2, trouble: 1 });
+    // One that a backup model had to help out counts too; one without credit doesn't.
+    const [fine] = await prisma.run.findMany({ where: { botId: sam.id, modelId: "claude-sonnet-9-1", status: "completed" } });
+    const helped = await prisma.usageRecord.create({ data: { spaceId: sam.spaceId, userId: sam.userId, runId: fine!.id, provider: "anthropic", model: "claude-opus-5-5" } });
+    expect((await seen()).mine).toEqual({ runs: 2, trouble: 2 });
+    await prisma.usageRecord.delete({ where: { id: helped.id } });
+    await prisma.run.update({ where: { id: run.id }, data: { error: "Your credit balance is too low to access the Anthropic API" } });
+    expect((await seen()).mine).toEqual({ runs: 1, trouble: 0 });
+    await prisma.run.update({ where: { id: run.id }, data: { error: run.error } });
     expect(await follower.watch()).toBe(1);
     expect(currentModelId("anthropic", "claude-sonnet-5-5")).toBe("claude-sonnet-5-5");
     expect((await chat(senior)).at(-1)!.text).toContain("back on Claude Sonnet 5.5");

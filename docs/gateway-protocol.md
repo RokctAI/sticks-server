@@ -88,7 +88,7 @@ one that runs, and neither a preview nor a dated trial. Then, newest first (`mod
 4. **Switch.** The card with its price goes into the catalogue first, so credits are right from the first call. Runs under way
    finish on the version they started on. Sticks stay saved as they were; any version of the family means the one of now.
 
-Every 5 minutes, for a week after a switch, the runs on the new version are looked at (failed, or helped out by a backup
+When a turn fails and every 5 minutes, for a week after a switch, the runs on the new version are looked at (failed, or helped out by a backup
 model; out of credit doesn't count). Trouble has it tested again; a failed test, or half of at least four runs in two hours in
 trouble while other models do well, takes everything back to the version before, and the owner is told. It may come back after
 a week, twice at most.

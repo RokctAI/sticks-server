@@ -399,6 +399,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const looks = env.STICKS_MODEL_LOOK?.trim().toLowerCase() !== "off";
       const lookAtVersions = once(() => (drainFlag.draining ? Promise.resolve() : follower.look()));
       const watchVersions = once(() => (drainFlag.draining ? Promise.resolve() : follower.watch()));
+      // A turn that failed may be a new version's doing: looked into now, not in five minutes.
+      runFinishedHooks.push((e) => (e.outcome === "failed" ? watchVersions() : undefined));
       if (looks) {
         setTimeout(() => void lookAtVersions(), 60_000).unref();
         setInterval(() => void lookAtVersions(), VERSION_LOOK_MS).unref();
