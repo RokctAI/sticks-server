@@ -11,6 +11,7 @@ import { contentEncryptionOf } from "../../../packages/db/src/encryption/content
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { QUESTION_SCAN } from "./unanswerable-waits.js";
 import { genderIn } from "./stick-names.js";
+import { notCharged, unchargedMicros } from "./uncharged-calls.js";
 
 /** 10,000 micro-dollars make one credit (docs/pulsar-engine-interface.md, section 5). */
 export const MICROS_PER_CREDIT = 10_000;
@@ -168,14 +169,14 @@ export async function creditDays(query: SqlQuery, scope: Scope, zone: string, no
   return fillDays(rows, zone, now);
 }
 
-/** What runs on a Claude model cost since `since`, in micro-dollars, over every business. */
+/** What Claude models cost since `since`, in micro-dollars, over every business: its runs, and the work no credit is taken for. */
 export async function claudeSpentMicros(query: SqlQuery, since: Date): Promise<number> {
   const rows = (await query(
     `SELECT COALESCE(SUM(c.used_micros), 0) AS used FROM sticks_credit_runs c JOIN runs ru ON ru.id = c.run_id
       WHERE c.created_at >= $1 AND ru."modelId" ILIKE '%claude%'`,
     [since],
   )) as Array<{ used: number | string }>;
-  return Number(rows[0]?.used ?? 0);
+  return Number(rows[0]?.used ?? 0) + (await unchargedMicros(query, since, "claude"));
 }
 
 /** Open tickets in these spaces, and how many a Stick is busy with. */
@@ -208,17 +209,18 @@ export async function homeView(deps: HomeDeps, who: HomePerson, ask: { zone?: st
         AND EXISTS (SELECT 1 FROM space_members m WHERE m."spaceId" = s.id AND m."userId" = $2)`,
     [who.org, who.userId],
   )) as Array<{ id: string }>;
-  const [waiting, credits, tasks, all, spent] = await Promise.all([
+  const [waiting, credits, tasks, all, spent, onUs] = await Promise.all([
     asSystem(() => waitingRows(prisma, who.userId)),
     deps.metered ? creditDays(query, runsIt ? { org: who.org } : { userId: who.userId }, zone, now) : null,
     asSystem(() => openTasks(prisma, spaces.map((s) => s.id))),
     everyone && deps.metered ? creditDays(query, { everyone: true }, zone, now) : null,
     everyone && deps.metered && since && !Number.isNaN(since.getTime()) ? claudeSpentMicros(query, since) : null,
+    everyone && deps.metered ? notCharged(query, new Date(now.getTime() - HOME_DAYS * 86_400_000)) : null,
   ]);
   return {
     waiting: { count: waiting.length, first: waiting[0]?.waiting ?? null },
     credits,
     tasks,
-    ...(everyone ? { platform: { credits: all, claude_spent_usd: spent === null ? null : Math.round(spent / 10_000) / 100 } } : {}),
+    ...(everyone ? { platform: { credits: all, claude_spent_usd: spent === null ? null : Math.round(spent / 10_000) / 100, not_charged: onUs } } : {}),
   };
 }

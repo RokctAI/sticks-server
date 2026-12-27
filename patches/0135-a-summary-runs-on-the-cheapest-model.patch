@@ -1,0 +1,52 @@
+From 3921252a1da1ea286e3d0ae8eda3db1ff59a46aa Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 05:06:33 +0000
+Subject: [PATCH] Sticks: a chat's summary may run on another model than its
+ bot
+
+The summary of a long chat, and the daily one, ran on whatever model the bot is set to. No credit is taken for them, so
+the platform paid for the dearest model where somebody chose it for the bot's answers. The engine names the cheapest one
+for them now (uncharged-calls.ts, agent queue item 753). Built by Claude Duet.
+---
+ .../src/runtime/context/history-compaction.ts         | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/runtime/context/history-compaction.ts b/packages/adapters/src/runtime/context/history-compaction.ts
+index 9ed4f55..3daec7b 100644
+--- a/packages/adapters/src/runtime/context/history-compaction.ts
++++ b/packages/adapters/src/runtime/context/history-compaction.ts
+@@ -214,6 +214,14 @@ export interface CompactHistoryDeps {
+   }) => Promise<AgentRunRequest["model"]>;
+ }
+ 
++/**
++ * Sticks (patch 0135): the first may name another model for a summary than the one the bot is set to. Empty means
++ * upstream behaviour.
++ */
++export const sticksSummaryModels: Array<
++  (model: AgentRunRequest["model"]) => AgentRunRequest["model"]
++> = [];
++
+ export async function compactHistory(
+   deps: CompactHistoryDeps,
+   threadId: string,
+@@ -407,7 +415,7 @@ export async function compactHistory(
+   const resolveModel = deps.resolveModel;
+   if (modelCreditOfferings() && !resolveModel)
+     throw new Error("Approved model summaries require the metered model resolver");
+-  const model = resolveModel
++  const resolved = resolveModel
+     ? // Their credentials are only readable as them.
+       await runAsTenant({ spaceId, userId }, () => resolveModel({ userId, spaceId, botId }))
+     : deps.deploymentModelConfigured
+@@ -429,6 +437,7 @@ export async function compactHistory(
+             billing: modelBilling({}),
+           };
+         })();
++  const model = sticksSummaryModels[0]?.(resolved) ?? resolved;
+   if (!deps.runtime.describe().capabilities.compaction || model.provider === "scripted") {
+     getLogger().info(`history.compact skipped for thread ${threadId}: no usable summarizer model`);
+     return;
+-- 
+2.43.0
+

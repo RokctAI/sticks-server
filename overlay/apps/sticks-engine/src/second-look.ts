@@ -134,8 +134,8 @@ export function thinkingBoost(hard: ThinkHarder, record: (e: HarnessEvent) => vo
 }
 
 export type SecondLookDeps = {
-  /** One short prompt to the cheap check model; undefined switches the second look off. */
-  ask?: (prompt: string) => Promise<string>;
+  /** One short prompt to the cheap check model, for this chat; undefined switches the second look off. */
+  ask?: (prompt: string, thread: string) => Promise<string>;
   /** The person's newest messages in the chat (newest last) and the newest one's number. */
   asked: (thread: string) => Promise<{ texts: string[]; newest: number }>;
   record: (e: HarnessEvent) => void;
@@ -198,7 +198,7 @@ export async function secondLook(d: SecondLookDeps, c: SecondLookCall): Promise<
   }
   let answer: string;
   try {
-    answer = await d.ask(secondLookPrompt(asked.texts, c.tool, c.args, risk));
+    answer = await d.ask(secondLookPrompt(asked.texts, c.tool, c.args, risk), c.thread);
   } catch (error) {
     event("check failed", clip(String(error), 200));
     return { ok: true };

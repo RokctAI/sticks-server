@@ -192,7 +192,10 @@ credits: {total, days: [{date, credits}]} | null, tasks: {open, doing}}`. `first
 `{question, site, answer_by, asked_at, message, stick: {id, name, role, color, pronouns}}`. Only a run of the person's own is
 a question for them. Credits are the last 30 days: the whole business for its owner and admins, their own for anyone else, null
 where runs are not metered. The platform's owner, in the platform's own business, also gets `platform: {credits,
-claude_spent_usd}`: every business's credits, and with `&since=<date>` what Claude models cost since then. Code: `home.ts`.
+claude_spent_usd, not_charged}`: every business's credits, with `&since=<date>` what Claude models cost since then, and the last
+30 days of AI work that no credit is taken for: `{usd, percent, kinds: [{kind, calls, usd}]}`. `percent` is how much comes on top
+of each hundred that the businesses' own runs cost, null before there are any. `kind` is `model_choice`, `second_look`,
+`setup_summary`, `names` or `chat_summary`. `claude_spent_usd` holds that work too. Code: `home.ts`, `uncharged-calls.ts`.
 
 `GET /internal/waiting` (signed in): `{items: [...]}`, every question that waits for the person, the oldest first. Each has what
 `first` has, and `full` (the whole question), `said` (what the Stick wrote above it), `detail`, `draft` (`{kind, to, subject,

@@ -67,8 +67,8 @@ export type ChooserDeps = {
   tiers: AutoTier[];
   /** The newest message the person wrote in the chat (the task), or undefined. */
   task: (threadId: string) => Promise<string | undefined>;
-  /** Sends one prompt to the cheapest model and returns its text. */
-  ask: (tier: AutoTier, prompt: string) => Promise<string>;
+  /** Sends one prompt to the cheapest model and returns its text. `about`: the chat it is for. */
+  ask: (tier: AutoTier, prompt: string, about?: string) => Promise<string>;
   /** Choices kept, by chat; bounded. */
   memory?: Map<string, { task: string; chosen: AutoTier }>;
   log?: (msg: string, fields: Record<string, unknown>) => void;
@@ -94,7 +94,7 @@ export function autoModelChooser(d: ChooserDeps) {
         return undefined;
       }
       if (!chosen) {
-        chosen = familyIn(d.tiers, await d.ask(cheap, choosePrompt(d.tiers, cheap.family, task))) ?? cheap;
+        chosen = familyIn(d.tiers, await d.ask(cheap, choosePrompt(d.tiers, cheap.family, task), input.threadId)) ?? cheap;
         memory.delete(input.threadId);
         memory.set(input.threadId, { task, chosen });
         while (memory.size > 500) memory.delete(memory.keys().next().value as string);
@@ -109,6 +109,9 @@ export function autoModelChooser(d: ChooserDeps) {
   };
 }
 
+/** One question the gateway answered: the model, the chat or Stick it was about, and the whole answer. */
+export type AnsweredCall = { tier: Pick<AutoTier, "provider" | "id">; about?: string | undefined; answer: unknown };
+
 /** `ask` through the model gateway (gateway.ts): Anthropic messages or OpenAI chat completions, 8 tokens. */
 export function gatewayAsk(opts: {
   baseFor: (provider: string) => string;
@@ -117,9 +120,11 @@ export function gatewayAsk(opts: {
   timeoutMs?: number;
   /** The answer's length; the router needs one word (8), a summary more. */
   maxTokens?: number;
+  /** Told after each answer, so work that no credit is taken for is counted (uncharged-calls.ts). */
+  answered: (call: AnsweredCall) => void;
 }) {
   const f = opts.fetchFn ?? fetch;
-  return async (tier: AutoTier, prompt: string): Promise<string> => {
+  return async (tier: AutoTier, prompt: string, about?: string): Promise<string> => {
     const signal = AbortSignal.timeout(opts.timeoutMs ?? 8000);
     const base = opts.baseFor(tier.provider);
     const headers = { "content-type": "application/json", ...opts.headersFor(tier.provider) };
@@ -132,6 +137,7 @@ export function gatewayAsk(opts: {
       });
       if (!r.ok) throw new Error(`gateway ${r.status}`);
       const j = (await r.json()) as { content?: Array<{ type: string; text?: string }> };
+      opts.answered({ tier, about, answer: j });
       return (j.content ?? []).map((c) => c.text ?? "").join(" ");
     }
     const r = await f(`${base}/v1/chat/completions`, {
@@ -142,6 +148,7 @@ export function gatewayAsk(opts: {
     });
     if (!r.ok) throw new Error(`gateway ${r.status}`);
     const j = (await r.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    opts.answered({ tier, about, answer: j });
     return j.choices?.[0]?.message?.content ?? "";
   };
 }
