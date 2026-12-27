@@ -9,15 +9,15 @@
 //   - 6 or more people: a 15-minute MORNING HUDDLE on Tuesday to Friday at office start + 15 minutes (today's
 //     priorities and blockers). Monday has the team meeting instead.
 // Times follow the chief of staff's working hours, else the company's (duty.ts); without either, 08:00 to 17:00.
-// A meeting switched off by headcount comes back when headcount returns. One the owner paused stays paused, and one the
-// owner deleted stays deleted, however many people join (given-routines.ts).
+// A meeting switched off by headcount comes back when headcount returns. One the owner paused stays paused.
 // The Monday meeting and the huddle also wait until the business has finished onboarding (onboarding-gate.ts), and
 // come back once it has; the Friday report does not wait.
 // This adds to the weekly review (Monday 07:00, weekly-review.ts) from the operating rhythm proposal; it does not repeat it.
+import { randomUUID } from "node:crypto";
+
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import type { Lead } from "./board-notes.js";
 import type { Hours } from "./duty.js";
-import { givenRoutine, giveRoutine } from "./given-routines.js";
 import { type OnboardingState, WAITS_FOR_ONBOARDING } from "./onboarding-gate.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -126,20 +126,25 @@ export async function syncRhythm(
     ).catch(() => [])) as Array<{ hours: Hours | null }>;
     const office = officeHours(duty[0]?.hours);
     for (const m of MEETINGS) {
-      const cron = m.cron(office);
-      const next = nextCronDate(cron, now, timezone);
-      const wanted = want.has(m.name);
-      if (wanted && (await giveRoutine(query, lead, { name: m.name, prompt: m.prompt, cron, timezone, next, notify: true, leads: true }, wake, now)).made) {
-        out.added++;
-        continue;
-      }
-      const { id } = await givenRoutine(query, lead, m.name);
-      if (!id) continue;
-      const [row] = (await query(`SELECT id, active FROM routines WHERE id = $1`, [id])) as Array<{ id: string; active: boolean }>;
-      if (wanted) {
-        if (row && !row.active) {
+      const rows = (await query(`SELECT id, active FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, m.name])) as Array<{ id: string; active: boolean }>;
+      const row = rows[0];
+      if (want.has(m.name)) {
+        if (!row) {
+          const cron = m.cron(office);
+          const next = nextCronDate(cron, now, timezone);
+          const id = randomUUID();
+          await query(
+            `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
+            [id, lead.spaceId, lead.id, lead.userId, m.name, m.prompt, [cron], timezone, next, now],
+          );
+          await wake(id, next);
+          out.added++;
+        } else if (!row.active) {
           const ours = (await query(`DELETE FROM sticks_rhythm_paused WHERE routine_id = $1 RETURNING routine_id`, [row.id])) as unknown[];
           if (ours.length) {
+            const cron = m.cron(office);
+            const next = nextCronDate(cron, now, timezone);
             await query(`UPDATE routines SET active = true, "nextRunAt" = $2, "updatedAt" = $3 WHERE id = $1`, [row.id, next, now]);
             await wake(row.id, next);
             out.resumed++;

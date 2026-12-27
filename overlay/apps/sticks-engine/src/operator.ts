@@ -5,7 +5,6 @@
 // to the owner. Shareholders are reached by email from the tenant's own connected mailbox (never our platform email).
 
 import { readSitePlan } from "./features.js";
-import { givenRoutine } from "./given-routines.js";
 import { ensureOwnerPa } from "./owner-pa.js";
 import { BRIEF_NAME, briefPrompt, leadSticks, type BriefAudience } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -105,9 +104,7 @@ export async function syncBriefAudience(query: SqlQuery, env: NodeJS.ProcessEnv 
     let audience: BriefAudience = "owner";
     if (op && op.bot_id === lead.id && (await operatorAllowed(query, op.site ?? "", env))) audience = "shareholders";
     const want = audience === "shareholders" ? shareholderBriefPrompt(op!.shareholders) : briefPrompt("owner");
-    const { id } = await givenRoutine(query, lead, BRIEF_NAME);
-    if (!id) continue;
-    const rows = (await query(`SELECT id, prompt FROM routines WHERE id = $1`, [id])) as Array<{ id: string; prompt: string }>;
+    const rows = (await query(`SELECT id, prompt FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as Array<{ id: string; prompt: string }>;
     const row = rows[0];
     if (!row || row.prompt === want) continue;
     const ours = row.prompt === briefPrompt("owner") || row.prompt.startsWith(briefPrompt("shareholders"));

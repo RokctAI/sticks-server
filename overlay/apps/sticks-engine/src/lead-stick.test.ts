@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { boardCallRule } from "./boards.js";
-import { fakeGivenRoutines } from "./given-routines-fake.js";
 import { BRIEF_CRON, BRIEF_NAME, briefPrompt, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
 
 /** A fake SQL: the bots and routines tables as arrays, answering only the queries lead-stick.ts sends. */
@@ -11,10 +10,7 @@ function fakeDb(
 ) {
   const inserted: unknown[][] = [];
   const updated: unknown[][] = [];
-  const given = fakeGivenRoutines();
   const query = async (text: string, values: unknown[] = []) => {
-    const known = given(text, values);
-    if (known) return known;
     if (text.startsWith("CREATE TABLE IF NOT EXISTS sticks_hub_team_space")) return [];
     if (text.includes("FROM sticks_hub_team_space")) return hub ? [{ space_id: hub }] : [];
     if (text.includes("FROM bots")) {
@@ -27,7 +23,7 @@ function fakeDb(
     if (text.includes("FROM routines")) return routines.filter((r) => r.botId === values[0] && r.name === values[1]);
     if (text.includes("INSERT INTO routines")) {
       inserted.push(values);
-      return [{ id: values[0] }];
+      return [];
     }
     if (text.includes("UPDATE routines SET prompt")) {
       updated.push(values);

@@ -18,7 +18,6 @@ import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { isChiefOfStaff } from "./company-vat.js";
-import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
 import { FOLLOW_UP_CRON, FOLLOW_UP_NAME, FOLLOW_UP_PROMPT } from "./follow-up-watch.js";
 import { BRIEF_NAME, INBOX_WATCH_FILTER, INBOX_WATCH_NAME, inboxWatch, inboxWatchPrompt } from "./lead-stick.js";
 import { type App, APPS } from "./mail-tracking.js";
@@ -119,9 +118,7 @@ export async function callerFor(query: SqlQuery, stick: string, asked: Asked | u
   }
   const starter = await startedBy(query, asked.routineId);
   if (starter) return (await ownsBusinessOf(query, stick, starter)) ? { userId: starter, covers: () => true } : undefined;
-  // Under the name the engine gave it: one that was renamed is still nothing its person asked for.
-  await ensureTable(query, GIVEN_ROUTINES_TABLE_SQL);
-  const [routine] = (await query(`SELECT r."botId", COALESCE(g.name, r.name) AS name FROM routines r LEFT JOIN sticks_given_routines g ON g.routine_id = r.id WHERE r.id = $1`, [asked.routineId])) as Array<{ botId: string; name: string }>;
+  const [routine] = (await query(`SELECT "botId", name FROM routines WHERE id = $1`, [asked.routineId])) as Array<{ botId: string; name: string }>;
   if (!routine || !OWN_ROUTINES.has(routine.name) || !(await isChiefOfStaff(query, routine.botId))) return { userId: asked.userId, covers: () => true };
   const mail: App[] = [];
   if (routine.botId === stick) for (const app of APPS) if (await saidYes(query, stick, asked.userId, app)) mail.push(app);

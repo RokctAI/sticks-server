@@ -8,7 +8,6 @@ import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
-import { giveRoutine } from "./given-routines.js";
 import { hubTeamSpace } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -72,9 +71,9 @@ export async function ensureMarketWatch(query: SqlQuery, lead: Lead, now: Date =
 }
 
 /**
- * Every company with a chief of staff gets its Market watch and, once ever (given-routines.ts), the weekly check. The hub
- * team's space is no company: it gets none, and one it had from before is not touched, so once archived it stays archived.
- * A check the owner paused, renamed or deleted stays that way. Returns how many checks were added.
+ * Every company with a chief of staff gets its Market watch and the weekly check once. The hub team's space is no company:
+ * it gets none, and one it had from before is not touched, so once archived it stays archived. A routine that exists
+ * (even paused) is left alone. Returns how many routines were added.
  */
 export async function ensureMarketWatchRoutines(
   query: SqlQuery,
@@ -88,9 +87,17 @@ export async function ensureMarketWatchRoutines(
   for (const lead of leads) {
     if (lead.spaceId === hub) continue;
     const id = await ensureMarketWatch(query, lead, now);
+    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [id, MARKET_WATCH_ROUTINE])) as unknown[];
+    if (existing.length) continue;
     const next = nextCronDate(MARKET_WATCH_CRON, now, timezone);
-    const check = { name: MARKET_WATCH_ROUTINE, prompt: MARKET_WATCH_PROMPT, cron: MARKET_WATCH_CRON, timezone, next, notify: false, leads: false };
-    if ((await giveRoutine(query, { id, spaceId: lead.spaceId, userId: lead.userId }, check, wake, now)).made) added++;
+    const rid = randomUUID();
+    await query(
+      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, false, $9, $10, $10)`,
+      [rid, lead.spaceId, id, lead.userId, MARKET_WATCH_ROUTINE, MARKET_WATCH_PROMPT, [MARKET_WATCH_CRON], timezone, next, now],
+    );
+    await wake(rid, next);
+    added++;
   }
   return added;
 }
