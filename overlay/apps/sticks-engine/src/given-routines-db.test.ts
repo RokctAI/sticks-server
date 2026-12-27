@@ -7,15 +7,17 @@ import { deleteSpentRoutine } from "../../../packages/adapters/src/routines/rout
 import { cancelScheduleFromTool } from "../../../packages/adapters/src/tools/schedule/schedule-update.ts";
 import { createScheduleFromTool } from "../../../packages/adapters/src/tools/schedule-tools.ts";
 import { asSystem, runAsTenant } from "../../../packages/db/src/database/row-security.ts";
+import { routineWakeupJob } from "../../../packages/adapter-kit/src/index.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { ensureOwnerPa } from "./owner-pa.js";
 import { mayEditPlan } from "./plan-editor.js";
 import { exportEngineRows } from "./engine-rows.js";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { giveRoutine } from "./given-routines.js";
 import { BRIEF_NAME, ensureMorningBrief, leadSticks } from "./lead-stick.js";
 import { callerFor } from "./mailbox-check.js";
-import { ensureMarketWatchRoutines, MARKET_WATCH_ROUTINE } from "./market-watch.js";
+import { ensureMarketWatch, ensureMarketWatchRoutines, MARKET_WATCH_ROUTINE } from "./market-watch.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { ensurePersonalizeOffer, PERSONALIZE_NAME } from "./personalize.js";
 import { openPulsarSession } from "./pulsar-session.js";
@@ -56,13 +58,15 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
     people[tenant] = { id, bearer: s.bearer };
     return id;
   };
-  const signUp = async (tenant: string) => {
+  /** A business that is signing up: its owner talks to the Stick of that chat, and nothing is finished yet. */
+  const beginSignUp = async (tenant: string) => {
     const site = `${tenant}.usesticks.com`;
     const { stickId } = await startOnboardingSession(handles.sql, `onboarding-token-1149-${tenant}`, AUTH_SECRET, new Date(), { tenant, site, company: tenant, aiEnabled: true });
     tenants[tenant] = await registerTenant(handles.sql, { tenant, site, company: tenant, publicKey: PUBLIC_KEY });
-    await keepAsChiefOfStaff(handles.sql, stickId, true);
     chief[tenant] = stickId;
+    return stickId;
   };
+  const signUp = async (tenant: string) => keepAsChiefOfStaff(handles.sql, await beginSignUp(tenant), true);
   const hire = async (tenant: string, name: string, description: string, userId: string) => {
     const at = { id: randomUUID(), spaceId: tenants[tenant]!.spaceId, userId };
     await handles.sql(
@@ -290,5 +294,53 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
     await app("soloco", "routines/update", { routineId: hers.id, active: true });
     await pass();
     expect(await works(books)).toEqual([BRIEF_NAME]);
+  });
+
+  // ---- a business that is still signing up (agent queue item 1153) --------------------------------------
+
+  it("a sign-up that nobody finishes gets none of it and runs nothing, and all of it once it is finished", async () => {
+    const stick = await beginSignUp("halfway");
+    await pass();
+    const given = await work("halfway");
+    // What it was given is run now, as the engine's own schedule would on its morning.
+    const now = new Date(Date.now() + 1_000);
+    for (const r of given) {
+      await prisma.routine.update({ where: { id: r.id }, data: { nextRunAt: now } });
+      await handles.jobs.enqueue(routineWakeupJob(r.id, now));
+    }
+    if (given.length) await new Promise((done) => setTimeout(done, 20_000));
+    const runs = await prisma.run.findMany({ where: { spaceId: tenants.halfway!.spaceId, trigger: "routine" } });
+    const ran = [...new Set(runs.map((run) => given.find((r) => r.id === run.routineId)?.name))].sort();
+    expect({ given: given.map((r) => r.name), ran }).toEqual({ given: [], ran: [] });
+    expect(await prisma.bot.findMany({ where: { spaceId: tenants.halfway!.spaceId }, select: { id: true } })).toEqual([{ id: stick }]);
+    await keepAsChiefOfStaff(handles.sql, stick, true);
+    await pass();
+    expect((await work("halfway")).filter((r) => r.active).map((r) => r.name).sort()).toEqual(EVERYTHING);
+    expect(await leadOf("halfway")).toBe(stick);
+  }, 60_000);
+
+  it("one that had it from before stops, also its market check, and goes on with the same ones once finished", async () => {
+    const id = await beginSignUp("older");
+    const { spaceId, userId } = await prisma.bot.findUniqueOrThrow({ where: { id } });
+    const stick = { id, spaceId, userId };
+    const next = new Date(Date.now() + 86_400_000);
+    const gift = (name: string, leads: boolean) => ({ name, prompt: "As before.", cron: "30 7 * * 1-5", timezone: TZ, next, notify: true, leads });
+    const brief = await giveRoutine(handles.sql, stick, gift(BRIEF_NAME, true), wake, new Date());
+    const watch = await ensureMarketWatch(handles.sql, stick);
+    const check = await giveRoutine(handles.sql, { ...stick, id: watch }, gift(MARKET_WATCH_ROUTINE, false), wake, new Date());
+    await pass();
+    await pass();
+    expect((await work("older")).map((r) => [r.name, r.active, r.nextRunAt])).toEqual([[MARKET_WATCH_ROUTINE, false, null], [BRIEF_NAME, false, null]]);
+    // Another business's market check is as it was.
+    expect(await works(await watchOf("initech"))).toEqual([MARKET_WATCH_ROUTINE]);
+    await keepAsChiefOfStaff(handles.sql, id, true);
+    await pass();
+    const after = await work("older");
+    expect(after.filter((r) => r.active).map((r) => r.name).sort()).toEqual(EVERYTHING);
+    expect([BRIEF_NAME, MARKET_WATCH_ROUTINE].map((name) => after.find((r) => r.name === name)?.id)).toEqual([brief.id, check.id]);
+    // One that its owner pauses stays paused.
+    await handles.sql(`UPDATE routines SET active = false, "nextRunAt" = NULL WHERE id = $1`, [check.id]);
+    await pass();
+    expect(await works(watch)).toEqual([]);
   });
 });
