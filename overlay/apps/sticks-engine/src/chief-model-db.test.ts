@@ -216,6 +216,11 @@ describe("the model a Stick works on", () => {
     expect(await ranOn("acme", tumi)).toBe(CHEAPEST);
     expect(await ranOn("acme", tumi, HARD)).toBe(STRONGEST);
     expect(await ranOn("hub", ethan, undefined, team)).toBe(STRONGEST);
+    // Quick picked by hand is Quick, for a chief of staff too: Everyday is a start, not a rule (Ray 2026-12-27).
+    const chief = await hire("acme", "Buhle", "Chief of Staff");
+    expect(await give("all")).toEqual([chief]);
+    await pick("acme", chief, CHEAPEST);
+    expect(await ranOn("acme", chief, `${HARD}, with a table`)).toBe(CHEAPEST);
     // The way back: Anthropic's own default, and nobody asks which model fits.
     process.env.STICKS_AUTO_START = "off";
     try {
