@@ -52,7 +52,7 @@ export async function ensurePresetTeam(
     // Under the chief when the Stick it reports to is gone.
     await query(
       `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "parentBotId", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE((SELECT id FROM bots WHERE id = $9), $10), $11, $11) ON CONFLICT (id) DO NOTHING`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE((SELECT id FROM bots WHERE id = $9), $10), $11, $11) ON CONFLICT DO NOTHING`,
       [stick.id, stick.spaceId, stick.userId, named.name, named.description, named.instructions, m.color, presetSpawnKey(business.tenant, m.key, business.spaceId), above, chief.id, now],
     );
     await ensureStickSetup(query, stick, now);

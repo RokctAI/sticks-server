@@ -14,6 +14,7 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { PRESET_TEAMS } from "./preset-team-list.js";
 import { presetMemberId } from "./preset-teams.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
+import { ensureStickSetup, teamComputerKeys } from "./stick-setup.js";
 import type { NodeEnv } from "./serve.js";
 import { registerTenant } from "./tenants.js";
 
@@ -109,6 +110,20 @@ describe("the chief of staff of a business made without the onboarding chat", ()
     await signIn("acme", RAY, "Sticks Admin", PLATFORM);
     expect(await sticks("acme")).toHaveLength(1);
   });
+
+  it("sets a Stick up for two sign-ins at the same moment, and neither fails", async () => {
+    const [chief] = await sticks("acme");
+    const stick = { id: chief!.id, spaceId: chief!.spaceId, userId: chief!.userId };
+    const { scopeKey } = teamComputerKeys(stick.spaceId, stick.userId);
+    // Postgres failed about one in eight of these, and that sign-in left the chief without its hours.
+    for (let round = 0; round < 80; round += 1) {
+      await handles.sql(`UPDATE bots SET "computerId" = NULL WHERE id = $1`, [stick.id]);
+      await handles.sql(`DELETE FROM computers WHERE "scopeKey" = $1`, [scopeKey]);
+      await Promise.all([ensureStickSetup(handles.sql, stick), ensureStickSetup(handles.sql, stick)]);
+    }
+    expect((await sticks("acme"))[0]!.computerId).toBeTruthy();
+    expect(await handles.sql(`SELECT 1 FROM computers WHERE "scopeKey" = $1`, [scopeKey])).toHaveLength(1);
+  }, 60_000);
 
   it("makes none for anybody else, nor beside the onboarding chat", async () => {
     await signIn("globex", "owner@globex.co", "Sticks Owner");

@@ -21,7 +21,8 @@ describe("Stick setup", () => {
       'UPDATE bots SET',
     ]);
     expect(calls[0]![0]).toContain('ON CONFLICT ("botId") DO NOTHING');
-    expect(calls[1]![0]).toContain('ON CONFLICT ("scopeKey") DO NOTHING');
+    // A computer has two keys; naming one makes the other fail when two ask at the same moment.
+    expect(calls[1]![0]).toContain("ON CONFLICT DO NOTHING");
     expect(calls[1]![1]).toContain("docker");
     expect(calls[2]![0]).toContain('"computerId" IS NULL');
   });
