@@ -6,7 +6,7 @@ import { MEETINGS, meetingsFor, officeHours, syncRhythm } from "./rhythm.js";
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 
 function fakeDb(people: number) {
-  const routines: Array<{ id: string; name: string; active: boolean; crons: string[] }> = [];
+  const routines: Array<{ id: string; name: string; active: boolean; crons: string[]; timezone?: string }> = [];
   const paused = new Set<string>();
   let n = people;
   const given = fakeGivenRoutines((id) => routines.some((r) => r.id === id));
@@ -15,8 +15,8 @@ function fakeDb(people: number) {
     if (known) return known;
     if (text.startsWith("SELECT COALESCE(d.hours, c.hours)")) return [];
     if (text.startsWith("SELECT id FROM routines")) return routines.filter((r) => r.name === v[1]);
-    if (text.startsWith("SELECT id, active FROM routines")) return routines.filter((r) => r.id === v[0]);
-    if (text.includes("INSERT INTO routines")) { routines.push({ id: String(v[0]), name: String(v[4]), active: true, crons: v[6] as string[] }); return [{ id: v[0] }]; }
+    if (text.startsWith("SELECT id, active, crons, timezone FROM routines")) return routines.filter((r) => r.id === v[0]);
+    if (text.includes("INSERT INTO routines")) { routines.push({ id: String(v[0]), name: String(v[4]), active: true, crons: v[6] as string[], timezone: String(v[7]) }); return [{ id: v[0] }]; }
     if (text.startsWith("UPDATE routines SET active = false")) { routines.find((r) => r.id === v[0])!.active = false; return []; }
     if (text.startsWith("UPDATE routines SET active = true")) { routines.find((r) => r.id === v[0])!.active = true; return []; }
     if (text.startsWith("INSERT INTO sticks_rhythm_paused")) { paused.add(String(v[0])); return []; }
@@ -65,7 +65,7 @@ describe("meeting rhythm grows with headcount (Ray 2026-12-11)", () => {
     db.routines.splice(db.routines.findIndex((r) => r.name === "Morning huddle"), 1);
     expect(await syncRhythm(db.query, [lead], db.people, done, TZ, wake)).toEqual({ added: 0, paused: 0, resumed: 0 });
     // Asked for in the chat, under the same name: headcount doesn't switch it.
-    db.routines.push({ id: "own", name: "Morning huddle", active: true, crons: ["0 9 * * 1-5"] });
+    db.routines.push({ id: "own", name: "Morning huddle", active: true, crons: ["0 9 * * 1-5"], timezone: TZ });
     db.setPeople(2);
     expect((await syncRhythm(db.query, [lead], db.people, done, TZ, wake)).paused).toBe(1);
     expect(db.routines.filter((r) => r.active).map((r) => r.id)).toContain("own");

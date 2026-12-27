@@ -16,6 +16,8 @@ export function fakeGivenRoutines(there: (routineId: string) => boolean = () => 
       return [];
     }
     if (text.startsWith("SELECT 1 FROM sticks_given_routines")) return [];
+    // Its schedule is tried in given-routines-db.test.ts.
+    if (text.startsWith("SELECT r.id, r.crons")) return [];
     // Who leads never changes here, so nothing stops or comes back.
     if (text.startsWith("WITH stopped AS") || text.startsWith("SELECT r.id, r.active")) return [];
     if (text.startsWith("SELECT r.id FROM sticks_given_routines")) {

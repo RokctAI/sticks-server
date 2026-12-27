@@ -7,7 +7,7 @@
 import { readSitePlan } from "./features.js";
 import { givenRoutine } from "./given-routines.js";
 import { ensureOwnerPa } from "./owner-pa.js";
-import { BRIEF_NAME, briefPrompt, leadSticks, type BriefAudience } from "./lead-stick.js";
+import { BRIEF_NAME, briefPrompt, leadSticks, SHAREHOLDER_BRIEF_START, type BriefAudience } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 export const OPERATOR_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_operator (
@@ -110,7 +110,7 @@ export async function syncBriefAudience(query: SqlQuery, env: NodeJS.ProcessEnv 
     const rows = (await query(`SELECT id, prompt FROM routines WHERE id = $1`, [id])) as Array<{ id: string; prompt: string }>;
     const row = rows[0];
     if (!row || row.prompt === want) continue;
-    const ours = row.prompt === briefPrompt("owner") || row.prompt.startsWith(briefPrompt("shareholders"));
+    const ours = row.prompt === briefPrompt("owner") || row.prompt.startsWith(SHAREHOLDER_BRIEF_START);
     if (!ours) continue;
     await query(`UPDATE routines SET prompt = $1, "updatedAt" = now() WHERE id = $2`, [want, row.id]);
     changed++;

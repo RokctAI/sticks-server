@@ -6,9 +6,8 @@
 // board (boards.ts), speaks from its brief note, asks it live when needed, and reports back privately.
 import { randomUUID } from "node:crypto";
 
-import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
-import { giveRoutine, goOn, type Stopped } from "./given-routines.js";
+import { giveRoutine, goOn, type Stopped, type Zone, zoneFor } from "./given-routines.js";
 import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
 import { hubTeamSpace } from "./hub-team.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
@@ -122,7 +121,7 @@ async function restSignUps(query: SqlQuery, leads: Lead[], wake: (routineId: str
 export async function ensureMarketWatchRoutines(
   query: SqlQuery,
   leads: Lead[],
-  timezone: string,
+  zone: Zone,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
 ): Promise<number> {
@@ -132,8 +131,8 @@ export async function ensureMarketWatchRoutines(
   for (const lead of leads) {
     if (lead.spaceId === hub) continue;
     const id = await ensureMarketWatch(query, lead, now);
-    const next = nextCronDate(MARKET_WATCH_CRON, now, timezone);
-    const check = { name: MARKET_WATCH_ROUTINE, prompt: MARKET_WATCH_PROMPT, cron: MARKET_WATCH_CRON, timezone, next, notify: false, leads: false };
+    const timezone = await zoneFor(zone, lead.id);
+    const check = { name: MARKET_WATCH_ROUTINE, prompt: MARKET_WATCH_PROMPT, cron: MARKET_WATCH_CRON, timezone, notify: false, leads: false };
     if ((await giveRoutine(query, { id, spaceId: lead.spaceId, userId: lead.userId }, check, wake, now)).made) added++;
   }
   return added;
