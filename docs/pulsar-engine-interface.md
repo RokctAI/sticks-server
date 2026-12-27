@@ -368,3 +368,10 @@ The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's 
 The chief of staff looks up when the owner is free with `owner_free_time` (patch 0132, code here `owner-time.ts`, agent queue item 782).
 The engine calls `api.my_calendar.days {day, count}` as the Stick, with the owner who asks named and signed; nobody asked, nothing is read.
 Pulsar gives of another business only from when to when and its name, and the engine leaves the name out where colleagues can read the chat.
+
+A business that ran on another system brings its lists over (agent queue item 1082; code here `bring-over.ts`, patch 0145). While
+`api.bring_over.state` answers `ask: true`, the chief of staff asks once whether it did. The Sticks use one tool, `bring_lists_over`:
+`answer` saves that (`api.bring_over.answer {said}`: yes, later or no), `file` hands a list in (`api.bring_over.read {kind, file,
+file_name}`, the file as base64 and 7 MB at most). Both go out as the Stick, with the person who asks named and signed. The answer is
+how many lines there are, never what they say, and it adds nothing: the person looks the list over and says yes in the app or on the
+website. A server without these calls has nothing to ask.
