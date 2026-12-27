@@ -164,6 +164,15 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
     expect(await names("acme")).toEqual([]);
   });
 
+  it("the invite to personalise a Stick comes once, also after it ran and upstream took it away", async () => {
+    const invite = await named("globex", PERSONALIZE_NAME);
+    await prisma.routine.update({ where: { id: invite.id }, data: { active: false, nextRunAt: null, lastRunAt: new Date() } });
+    const ran = { spaceId: invite.spaceId, routineId: invite.id, userId: invite.userId };
+    expect(await runAsTenant({ spaceId: ran.spaceId, userId: ran.userId }, () => deleteSpentRoutine(toolDeps(), ran))).toBe(true);
+    await pass();
+    expect(await names("globex")).not.toContain(PERSONALIZE_NAME);
+  });
+
   it("the Stick that leads after it doesn't bring back what was removed, and gets the rest", async () => {
     await app("globex", "routines/remove", { routineId: (await named("globex", BRIEF_NAME)).id });
     const next = await hire("globex", "Thandi", "Customer care", people.globex!.id);
@@ -175,15 +184,6 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
     const hers = (await prisma.routine.findMany({ where: { botId: next } })).map((r) => r.name).sort();
     expect(hers).toEqual([REVIEW_NAME, ...MEETINGS.map((m) => m.name)].sort());
     await handles.sql(`UPDATE bots SET "archivedAt" = NULL WHERE id = $1`, [chief.globex]);
-  });
-
-  it("the invite to personalise a Stick comes once, also after it ran and upstream took it away", async () => {
-    const invite = await named("globex", PERSONALIZE_NAME);
-    await prisma.routine.update({ where: { id: invite.id }, data: { active: false, nextRunAt: null, lastRunAt: new Date() } });
-    const ran = { spaceId: invite.spaceId, routineId: invite.id, userId: invite.userId };
-    expect(await runAsTenant({ spaceId: ran.spaceId, userId: ran.userId }, () => deleteSpentRoutine(toolDeps(), ran))).toBe(true);
-    await pass();
-    expect(await names("globex")).not.toContain(PERSONALIZE_NAME);
   });
 
   it("one the owner renames gets no second one beside it, still goes with headcount and still opens no mail unasked", async () => {
