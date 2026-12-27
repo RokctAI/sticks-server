@@ -91,8 +91,8 @@ import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onb
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
-import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
-import { disconnectOwner, githubOwners, ownersLink } from "./github-owners.js";
+import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { connectLink, disconnectOwner, githubOwners, ownersLink } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
@@ -4248,7 +4248,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!githubConfig || !secret) return c.json({ error: "GitHub is not set up on this server" }, 503);
     const org = await orgAdminOf(c.req.raw.headers);
     if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
-    return c.json({ url: installLink(githubConfig, org, secret), owners: ownersLink(githubConfig, org, secret) });
+    return c.json({ url: await connectLink(sql, githubConfig, org, secret), owners: ownersLink(githubConfig, org, secret) });
   });
   // One GitHub owner off, the others stay. Before the Sticks' own /internal/github/:op, which takes the engine's secret.
   handles.app.post("/internal/github/disconnect", async (c) => {
@@ -4274,6 +4274,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       ).filter(Boolean);
       return c.text(`GitHub is connected${accounts.length ? ` for ${accounts.join(", ")}` : ""}. Your Sticks can now use the repos you picked. You can close this page.`);
     } catch (error) {
+      if (error instanceof NothingInstalled) return c.redirect(installLink(githubConfig, org, secret), 302);
       if (error instanceof GithubError) return c.text(error.message, error.status as 400);
       throw error;
     }

@@ -1,7 +1,7 @@
 // The GitHub owners (a person's account or an organization) of a business, one by one, for GitHub's page in the app
 // (Ray 2026-12-27: "It shows sticksplatforms need rokct too and in it's page should have disconnect per repo owner").
 // Which owner may be connected, and by whom, is github-app.ts' own check (saveInstallation); nothing here loosens it.
-import { appJwt, ensureInstallsTable, type Fetch, type GithubAppConfig, GithubError, signState, type SqlQuery } from "./github-app.js";
+import { appJwt, ensureInstallsTable, type Fetch, type GithubAppConfig, GithubError, installLink, signState, type SqlQuery } from "./github-app.js";
 
 /** What the app needs to show a Disconnect beside each owner: the installation's id with its name. */
 export async function githubOwners(query: SqlQuery, org: string): Promise<{ id: string; account: string }[]> {
@@ -18,6 +18,17 @@ export async function githubOwners(query: SqlQuery, org: string): Promise<{ id: 
  */
 export function ownersLink(config: GithubAppConfig, org: string, secret: string): string {
   return `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(config.clientId)}&state=${encodeURIComponent(signState(org, secret))}`;
+}
+
+/**
+ * Where Connect goes. A business with no owner yet starts at the sign-in, so owners that have Sticks already come in at
+ * once (after a clean start they all do, and the install page would leave the person there); when there is none, the
+ * setup page sends them on to the install page (`NothingInstalled`). With an owner connected it is the install page.
+ */
+export async function connectLink(query: SqlQuery, config: GithubAppConfig, org: string, secret: string): Promise<string> {
+  await ensureInstallsTable(query);
+  const held = (await query(`SELECT 1 FROM sticks_github_installs WHERE org_id = $1 LIMIT 1`, [org])) as unknown[];
+  return held.length ? installLink(config, org, secret) : ownersLink(config, org, secret);
 }
 
 /**

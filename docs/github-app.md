@@ -40,6 +40,7 @@ Without them the GitHub tools stay hidden from every Stick.
 ## Each company connects once
 
 The company's owner or an admin opens the link from `GET /internal/github/install-link` (signed in). GitHub
+signs them in first: owners that have Sticks already come in at once. With none, they go on to GitHub's install page, which
 asks which repos to give Sticks, then sends them back to `/internal/github/setup`. Before saving it in
 `sticks_github_installs`, the engine runs four checks:
 

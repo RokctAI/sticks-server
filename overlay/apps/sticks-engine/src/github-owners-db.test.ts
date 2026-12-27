@@ -163,4 +163,41 @@ describe("the GitHub owners of a business, one by one", () => {
     expect(back.text).toContain("acme, acme-labs");
     expect(await owners("acme")).toEqual(["acme", "acme-labs"]);
   });
+
+  it("the first Connect brings in owners that have Sticks already, as after a clean start", async () => {
+    await handles.sql(`DELETE FROM sticks_github_installs WHERE account <> 'juvo'`);
+    const link = new URL(String((await request("GET", "/internal/github/install-link", bearer.lebo)).body.url));
+    expect(link.origin + link.pathname).toBe("https://github.com/login/oauth/authorize");
+    const back = await request("GET", `/internal/github/setup?code=abc&state=${encodeURIComponent(link.searchParams.get("state")!)}`);
+    expect(back.text).toContain("acme, acme-labs");
+    expect(await owners("acme")).toEqual(["acme", "acme-labs"]);
+    // From now on Connect is GitHub's page to put Sticks on one more.
+    expect(String((await request("GET", "/internal/github/install-link", bearer.lebo)).body.url)).toMatch(/^https:\/\/github\.com\/apps\/sticks\/installations\/new\?state=/);
+  });
+
+  it("somebody without Sticks at GitHub goes on to the install page, once, and nothing is saved", async () => {
+    await handles.sql(`DELETE FROM sticks_github_installs WHERE account <> 'juvo'`);
+    const had = theirs.splice(0);
+    try {
+      const state = new URL(String((await request("GET", "/internal/github/install-link", bearer.lebo)).body.url)).searchParams.get("state")!;
+      const res = await handles.app.request(`/internal/github/setup?code=abc&state=${encodeURIComponent(state)}`);
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toMatch(/^https:\/\/github\.com\/apps\/sticks\/installations\/new\?state=/);
+      expect(await owners("acme")).toEqual([]);
+      // Back from the install page with nothing new: said in words, never round again.
+      for (const action of ["install", "request"]) expect((await request("GET", `/internal/github/setup?code=abc&setup_action=${action}&state=${encodeURIComponent(state)}`)).status).toBe(400);
+      expect((await handles.app.request(`/internal/github/setup?code=abc&state=made-up`)).status).toBe(400);
+    } finally {
+      theirs.push(...had);
+    }
+  });
+
+  it("an owner another business holds stays there: the first Connect doesn't take it", async () => {
+    await handles.sql(`DELETE FROM sticks_github_installs WHERE account <> 'juvo'`);
+    await handles.sql(`UPDATE sticks_github_installs SET installation_id = 5, account = 'acme'`);
+    const state = new URL(String((await request("GET", "/internal/github/install-link", bearer.lebo)).body.url)).searchParams.get("state")!;
+    await request("GET", `/internal/github/setup?code=abc&state=${encodeURIComponent(state)}`);
+    expect(await owners("acme")).toEqual(["acme-labs"]);
+    expect(await owners("juvo")).toEqual(["acme"]);
+  });
 });
