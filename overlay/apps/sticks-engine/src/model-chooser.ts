@@ -5,14 +5,18 @@
 // its choice, so a task does not jump between models half way. Any failure keeps the cheap model.
 //
 // Upstream calls `sticksModelChoosers` (patch 0031) just before a run's model starts.
+import { currentModelId } from "../../../packages/adapters/src/models/sticks-model-versions.ts";
 
-/** One model on the Auto ladder, cheapest first. */
+/** One model on the Auto ladder, cheapest first. `id` is read when it is used: a followed family's version may move on (model-follow.ts), so never copy a tier. */
 export type AutoTier = { provider: string; id: string; family: string };
 
 export type ChooseInput = { runId: string; threadId: string; provider: string; id: string };
 export type Chosen = { provider: string; id: string };
 
-/** Parses STICKS_AUTO_MODELS: comma-separated `provider/id`, cheapest first. Families are derived. */
+/**
+ * Parses STICKS_AUTO_MODELS: comma-separated `provider/id`, cheapest first. Families are derived. An entry without a
+ * version ("anthropic/opus") is that family's version of the moment.
+ */
 export function parseAutoTiers(raw: string | undefined): AutoTier[] {
   const items = (raw ?? "")
     .split(",")
@@ -21,14 +25,15 @@ export function parseAutoTiers(raw: string | undefined): AutoTier[] {
     .map((s) => {
       const slash = s.indexOf("/");
       if (slash <= 0 || slash === s.length - 1) throw new Error(`STICKS_AUTO_MODELS entry needs provider/id: ${s}`);
-      return { provider: s.slice(0, slash), id: s.slice(slash + 1) };
+      const [provider, named] = [s.slice(0, slash), s.slice(slash + 1)];
+      return /\d/.test(named) ? { provider, id: named } : { provider, get id() { return currentModelId(provider, named); } };
     });
   if (items.length === 0) return [];
   const words = items.map((m) => m.id.toLowerCase().split(/[-_.]/).filter((w) => w && !/^\d+$/.test(w)));
   const shared = (words[0] ?? []).filter((w) => words.every((ws) => ws.includes(w)));
   const tiers = items.map((m, i) => {
     const own = (words[i] ?? []).filter((w) => !shared.includes(w)).join("-");
-    return { ...m, family: own || m.id.toLowerCase().replace(/-\d{8}$/, "") };
+    return Object.assign(m, { family: own || m.id.toLowerCase().replace(/-\d{8}$/, "") });
   });
   const families = new Set(tiers.map((t) => t.family));
   if (families.size !== tiers.length) throw new Error("STICKS_AUTO_MODELS: two models share a family name");
@@ -110,7 +115,7 @@ export function autoModelChooser(d: ChooserDeps) {
 }
 
 /** One question the gateway answered: the model, the chat or Stick it was about, and the whole answer. */
-export type AnsweredCall = { tier: Pick<AutoTier, "provider" | "id">; about?: string | undefined; answer: unknown };
+export type AnsweredCall = { tier: Pick<AutoTier, "provider" | "id">; about?: string | undefined; answer: unknown; /** Where the catalogue has none yet. */ price?: { input: number; output: number; cacheRead: number; cacheWrite: number } };
 
 /** `ask` through the model gateway (gateway.ts): Anthropic messages or OpenAI chat completions, 8 tokens. */
 export function gatewayAsk(opts: {

@@ -1,0 +1,350 @@
+From 2129d14cb5c8691f4c1318a6c41eb468d88eb5a0 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 10:19:59 +0000
+Subject: [PATCH] Sticks: a followed model family runs on its version of now
+
+A Stick is saved on one version of a model, and so are the deployment's backups and default. The engine can say which
+version of a family runs now (sticksModelVersions, model-follow.ts): turns, background work, backups and the approval
+checker take that one, a run that was started before keeps the version it ran on, and versions the bundled catalogue
+doesn't know yet get their card added. Nothing is followed until the engine says so. Built by Claude Duet.
+---
+ .../adapters/src/approvals/auto-review.ts     |  7 ++-
+ .../adapters/src/models/deployment-model.ts   |  7 ++-
+ packages/adapters/src/models/model-roles.ts   |  7 ++-
+ packages/adapters/src/models/model-vision.ts  | 11 ++++-
+ .../src/models/sticks-model-versions.ts       | 47 +++++++++++++++++++
+ .../assembly/run-assembly-capabilities.ts     | 13 ++++-
+ packages/adapters/src/runs/turn/run-model.ts  |  4 ++
+ .../src/runtime/pi/models/pi-models.ts        | 14 +++++-
+ .../src/runtime/pi/pi-runtime-models.ts       | 17 +++++--
+ 9 files changed, 114 insertions(+), 13 deletions(-)
+ create mode 100644 packages/adapters/src/models/sticks-model-versions.ts
+
+diff --git a/packages/adapters/src/approvals/auto-review.ts b/packages/adapters/src/approvals/auto-review.ts
+index 655a027..ffefa34 100644
+--- a/packages/adapters/src/approvals/auto-review.ts
++++ b/packages/adapters/src/approvals/auto-review.ts
+@@ -17,6 +17,7 @@ import { z } from "zod";
+ import { resolveDeploymentModel } from "../models/deployment-model.js";
+ import { parseModelJson } from "../models/model-json.js";
+ import { secretValuesToRedact } from "../models/model-secret.js";
++import { currentModelId } from "../models/sticks-model-versions.js";
+ import { LOCAL_PROVIDER_ID } from "../runtime/pi/models/pi-local-provider.js";
+ import { localModelIds } from "../runtime/pi/models/pi-local-provider-id.js";
+ import { redactNumber } from "./approval-ask.js";
+@@ -136,7 +137,11 @@ export function resolveAutoReviewChecker(
+ 
+   const deployment = resolveDeploymentModel(env);
+   if (!deployment.model) return null;
+-  return { provider: deployment.provider, model: deployment.model };
++  // Sticks (patch 0141): on the version of that model's family that runs now.
++  return {
++    provider: deployment.provider,
++    model: currentModelId(deployment.provider, deployment.model),
++  };
+ }
+ 
+ /**
+diff --git a/packages/adapters/src/models/deployment-model.ts b/packages/adapters/src/models/deployment-model.ts
+index fb7ffd9..e7b7346 100644
+--- a/packages/adapters/src/models/deployment-model.ts
++++ b/packages/adapters/src/models/deployment-model.ts
+@@ -12,6 +12,7 @@ import { readModelCredential } from "./model-credential-read.js";
+ 
+ import { modelProviderDefinition, modelProviders } from "./model-provider-registry.js";
+ import { parseModelSecret } from "./model-secret.js";
++import { currentModelId } from "./sticks-model-versions.js";
+ 
+ export const DEFAULT_OPENROUTER_MODEL_ID = modelProviders.openrouter.deployment.defaultModel;
+ 
+@@ -101,7 +102,11 @@ function sticksCheapestModel(env: NodeJS.ProcessEnv): { provider: string; model:
+   const first = (env.STICKS_AUTO_MODELS ?? "").split(",")[0]!.trim();
+   const slash = first.indexOf("/");
+   return slash > 0 && slash < first.length - 1
+-    ? { provider: first.slice(0, slash), model: first.slice(slash + 1) }
++    ? {
++        provider: first.slice(0, slash),
++        // An entry that names a family (patch 0141) is that family's version of now.
++        model: currentModelId(first.slice(0, slash), first.slice(slash + 1)),
++      }
+     : undefined;
+ }
+ 
+diff --git a/packages/adapters/src/models/model-roles.ts b/packages/adapters/src/models/model-roles.ts
+index 6609dd8..d62d7f7 100644
+--- a/packages/adapters/src/models/model-roles.ts
++++ b/packages/adapters/src/models/model-roles.ts
+@@ -35,6 +35,7 @@ import {
+   isCatalogModelChoice,
+   sticksGatewayRunsProvider,
+ } from "./model-selection.js";
++import { currentModelId } from "./sticks-model-versions.js";
+ 
+ export const ORGANIZATION_MODEL_CONNECTION_PREFIX = "organization:";
+ 
+@@ -98,7 +99,8 @@ export function deploymentModelRole(
+ /**
+  * Sticks (patch 0046): the deployment's backup models, tried in order when the main model fails (overloaded,
+  * down). STICKS_BACKUP_MODELS="anthropic/claude-sonnet-5-5,anthropic/claude-haiku-5-5" (same spelling as STICKS_AUTO_MODELS); the running model is
+- * left out. Empty when unset, as upstream.
++ * left out. Empty when unset, as upstream. An entry without a version ("anthropic/opus", patch 0141) is the
++ * version of that family that runs now; one with a version stays exactly that.
+  */
+ export function deploymentBackups(
+   env: NodeJS.ProcessEnv | undefined,
+@@ -109,7 +111,8 @@ export function deploymentBackups(
+   const out: Array<{ provider: string; modelId: string }> = [];
+   for (const part of raw.split(",")) {
+     const [p, ...rest] = part.trim().split("/");
+-    const m = rest.join("/").trim();
++    const named = rest.join("/").trim();
++    const m = p && named && !/\d/.test(named) ? currentModelId(p, named) : named;
+     if (!p || !m || (p === provider && m === modelId)) continue;
+     if (!out.some((x) => x.provider === p && x.modelId === m)) out.push({ provider: p, modelId: m });
+   }
+diff --git a/packages/adapters/src/models/model-vision.ts b/packages/adapters/src/models/model-vision.ts
+index 360de6f..88644cc 100644
+--- a/packages/adapters/src/models/model-vision.ts
++++ b/packages/adapters/src/models/model-vision.ts
+@@ -17,6 +17,7 @@ import {
+ } from "../runtime/pi/models/pi-openai-compatible-provider.js";
+ import { resolveRuntimeModel } from "../runtime/pi/pi-runtime-models.js";
+ import { DEFAULT_OPENROUTER_MODEL_ID } from "./deployment-model.js";
++import { sticksModelVersions, withAddedModels } from "./sticks-model-versions.js";
+ 
+ /** Computer tools whose results include screenshots for the model. */
+ export const IMAGE_RETURNING_COMPUTER_TOOLS = new Set([
+@@ -74,11 +75,17 @@ export function updateModelImageCapabilities(
+ }
+ 
+ let catalogModelsCache: Models | undefined;
++let catalogModelsRevision = 0;
+ 
+ function catalogModels(): Models {
+   // Same catalog the runtime calls, including configured compatible providers.
+-  catalogModelsCache ??= registerOpenAiCompatibleCatalog(
+-    registerLocalProvider(applyPiModelCompatibility(builtinModels())),
++  // Sticks (patch 0141): with the versions that were added since.
++  if (catalogModelsRevision !== sticksModelVersions.revision) catalogModelsCache = undefined;
++  catalogModelsRevision = sticksModelVersions.revision;
++  catalogModelsCache ??= withAddedModels(
++    registerOpenAiCompatibleCatalog(
++      registerLocalProvider(applyPiModelCompatibility(builtinModels())),
++    ),
+   );
+   return catalogModelsCache;
+ }
+diff --git a/packages/adapters/src/models/sticks-model-versions.ts b/packages/adapters/src/models/sticks-model-versions.ts
+new file mode 100644
+index 0000000..8a11945
+--- /dev/null
++++ b/packages/adapters/src/models/sticks-model-versions.ts
+@@ -0,0 +1,47 @@
++import type { Api, Model, MutableModels } from "@earendil-works/pi-ai";
++import { builtinModels } from "@earendil-works/pi-ai/providers/all";
++
++/**
++ * Sticks (patch 0141): model versions the engine follows by family (model-follow.ts). `added` holds, per provider,
++ * cards of versions the bundled catalogue doesn't know; each was tried and priced before it got here. `current` gives the
++ * version of a followed family that runs now, for the family's own name ("opus") as well as for a stored version of it;
++ * undefined means the model isn't followed. Empty means upstream behaviour.
++ */
++export const sticksModelVersions: {
++  added: ReadonlyMap<string, readonly Model<Api>[]>;
++  /** Goes up with every change of `added`, so the cached catalogues are built again. */
++  revision: number;
++  /** `recorded`: what this run already ran on; it stays there unless that version was taken back. */
++  current?: (provider: string, id: string, recorded?: string | null) => string | undefined;
++} = { added: new Map(), revision: 0 };
++
++/** The version that runs now, or the id itself where its family isn't followed. */
++export function currentModelId(provider: string, id: string, recorded?: string | null): string {
++  return sticksModelVersions.current?.(provider, id, recorded) ?? id;
++}
++
++/** Puts the added cards into a catalogue. The rest of each provider stays on its prototype, its base URL too. */
++export function withAddedModels<M extends MutableModels>(models: M): M {
++  for (const [id, cards] of sticksModelVersions.added) {
++    const provider = models.getProvider(id);
++    const known = provider?.getModels() ?? [];
++    const missing = cards.filter((card) => !known.some((model) => model.id === card.id));
++    if (!provider || !missing.length) continue;
++    const routed = missing.map((card) => ({ ...card, baseUrl: known[0]?.baseUrl ?? card.baseUrl }));
++    const all = provider.getAllModels?.bind(provider);
++    models.setProvider(
++      Object.assign(Object.create(provider) as typeof provider, {
++        getModels: () => [...known, ...routed],
++        ...(all ? { getAllModels: () => [...all(), ...routed] } : {}),
++      }),
++    );
++  }
++  return models;
++}
++
++let bundled: ReturnType<typeof builtinModels> | undefined;
++/** The cards this build came with, without the added ones. */
++export function bundledModels(provider: string): readonly Model<Api>[] {
++  bundled ??= builtinModels();
++  return bundled.getProvider(provider)?.getModels() ?? [];
++}
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+index 8cd584c..2f569a0 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+@@ -63,6 +63,7 @@ import {
+   sticksGatewayRunsProvider,
+ } from "../../models/model-selection.js";
+ import { modelAcceptsImageInput } from "../../models/model-vision.js";
++import { currentModelId } from "../../models/sticks-model-versions.js";
+ import { paymentWalletConnected } from "../../payments/payment-wallets.js";
+ import { macAppsAvailable } from "../../personal-calendar/native-calendar.js";
+ import { PERSONAL_CALENDAR_TOOL_NAMES, personalCalendarsReachable } from "../../personal-calendar/sticks-calendars-reachable.js";
+@@ -189,6 +190,14 @@ export async function startTurnModel(
+   let selectedModelId = selected.id ?? runtimeFallback?.id;
+   let selectedCredential = selected.credential;
+   let selectedConnectionId = selected.connectionId;
++  // Sticks (patch 0141): a followed family runs on its version of now. A run that was started before keeps the version it
++  // ran on. Never for a connection of the member's own, a computer's restored models or a model the Space locks.
++  const toCurrentVersion = () => {
++    if (pinnedTurnModels || modelLocked || selectedCredential || selectedConnectionId) return;
++    if (!selectedProvider || !selectedModelId || !sticksGatewayRunsProvider(selectedProvider)) return;
++    selectedModelId = currentModelId(selectedProvider, selectedModelId, fence > 1 ? run.modelId : null);
++  };
++  toCurrentVersion();
+   // Sticks (patch 0031): a Stick on Auto (no model of its own) may move to another model for this task. Never for a pinned run
+   // or a computer's restored models; a chooser failure keeps the model selected above.
+   if (!pinnedTurnModels && !run.modelPinned && !modelChoice.modelId && selectedProvider && selectedModelId && sticksModelChoosers[0]) {
+@@ -203,6 +212,7 @@ export async function startTurnModel(
+       selectedConnectionId = undefined;
+       selectedProvider = chosen.provider;
+       selectedModelId = chosen.id;
++      toCurrentVersion();
+     }
+   }
+   // A missing or refused connection of the user's own fails every scheduled run alike.
+@@ -283,7 +293,8 @@ export async function startTurnModel(
+   runSecrets.push(...resolved.redact);
+   // A pin stays as it was created. Unpinned runs still record the model they
+   // used; modelPinned is what keeps that record from becoming the next choice.
+-  if (!run.modelPinned) {
++  // Sticks (patch 0141): nor does a pin on a followed family, whose version may have moved on.
++  if (!run.modelPinned || runModelId !== run.modelId) {
+     await deps.prisma.run.updateMany({
+       where: { id: runId, status: "running", leaseOwner: workerId, leaseFence: fence },
+       data: { modelProvider: runModelProvider, modelId: runModelId },
+diff --git a/packages/adapters/src/runs/turn/run-model.ts b/packages/adapters/src/runs/turn/run-model.ts
+index d0e2caa..72b178c 100644
+--- a/packages/adapters/src/runs/turn/run-model.ts
++++ b/packages/adapters/src/runs/turn/run-model.ts
+@@ -76,6 +76,7 @@ import {
+   validateModelAuthAvailability,
+ } from "../../models/model-selection.js";
+ import { connectionModelSettings } from "../../models/model-settings.js";
++import { currentModelId } from "../../models/sticks-model-versions.js";
+ import { codexLiveModel } from "../../runtime/pi/models/pi-codex-catalog.js";
+ import { LOCAL_PROVIDER_ID } from "../../runtime/pi/models/pi-local-provider.js";
+ import {
+@@ -852,6 +853,9 @@ export async function resolveRunModel(
+   // Under a lock, work the locked model can't run fails rather than reaching another provider.
+   if (locked && (provider !== locked.provider || id !== locked.modelId))
+     throw new Error(MISSING_MODEL_RUN_ERROR);
++  // Sticks (patch 0141): a followed family runs on its version of now; a connection of the member's own stays as it is.
++  if (!locked && !credential && !selected.connectionId && sticksGatewayRunsProvider(provider))
++    id = currentModelId(provider, id);
+   // The key is resolved for the provider that won above, not before it is known.
+   const resolved = await resolveModelKey(
+     deps,
+diff --git a/packages/adapters/src/runtime/pi/models/pi-models.ts b/packages/adapters/src/runtime/pi/models/pi-models.ts
+index f3d3cc6..4c6091c 100644
+--- a/packages/adapters/src/runtime/pi/models/pi-models.ts
++++ b/packages/adapters/src/runtime/pi/models/pi-models.ts
+@@ -29,6 +29,7 @@ import {
+   modelProviderAllowlist,
+ } from "../../../models/model-provider-allowlist.js";
+ import { modelProviderDefinition } from "../../../models/model-provider-registry.js";
++import { sticksModelVersions, withAddedModels } from "../../../models/sticks-model-versions.js";
+ import { MODEL_CONNECT_TIMEOUT_MS } from "../pi-runtime-limits.js";
+ import { maximumModelCallCost } from "../usage/pi-usage.js";
+ import { LOCAL_PROVIDER_ID, registerLocalProvider } from "./pi-local-provider.js";
+@@ -225,6 +226,12 @@ function pinnedCatalogProbeBaseUrl(
+ }
+ 
+ export function listPiCatalog(): PiCatalogEntry[] {
++  // Sticks (patch 0141): a version that was added since has to be in it.
++  if (cachedCatalogRevision !== sticksModelVersions.revision) {
++    cachedCatalog = undefined;
++    filteredCatalogKey = undefined;
++    cachedCatalogRevision = sticksModelVersions.revision;
++  }
+   cachedCatalog ??= buildPiCatalog();
+   const allowlist = modelProviderAllowlist();
+   if (allowlist === null) return cachedCatalog;
+@@ -246,14 +253,17 @@ let filteredCatalogKey: string | undefined;
+ let filteredCatalogEntries: PiCatalogEntry[] | undefined;
+ 
+ let cachedCatalog: PiCatalogEntry[] | undefined;
++let cachedCatalogRevision = 0;
+ 
+ function buildPiCatalog(): PiCatalogEntry[] {
+   catalogProbeBaseUrls.clear();
+   catalogBaseUrls.clear();
+   hiddenCatalogKeys.clear();
+   pricedCatalogKeys.clear();
+-  const models = registerOpenAiCompatibleCatalog(
+-    registerLocalProvider(applyPiModelCompatibility(builtinModels())),
++  const models = withAddedModels(
++    registerOpenAiCompatibleCatalog(
++      registerLocalProvider(applyPiModelCompatibility(builtinModels())),
++    ),
+   );
+   const entries: PiCatalogEntry[] = [];
+   for (const provider of models.getProviders()) {
+diff --git a/packages/adapters/src/runtime/pi/pi-runtime-models.ts b/packages/adapters/src/runtime/pi/pi-runtime-models.ts
+index 0ff2939..a0dc53c 100644
+--- a/packages/adapters/src/runtime/pi/pi-runtime-models.ts
++++ b/packages/adapters/src/runtime/pi/pi-runtime-models.ts
+@@ -18,6 +18,7 @@ import {
+ import { DEFAULT_OPENROUTER_MODEL_ID } from "../../models/deployment-model.js";
+ import { withDataRetention } from "../../models/endpoints/data-retention.js";
+ import { withVertexRouting } from "../../models/endpoints/google-vertex-routing.js";
++import { sticksModelVersions, withAddedModels } from "../../models/sticks-model-versions.js";
+ import { PiRuntimeCredentialStore, toOAuthCredential } from "./models/pi-credentials.js";
+ import {
+   resolveLiveModelSibling,
+@@ -121,12 +122,18 @@ export function pointCatalogAtGateway<C extends RoutableCollection>(models: C):
+ // their imports, and ESM hoists those imports, so module-level env reads here
+ // would run before .env is loaded and miss the local provider entirely.
+ let catalogModelsCache: Models | undefined;
++let catalogModelsRevision = 0;
+ export function createRuntimeModels(): MutableModels {
+-  return registerOpenAiCompatibleCatalog(
+-    registerLocalProvider(applyPiModelCompatibility(pointCatalogAtGateway(builtinModels()))),
++  return withAddedModels(
++    registerOpenAiCompatibleCatalog(
++      registerLocalProvider(applyPiModelCompatibility(pointCatalogAtGateway(builtinModels()))),
++    ),
+   );
+ }
+ function catalogModels(): Models {
++  // Sticks (patch 0141): a version that was added since has to be in it.
++  if (catalogModelsRevision !== sticksModelVersions.revision) catalogModelsCache = undefined;
++  catalogModelsRevision = sticksModelVersions.revision;
+   catalogModelsCache ??= createRuntimeModels();
+   return catalogModelsCache;
+ }
+@@ -256,8 +263,10 @@ export function modelsForRequest(
+ ): Models {
+   const store = credentials ?? credentialStoreForRequest(request, provider);
+   if (store) {
+-    return registerOpenAiCompatibleCatalog(
+-      registerLocalProvider(applyPiModelCompatibility(pointCatalogAtGateway(builtinModels({ credentials: store })))),
++    return withAddedModels(
++      registerOpenAiCompatibleCatalog(
++        registerLocalProvider(applyPiModelCompatibility(pointCatalogAtGateway(builtinModels({ credentials: store })))),
++      ),
+     );
+   }
+   if (
+-- 
+2.43.0
+
