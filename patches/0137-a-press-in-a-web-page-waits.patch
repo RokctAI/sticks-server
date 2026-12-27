@@ -1,4 +1,4 @@
-From 37bcf37435a25d80ce6f13cc21324ecefb3be82e Mon Sep 17 00:00:00 2001
+From c6b1f19fa3a09483b9508a8ef1dca63bb3f8bcba Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Sun, 27 Dec 2026 07:21:26 +0000
 Subject: [PATCH] Sticks: a press in a web page waits for the person's yes
@@ -10,10 +10,10 @@ reviewer passes it. The page is read again after the yes, and when it isn't the 
 nothing changes. Built by Claude Duet.
 ---
  .../adapters/src/runs/tools/run-tool-gate.ts  |  13 ++-
- .../src/runs/tools/run-tool-request.ts        |  58 ++++++++++
+ .../src/runs/tools/run-tool-request.ts        |  59 ++++++++++
  .../adapters/src/runs/tools/web-step-gate.ts  | 101 ++++++++++++++++++
  .../tools/builtin-computer.tool-definition.ts |   2 +-
- 4 files changed, 170 insertions(+), 4 deletions(-)
+ 4 files changed, 171 insertions(+), 4 deletions(-)
  create mode 100644 packages/adapters/src/runs/tools/web-step-gate.ts
 
 diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
@@ -81,7 +81,7 @@ index b735595..de82ae7 100644
                boundDirectApprovalDetails(effect.request, CATALOG_APPROVAL_TOOL)?.args ??
                  effect.request,
 diff --git a/packages/adapters/src/runs/tools/run-tool-request.ts b/packages/adapters/src/runs/tools/run-tool-request.ts
-index 7c82246..3f93571 100644
+index 7c82246..b2c2f04 100644
 --- a/packages/adapters/src/runs/tools/run-tool-request.ts
 +++ b/packages/adapters/src/runs/tools/run-tool-request.ts
 @@ -91,6 +91,13 @@ import { holdSharedPageSave } from "./run-tools-pages.js";
@@ -119,7 +119,7 @@ index 7c82246..3f93571 100644
    request.args = args;
    if (
      name === "respond_agent_connection" ||
-@@ -809,6 +823,50 @@ export async function prepareToolRequest(
+@@ -809,6 +823,51 @@ export async function prepareToolRequest(
    return undefined;
  }
  
@@ -150,6 +150,7 @@ index 7c82246..3f93571 100644
 +      );
 +    // Without a card here the person approved it in their wallet.
 +    request.webStep = Boolean(request.purchase);
++    if (given !== undefined) request.effectRequest = rest;
 +    return undefined;
 +  }
 +  if (request.loginUse || request.cardUse)
