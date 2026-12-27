@@ -127,10 +127,10 @@ def faults(site, lines, answer, wish):
 
 def talks():
     only = [w.strip() for w in os.environ.get("WEBSITE_TALKS", "").split(",") if w.strip() not in ("", "all")]
-    for site in SITES:
-        for name, lines, wish in [*TALKS[site], *EVERYWHERE]:
-            if not only or site in only or f"{site}:{name}" in only:
-                yield site, name, lines, wish
+    # In the order asked for: the free models' room can end halfway.
+    every = [(site, *talk) for site in SITES for talk in (*TALKS[site], *EVERYWHERE)]
+    for site, name, lines, wish in every if not only else [t for w in only for t in every if w in (t[0], f"{t[0]}:{t[1]}")]:
+        yield site, name, lines, wish
 
 
 class OfflineTests(unittest.TestCase):
