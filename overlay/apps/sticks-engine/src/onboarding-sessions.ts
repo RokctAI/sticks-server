@@ -170,8 +170,8 @@ export async function sweepFinishedSessions(query: SqlQuery, olderThan: Date, su
   return rows.length;
 }
 
-/** One cheap model call (the cheapest tier): the prompt in, the text out. */
-export type Summarise = (prompt: string) => Promise<string>;
+/** One cheap model call (the cheapest tier): the prompt and the Stick it is for in, the text out. */
+export type Summarise = (prompt: string, stickId: string) => Promise<string>;
 /** The onboarding chat of a Stick, oldest first, its words readable. */
 export type ChatReader = (stickId: string) => Promise<Array<{ role: string; blocks: unknown }>>;
 /** What the summary at finish needs: the model call and a way to read the chat. */
@@ -261,6 +261,7 @@ export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEna
               ONBOARDING_HEALTH_CHECK +
               "\n\n" +
               transcript,
+            stickId,
           )
         ).trim();
         if (text) {

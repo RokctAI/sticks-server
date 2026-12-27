@@ -104,6 +104,7 @@ import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapte
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
 import { figuresOf } from "./figure-sources.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
@@ -134,7 +135,7 @@ import { blocksText } from "./keep-going-wiring.js";
 import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/runs/wakeups/in-memory-job-queue.ts";
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
-import { compactHistory } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
+import { compactHistory, sticksSummaryModels } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, END_OLD_LESSONS_EVERY_MS, endLesson, endOldLessons, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError } from "./lesson-host.js";
 import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
@@ -536,6 +537,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
               baseFor: (p) => gatewayUrlFor(namesGateway, p),
               headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)),
               maxTokens: NAMES_TOKENS,
+              answered: countUncharged(sql, "names"),
               timeoutMs: 30_000,
             })(namesTier, prompt),
           (msg, f) => logger.info(msg, f as never),
@@ -788,6 +790,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           { percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT) },
         )
       : undefined;
+  // AI work that no credit is taken for is counted, and the summaries of chats among it run on the cheapest Auto model
+  // (uncharged-calls.ts, patch 0135, agent queue item 753). Without the gateway there is no Auto list to go by.
+  await startUncharged(sql).catch((error) => logger.error("the count of uncharged AI work is not ready", error));
+  const cheapestModel = env.STICKS_GATEWAY_URL?.trim() ? parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0] : undefined;
+  sticksSummaryModels[0] = (model) => summaryModel(cheapestModel, model);
   // A Stick looks up its business's credits (credits-look.ts, Ray 2026-12-24): check_credits, and the figures at the
   // start of a turn that needs them. ownDay is set with the day limit below.
   let ownDay: ((botId: string, now: Date) => Promise<OwnDay>) | undefined;
@@ -821,7 +828,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             );
             return m ? blocksText(m.blocks) : undefined;
           },
-          ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)) }),
+          ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)), answered: countUncharged(sql, "model_choice") }),
           log: (msg, data) => console.log(JSON.stringify({ msg, ...data })),
           record: (choice) => {
             void (async () => {
@@ -866,8 +873,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       }
     })();
     if (env.STICKS_SECOND_LOOK?.trim().toLowerCase() === "off" || !gatewayUrl || !cheapest) return undefined;
-    const ask = gatewayAsk({ baseFor: (p) => gatewayUrlFor(gatewayUrl, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)), maxTokens: SECOND_LOOK_TOKENS });
-    return (prompt: string) => ask(cheapest, prompt);
+    const ask = gatewayAsk({ baseFor: (p) => gatewayUrlFor(gatewayUrl, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)), maxTokens: SECOND_LOOK_TOKENS, answered: countUncharged(sql, "second_look") });
+    return (prompt: string, thread: string) => ask(cheapest, prompt, thread);
   })();
   // Per-model profile (model-profile.ts, queue item 61): fix-it tries, thinking after a hard step and which risky steps
   // get the second look follow the model the chat's newest run is on. STICKS_MODEL_PROFILES changes the pick.
@@ -1055,13 +1062,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const onboardingSummary: OnboardingSummary | undefined =
       summaryTier && summaryGateway
         ? {
-            summarise: (prompt) =>
+            summarise: (prompt, stickId) =>
               gatewayAsk({
                 baseFor: (p) => gatewayUrlFor(summaryGateway, p),
                 headersFor: (p) => gatewayHeaders(p, readGatewayKey()),
                 maxTokens: 600,
                 timeoutMs: 30_000,
-              })(summaryTier, prompt),
+                answered: countUncharged(sql, "setup_summary"),
+              })(summaryTier, prompt, stickId),
             readChat: prismaChatReader(handles.prisma, (fn) => runAsSystem("sticks onboarding summary", fn)),
           }
         : undefined;
