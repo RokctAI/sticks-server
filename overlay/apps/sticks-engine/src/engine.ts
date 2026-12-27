@@ -42,6 +42,7 @@ import { repairScrambled } from "./stick-notes-repair.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
+import { chiefsOnEveryday, everydayModel, putChiefsOnEveryday } from "./chief-model.js";
 import { ensureMorningBrief, leadSticks, moveInboxWatches } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { briefWeatherForRun } from "./brief-weather.js";
@@ -642,6 +643,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         })
         .catch((error) => logger.error("role training failed", error)),
     ]);
+  // Every chief of staff works on Everyday (chief-model.ts, Ray 2026-12-27). Every minute, so a new one has it for its
+  // first talks. The model is run by the gateway, so without one nothing is given.
+  const chiefsWhere = chiefsOnEveryday(env.STICKS_CHIEFS_ON_EVERYDAY);
+  const everyday = env.STICKS_GATEWAY_URL?.trim() ? everydayModel(parseAutoTiers(env.STICKS_AUTO_MODELS)) : undefined;
+  const chiefModels = () =>
+    putChiefsOnEveryday(sql, everyday, chiefsWhere, env)
+      .then((sticks) => sticks.length && logger.info("chiefs of staff on Everyday", { sticks } as never))
+      .catch((error) => logger.error("the chiefs' model failed", error));
+  await chiefModels();
+  setInterval(() => void chiefModels(), 60_000).unref();
   await ensureBrief();
   const briefTimer = setInterval(() => void ensureBrief(), 15 * 60_000);
   briefTimer.unref();
