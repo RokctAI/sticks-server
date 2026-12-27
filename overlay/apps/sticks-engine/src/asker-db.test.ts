@@ -90,12 +90,12 @@ describe("a Stick opens the apps of the person who asked, on a real database (ag
     const { hidden } = (await res.json()) as { hidden: string[] };
     return [["gmail", "gmail_search"], ["xero", "xero_list_invoices"]].filter(([, tool]) => !hidden.includes(tool!)).map(([app]) => app);
   };
-  const callTool = async (stick: string, runId: string, tool: string, someoneElse = false) => {
+  const callTool = async (stick: string, runId: string, tool: string, someoneElse = false, args: Record<string, unknown> = { query: "invoice" }) => {
     const thread = await prisma.thread.findFirstOrThrow({ where: { botId: stick } });
     const res = await handles.app.request("/internal/stick-tools/call", {
       method: "POST",
       headers: { authorization: `Bearer ${ENGINE_SECRET}`, "content-type": "application/json" },
-      body: JSON.stringify({ stick_id: stick, thread_id: thread.id, run_id: runId, someone_else: someoneElse, tool, args: { query: "invoice" } }),
+      body: JSON.stringify({ stick_id: stick, thread_id: thread.id, run_id: runId, someone_else: someoneElse, tool, args }),
     });
     return { status: res.status, body: JSON.stringify(await res.json()) };
   };
@@ -135,6 +135,10 @@ describe("a Stick opens the apps of the person who asked, on a real database (ag
           const at = Number(/^t=(\d+),/.exec(signature)?.[1]);
           if (requesterSignature(ENGINE_SECRET, stickUserName(stick), who, at) !== signature) return reply(403, { message: "bad signature" });
           if (!directors[`${site} ${stick}`]?.includes(who.toLowerCase())) return reply(403, { message: `${who} may not direct` });
+        }
+        if (cmd === "api.my_calendar.days") {
+          const held = [{ business: "school", name: "Evening School", here: false, at: "2030-01-07 10:00", until: "2030-01-07 11:00" }];
+          return reply(200, { message: { from: "2030-01-07", days: 1, businesses: [], held, clashes: [] } });
         }
         const [, app, op] = /^api\.connectors\.([a-z0-9_]+)\.(status|connection)$/.exec(cmd) ?? [];
         if (!app) return reply(200, { message: {} });
@@ -243,6 +247,33 @@ describe("a Stick opens the apps of the person who asked, on a real database (ag
     const theirs = await hire("globex", "Zola", twin);
     const crossed = await makeRun(lebo, ann, "bot_message", await messageFrom(theirs, await makeRun(theirs, twin), lebo));
     expect(await offered(lebo, crossed)).toEqual([]);
+  });
+
+  it("a chief of staff looks up when the owner is free, only for who asks, and names no other business where others read (agent queue item 782)", async () => {
+    const solo = await registerTenant(handles.sql, { tenant: "bakery", site: "bakery.usesticks.com", company: "Bakery", publicKey: PUBLIC_KEY });
+    tenants.bakery = solo;
+    await setTenantPulsar(handles.sql, "bakery", `http://127.0.0.1:${(pulsar.address() as AddressInfo).port}`);
+    const thabo = await signIn("bakery", "thabo@bakery.co");
+    const chief = await hire("bakery", "Naledi", thabo);
+    const clerk = await hire("bakery", "Kabelo", thabo);
+    await handles.sql(`UPDATE bots SET description = 'Chief of Staff' WHERE id = $1`, [chief]);
+    await syncDirectors();
+    calls = [];
+    const look = async (stick: string, by: string, someoneElse = false) => callTool(stick, await makeRun(stick, by), "owner_free_time", someoneElse, { day: "2030-01-07" });
+    const mine = await look(chief, thabo);
+    expect(mine.status, mine.body).toBe(200);
+    expect(mine.body).toContain("Evening School");
+    expect(calls).toEqual([{ site: "bakery.usesticks.com", cmd: "api.my_calendar.days", who: "thabo@bakery.co" }]);
+    // Another Stick, or somebody else's words in that chat: nothing is read.
+    expect((await look(clerk, thabo)).status).toBe(403);
+    expect((await look(chief, thabo, true)).status).toBe(403);
+    expect(calls).toHaveLength(1);
+    // A colleague who can read the chat learns of no other business.
+    await signIn("bakery", "zanele@bakery.co", "member");
+    const read = await look(chief, thabo);
+    expect(read.status).toBe(200);
+    expect(read.body).toContain("not free");
+    expect(read.body).not.toContain("Evening School");
   });
 
   it("a person who left the business is nobody to its Sticks", async () => {

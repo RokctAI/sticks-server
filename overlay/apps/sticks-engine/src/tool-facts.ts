@@ -46,6 +46,7 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   email_unsubscribed: { perCall: 50, readOnly: true },
   email_undo_unsubscribe: { perCall: 1, readOnly: false },
   email_unsubscribe: FOR_GOOD,
+  owner_free_time: { perCall: 1, readOnly: true },
   bbbee_affidavit: { perCall: 1, readOnly: false },
   tenders_submit: FOR_GOOD,
   // The apps a person connected (plugins/). An event with nobody invited, a label and a file in their own Drive can be undone.
