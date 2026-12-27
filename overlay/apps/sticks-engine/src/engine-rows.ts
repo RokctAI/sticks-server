@@ -41,6 +41,9 @@ export const PICKS: Array<{ table: string; keys: string[]; where: string }> = [
   { table: "sticks_record_requests", keys: ["request_id"], where: `thread_id IN (${THREADS})` },
   { table: "sticks_v2_jobs", keys: ["job_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_v2_looks", keys: ["bot_id"], where: `bot_id IN (${BOTS})` },
+  // Its owner's own times and its Sticks' sent emails (own-times.ts).
+  { table: "sticks_own_times", keys: ["org_id"], where: `org_id = $1` },
+  { table: "sticks_sent_mail", keys: ["id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_former_people", keys: ["first_id"], where: `EXISTS (SELECT 1 FROM sticks_tenants t WHERE t.org_id = $1 AND starts_with(first_id, t.user_prefix || '/'))` },
   { table: "sticks_guest", keys: ["user_id"], where: `user_id IN (${USERS})` },
   { table: "sticks_job_feedback_staff", keys: ["org_id"], where: `org_id = $1` },
