@@ -11,6 +11,7 @@
 // with nobody left is not in the answer: its opportunities wait until it has a chief.
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { hiringKind } from "./hiring.js";
+import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import type { Lead } from "./tender-asks.js";
 import { ensureTenantsTable } from "./tenants.js";
@@ -18,13 +19,25 @@ import { ensureTenantsTable } from "./tenants.js";
 /** A business's chief, with the business's organization in the engine. */
 export type BusinessChief = Lead & { org: string };
 
-type Row = BusinessChief & { spawnKey: string | null; description: string | null; parentBotId: string | null };
+/** What says who leads. */
+export type Rank = { spawnKey: string | null; description: string | null; parentBotId: string | null };
+type Row = BusinessChief & Rank;
 
 /** The chief among one business's Sticks, the oldest first. Pure; tested. */
-export function chiefAmong<T extends Pick<Row, "spawnKey" | "description" | "parentBotId">>(team: readonly T[]): T | undefined {
+export function chiefAmong<T extends Rank>(team: readonly T[]): T | undefined {
   // A chief of staff made by another Stick is an ordinary Stick (hiring.ts, reporting lines).
   const own = team.filter((s) => !s.parentBotId && s.spawnKey !== SENIOR_CHIEF_SPAWN_KEY);
   return own.find((s) => hiringKind(s) === "chief") ?? own.find((s) => !s.spawnKey);
+}
+
+/**
+ * Who leads one engine space, its Sticks the oldest first (lead-stick.ts, plan-editor.ts): the senior chief of staff in
+ * the hub team's space, else the business's chief as above, else, while a business signs up, the Stick of that chat,
+ * which becomes its chief. Nobody else: once the chief is archived, the Market watch, a board member or the owner's PA
+ * never leads for being the oldest one left (agent queue item 1152). Pure; tested.
+ */
+export function leadAmong<T extends Rank>(team: readonly T[]): T | undefined {
+  return team.find((s) => s.spawnKey === SENIOR_CHIEF_SPAWN_KEY) ?? chiefAmong(team) ?? team.find((s) => s.spawnKey?.startsWith(ONBOARDING_SPAWN_KEY));
 }
 
 export async function businessChiefs(query: SqlQuery): Promise<BusinessChief[]> {

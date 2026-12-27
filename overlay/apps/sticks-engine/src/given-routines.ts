@@ -5,6 +5,7 @@
 // deletes once it has run, came again. Who wants a deleted one back asks the Stick for it, like any other regular work.
 import { randomUUID } from "node:crypto";
 
+import { nextCronDateAcross } from "../../../packages/core/src/routines/schedule.ts";
 import type { Lead } from "./board-notes.js";
 import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -75,4 +76,45 @@ export async function giveRoutine(
   // Same as upstream's routine create: queue its first wake-up, so it runs without waiting for a restart.
   await wake(id, gift.next);
   return { made: true, id };
+}
+
+/**
+ * Work that goes with leading the team is done by the Stick that leads, and by nobody beside it (agent queue item 1152).
+ * One that led before is stopped, once: a chief of staff was hired after it, or is back from the archive. Switched on
+ * again by a person it stays on. When that Stick leads again, its own is on again, as it was. So is what the archive
+ * stopped: upstream turns back on only what belongs to the person who restores the Stick, and a chief of staff that a
+ * sign-up left belongs to nobody who signs in.
+ */
+export async function followLead(
+  query: SqlQuery,
+  leads: Lead[],
+  names: string[],
+  wake: (routineId: string, at: Date) => Promise<unknown>,
+  now: Date,
+): Promise<void> {
+  await ensureTable(query, GIVEN_ROUTINES_TABLE_SQL);
+  const ids = leads.map((l) => l.id);
+  await query(
+    `WITH stopped AS (
+       UPDATE routines r SET active = false, "nextRunAt" = NULL, "updatedAt" = $3
+         FROM sticks_given_routines g JOIN bots b ON b.id = g.bot_id
+        WHERE r.id = g.routine_id AND r."botId" = g.bot_id AND g.name = ANY($2) AND r.active AND NOT g.stood_down
+          AND b."archivedAt" IS NULL AND NOT (g.bot_id = ANY($1))
+        RETURNING r.id)
+     UPDATE sticks_given_routines SET stood_down = true WHERE routine_id IN (SELECT id FROM stopped)`,
+    [ids, names, now],
+  );
+  const back = (await query(
+    `SELECT r.id, r.active, r.crons, r.timezone FROM sticks_given_routines g JOIN routines r ON r.id = g.routine_id AND r."botId" = g.bot_id
+      WHERE g.bot_id = ANY($1) AND g.name = ANY($2) AND (g.stood_down OR (NOT r.active AND r."resumeOnRestore"))`,
+    [ids, names],
+  )) as Array<{ id: string; active: boolean; crons: string[]; timezone: string }>;
+  for (const r of back) {
+    const next = r.active ? null : nextCronDateAcross(r.crons, now, r.timezone);
+    if (next) {
+      await query(`UPDATE routines SET active = true, "nextRunAt" = $2, "resumeOnRestore" = false, "updatedAt" = $3 WHERE id = $1 AND NOT active`, [r.id, next, now]);
+      await wake(r.id, next);
+    }
+    await query(`UPDATE sticks_given_routines SET stood_down = false WHERE routine_id = $1`, [r.id]);
+  }
 }

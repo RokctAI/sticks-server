@@ -1,8 +1,7 @@
 // The lead Stick's morning brief (owner's ruling of 27 Nov: "the highest role is the one that need to be
-// proactive ... not every time a user will create a secretary"). The lead Stick is the top of the team: the
-// Stick that reports to the owner. Reporting lines are not in the engine yet (docs/reporting-lines-and-templates.md),
-// so until they are, every Stick reports to the owner and the lead is the one created first in its tenant's space (owner's ruling:
-// "first created leads"). When reporting lines land, leadSticks() narrows to Sticks with no manager.
+// proactive ... not every time a user will create a secretary"). The lead Stick is the top of the team: its chief of
+// staff, or, where there is none, the first Stick that somebody made ("first created leads"). A Stick that the platform
+// made for another job never leads, so a space can be without a lead, and then it gets no brief (business-chiefs.ts).
 //
 // The brief is an ordinary upstream routine on the lead Stick: weekday mornings, in the tenant's zone, posting to
 // the owner. Its prompt tells the Stick to stay short, to ask before anything leaves (Sticks ask, never take),
@@ -12,7 +11,8 @@
 import { boardCallRule } from "./boards.js";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
-import { giveRoutine } from "./given-routines.js";
+import { leadAmong, type Rank } from "./business-chiefs.js";
+import { followLead, giveRoutine } from "./given-routines.js";
 import { hubTeamSpace } from "./hub-team.js";
 import type { App } from "./mail-tracking.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -79,14 +79,24 @@ export function tenantTimezone(env: NodeJS.ProcessEnv, offsetMinutes: number): s
 }
 
 /**
- * The lead Stick of each space: the active Stick created first there. The engine serves many tenants in one
- * process (tenants.ts: one organization and default space per tenant), so the lead is picked per space.
+ * The lead Stick of each space that has one (leadAmong). The engine serves many tenants in one process (tenants.ts: one
+ * organization and default space per tenant), so the lead is picked per space.
  */
 export async function leadSticks(query: SqlQuery): Promise<Array<{ id: string; spaceId: string; userId: string }>> {
-  return (await query(
-    `SELECT DISTINCT ON ("spaceId") id, "spaceId", "userId" FROM bots WHERE "archivedAt" IS NULL ORDER BY "spaceId", "createdAt" ASC, id ASC`,
+  const rows = (await query(
+    `SELECT id, "spaceId", "userId", "spawnKey", description, "parentBotId" FROM bots WHERE "archivedAt" IS NULL ORDER BY "createdAt" ASC, id ASC`,
     [],
-  )) as Array<{ id: string; spaceId: string; userId: string }>;
+  )) as Array<{ id: string; spaceId: string; userId: string } & Rank>;
+  const bySpace = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const team = bySpace.get(r.spaceId);
+    if (team) team.push(r);
+    else bySpace.set(r.spaceId, [r]);
+  }
+  return [...bySpace.values()].flatMap((team) => {
+    const lead = leadAmong(team);
+    return lead ? [{ id: lead.id, spaceId: lead.spaceId, userId: lead.userId }] : [];
+  });
 }
 
 /**
@@ -102,7 +112,9 @@ export async function ensureMorningBrief(
 ): Promise<number> {
   let added = 0;
   const hub = await hubTeamSpace(query);
-  for (const lead of await leadSticks(query)) {
+  const leads = await leadSticks(query);
+  await followLead(query, leads, [BRIEF_NAME], wake, now);
+  for (const lead of leads) {
     const prompt = briefPrompt(audience, lead.spaceId !== hub);
     const next = nextCronDate(BRIEF_CRON, now, timezone);
     const given = await giveRoutine(query, lead, { name: BRIEF_NAME, prompt, cron: BRIEF_CRON, timezone, next, notify: true, leads: true }, wake, now);

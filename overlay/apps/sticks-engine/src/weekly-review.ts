@@ -6,7 +6,7 @@
 // The Goals page in the app reads what this keeps (productivity tenant.api.get_goals_board). Plan records are written
 // only by the chief of staff and each write still asks the owner (plan-editor.ts).
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
-import { giveRoutine } from "./given-routines.js";
+import { followLead, giveRoutine } from "./given-routines.js";
 import { leadSticks } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -69,7 +69,9 @@ export async function ensureWeeklyReview(
   now: Date = new Date(),
 ): Promise<number> {
   let added = 0;
-  for (const lead of await leadSticks(query)) {
+  const leads = await leadSticks(query);
+  await followLead(query, leads, [REVIEW_NAME], wake, now);
+  for (const lead of leads) {
     const next = nextCronDate(REVIEW_CRON, now, timezone);
     const given = await giveRoutine(query, lead, { name: REVIEW_NAME, prompt: REVIEW_PROMPT, cron: REVIEW_CRON, timezone, next, notify: true, leads: true }, wake, now);
     if (given.made) added++;
