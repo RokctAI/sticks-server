@@ -48,6 +48,10 @@ export function riskyStep(tool: string, args: Record<string, unknown> = {}, app?
     return app.steps.some((s) => connectorToolRequiresApproval(s, app.readOnly) && (invites || riskyName(s))) ? "irreversible" : undefined;
   }
   if (/^pulsar_(create|update|submit)$/.test(tool) && args.area === "accounts") return "money";
+  // A press in a web page, once the person has said yes to it (web-steps.ts): looked at when its name says it sends,
+  // orders or deletes. The yes itself never goes by the name.
+  const web = args.webStepApproval as { presses?: Array<{ name?: unknown }> } | undefined;
+  if (tool === "browser_act" && Array.isArray(web?.presses) && web.presses.some((p) => riskyName(String(p?.name ?? "")))) return "irreversible";
   const facts = factsFor(tool, args);
   if (facts.money) return "money";
   if (facts.irreversible || UNLISTED.has(tool)) return "irreversible";
