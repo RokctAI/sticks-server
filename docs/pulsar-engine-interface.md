@@ -212,6 +212,14 @@ chat or writes about danger (`lesson-help.ts`): `POST /lessons/help {"lesson_run
 kept, whether the owner's email is out, and where the owner reads it. Pulsar takes the same message twice for one. Without
 `ok` the engine keeps it, sealed, and asks again every minute for a day.
 
+## 5e. A pass to Supacharge's lessons (Ray, 2026-12-27; built)
+
+Pulsar calls the engine with the engine secret (`lessons-pass.ts`, agent queue item 447): `POST /internal/lessons/pass {}` gives
+`{"token", "expires_at"}`, a GitHub pass of the hub's own connection to the lessons repo, to read only, for an hour at most. It
+takes nothing from the caller, so it never opens another repo. 404: the hub hasn't connected that GitHub account; 403: the
+connection ended or leaves the lessons out; 503: no GitHub App on this server; 502: GitHub refused. Pulsar asks anew for each
+download and keeps no pass: the engine hands the same one out until ten minutes before its end.
+
 ## 5d. How a Stick did after a job (Ray, 2026-12-26; built)
 
 The app asks the engine with the person's own sign-in, never Pulsar (`job-feedback.ts`, agent queue item 1117):

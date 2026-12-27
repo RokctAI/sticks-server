@@ -53,6 +53,11 @@ hour), so nobody pastes a token and no Stick sees one.
 
 In the app that is Home, their photo, Plugins, then GitHub.
 
+## The server's own use: Supacharge's lessons
+
+The hub's connection also lets the server itself read the private lessons repo (Ray 2026-12-27; `lessons-pass.ts`). For that the
+hub, not Supacharge, connects GitHub and gives the App the lessons repo. No other business or Stick reaches it that way.
+
 ## What a Stick can do: a code job
 
 A Stick asks before it works on code (Ray 2026-12-26). `github_list_repos` shows the repos the company gave the App; for

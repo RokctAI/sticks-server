@@ -157,6 +157,7 @@ import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-se
 import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
+import { LessonsPass } from "./lessons-pass.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
@@ -4127,6 +4128,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     )) as { org: string }[];
     return rows[0]?.org;
   };
+  // A short pass to read Supacharge's lessons, for this server's own Pulsar only (lessons-pass.ts, Ray 2026-12-27).
+  const lessonsPass = new LessonsPass(githubConfig, sql, githubFetch);
+  handles.app.post("/internal/lessons/pass", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    try {
+      return c.json(await lessonsPass.get(), 200, { "cache-control": "no-store" });
+    } catch (error) {
+      if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
   // What the app's Plugins screen shows on its GitHub row: whether this server has the App, and whether the signed-in
   // member's company has installed it. Any member of the session's active organization may read it.
   handles.app.get("/internal/github/status", async (c) => {
