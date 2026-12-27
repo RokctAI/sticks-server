@@ -16,6 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { DAYS, type Day, type Hours } from "./duty.js";
+import { OLD_ZONE, reschedule, type Scheduled, SCHEDULED_SQL, type Zone, zoneFor } from "./given-routines.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -304,7 +305,8 @@ export async function collectRoutineOffers(
   query: SqlQuery,
   notes: Pick<StickNotes, "written">,
   hoursOf: (botId: string) => Promise<Hours | null>,
-  timezone: string,
+  /** The clock of the Stick's business, for one without hours of its own such as the chief of staff. */
+  zone: Zone,
   now: Date = new Date(),
 ): Promise<number> {
   await ensureTables(query);
@@ -322,7 +324,7 @@ export async function collectRoutineOffers(
     if (!jobs.length) continue;
     await query(`DELETE FROM sticks_routine_offers WHERE bot_id = $1 AND user_id = $2 AND app = $3 AND decision IS NULL`, [n.botId, of.user_id, of.app]);
     await query(`INSERT INTO sticks_routine_offers (id, bot_id, user_id, app, jobs, timezone, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`, [
-      randomUUID(), n.botId, of.user_id, of.app, JSON.stringify(jobs), hours?.tz ?? timezone, now,
+      randomUUID(), n.botId, of.user_id, of.app, JSON.stringify(jobs), hours?.tz ?? (await zoneFor(zone, n.botId)), now,
     ]);
     made++;
   }
@@ -417,4 +419,29 @@ export async function answerRoutineOffer(
     throw error;
   }
   return { ok: true, started };
+}
+
+/**
+ * Work an owner started from a card before 27 Dec 2026, by a Stick without hours of its own such as the chief of staff, ran
+ * on UTC: the 09:00 on the card was 11:00 in South Africa. It gets the business's clock once, while it is still as the card
+ * said. Returns how many moved.
+ */
+export async function offeredOnOwnClock(query: SqlQuery, zone: Zone, wake: (routineId: string, at: Date) => Promise<unknown>, now: Date = new Date()): Promise<number> {
+  await ensureTables(query);
+  let moved = 0;
+  const offers = (await query(`SELECT id, bot_id, user_id, jobs FROM sticks_routine_offers WHERE timezone = $1 AND decision IS DISTINCT FROM 'not_now'`, [OLD_ZONE])) as Array<Pick<OfferRow, "id" | "bot_id" | "user_id" | "jobs">>;
+  for (const o of offers) {
+    const timezone = await zoneFor(zone, o.bot_id);
+    if (timezone === OLD_ZONE) continue;
+    for (const job of jobsOf(o)) {
+      const rows = (await query(
+        `SELECT ${SCHEDULED_SQL} FROM routines r JOIN sticks_offered_routines s ON s.routine_id = r.id
+          WHERE s.bot_id = $1 AND s.user_id = $2 AND r.name = $3 AND r.crons = $4 AND r.timezone = $5`,
+        [o.bot_id, o.user_id, job.name, [cronOf(job)], OLD_ZONE],
+      )) as Scheduled[];
+      for (const r of rows) if (await reschedule(query, r, { cron: cronOf(job), timezone }, wake, now)) moved++;
+    }
+    await query(`UPDATE sticks_routine_offers SET timezone = $2 WHERE id = $1`, [o.id, timezone]);
+  }
+  return moved;
 }

@@ -184,7 +184,7 @@ describe("what Sticks write to their notes, on a real database (queue item 338)"
       knowledge: async () => () => "",
       accounts: async () => {},
       investors: async () => false,
-      timezone: "Africa/Johannesburg",
+      timezone: async () => "Africa/Johannesburg",
     };
     await save(chief, BOARD_CALLS_PATH, "directors: buy a second truck");
     expect((await boardsPass(deps, new Date(start))).opened).toBe(1);

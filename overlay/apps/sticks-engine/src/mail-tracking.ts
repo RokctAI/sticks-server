@@ -15,6 +15,7 @@
 // - A Stick outside its working hours is woken when they start.
 import { randomBytes } from "node:crypto";
 
+import { type Zone, zoneFor } from "./given-routines.js";
 import { MAIL_LOOKS_TABLE_SQL, MAIL_TRACKING_INDEX_SQL, MAIL_TRACKING_TABLE_SQL } from "./mail-tracking-tables.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
@@ -429,7 +430,7 @@ export const newEmailPrompt = (r: Tracked): string =>
 
 const ENDED = ["completed", "failed", "cancelled"];
 
-async function overdue(deps: TrackingDeps, now: Date, zone: string): Promise<void> {
+async function overdue(deps: TrackingDeps, now: Date, zone: Zone): Promise<void> {
   const { query } = deps;
   const due = await rowsWhere(query, "state = 'waiting' AND until <= $1", [now]);
   // Only an email the Stick sent can have needed no answer. A quote or invoice that is still open does, and so does a
@@ -454,7 +455,7 @@ async function overdue(deps: TrackingDeps, now: Date, zone: string): Promise<voi
     if ((open.get(r.thread_id) ?? 0) >= MOST_CARDS || !(await deps.onDuty(r.bot_id, now))) continue;
     const [at] = (await query(SPACE_OF, [r.bot_id])) as Array<{ space: string }>;
     if (!at) continue;
-    const { text, detail } = askCard(r, zone);
+    const { text, detail } = askCard(r, await zoneFor(zone, r.bot_id));
     const card = await deps.postAsk({ id: r.bot_id, spaceId: at.space, userId: r.user_id, threadId: r.thread_id }, text, detail);
     if (!card) continue;
     await query(`UPDATE sticks_mail_tracking SET state = 'asked', judge_run = NULL, ask_run = $2, ask_message = $3 WHERE id = $1`, [r.id, card.runId, card.messageId]);
@@ -544,7 +545,7 @@ async function clean(deps: TrackingDeps): Promise<void> {
 }
 
 /** One pass of the whole server: look, wake, and see to what had no answer for 30 days. */
-export async function trackingPass(deps: TrackingDeps, now: Date = new Date(), zone = "UTC"): Promise<{ looked: number; woken: number }> {
+export async function trackingPass(deps: TrackingDeps, now: Date = new Date(), zone: Zone = "UTC"): Promise<{ looked: number; woken: number }> {
   const { query } = deps;
   await ensureTracking(query);
   await clean(deps);

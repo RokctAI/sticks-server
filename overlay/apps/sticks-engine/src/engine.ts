@@ -36,17 +36,19 @@ import { boardsPass, meetingCosts } from "./boards.js";
 import { lastResults } from "./last-results.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
-import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, routineOfferBot } from "./routine-offers.js";
+import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, offeredOnOwnClock, openRoutineOffer, routineOfferBot } from "./routine-offers.js";
 import { prismaStickNotes } from "./stick-notes.js";
 import { repairScrambled } from "./stick-notes-repair.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
-import { ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone } from "./lead-stick.js";
+import { ensureMorningBrief, leadSticks, moveInboxWatches } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { businessChiefs } from "./business-chiefs.js";
 import { companyName, ensureSpaceNames } from "./company-name.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
+import { WEEKEND_CHOICES, WeekendBrief } from "./weekend-brief.js";
+import { OLD_ZONE } from "./given-routines.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
@@ -212,7 +214,7 @@ import { watchToolProviders } from "../../../packages/adapters/src/routines/rout
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { HELPER_LOOK_EVERY_MS, HelperWait } from "./helper-wait.js";
 import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
-import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks, spentSince } from "./day-limit.js";
+import { clockOf, DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks, spentSince } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
@@ -505,7 +507,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
 
   // The lead Stick's morning brief (owner's ruling of 27 Nov; lead-stick.ts): added once, re-checked with the
   // defaults pass so a tenant's first Stick gets it soon after it is made.
-  const briefZone = tenantTimezone(env, offset);
+  /** Regular work goes by the clock of the Stick's own business (day-limit.ts). */
+  await ensureDayStops(sql);
+  const clock = (stickId: string) => clockOf(sql, stickId, env);
   const wakeRoutine = (id: string, at: Date) => handles.jobs.enqueue(routineWakeupJob(id, at));
   // Whose apps a Stick may open (asker.ts, agent queue item 393): Pulsar is told who asked, by the name it knows them by.
   const nameFor = (stick: string, userId: string) => pulsarNameFor(sql, stick, userId);
@@ -574,13 +578,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   let gendersSeen = "";
   const ensureBrief = () =>
     Promise.all([
-      ensureMorningBrief(sql, briefZone, wakeRoutine)
+      ensureMorningBrief(sql, clock, wakeRoutine)
         .then(() => syncBriefAudience(sql))
         .catch((error) => logger.error("morning brief setup failed", error)),
       moveInboxWatches(sql).catch((error) => logger.error("inbox watch setup failed", error)),
       // Every company's permanent Market watch, never the hub team's, and its Monday check (market-watch.ts).
       leadSticks(sql)
-        .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
+        .then((leads) => ensureMarketWatchRoutines(sql, leads, clock, wakeRoutine))
         .catch((error) => logger.error("market watch setup failed", error)),
       // Each Stick's own Pulsar account, for Sticks made outside signup such as the hub's (stick-account-ensure.ts).
       (async () => {
@@ -599,8 +603,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (spaces) logger.info("spaces took their company's name", { spaces } as never);
         })
         .catch((error) => logger.error("space names failed", error)),
+      offeredOnOwnClock(sql, clock, wakeRoutine).catch((error) => logger.error("offered work's clock failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
-      ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
+      ensureWeeklyReview(sql, clock, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // Every Stick is a man or a woman, and one we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
       ensureStickGenders(sql)
         .then(({ mended, differ, chance }) => {
@@ -621,7 +626,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         .catch((error) => logger.error("v2 looks failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
       // One after the other: both rewrite a Stick's instructions.
-      ensurePersonalizeOffer(sql, briefZone, wakeRoutine)
+      ensurePersonalizeOffer(sql, clock, wakeRoutine)
         .catch((error) => logger.error("personalise offer failed", error))
         // Only the chief of staff and HR Sticks make new Sticks (hiring.ts).
         .then(() => ensureHiringRule(sql))
@@ -1370,7 +1375,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
     const signals = signalsFrom(await c.req.json().catch(() => ({})));
     if (!signals.length) return c.json({ error: "no signals" }, 400);
-    const run = await wakeReliabilityEngineer(sql, signals, briefZone, wakeRoutine);
+    const run = await wakeReliabilityEngineer(sql, signals, OLD_ZONE, wakeRoutine);
     return c.json({ woken: run !== undefined, run: run ?? null });
   });
   // How often Sticks put themselves right, and at what (corrections.ts). `words=1` adds the kept words of the platform
@@ -1594,7 +1599,30 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     atWork = async (botId, at) => dutyState(await duty.get(botId), at).on_duty;
     const overtimeStore = new OvertimeStore(sql);
     await overtimeStore.ensure();
-    routineGates.push(async (routine, at) => dutyState(await duty.get(routine.botId), at).on_duty);
+    // The morning brief and the weekend (weekend-brief.ts): the owner is asked on Friday, and a no skips it. It is the one
+    // thing a Stick does outside its working hours by itself.
+    const weekendCards = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+    const weekendSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks weekend brief", fn);
+    const weekendBrief = new WeekendBrief({
+      query: sql,
+      postAsk: (stick, text, detail, actions, task) => weekendSys(() => weekendCards.postAsk(stick, text, detail, undefined, { actions, task })),
+      closeAsk: (a) => weekendSys(() => weekendCards.closeAsk(a)),
+      owns: async (stick, userId) => {
+        const [at] = (await sql(`SELECT "organizationId" AS org FROM spaces WHERE id = $1`, [stick.spaceId])) as Array<{ org: string }>;
+        return stick.userId === userId || (at !== undefined && (await ownerName(sql, at.org, userId)) !== undefined);
+      },
+    });
+    await weekendBrief.ensure();
+    askAnswerHooks.push((input) => weekendBrief.answer(input));
+    sticksRunNotes.push((r) => weekendBrief.note(r));
+    runFinishedHooks.push((e) => weekendBrief.afterRun(e));
+    const weekendLook = once(() => weekendBrief.pass().catch((error) => logger.error("weekend brief look failed", error)));
+    setInterval(() => void weekendLook(), 60_000).unref();
+    routineGates.push(async (routine, at) => {
+      const { on_duty, state } = dutyState(await duty.get(routine.botId), at);
+      return on_duty || (state === "resting" && (await weekendBrief.isBrief(routine.id)));
+    });
+    routineGates.push(weekendBrief.gate);
     // A routine that comes round often skips its tick while the Stick is still busy, so ticks don't pile up behind a
     // long run or after an outage (queue item 87, routine-busy-skip.ts). Pushed last: asked only when the other gates allow.
     // Each skip is logged and counted per day, Stick and routine for the reliability report (queue item 101).
@@ -1638,7 +1666,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...dutyState(d, new Date()) });
     });
     handles.app.post("/internal/duty", async (c) => {
-      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; company_hours?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; company_hours?: unknown; weekend_brief?: unknown };
       const bot = await botOf(body.stick_id, body.thread_id);
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
       if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
@@ -1647,9 +1675,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (!(await mayKeepCompanyHours(c, bot))) return c.json({ error: "only the chief of staff or the business's owner sets the company's hours" }, 403);
           await duty.setCompanyHours(bot.org, body.company_hours === null ? null : parseHours(body.company_hours), "owner");
         }
+        const choice = body.weekend_brief === undefined ? undefined : WEEKEND_CHOICES.find((x) => x === body.weekend_brief);
+        if (body.weekend_brief !== undefined && !choice) throw new DutyError(`weekend_brief must be one of ${WEEKEND_CHOICES.join(", ")}`);
+        const weekend = choice && (await weekendBrief.say(bot.id, choice));
+        if (weekend && "error" in weekend) throw new DutyError(weekend.error);
         const state = await applyDutyChange(duty, bot.id, body, new Date());
         const d = await duty.get(bot.id);
-        return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...state });
+        return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...state, ...(weekend ? { weekend_brief: weekend } : {}) });
       } catch (error) {
         if (error instanceof DutyError) return c.json({ error: error.message }, 400);
         throw error;
@@ -1805,7 +1837,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     await helperWait.ensure();
     // The day limit of a Stick that keeps working by itself (day-limit.ts, agent queue item 754): what it spent today
     // is counted, at the limit it asks its owner on a card, and a run of its own that passes it is told to stop.
-    await ensureDayStops(sql);
     const limitCards = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
     const dayLimit = new DayLimit({
       query: sql,
@@ -3087,7 +3118,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
               });
               return res.ok && ((await res.json()) as { message?: { open?: unknown } }).message?.open === true;
             },
-            timezone: tenantTimezone(env, offset),
+            timezone: clock,
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
         const offersOnce = once(() => collectOffers(sql, stickNotes).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
@@ -3113,7 +3144,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
         const rhythm = () =>
           leadSticks(sql)
-            .then((leads) => syncRhythm(sql, leads, people, onboarding, tenantTimezone(env, offset), (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
+            .then((leads) => syncRhythm(sql, leads, people, onboarding, clock, (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
             .catch((error) => logger.error("meeting rhythm failed", error));
         const rhythmOnce = once(rhythm);
         setTimeout(() => void rhythmOnce(), 120_000).unref();
@@ -3179,7 +3210,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const cards = once(() =>
           duties
             .ensure()
-            .then(() => collectRoutineOffers(sql, stickNotes, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
+            .then(() => collectRoutineOffers(sql, stickNotes, async (bot) => (await duties.get(bot)).hours, clock))
             .catch((error) => logger.error("regular work offers failed", error)),
         );
         setInterval(() => void cards(), 60_000).unref();
@@ -3437,7 +3468,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           query: sql,
           leads: () => leadSticks(sql),
           connected: async (stick, userId, app) => (await mailbox(stick, userId, app))?.connected,
-          timezone: briefZone,
+          timezone: clock,
           wake: wakeRoutine,
           closeAsk: (a) => checkSys(() => store.closeAsk(a)),
         };
@@ -3525,13 +3556,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
         tracking = deps;
         askAnswerHooks.push((input) => answerWaitCard(deps, input));
-        const look = once(() => trackingPass(deps, new Date(), briefZone).then(() => undefined, (error) => logger.error("mail tracking pass failed", error)));
+        const look = once(() => trackingPass(deps, new Date(), clock).then(() => undefined, (error) => logger.error("mail tracking pass failed", error)));
         setTimeout(() => void look(), 90_000).unref();
         setInterval(() => void look(), MAIL_LOOK_EVERY_MS).unref();
         // A look now instead of within five minutes, for whoever keeps this server.
         handles.app.post(`${TRACKING_PATH}/look`, async (c) => {
           if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-          return c.json(await trackingPass(deps, new Date(), briefZone));
+          return c.json(await trackingPass(deps, new Date(), clock));
         });
         // What the Sticks wait for in this person's own mailbox, and taking one off (the app's page of that mailbox).
         handles.app.get(TRACKING_PATH, async (c) => {

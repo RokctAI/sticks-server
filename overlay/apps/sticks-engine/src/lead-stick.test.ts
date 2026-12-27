@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { boardCallRule } from "./boards.js";
 import { fakeGivenRoutines } from "./given-routines-fake.js";
-import { BRIEF_CRON, BRIEF_NAME, briefPrompt, ensureMorningBrief, tenantTimezone } from "./lead-stick.js";
+import { BRIEF_CRON, BRIEF_NAME, briefPrompt, ensureMorningBrief } from "./lead-stick.js";
 
 /** A fake SQL: the bots and routines tables as arrays, answering only the queries lead-stick.ts sends. */
 function fakeDb(
@@ -44,7 +44,7 @@ const team = [
 ];
 
 describe("lead Stick morning brief (owner's ruling 27 Nov: the top Stick is proactive)", () => {
-  it("the Stick created first gets a weekday 07:30 brief, and its first wake is queued", async () => {
+  it("the Stick created first gets a brief at 07:30 every day, and its first wake is queued", async () => {
     const db = fakeDb(team);
     const woken: Array<[string, Date]> = [];
     const now = new Date("2026-11-27T04:00:00Z"); // Friday 06:00 in Johannesburg
@@ -53,6 +53,7 @@ describe("lead Stick morning brief (owner's ruling 27 Nov: the top Stick is proa
     expect(row[2]).toBe("kabelo");
     expect(row[4]).toBe(BRIEF_NAME);
     expect(row[6]).toEqual([BRIEF_CRON]);
+    expect(BRIEF_CRON).toBe("30 7 * * *");
     expect((row[8] as Date).toISOString()).toBe("2026-11-27T05:30:00.000Z");
     expect(woken).toEqual([[row[0], row[8]]]);
   });
@@ -96,14 +97,6 @@ describe("lead Stick morning brief (owner's ruling 27 Nov: the top Stick is proa
   it("no Sticks yet: nothing is added", async () => {
     const db = fakeDb([]);
     expect(await ensureMorningBrief(db.query, "UTC", async () => {})).toBe(0);
-  });
-
-  it("the zone comes from STICKS_TIMEZONE, else the whole-hour offset", () => {
-    expect(tenantTimezone({ STICKS_TIMEZONE: "Africa/Johannesburg" }, 0)).toBe("Africa/Johannesburg");
-    expect(tenantTimezone({}, 120)).toBe("Etc/GMT-2");
-    expect(tenantTimezone({}, -300)).toBe("Etc/GMT+5");
-    expect(tenantTimezone({}, 330)).toBe("UTC");
-    expect(tenantTimezone({}, 0)).toBe("UTC");
   });
 });
 
