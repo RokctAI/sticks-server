@@ -8,8 +8,12 @@ import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
+import { giveRoutine, goOn, type Stopped } from "./given-routines.js";
+import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
 import { hubTeamSpace } from "./hub-team.js";
+import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 import { ensureStickSetup } from "./stick-setup.js";
 import { namedStick, renameRoleNamedStick } from "./stick-names.js";
 
@@ -71,9 +75,49 @@ export async function ensureMarketWatch(query: SqlQuery, lead: Lead, now: Date =
 }
 
 /**
- * Every company with a chief of staff gets its Market watch and the weekly check once. The hub team's space is no company:
- * it gets none, and one it had from before is not touched, so once archived it stays archived. A routine that exists
- * (even paused) is left alone. Returns how many routines were added.
+ * A business that is still signing up has nobody who leads it, and gets no regular work until that is finished (agent
+ * queue item 1153, business-chiefs.ts). One from before this has some already: that rests, on the Stick of the sign-up
+ * chat and on its Market watch, and goes on with the same routines once the sign-up is finished. The first Stick's goes on
+ * when it leads (given-routines.ts followLead), the market check here.
+ */
+async function restSignUps(query: SqlQuery, leads: Lead[], wake: (routineId: string, at: Date) => Promise<unknown>, now: Date): Promise<void> {
+  await ensureTable(query, GIVEN_ROUTINES_TABLE_SQL);
+  const signingUp = (await query(
+    `SELECT b.id FROM bots b
+      WHERE b."archivedAt" IS NULL AND NOT (b."spaceId" = ANY($1))
+        AND (starts_with(b."spawnKey", '${ONBOARDING_SPAWN_KEY}') OR starts_with(b."spawnKey", '${MARKET_WATCH_SPAWN_PREFIX}'))
+        AND EXISTS (SELECT 1 FROM bots s WHERE s."spaceId" = b."spaceId" AND s."archivedAt" IS NULL AND starts_with(s."spawnKey", '${ONBOARDING_SPAWN_KEY}'))`,
+    [leads.map((l) => l.spaceId)],
+  )) as Array<{ id: string }>;
+  const ids = signingUp.map((s) => s.id);
+  if (ids.length) {
+    // Nobody talks to these two but the sign-up chat, which sets up nothing for later: all they have came from the engine.
+    await query(
+      `INSERT INTO sticks_given_routines (bot_id, name, routine_id) SELECT DISTINCT ON ("botId", name) "botId", name, id FROM routines
+        WHERE "botId" = ANY($1) ORDER BY "botId", name, "createdAt" ON CONFLICT DO NOTHING`,
+      [ids],
+    );
+    await query(
+      `WITH stopped AS (
+         UPDATE routines r SET active = false, "nextRunAt" = NULL, "updatedAt" = $2 FROM sticks_given_routines g
+          WHERE g.bot_id = ANY($1) AND r.id = g.routine_id AND r."botId" = g.bot_id AND r.active RETURNING r.id)
+       UPDATE sticks_given_routines SET stood_down = true WHERE routine_id IN (SELECT id FROM stopped)`,
+      [ids, now],
+    );
+  }
+  const back = await query(
+    `SELECT r.id, r.active, r.crons, r.timezone FROM sticks_given_routines g JOIN routines r ON r.id = g.routine_id AND r."botId" = g.bot_id
+       JOIN bots b ON b.id = g.bot_id
+      WHERE g.stood_down AND starts_with(b."spawnKey", '${MARKET_WATCH_SPAWN_PREFIX}') AND NOT (g.bot_id = ANY($1))`,
+    [ids],
+  );
+  await goOn(query, back as Stopped[], wake, now);
+}
+
+/**
+ * Every company with a chief of staff gets its Market watch and, once ever (given-routines.ts), the weekly check. The hub
+ * team's space is no company: it gets none, and one it had from before is not touched, so once archived it stays archived.
+ * A check the owner paused, renamed or deleted stays that way. Returns how many checks were added.
  */
 export async function ensureMarketWatchRoutines(
   query: SqlQuery,
@@ -82,22 +126,15 @@ export async function ensureMarketWatchRoutines(
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
 ): Promise<number> {
+  await restSignUps(query, leads, wake, now);
   const hub = await hubTeamSpace(query);
   let added = 0;
   for (const lead of leads) {
     if (lead.spaceId === hub) continue;
     const id = await ensureMarketWatch(query, lead, now);
-    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [id, MARKET_WATCH_ROUTINE])) as unknown[];
-    if (existing.length) continue;
     const next = nextCronDate(MARKET_WATCH_CRON, now, timezone);
-    const rid = randomUUID();
-    await query(
-      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, false, $9, $10, $10)`,
-      [rid, lead.spaceId, id, lead.userId, MARKET_WATCH_ROUTINE, MARKET_WATCH_PROMPT, [MARKET_WATCH_CRON], timezone, next, now],
-    );
-    await wake(rid, next);
-    added++;
+    const check = { name: MARKET_WATCH_ROUTINE, prompt: MARKET_WATCH_PROMPT, cron: MARKET_WATCH_CRON, timezone, next, notify: false, leads: false };
+    if ((await giveRoutine(query, { id, spaceId: lead.spaceId, userId: lead.userId }, check, wake, now)).made) added++;
   }
   return added;
 }

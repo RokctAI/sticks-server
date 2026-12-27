@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { DutyStore } from "./duty.js";
@@ -83,6 +83,7 @@ describe("the weekly briefing on a real database", () => {
   };
 
   beforeAll(async () => {
+    vi.stubEnv("HUB_ADMIN_EMAIL", RAY); // Pulsar names him "Administrator" in the hub and this email everywhere else
     pulsar = createServer((req, res) => {
       let raw = "";
       req.on("data", (c) => (raw += c));
@@ -118,7 +119,7 @@ describe("the weekly briefing on a real database", () => {
       await registerTenant(handles.sql, { tenant, site: site(tenant), company: tenant, publicKey: publicRaw });
       await setTenantPulsar(handles.sql, tenant, pulsarUrl);
     }
-    const [atHub, atGlobex, someone] = [await signIn("hub", RAY), await signIn("globex", RAY), await signIn("initech", "gia@initech.co")];
+    const [atHub, atGlobex, someone] = [await signIn("hub", "Administrator"), await signIn("globex", RAY), await signIn("initech", "gia@initech.co")];
     const [org] = (await handles.sql(`SELECT org_id FROM sticks_tenants WHERE tenant = 'hub'`)) as Array<{ org_id: string }>;
     const senior = await ensureSeniorChiefOfStaff(handles.sql, await ensureHubTeamSpace(handles.sql, org!.org_id, atHub.userId), atHub.userId);
     sticks.senior = senior.id;
@@ -142,6 +143,7 @@ describe("the weekly briefing on a real database", () => {
   }, 900_000);
 
   afterAll(async () => {
+    vi.unstubAllEnvs();
     await handles?.stop();
     await pg?.stop();
     await new Promise((done) => pulsar.close(done));

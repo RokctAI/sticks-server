@@ -295,6 +295,13 @@ export const waitsForOwner = async (query: SqlQuery, stick: string): Promise<boo
 /** What the Stick may open now: the owner's yes, as far as its job (or, with no known job, its work) still needs it. */
 const openNow = (r: AccessRow): Access => meet(r.granted, jobAccess(r) ?? join(r.wanted, r.granted));
 
+/** Whether the owner lets this Stick look at this record type now. Only looks: it notes nothing and asks nobody. */
+export async function maySee(query: SqlQuery, stick: string, doctype: string): Promise<boolean> {
+  const group = groupOf(doctype);
+  const row = group ? (await newSticks(query, stick))[0] : undefined;
+  return !row || rank(openNow(row)[group!]) >= RANK.look;
+}
+
 export type Verdict = { ok: true } | { ok: false; message: string };
 
 /** Whether a Stick may use this record type for this operation, before Pulsar is asked. Notes what it still needs. */
@@ -317,12 +324,15 @@ export async function mayOpen(query: SqlQuery, stick: string, doctype: string, o
   return { ok: false, message: refusals.waiting(group) };
 }
 
+/** The person the sign-up conversation ran as (onboarding-sessions.ts). The Sticks it leaves a business stay under it. */
+export const isSignUpStandIn = (userId: string): boolean => userId.startsWith("onboarding-");
+
 /** The person's name in Pulsar when they own the Stick's business. With no owner on record its admins count as such. */
 export async function ownerName(query: SqlQuery, org: string, userId: string): Promise<string | undefined> {
   const rows = (await query(`SELECT "userId", role FROM member WHERE "organizationId" = $1`, [org])) as Array<{ userId: string; role: string | null }>;
   const owns = (role: string | null) => (role ?? "").split(",").some((r) => r.trim() === "owner");
   // The sign-up conversation runs as a person of its own (onboarding-sessions.ts), who owns nothing afterwards.
-  const people = rows.filter((r) => !r.userId.startsWith("onboarding-"));
+  const people = rows.filter((r) => !isSignUpStandIn(r.userId));
   const me = people.find((r) => r.userId === userId);
   if (!me) return undefined;
   if (owns(me.role) || (!people.some((r) => owns(r.role)) && holdsOrgAdminRole(me.role))) return pulsarNameOf(userId);

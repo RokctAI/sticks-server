@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { fakeGivenRoutines } from "./given-routines-fake.js";
 import { ensureWeeklyReview, REVIEW_CRON, REVIEW_NAME, REVIEW_PROMPT } from "./weekly-review.js";
 
-function fakeDb(routines: Array<{ id?: string; botId: string; name: string }> = []) {
+function fakeDb(routines: Array<{ id: string; botId: string; name: string }> = []) {
   const inserted: unknown[][] = [];
+  const given = fakeGivenRoutines();
   const query = async (text: string, values: unknown[] = []) => {
+    const known = given(text, values);
+    if (known) return known;
     if (text.includes("FROM bots")) return [{ id: "kabelo", spaceId: "s1", userId: "u1" }];
     if (text.includes("UPDATE routines")) return [];
     if (text.includes("FROM routines")) return routines.filter((r) => r.botId === values[0] && r.name === values[1]);
     if (text.includes("INSERT INTO routines")) {
       inserted.push(values);
-      return [];
+      return [{ id: values[0] }];
     }
     throw new Error(`unexpected query: ${text}`);
   };
@@ -31,7 +35,7 @@ describe("weekly review (Ray 2026-12-11)", () => {
   });
 
   it("leaves a Stick that has it, active or paused, alone", async () => {
-    const db = fakeDb([{ botId: "kabelo", name: REVIEW_NAME }]);
+    const db = fakeDb([{ id: "r1", botId: "kabelo", name: REVIEW_NAME }]);
     expect(await ensureWeeklyReview(db.query, "UTC", async () => {})).toBe(0);
   });
 
@@ -39,7 +43,7 @@ describe("weekly review (Ray 2026-12-11)", () => {
     const db = fakeDb([{ id: "r1", botId: "kabelo", name: REVIEW_NAME }]);
     const updates: unknown[][] = [];
     const query = async (text: string, values: unknown[] = []) => {
-      if (text.includes("UPDATE routines")) updates.push([text, ...values]);
+      if (text.startsWith("UPDATE routines")) updates.push([text, ...values]);
       return db.query(text, values);
     };
     expect(await ensureWeeklyReview(query, "UTC", async () => {})).toBe(0);

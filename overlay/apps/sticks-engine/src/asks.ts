@@ -4,7 +4,8 @@
 // for (new instructions, regular work). The answers go where they always went: threads.answer and the offers' own routes.
 // Built by Claude Duet, 2026-12-23.
 //
-// Who sees what: a question only the person its run belongs to; an offer only the business's owner, who alone may answer it.
+// Who sees what: a question only the person its run belongs to; an offer only the business's owner, who alone may answer it; one of regular
+// work only the owner whose app it is about.
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type Block, waitingRows } from "./home.js";
 import { type InstructionOffer, openOffers } from "./instruction-offers.js";
@@ -28,7 +29,7 @@ export async function openAsks(
   const [rows, instructions, routines] = await Promise.all([
     asSystem(() => waitingRows(prisma, who.userId)),
     who.offersOf ? openOffers(query, who.offersOf) : [],
-    who.offersOf ? openRoutineOffers(query, who.offersOf, label) : [],
+    who.offersOf ? openRoutineOffers(query, who.offersOf, who.userId, label) : [],
   ]);
   return {
     asks: rows.map((r) => ({

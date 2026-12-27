@@ -269,20 +269,20 @@ describe("a pupil signed in to a live lesson (lesson-host.ts)", () => {
 });
 
 describe("hub owner's sign-in and the hub team space (hub-team.ts)", () => {
-  const hubToken = (site: string, nonce: string) => {
-    const envelope = signEnvelope({ tenant: "hub", user: "Administrator", role: "Sticks Owner", exp: NOW.getTime() / 1000 + 300 }, {
+  const hubToken = (site: string, nonce: string, user: string) => {
+    const envelope = signEnvelope({ tenant: "hub", user, role: "Sticks Owner", exp: NOW.getTime() / 1000 + 300 }, {
       privateKey: privateKeyFromRawBase64(privateRaw), sender: { kind: "site", id: site }, nowSeconds: NOW.getTime() / 1000, nonce,
     });
     return `Bearer ${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
   };
-  const signIn = async (on: boolean, site: string, nonce: string) => {
+  const signIn = async (on: boolean, site: string, nonce: string, user = "Administrator") => {
     await registerTenant(async () => [] as unknown[], { tenant: "hub", site, company: "Hub", publicKey: publicRaw });
     const db = fakeDb();
     const f = pulsarFront(inner, {
       query: db.query, authSecret: SECRET, publicKey: () => undefined, sender: SENDER, tenant: TENANT, now: () => NOW,
       env: on ? { STICKS_HUB_TEAM_SPACE: "1" } : {},
     });
-    expect((await f.fetch(post(SIGN_IN_PATH, { authorization: hubToken(site, nonce) }), env)).status).toBe(200);
+    expect((await f.fetch(post(SIGN_IN_PATH, { authorization: hubToken(site, nonce, user) }), env)).status).toBe(200);
     return db.calls;
   };
 
@@ -293,6 +293,12 @@ describe("hub owner's sign-in and the hub team space (hub-team.ts)", () => {
     const on = await signIn(true, "hub-on.usesticks.com", "h2");
     expect(on.find((c) => c.sql.includes("INSERT INTO spaces"))?.values).toContain("Sticks hub");
     expect(on.some((c) => c.sql.includes("INSERT INTO bots") && c.values.includes("sticks-hub-senior-chief-of-staff"))).toBe(true);
+  });
+
+  it("another owner of the platform's business signs in without the hub's Sticks or its space (agent queue item 385)", async () => {
+    const calls = await signIn(true, "hub-second.usesticks.com", "h3", "second@example.com");
+    expect(calls.some((c) => c.sql.includes("INSERT INTO session"))).toBe(true);
+    expect(calls.some((c) => c.sql.includes("INSERT INTO bots") || c.sql.includes("sticks_hub_team_space"))).toBe(false);
   });
 });
 

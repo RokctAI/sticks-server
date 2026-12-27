@@ -1,8 +1,8 @@
 // The lead Stick's morning brief (owner's ruling of 27 Nov: "the highest role is the one that need to be
-// proactive ... not every time a user will create a secretary"). The lead Stick is the top of the team: the
-// Stick that reports to the owner. Reporting lines are not in the engine yet (docs/reporting-lines-and-templates.md),
-// so until they are, every Stick reports to the owner and the lead is the one created first in its tenant's space (owner's ruling:
-// "first created leads"). When reporting lines land, leadSticks() narrows to Sticks with no manager.
+// proactive ... not every time a user will create a secretary"). The lead Stick is the top of the team: its chief of
+// staff, or, where there is none, the first Stick that somebody made ("first created leads"). A Stick that the platform
+// made for another job never leads, and neither does that of a sign-up chat that isn't finished, so a space can be without
+// a lead, and then it gets no brief (business-chiefs.ts).
 //
 // The brief is an ordinary upstream routine on the lead Stick: weekday mornings, in the tenant's zone, posting to
 // the owner. Its prompt tells the Stick to stay short, to ask before anything leaves (Sticks ask, never take),
@@ -10,14 +10,15 @@
 // Stick is off duty. Nothing here polls: it runs with the 15-minute defaults pass in engine.ts, after the boot pass.
 
 import { boardCallRule } from "./boards.js";
-import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
+import { leadAmong, type Rank } from "./business-chiefs.js";
+import { followLead, giveRoutine } from "./given-routines.js";
 import { hubTeamSpace } from "./hub-team.js";
 import type { App } from "./mail-tracking.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
-/** The routine's name; also how we find it again, so the owner may rename it to stop us re-adding it. */
+/** The name the brief is given under; the owner may give it another one (given-routines.ts). */
 export const BRIEF_NAME = "Morning brief";
 /** Weekdays, 07:30 local. */
 export const BRIEF_CRON = "30 7 * * 1-5";
@@ -79,19 +80,29 @@ export function tenantTimezone(env: NodeJS.ProcessEnv, offsetMinutes: number): s
 }
 
 /**
- * The lead Stick of each space: the active Stick created first there. The engine serves many tenants in one
- * process (tenants.ts: one organization and default space per tenant), so the lead is picked per space.
+ * The lead Stick of each space that has one (leadAmong). The engine serves many tenants in one process (tenants.ts: one
+ * organization and default space per tenant), so the lead is picked per space.
  */
 export async function leadSticks(query: SqlQuery): Promise<Array<{ id: string; spaceId: string; userId: string }>> {
-  return (await query(
-    `SELECT DISTINCT ON ("spaceId") id, "spaceId", "userId" FROM bots WHERE "archivedAt" IS NULL ORDER BY "spaceId", "createdAt" ASC, id ASC`,
+  const rows = (await query(
+    `SELECT id, "spaceId", "userId", "spawnKey", description, "parentBotId" FROM bots WHERE "archivedAt" IS NULL ORDER BY "createdAt" ASC, id ASC`,
     [],
-  )) as Array<{ id: string; spaceId: string; userId: string }>;
+  )) as Array<{ id: string; spaceId: string; userId: string } & Rank>;
+  const bySpace = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const team = bySpace.get(r.spaceId);
+    if (team) team.push(r);
+    else bySpace.set(r.spaceId, [r]);
+  }
+  return [...bySpace.values()].flatMap((team) => {
+    const lead = leadAmong(team);
+    return lead ? [{ id: lead.id, spaceId: lead.spaceId, userId: lead.userId }] : [];
+  });
 }
 
 /**
- * Gives each space's lead Stick its morning brief once. Returns how many routines were added. A Stick that already has a
- * routine of that name (active or paused by the owner) is left alone, so turning it off sticks.
+ * Gives each space's lead Stick its morning brief, once ever (given-routines.ts). Returns how many were added. One the
+ * owner paused, renamed or deleted stays that way.
  */
 export async function ensureMorningBrief(
   query: SqlQuery,
@@ -102,31 +113,22 @@ export async function ensureMorningBrief(
 ): Promise<number> {
   let added = 0;
   const hub = await hubTeamSpace(query);
-  for (const lead of await leadSticks(query)) {
+  const leads = await leadSticks(query);
+  await followLead(query, leads, [BRIEF_NAME], wake, now);
+  for (const lead of leads) {
     const prompt = briefPrompt(audience, lead.spaceId !== hub);
-    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as Array<{ id: string }>;
-    if (existing.length) {
-      // An unedited owner brief gets the current wording (the old one reported tender cards, which the platform posts
-      // itself now); one the owner edited is left alone.
-      if (audience === "owner") {
-        await query(
-          `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%'
-             AND prompt LIKE '%End with one line on what you will keep watching.%'`,
-          [existing[0]!.id, prompt],
-        );
-      }
-      continue;
-    }
     const next = nextCronDate(BRIEF_CRON, now, timezone);
-    const id = randomUUID();
-    await query(
-      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-      [id, lead.spaceId, lead.id, lead.userId, BRIEF_NAME, prompt, [BRIEF_CRON], timezone, next, now],
-    );
-    // Same as upstream's routine create: queue its first wake-up, so it runs without waiting for a restart.
-    await wake(id, next);
-    added++;
+    const given = await giveRoutine(query, lead, { name: BRIEF_NAME, prompt, cron: BRIEF_CRON, timezone, next, notify: true, leads: true }, wake, now);
+    if (given.made) added++;
+    // An unedited owner brief gets the current wording (the old one reported tender cards, which the platform posts
+    // itself now); one the owner edited is left alone.
+    else if (given.id && audience === "owner") {
+      await query(
+        `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%'
+           AND prompt LIKE '%End with one line on what you will keep watching.%'`,
+        [given.id, prompt],
+      );
+    }
   }
   return added;
 }

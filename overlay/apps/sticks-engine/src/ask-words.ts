@@ -1,0 +1,522 @@
+// What a Stick's question is about, in plain words (agent queue item 759). Built by Claude Duet, 2026-12-23.
+//
+// When a step needs the person's yes, upstream writes "Allow Pulsar submit?" and puts the rest under it. The Sticks app
+// draws the question and never the lines under it, so an owner said yes without seeing which invoice. Here the question
+// itself says what the step does, to what, for whom and for how much, with everything that goes out under it in the same
+// text (patch 0094 puts it on the card). No tool names. Works with every app version, because it is only the question.
+//
+//   - First line: the question, short, the facts first. A phone's widget shows only that.
+//   - Then every value of the step that the first line leaves out, whole.
+//   - A record is read first (`look`), so an invoice shows its customer and its amount as Pulsar has them. Nothing is
+//     added up here (Ray 2026-11-21).
+//   - Where this can't say what the step is for, the question says so, and offers no yes if the step sends, pays,
+//     deletes or submits.
+import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
+
+export type Args = Record<string, unknown>;
+export type Asked = {
+  tool: string;
+  args: Args;
+  /** Upstream's own question and the lines under it, for a step this file has no sentence for. */
+  text: string;
+  detail: string;
+  /** Why this step was held for a yes, where a reviewer said so. */
+  reason: string;
+  stick: string;
+  thread: string;
+  run: string;
+};
+/**
+ * `about`: what the answer was for, on one line, for the card that stays in the chat once the person picked (Ray
+ * 2026-12-23: as an answered opportunity shows). `action`: the step alone, for a phone's notification, which names
+ * nobody. `yes`: whether the card may offer one.
+ */
+export type AskWords = { text: string; about: string; action: string; yes: boolean; rule?: RuleOffer; labels?: { allow: string; deny: string } };
+/** A rule a Stick offers: `change` is ask, allow, block or remove; `kind` and `value` are the approval rule's own. */
+export type RuleOffer = { change: string; kind: string; value: string };
+/** Reads with one of the Stick's own reading tools; undefined when it can't. */
+export type Look = (tool: string, args: Args) => Promise<unknown>;
+
+/** More than this can't be read on a card. What is cut is said, and then there is no yes to a step that sends, pays, deletes or submits. */
+export const MAX_ASK = 6_000;
+/** The owner reads every answer before the plan is made from them; plan-answers.ts takes no more than fits. */
+const MAX_PLAN = 12_000;
+const MAX_ABOUT = 240;
+const LOOK_MS = 8_000;
+
+const isMap = (v: unknown): v is Args => !!v && typeof v === "object" && !Array.isArray(v);
+/** A value on one line: a line break in it can't make up a line of its own. */
+const one = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v).replace(/\s+/g, " ").trim() : "");
+const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(one).filter(Boolean) : one(v) ? one(v).split(/\s*[,;]\s*/).filter(Boolean) : []);
+const quoted = (v: unknown) => `“${one(v)}”`;
+const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? "" : "s"}`;
+const LABELS: Record<string, string> = { doctype: "Kind of record", name: "Name", uid: "Number", uids: "Numbers", ids: "Numbers" };
+const label = (key: string) => {
+  if (Object.hasOwn(LABELS, key)) return LABELS[key]!;
+  const s = key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[\s_.-]+/g, " ").trim().toLowerCase();
+  return s.charAt(0).toUpperCase() + s.slice(1);
+};
+const people = (names: string[]) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+/** An amount as the record has it. A plain number without a currency stays a plain number. */
+export function money(value: unknown, currency: unknown): string {
+  const n = typeof value === "number" ? value : typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return one(value);
+  const [whole, cents] = Math.abs(n).toFixed(2).split(".");
+  const shown = `${whole!.replace(/\B(?=(\d{3})+$)/g, ",")}.${cents}`;
+  const c = one(currency);
+  return `${n < 0 ? "-" : ""}${c === "ZAR" ? "R" : c ? `${c} ` : ""}${shown}`;
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** A date or a time as it was written: never moved to another time zone. */
+export function when(value: unknown): string {
+  const s = one(value);
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})?)?$/.exec(s);
+  if (!m || !MONTHS[Number(m[2]) - 1]) return s;
+  const day = `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}`;
+  return m[4] ? `${day} at ${m[4]}${m[5] === "Z" ? " (UTC)" : ""}` : day;
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}.*)?$/;
+function value(v: unknown): string {
+  if (v === null || v === undefined || v === "") return "(empty)";
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  if (typeof v === "string") return DATE.test(v.trim()) ? when(v) : v.trim();
+  if (typeof v === "number") return String(v);
+  if (Array.isArray(v)) return v.every((x) => !x || typeof x !== "object") ? v.map(value).join(", ") : `\n${v.map((x) => `- ${isMap(x) ? row(x) : value(x)}`).join("\n")}`;
+  return row(v as Args);
+}
+const row = (r: Args) =>
+  Object.entries(r)
+    .filter(([k]) => k !== "doctype")
+    .map(([k, v]) => `${label(k)} ${Array.isArray(v) || isMap(v) ? JSON.stringify(v) : value(v)}`)
+    .join(", ");
+/** Every value as a line of its own. */
+const lines = (values: Args, but: readonly string[] = []) =>
+  Object.entries(values)
+    .filter(([k, v]) => !but.includes(k) && v !== undefined)
+    .map(([k, v]) => `${label(k)}: ${value(v)}`);
+
+type Said = {
+  /** The question. */
+  ask: string;
+  action: string;
+  /** What goes under it. */
+  more?: string[];
+  /** Set when the question can't say what the step is for: what isn't known. */
+  unknown?: string;
+  /** It sends, pays, deletes or submits. */
+  risky?: boolean;
+  /** Where more than MAX_ASK must be read before a yes. */
+  max?: number;
+};
+type Say = (args: Args, look: Look) => Promise<Said> | Said;
+
+const need = (args: Args, ...keys: string[]) => keys.filter((k) => !one(args[k]) && !(args[k] && typeof args[k] === "object" && Object.keys(args[k] as object).length)).map(label);
+/** A step whose sentence needs these values; without them there is none. */
+function with_(keys: string[], action: string, say: (args: Args, look: Look) => Promise<Omit<Said, "action">> | Omit<Said, "action">): Say {
+  return async (args, look) => {
+    const missing = need(args, ...keys);
+    if (missing.length) return { ask: "", action, unknown: `the ${missing.map((m) => m.toLowerCase()).join(" and the ")}` };
+    return { action, ...(await say(args, look)) };
+  };
+}
+
+/** Finds a map that has one of `keys` in what a reading tool gave back, however deep it is wrapped. */
+function holding(v: unknown, keys: string[], depth = 0): Args | undefined {
+  if (!v || typeof v !== "object" || depth > 4) return undefined;
+  if (isMap(v) && keys.some((k) => v[k] !== undefined && v[k] !== null)) return v;
+  for (const x of Object.values(v)) {
+    const hit = holding(x, keys, depth + 1);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+/** The name that belongs to an id in a list a reading tool gave back. */
+export function named(v: unknown, id: string, depth = 0): string {
+  if (!v || typeof v !== "object" || depth > 5) return "";
+  if (isMap(v) && [v.id, v.Id, v.ID, v.channel_id, v.customer_id, v.ContactID, v.contact_id].some((x) => one(x) === id)) {
+    const n = [v.name, v.display_name, v.DisplayName, v.displayName, v.Name].map(one).find(Boolean);
+    if (n) return n;
+  }
+  for (const x of Object.values(v)) {
+    const hit = named(x, id, depth + 1);
+    if (hit) return hit;
+  }
+  return "";
+}
+
+// --- Pulsar's records ---------------------------------------------------------------------------------------------
+
+const WHO = ["customer_name", "customer", "supplier_name", "supplier", "party_name", "party", "employee_name", "employee", "lead_name", "student_name", "applicant_name", "applicant"];
+const AMOUNT = ["grand_total", "paid_amount", "net_pay", "total_debit", "total_sanctioned_amount", "total_claimed_amount", "loan_amount", "amount", "total"];
+const DUE = ["due_date", "valid_till", "delivery_date", "schedule_date"];
+const DUE_WORD: Record<string, string> = { due_date: "Due on", valid_till: "Valid until", delivery_date: "For delivery on", schedule_date: "Needed by" };
+const pick = (r: Args, keys: string[]) => keys.find((k) => one(r[k]) !== "");
+const kindOf = (args: Args) => one(args.doctype).toLowerCase();
+
+/** "for Sipho Nkosi, R2,450.00", from what the record says: short, because a card shows two lines of a question. */
+function about(r: Args): string {
+  const who = pick(r, WHO);
+  const amount = pick(r, AMOUNT);
+  const pays = one(r.payment_type) === "Pay" ? "to " : one(r.payment_type) === "Receive" ? "from " : "for ";
+  return [
+    who ? `${pays}${one(r[who])}` : "",
+    amount ? money(r[amount], r.currency ?? r.paid_from_account_currency ?? r.company_currency) : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+const dueLine = (r: Args): string[] => {
+  const due = pick(r, DUE);
+  return due ? [`${DUE_WORD[due]} ${when(r[due])}`] : [];
+};
+
+async function record(args: Args, look: Look): Promise<Args | undefined> {
+  return holding(await look("pulsar_get", { area: args.area, doctype: args.doctype, name: args.name }), ["docstatus", "owner", "creation", ...WHO, ...AMOUNT]);
+}
+
+const pulsarSubmit = with_(["doctype", "name"], "Make a Pulsar record final", async (args, look) => {
+  const what = `${kindOf(args)} ${one(args.name)}`;
+  const r = await record(args, look);
+  if (!r) return { ask: "", unknown: `who ${what} is for and how much it is: I couldn't read it in Pulsar just now`, risky: true };
+  const facts = about(r);
+  const items = Array.isArray(r.items) ? (r.items as unknown[]).filter(isMap) : [];
+  return {
+    ask: `Make ${what} final${facts ? `: ${facts}` : ""}?`,
+    more: [
+      ...(facts ? [] : lines(Object.fromEntries(Object.entries(r).filter(([k, v]) => typeof v !== "object" && !["owner", "creation", "modified", "modified_by", "docstatus", "idx", "name", "doctype"].includes(k) && one(v)).slice(0, 12)))),
+      ...dueLine(r),
+      ...items.map((i) => `- ${[one(i.qty) ? `${one(i.qty)} x` : "", one(i.item_name) || one(i.item_code) || one(i.description)].filter(Boolean).join(" ")}${one(i.amount) ? `: ${money(i.amount, r.currency)}` : ""}`),
+      ...lines(Object.fromEntries(["mode_of_payment", "paid_from", "paid_to", "reference_no"].filter((k) => one(r[k])).map((k) => [k, r[k]]))),
+      "\nOnce it is final it can't be changed, only cancelled.",
+    ],
+    risky: true,
+  };
+});
+
+const pulsarCreate = with_(["doctype", "fields"], "Make a new record in Pulsar", (args) => {
+  const fields = isMap(args.fields) ? args.fields : {};
+  const facts = about(fields);
+  return { ask: `Make a new ${kindOf(args)} in Pulsar${facts ? ` ${facts}` : ""}?`, more: lines(fields, ["doctype"]), risky: Number(fields.docstatus) > 0, ...(Object.keys(fields).length ? {} : { unknown: "what goes into it" }) };
+});
+
+const pulsarUpdate = with_(["doctype", "name", "fields"], "Change a record in Pulsar", async (args, look) => {
+  const fields = isMap(args.fields) ? args.fields : {};
+  if (!Object.keys(fields).length) return { ask: "", unknown: "what would change" };
+  const what = `${kindOf(args)} ${one(args.name)}`;
+  const r = await record(args, look);
+  // Changing this one field makes a record final or cancels it.
+  const status = Number(fields.docstatus);
+  if (status > 0 && !r) return { ask: "", unknown: `who ${what} is for and how much it is: I couldn't read it in Pulsar just now`, risky: true };
+  const facts = r ? about(r) : "";
+  const verb = status === 1 ? `Make ${what} final` : status === 2 ? `Cancel ${what}` : `Change ${what}`;
+  return {
+    ask: `${verb}${facts ? ` (${facts})` : ""}?`,
+    more: Object.entries(fields).map(([k, v]) => {
+      const old = r?.[k];
+      return old !== undefined && old !== null && typeof old !== "object" && typeof v !== "object" ? `${label(k)}: ${value(v)} (now ${value(old)})` : `${label(k)}: ${value(v)}`;
+    }),
+    risky: status > 0,
+  };
+});
+
+// --- Mail, calendars, messages -------------------------------------------------------------------------------------
+
+/** An email that goes out: to whom in the question, every word of it under it. */
+const mail = (from: string): Say =>
+  with_(["to"], "Send an email", (args) => {
+    const body = args.body ?? args.text;
+    const files = list(args.attachments);
+    if (!one(args.subject) && !one(body)) return { ask: "", unknown: "what the email says", risky: true };
+    return {
+      ask: `Send this email to ${people(list(args.to))}${list(args.cc).length ? `, with a copy to ${people(list(args.cc))}` : ""}${from}?`,
+      more: [`Subject: ${one(args.subject) || "(none)"}`, ...(one(args.from) ? [`From: ${one(args.from)}`] : []), ...(files.length ? [`Files: ${files.join(", ")}`] : []), `\n${typeof body === "string" ? body.trim() : value(body)}`],
+      risky: true,
+    };
+  });
+
+const FROM = ["from", "From", "sender"];
+const sender = async (look: Look, tool: string, args: Args) => {
+  const m = holding(await look(tool, args), FROM);
+  const f = m && FROM.map((k) => m[k]).find((x) => x !== undefined);
+  return isMap(f) ? one(f.email) || one(f.address) || one(f.name) : one(f);
+};
+const WHOSE_MAIL = "whose emails these are: I couldn't read the one you picked just now";
+
+const event = (where: string, name: string): Say =>
+  with_([name, "start", "end"], "Put an event in your calendar", (args) => {
+    const guests = list(args.attendees);
+    const start = when(args.start);
+    const end = when(args.end);
+    const [day, time] = start.split(" at ");
+    return {
+      ask: `Put ${quoted(args[name])} in your ${where} on ${time ? `${day} from ${time}` : start} to ${end.startsWith(`${day} at `) ? end.slice(day!.length + 4) : end}${guests.length ? `, and invite ${people(guests)}` : ""}?`,
+      more: [...(one(args.description ?? args.body) ? [`What it says: ${String(args.description ?? args.body).trim()}`] : []), ...(guests.length ? [] : ["Nobody is invited."])],
+      risky: guests.length > 0,
+    };
+  });
+
+/** An invoice in another bookkeeping app. Its lines are shown as they are given; nothing is added up here. */
+const invoiceIn = (app: string, who: string, price: string, customers?: string): Say =>
+  with_([who, "lines"], `Make an invoice in ${app}`, async (args, look) => {
+    const id = one(args[who]);
+    const name = customers ? named(await look(customers, { limit: 100 }), id) : "";
+    const rows = (Array.isArray(args.lines) ? args.lines : []).filter(isMap);
+    if (!rows.length) return { ask: "", unknown: "what is on the invoice" };
+    const more = [...rows.map((l) => `- ${one(l.quantity) ? `${one(l.quantity)} x ` : ""}${one(l.description) || "(no description)"}: ${money(l[price], "")}`), ...lines(args, [who, "lines"])];
+    if (!name) return { ask: "", unknown: `which customer it is for: ${app} only gives me the number ${id}`, more };
+    return { ask: `Make an invoice in ${app} for ${name}?`, more };
+  });
+
+const customerIn = (app: string, name: string): Say => with_([name], `Add a customer in ${app}`, (args) => ({ ask: `Add ${one(args[name])} as a customer in ${app}?`, more: lines(args, [name]) }));
+
+const channel = async (look: Look, args: Args) => named(await look("slack_list_channels", { limit: 200 }), one(args.channel_id));
+
+const repoOf = (a: Args) => `${one(a.owner)}/${one(a.repo)}`;
+
+/** One sentence for each step that asks first. ask-words.test.ts fails when a step has none. */
+export const SAY: Record<string, Say> = {
+  pulsar_submit: pulsarSubmit,
+  pulsar_create: pulsarCreate,
+  pulsar_update: pulsarUpdate,
+  set_vat_number: (args) =>
+    one(args.vat_number)
+      ? { ask: `Set the business's VAT number to ${one(args.vat_number)}?`, action: "Set the VAT number", more: ["From then on the business charges VAT."] }
+      : { ask: "Take the business's VAT number away?", action: "Take the VAT number away", more: ["From then on the business charges no VAT."] },
+  business_plan_save: with_(["answers"], "Save your business plan", (a) => {
+    const answers = (Array.isArray(a.answers) ? a.answers : []).filter(isMap);
+    return { ask: "Save these answers as your business plan?", max: MAX_PLAN, ...(answers.length ? { more: answers.map((x) => `${label(one(x.key))}: ${value(x.answer)}`) } : { unknown: "which answers" }) };
+  }),
+
+  email_send: mail(""),
+  gmail_send: mail(" from your Gmail"),
+  m365_send_mail: mail(" from your Outlook"),
+  send_email: mail(" from my own address"),
+  email_move: with_(["uids", "to_folder"], "Move emails", (a) => ({ ask: `Move ${count(list(a.uids).length, "email")} from ${one(a.folder) || "your inbox"} to ${one(a.to_folder)}?`, more: ["Nothing is deleted."] })),
+  gmail_sort: with_(["message_ids"], "Sort emails", (a) => {
+    const does = [one(a.label) ? `add the label ${quoted(a.label)}` : "", a.archive === true ? "take them out of your inbox" : "", a.mark_read === true ? "mark them as read" : ""].filter(Boolean);
+    return does.length ? { ask: `Sort ${count(list(a.message_ids).length, "email")} in your Gmail: ${people(does)}?`, more: ["Nothing is deleted."] } : { ask: "", unknown: "what to do with those emails" };
+  }),
+  email_unsubscribe: with_(["uid"], "Unsubscribe from a mailing list", async (a, look) => {
+    const from = await sender(look, "email_read", { uid: a.uid, ...(one(a.folder) ? { folder: a.folder } : {}) });
+    return from ? { ask: `Unsubscribe you from the emails of ${from}?` } : { ask: "", unknown: WHOSE_MAIL };
+  }),
+  gmail_unsubscribe: with_(["message_id"], "Unsubscribe from a mailing list", async (a, look) => {
+    const from = await sender(look, "gmail_read", { message_id: a.message_id });
+    return from ? { ask: `Unsubscribe you from the emails of ${from}${a.archive_all === true ? ", and take their emails out of your inbox" : ""}?` } : { ask: "", unknown: WHOSE_MAIL };
+  }),
+  email_undo_unsubscribe: with_(["sender"], "Take a sender off the unsubscribed list", (a) => ({ ask: `Take ${one(a.sender)} off the list of senders you unsubscribed from?` })),
+  gmail_undo_unsubscribe: with_(["message_id"], "Take a sender off the unsubscribed list", async (a, look) => {
+    const from = await sender(look, "gmail_read", { message_id: a.message_id });
+    return from ? { ask: `Take ${from} off the list of senders you unsubscribed from?` } : { ask: "", unknown: WHOSE_MAIL };
+  }),
+  delete_email: with_(["ids"], "Delete emails", async (a, look) => {
+    const ids = list(a.ids);
+    const found = await look("own_emails", { ids });
+    const mails = (Array.isArray(found) ? found : []).filter(isMap);
+    if (mails.length < ids.length) return { ask: "", unknown: "which emails they are: I couldn't read them just now", risky: true };
+    return { ask: `Delete ${count(ids.length, "email")} from my own mailbox for good?`, more: mails.map((m) => `- ${one(m.subject) || "(no subject)"}, from ${one(m.from)}`), risky: true };
+  }),
+  claim_email_address: with_(["name"], "Take an email address", (a) => ({ ask: `Take the email address ${one(a.name)} as mine? It can't be changed later.` })),
+
+  calendar_create_event: event("Google calendar", "summary"),
+  m365_create_event: event("Outlook calendar", "subject"),
+  gdrive_create_folder: with_(["name"], "Make a folder in Google Drive", (a) => ({ ask: `Make a folder called ${quoted(a.name)} in your Google Drive?`, more: one(a.parent_id) ? ["It goes inside another folder."] : [] })),
+  gdrive_create_text_file: with_(["name", "content"], "Save a file in Google Drive", (a) => ({ ask: `Save the file ${quoted(a.name)} in your Google Drive?`, more: [`\n${String(a.content).trim()}`] })),
+
+  slack_post_message: with_(["channel_id", "text"], "Post a message on Slack", async (a, look) => {
+    const c = await channel(look, a);
+    return c ? { ask: `Post this in #${c.replace(/^#/, "")} on Slack?`, more: [`\n${String(a.text).trim()}`], risky: true } : { ask: "", unknown: "which Slack channel it goes to", risky: true };
+  }),
+  slack_reply_thread: with_(["channel_id", "text"], "Reply on Slack", async (a, look) => {
+    const c = await channel(look, a);
+    return c ? { ask: `Send this reply in #${c.replace(/^#/, "")} on Slack?`, more: [`\n${String(a.text).trim()}`], risky: true } : { ask: "", unknown: "which Slack channel it goes to", risky: true };
+  }),
+  whatsapp_send_text: with_(["to", "text"], "Send a WhatsApp message", (a) => ({ ask: `Send this WhatsApp message to +${one(a.to).replace(/^\+/, "")}?`, more: [`\n${String(a.text).trim()}`], risky: true })),
+  whatsapp_send_template: with_(["to", "template"], "Send a WhatsApp message", (a) => ({
+    ask: `Send the ready-made WhatsApp message ${quoted(a.template)} to +${one(a.to).replace(/^\+/, "")}?`,
+    more: [...(list(a.variables).length ? [`Filled in with: ${(a.variables as unknown[]).map(one).join(", ")}`] : []), "Its fixed words are the ones WhatsApp approved for your business; I can't show them here."],
+    risky: true,
+  })),
+  whatsapp_send_file: with_(["to", "link"], "Send a file by WhatsApp", (a) => ({
+    ask: `Send ${one(a.filename) ? `the file ${quoted(a.filename)}` : "a file"} by WhatsApp to +${one(a.to).replace(/^\+/, "")}?`,
+    more: [`The file: ${one(a.link)}`, ...(one(a.caption) ? [`With it: ${String(a.caption).trim()}`] : [])],
+    risky: true,
+  })),
+
+  qbo_create_customer: customerIn("QuickBooks", "display_name"),
+  sage_create_customer: customerIn("Sage", "name"),
+  qbo_create_invoice: invoiceIn("QuickBooks", "customer_id", "amount", "qbo_list_customers"),
+  sage_create_invoice: invoiceIn("Sage", "customer_id", "unit_price", "sage_list_customers"),
+  xero_create_invoice: invoiceIn("Xero", "contact_id", "unit_amount", "xero_list_invoices"),
+
+  github_write_file: with_(["repo", "path", "content"], "Save a file on GitHub", (a) => ({ ask: `Save the file ${one(a.path)} in ${repoOf(a)} on GitHub?`, more: [...(one(a.branch) ? [`Branch: ${one(a.branch)}`] : []), `Why: ${one(a.message)}`, `\n${String(a.content).trim()}`] })),
+  github_create_issue: with_(["repo", "title"], "Open an issue on GitHub", (a) => ({ ask: `Open the issue ${quoted(a.title)} in ${repoOf(a)} on GitHub?`, more: one(a.body) ? [`\n${String(a.body).trim()}`] : [] })),
+  github_comment_on_issue: with_(["repo", "issue_number", "body"], "Comment on GitHub", (a) => ({ ask: `Post this comment on number ${one(a.issue_number)} in ${repoOf(a)} on GitHub?`, more: [`\n${String(a.body).trim()}`] })),
+  github_create_branch: with_(["repo", "branch"], "Start a coding job on GitHub", (a) => ({ ask: `Start a coding job in ${repoOf(a)} on GitHub, on a new branch called ${one(a.branch)}?`, more: lines(a, ["owner", "repo", "branch"]) })),
+  github_create_pull_request: with_(["repo", "title", "head", "base"], "Open a pull request on GitHub", (a) => ({ ask: `Open the pull request ${quoted(a.title)} in ${repoOf(a)} on GitHub?`, more: [`From ${one(a.head)} into ${one(a.base)}`, ...(one(a.body) ? [`\n${String(a.body).trim()}`] : [])] })),
+  github_merge_pull_request: with_(["repo", "pull_number"], "Merge a pull request on GitHub", async (a, look) => {
+    const pr = holding(await look("github_get_pull_request", { owner: a.owner, repo: a.repo, pull_number: a.pull_number }), ["title"]);
+    return pr ? { ask: `Merge pull request ${one(a.pull_number)}, ${quoted(pr.title)}, in ${repoOf(a)} on GitHub?`, more: isMap(pr.base) && one(pr.base.ref) ? [`Into ${one(pr.base.ref)}`] : [], risky: true } : { ask: "", unknown: `what pull request ${one(a.pull_number)} in ${repoOf(a)} changes`, risky: true };
+  }),
+
+  place_call: with_(["to", "goal"], "Make a phone call", (a) => ({ ask: `Phone ${one(a.name) ? `${one(a.name)} on ` : ""}${one(a.to)}?`, more: [`Why: ${String(a.goal).trim()}`, ...lines(a, ["to", "name", "goal"])], risky: true })),
+  send_mac_message: with_(["to"], "Send a message from your Mac", (a) => ({ ask: `Send this message from your Mac to ${people(list(a.to))}?`, more: lines(a, ["to"]), risky: true })),
+  archive_bot: (a) => (one(a.confirm_name ?? a.confirmName) ? { ask: `Archive the Stick ${one(a.confirm_name ?? a.confirmName)}?`, action: "Archive a Stick", more: ["It stops working until you bring it back."], risky: true } : { ask: "", action: "Archive a Stick", unknown: "which Stick", risky: true }),
+  generate_image: with_(["prompt"], "Make a picture", (a) => ({ ask: "Make a picture? It uses credits.", more: [`Of: ${String(a.prompt).trim()}`] })),
+  generate_video: with_(["prompt"], "Make a video", (a) => ({ ask: "Make a video? It uses credits.", more: [`Of: ${String(a.prompt).trim()}`] })),
+  service_call: with_(["service"], "Use a paid service", (a) => ({ ask: `Use the paid service ${one(a.service)}${one(a.max_cost_usd) ? `, for at most ${money(a.max_cost_usd, "USD")}` : ""}?`, more: lines(a, ["service", "max_cost_usd"]), ...(one(a.max_cost_usd) ? {} : { unknown: "what it may cost at most" }), risky: true })),
+  shell: with_(["command"], "Run a command on my computer", (a) => ({ ask: "Run this on my own computer?", more: [`\n${String(a.command).trim()}`] })),
+  user_computer_shell: with_(["command"], "Run a command on your computer", (a) => ({ ask: "Run this on your computer?", more: [`\n${String(a.command).trim()}`, ...lines(a, ["command"])] })),
+  forget_secret: with_(["name"], "Forget a saved password or key", (a) => ({ ask: `Forget the saved password or key called ${quoted(a.name)}?`, risky: true })),
+  remove_mcp_server: with_(["name"], "Disconnect an app", (a) => ({ ask: `Disconnect ${one(a.name)}?`, risky: true })),
+  forget_memory: with_(["reason"], "Forget something I remember", (a) => ({ ask: `Forget something I remember for good: ${one(a.reason)}?`, risky: true })),
+  skill_delete: (a) => ({ ask: `Delete the skill ${quoted(a.name)} for good?`, action: "Delete a skill", ...(one(a.name) ? {} : { unknown: "which skill" }), risky: true }),
+  delete_shared_memory: with_(["path"], "Delete a shared note", (a) => ({ ask: `Delete the note ${quoted(a.path)} that the Sticks share?`, risky: true })),
+};
+
+// --- Steps of apps we didn't write ----------------------------------------------------------------------------------
+
+/** Sends, pays, deletes or submits, read from a step's name. */
+const RISKY = /(^|[^a-z])(send|sends|reply|forward|post|publish|tweet|message|invite|share|pay|payment|payout|charge|refund|transfer|buy|purchase|order|checkout|book|subscribe|delete|remove|destroy|erase|purge|wipe|drop|revoke|cancel|void|archive|submit|approve|finali[sz]e|sign|merge|deploy|release)([^a-z]|$)/;
+export const riskyName = (name: string) => RISKY.test(name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase());
+
+/** Upstream's words without "Allow" in front: the app and the step, never the tool's own spelling. */
+const sticks = (text: string) => text.replace(/\bbots?\b/gi, (b) => (b.toLowerCase() === "bot" ? "Stick" : "Sticks"));
+const upstreamStep = (text: string) => text.replace(/^Allow\s+/, "").replace(/\?$/, "").replace(/\s*→\s*/g, " to ").replace(/\bbots?\b/g, (b) => (b === "bot" ? "Stick" : "Sticks")).trim();
+
+// --- Rules ------------------------------------------------------------------------------------------------------------
+
+/** What a rule is about, where the step's own name doesn't say enough or two steps share one. */
+const RULE_WORDS: Record<string, string> = {
+  set_vat_number: "Change the VAT number",
+  gmail_send: "Send an email from your Gmail",
+  m365_send_mail: "Send an email from your Outlook",
+  email_send: "Send an email from your mailbox",
+  send_email: "Send an email from a Stick's own address",
+  gmail_unsubscribe: "Unsubscribe you in your Gmail",
+  calendar_create_event: "Put an event in your Google calendar",
+  m365_create_event: "Put an event in your Outlook calendar",
+  whatsapp_send_template: "Send a ready-made WhatsApp message",
+  shell: "Run a command on a Stick's own computer",
+  forget_memory: "Forget something a Stick remembers",
+};
+/** A rule in plain words, for its card and for the list of rules in the app. Never the tool's own spelling. */
+export async function ruleWords(kind: string, value: string): Promise<string> {
+  if (kind === "site") return `The website ${value}`;
+  if (kind === "tool" && Object.hasOwn(RULE_WORDS, value)) return RULE_WORDS[value]!;
+  if (kind === "tool" && Object.hasOwn(SAY, value)) return (await SAY[value]!({}, async () => undefined)).action;
+  return sticks(approvalRuleLabel({ effect: "deny", matchKind: kind, matchValue: value } as Parameters<typeof approvalRuleLabel>[0]));
+}
+
+/** The words for a list of rules, in its order; "" for one that isn't a rule. */
+export const wordsForRules = (rules: unknown): Promise<string[]> =>
+  Promise.all((Array.isArray(rules) ? rules.slice(0, 500) : []).map(async (r) => (isMap(r) && one(r.kind) && one(r.value) ? ruleWords(one(r.kind), one(r.value)) : "")));
+
+const RULE_KIND: Record<string, string> = {
+  ask: "Your Sticks ask you first",
+  allow: "Your Sticks go ahead without asking",
+  block: "Your Sticks never do this",
+  remove: "No rule any more, your setting decides",
+};
+const RULE_NOW: Record<string, string> = { always_allow: "they go ahead without asking", require_approval: "they ask you first", deny: "they never do this" };
+/** The card that offers a rule (Ray 2026-12-23). An app that knows `rule` draws its own heading over `about`. */
+async function ruleOffer(a: Asked): Promise<AskWords> {
+  const rule = { change: one(a.args.change), kind: one(a.args.matchKind), value: one(a.args.matchValue) };
+  const words = await ruleWords(rule.kind, rule.value);
+  const about = `${RULE_KIND[rule.change] ?? "A rule for your Sticks"}: ${words}`;
+  const drop = rule.change === "remove";
+  const now = (Array.isArray(a.args.shown) ? a.args.shown : []).filter(isMap).map((r) => RULE_NOW[one(r.effect)]).find(Boolean);
+  const why = /^Why: (.+)$/m.exec(a.detail)?.[1];
+  const more = [
+    now ? `Your rule now: ${now}.` : "",
+    rule.kind === "site" ? "This is for reading the website and paying on it, not for pages a Stick opens in its browser." : "",
+    isMap(a.args.target) && a.args.target.scope === "account" ? "It is for your Sticks in every business that follows your own approvals." : "",
+    why ? `Why: ${why}` : "",
+  ].filter(Boolean);
+  return {
+    text: [`${drop ? "Remove" : "Add"} this rule? ${RULE_KIND[rule.change] ?? "A rule for your Sticks"}: ${lower(words)}.`, more.join("\n")].filter(Boolean).join("\n\n"),
+    about,
+    action: `${drop ? "Remove" : "Add"} a rule`,
+    yes: true,
+    rule,
+    labels: drop ? { allow: "Remove rule", deny: "Keep it" } : { allow: "Add rule", deny: "Don't add" },
+  };
+}
+
+function other(a: Asked): Said {
+  const allowed = /^Allow\s/.test(a.text);
+  const step = upstreamStep(a.text);
+  const risky = riskyName(a.tool) || riskyName(step);
+  const more = a.detail ? [a.detail] : [];
+  // A title upstream wrote for a person ("Update instructions?") is a sentence already.
+  if (!allowed) return { ask: `${step}?`, action: step, more, risky };
+  return { ask: `May I do this: ${step}?`, action: step, more, risky, ...(more.length ? {} : { unknown: "what it would be done to" }) };
+}
+
+/** The question for one step. Never throws. */
+export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
+  if (a.tool === "suggest_approval_rule" && one(a.args.change) && one(a.args.matchValue)) return ruleOffer(a);
+  const until = Date.now() + LOOK_MS;
+  const look: Look = async (tool, args) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([reader(tool, args), new Promise((done) => (timer = setTimeout(done, Math.max(0, until - Date.now()), undefined)))]);
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const own = Object.hasOwn(SAY, a.tool) ? SAY[a.tool] : undefined;
+  let said: Said;
+  try {
+    said = own ? await own(a.args, look) : other(a);
+  } catch {
+    said = { ...other(a), unknown: "what it would be done to" };
+  }
+  // The lines upstream wrote start with the reason already.
+  const why = own && a.reason.trim() ? [`\nWhy I ask: ${a.reason.trim()}`] : [];
+  if (said.unknown) {
+    const no = !!said.risky || riskyName(a.tool);
+    const known = said.more ?? (own ? lines(a.args, ["area"]) : []);
+    return {
+      text: cap([
+        `I can't say plainly what this is for${no ? ", so there is no yes here" : ""}.`,
+        `\nThe step: ${lower(said.action)}.\nWhat I don't know: ${said.unknown}.`,
+        ...(known.length ? [`\nWhat I do know:\n${known.join("\n").trim()}`] : []),
+        ...why,
+      ].join("\n")) + (no ? "\n\nTell me in the chat what you want, or do it yourself." : ""),
+      about: aboutOf(said, a.args),
+      action: said.action,
+      yes: !no,
+    };
+  }
+  const under = [...(said.more ?? []), ...why].join("\n").replace(/^\n+/, "").trimEnd();
+  const whole = under ? `${said.ask}\n\n${under}` : said.ask;
+  const max = said.max ?? MAX_ASK;
+  if (whole.length <= max) return { text: whole, about: aboutOf(said, a.args), action: said.action, yes: true };
+  const cut = whole.length - max;
+  return {
+    text: `${whole.slice(0, max).trimEnd()}…\n\n${said.risky ? `This is too long to show here: ${cut} more characters. So there is no yes here. Ask me to make it shorter.` : `There are ${cut} more characters that I can't show here.`}`,
+    about: aboutOf(said, a.args),
+    action: said.action,
+    yes: !said.risky,
+  };
+}
+/** "Make sales invoice INV-0142 final: for Sipho Nkosi, R2,450.00". An email or a message brings its own first words along. */
+function aboutOf(said: Said, args: Args): string {
+  const short = (s: string) => (s.length > MAX_ABOUT ? `${s.slice(0, MAX_ABOUT).trimEnd()}…` : s);
+  if (said.unknown) {
+    const which = [kindOf(args), one(args.name)].filter(Boolean).join(" ");
+    return short(`${said.action}${which ? `: ${which}` : ""}`);
+  }
+  const step = said.ask.replace(/^May I do this: /, "").replace(/\?(\s[^?]*)?$/, "");
+  const first = /\bthis\b/.test(step) ? one((said.more ?? []).find((l) => l.trim())?.trim().split("\n")[0]).replace(/^Subject: /, "") : "";
+  return short(first ? `${step}: ${first}` : step);
+}
+const cap = (s: string) => (s.length > MAX_ASK ? `${s.slice(0, MAX_ASK).trimEnd()}…` : s);
+const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);

@@ -34,7 +34,8 @@ export type RoomDeps = {
   personName: (stick: string, userId: string) => Promise<string | undefined>;
   /** Whether the Stick has its Pulsar account; without one it could not hand anything in. */
   hasAccount: (stick: string) => Promise<boolean>;
-  startStick: (stick: Lead, prompt: string) => Promise<void>;
+  /** Starts a run of a Stick. `asked`: the owner asked for it, not another business or the week (tender-ask-store.ts). */
+  startStick: (stick: Lead, prompt: string, asked?: boolean) => Promise<void>;
   postNote: (stick: Lead, text: string) => Promise<void>;
 };
 

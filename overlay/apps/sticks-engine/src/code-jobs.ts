@@ -7,7 +7,9 @@
 //   That one Start covers the job's own branch, its files and its draft pull request. A merge asks each time, always.
 // - The credits are what the Stick and its helpers use from the Start on (day-limit.ts spentSince), so what it does for
 //   somebody else meanwhile counts too. At the limit its GitHub tools close and a card asks whether it should go on;
-//   it gets a few more model calls to say where it got to, then its run is ended.
+//   it gets a few more model calls to say where it got to, then its run is ended. The person may also pick no limit
+//   (Ray 2026-12-26: "option for unlimited when not capping the job"); a Stick never proposes that. The business's own
+//   credits and Stop still end it.
 // - The person can stop it on the card. What is on the branch stays there.
 import { randomUUID } from "node:crypto";
 
@@ -24,6 +26,8 @@ export const START = { id: "start", label: "Start" } as const;
 export const NOT_NOW = { id: "not_now", label: "Not now" } as const;
 /** What the card offers to stop at. */
 export const CREDIT_CHOICES: readonly number[] = [100, 200, 500];
+/** The person's choice not to cap the job, as `credits`. */
+const NO_LIMIT = 0;
 const DEFAULT_CREDITS = 200;
 const CREDITS_PER_USD = 100;
 /** Model calls a run gets after the limit, to say where it got to. */
@@ -65,6 +69,8 @@ const words = (v: unknown, max: number): string => {
 };
 const oneLine = (v: unknown, max: number) => words(typeof v === "string" ? v.replace(/\s+/g, " ") : v, max);
 const creditsOf = (v: unknown): number | undefined => CREDIT_CHOICES.find((n) => n === Number(v));
+/** Whether a job used up what it was given. */
+const spentUp = (r: Pick<Row, "credits">, used: number): boolean => r.credits !== NO_LIMIT && used >= r.credits;
 const changeOf = (v: unknown): "look" | "draft" | undefined => (v === "look" || v === "draft" ? v : undefined);
 
 /** The card's words where the app can't draw it. The app draws its own from `detail`, in its own language. Pure; tested. */
@@ -87,7 +93,7 @@ export function startPrompt(r: Pick<Row, "job" | "repo" | "change" | "credits">)
     `The person pressed Start on your code job in ${r.repo}. What to do, in the words they agreed to: ${r.job}`,
     how,
     "Say in one short sentence that you are on it, then work. Write each commit message as what you are doing in plain words, in the person's language, because the card shows it to them.",
-    `You may use about ${r.credits} credits. When you are finished, call github_finish_code_job with what came of it in one or two plain sentences, and end your reply with one short sentence. Leave out branches, commits and file names, unless they ask.`,
+    `${r.credits === NO_LIMIT ? "They set no limit on credits: use what the job needs and no more." : `You may use about ${r.credits} credits.`} When you are finished, call github_finish_code_job with what came of it in one or two plain sentences, and end your reply with one short sentence. Leave out branches, commits and file names, unless they ask.`,
   ].join(" ");
 }
 
@@ -204,8 +210,8 @@ export class CodeJobs {
       else this.runs.set(runId, { job: r.id, told: new Set(), last: LAST_CALLS });
     }
     const used = r.state === "working" ? await this.used(r) : 0;
-    if (used >= r.credits) await this.atLimit(r, used);
-    if (r.state === "limit" || used >= r.credits) {
+    if (spentUp(r, used)) await this.atLimit(r, used);
+    if (r.state === "limit" || spentUp(r, used)) {
       const seen = this.runs.get(runId);
       if (seen) seen.note = LIMIT;
       throw refuse("This code job used the credits the person gave it. The card asks them whether you should go on. Nothing was done.");
@@ -244,12 +250,19 @@ export class CodeJobs {
     if (!r) return;
     if (r.state === "working") {
       const used = await this.used(r);
-      if (used >= r.credits) await this.atLimit(r, used);
-      else if (used >= r.credits * 0.8) seen.note = NEARLY;
-      if (used < r.credits) return;
+      if (!spentUp(r, used)) {
+        if (r.credits !== NO_LIMIT && used >= r.credits * 0.8) seen.note = NEARLY;
+        return;
+      }
+      await this.atLimit(r, used);
     } else if (r.state !== "limit") return;
     seen.note = LIMIT;
     if (seen.last-- <= 0) throw new CodeJobLimit();
+  }
+
+  /** Whether a run works on a job that a person started: the day limit is for what a Stick does by itself. */
+  holds(runId: string): boolean {
+    return this.runs.has(runId);
   }
 
   /** For sticksTurnSteers (patch 0071): each note once per run. */
@@ -285,8 +298,8 @@ export class CodeJobs {
     if (r.state !== "asked") return { status: 409, body: { error: "This was answered already." } };
     const job = changed.job === undefined ? r.job : words(changed.job, 2000);
     const change = changed.change === undefined ? r.change : changeOf(changed.change);
-    const credits = changed.credits === undefined ? r.credits : creditsOf(changed.credits);
-    if (!job || !change || !credits) return { status: 400, body: { error: "Say what the Stick should do." } };
+    const credits = changed.credits === undefined ? r.credits : changed.credits === NO_LIMIT ? NO_LIMIT : creditsOf(changed.credits);
+    if (!job || !change || credits === undefined) return { status: 400, body: { error: "Say what the Stick should do." } };
     const wanted = (typeof changed.repo === "string" ? changed.repo : r.repo).toLowerCase();
     const repo = (await this.d.repos(r.bot_id))?.find((g) => g.full_name.toLowerCase() === wanted)?.full_name;
     if (!repo) return { status: 409, body: { error: "Sticks can't open that repository on GitHub any more. Pick another one." } };
@@ -375,7 +388,7 @@ export class CodeJobs {
   }
   async view(r: Row, by: Person): Promise<Record<string, unknown>> {
     return {
-      id: r.id, state: r.state, title: r.title, question: r.question, job: r.job, repo: r.repo, change: r.change, credits: r.credits, choices: CREDIT_CHOICES,
+      id: r.id, state: r.state, title: r.title, question: r.question, job: r.job, repo: r.repo, change: r.change, credits: r.credits, choices: [...CREDIT_CHOICES, NO_LIMIT],
       used: Math.round(await this.used(r)), step: { kind: r.step_kind, text: r.step_text }, files: r.files.length, result: r.result, draft_url: r.pr_url,
       merged: r.merged_at !== null, can_start: by.admin,
     };

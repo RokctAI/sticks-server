@@ -11,24 +11,33 @@
 //   for a tool that reads that mailbox, is made in the owner's name (callerFor). So nothing such a run starts, passes on or
 //   schedules carries the owner's name with it. It cannot schedule anything at all (patch 0096). A ticket it writes on
 //   the team board, or the work it is pushed on with, counts as the check too (run-from.ts), not as its person asking.
+// - Nothing else the engine gives or starts by itself opens mail either, for a Stick that its owner hired (agent queue item
+//   1154): the team's meetings, the Friday report, the market check, a board that sits, a question from another business.
 // - A check only reads. Sorting and sending stay with the owner: they answer in the chat, and that run is theirs.
 // - Off stops it at once: every call looks here first, the routines stop, and a run that waits to start is dropped.
 // - Mailbox disconnected, or the owner no longer an owner: it is off.
+// - The inbox watch is the check. Removed on the Stick's Routines page or in the chat, the switch goes off with it, so it
+//   never says on while nobody reads the mail (agent queue item 1151). Without Waiting on replies the check goes on.
 import { randomUUID } from "node:crypto";
 
 import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
 import { isChiefOfStaff } from "./company-vat.js";
+import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
 import { FOLLOW_UP_CRON, FOLLOW_UP_NAME, FOLLOW_UP_PROMPT } from "./follow-up-watch.js";
 import { BRIEF_NAME, INBOX_WATCH_FILTER, INBOX_WATCH_NAME, inboxWatch, inboxWatchPrompt } from "./lead-stick.js";
 import { type App, APPS } from "./mail-tracking.js";
 import { MAILBOX_CHECK_TABLE_SQL } from "./mailbox-check-tables.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
+import { MARKET_WATCH_ROUTINE, MARKET_WATCH_SPAWN_PREFIX } from "./market-watch.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { PLUGIN_TOOL_INDEX } from "./plugin-tools.js";
 import { ensureTable } from "./pulsar-link.js";
 import { ownerName } from "./record-access.js";
+import { BUG_RUN_NAME, RELIABILITY_ENGINEER_SPAWN_KEY } from "./reliability-engineer-stick.js";
+import { MEETINGS } from "./rhythm.js";
 import type { Lead } from "./tender-asks.js";
+import { startedBy } from "./routine-offers-tables.js";
 import { REVIEW_NAME } from "./weekly-review.js";
 
 /** What a check may call: the tools of that mailbox that only read. */
@@ -42,6 +51,29 @@ export const NEW_WORK_TOOLS: readonly string[] = ["schedule_create", "schedule_u
 export const opensMail = (tool: string): boolean => /^(gmail|email)_/.test(tool) || /^m365_.*mail/.test(tool);
 /** Routines the engine itself gives a chief of staff. Its person did not ask for them, so they open no mail unasked. */
 const OWN_ROUTINES: ReadonlySet<string> = new Set([BRIEF_NAME, REVIEW_NAME, INBOX_WATCH_NAME, FOLLOW_UP_NAME]);
+const MEETING_NAMES: ReadonlySet<string> = new Set(MEETINGS.map((m) => m.name));
+
+/**
+ * Whether the engine gave the Stick this work by itself: by the note of it (given-routines.ts), whatever it is called
+ * today and whichever Stick has it. One from before that was written down goes by its name, on the Stick that gets it. A
+ * meeting that was given once and taken off, and that the owner asked for again, is the owner's own.
+ */
+async function engineGave(query: SqlQuery, routineId: string): Promise<{ botId: string } | undefined> {
+  await ensureTable(query, GIVEN_ROUTINES_TABLE_SQL);
+  const [r] = (await query(
+    `SELECT r."botId", r.name, b."spawnKey" AS key,
+            EXISTS (SELECT 1 FROM sticks_given_routines g WHERE g.routine_id = r.id) AS given,
+            EXISTS (SELECT 1 FROM sticks_given_routines g WHERE g.bot_id = r."botId" AND g.name = r.name) AS noted
+       FROM routines r JOIN bots b ON b.id = r."botId" WHERE r.id = $1`,
+    [routineId],
+  )) as Array<{ botId: string; name: string; key: string | null; given: boolean; noted: boolean }>;
+  if (!r) return undefined;
+  // The hub's reliability engineer is woken with the words of an error, which can come from anybody.
+  if (r.given || (r.key === RELIABILITY_ENGINEER_SPAWN_KEY && r.name === BUG_RUN_NAME)) return r;
+  if (r.name === MARKET_WATCH_ROUTINE) return !r.noted && r.key?.startsWith(MARKET_WATCH_SPAWN_PREFIX) ? r : undefined;
+  if (!OWN_ROUTINES.has(r.name) && (r.noted || !MEETING_NAMES.has(r.name))) return undefined;
+  return (await isChiefOfStaff(query, r.botId)) ? r : undefined;
+}
 
 export const CHECK_EVERY_MS = 60_000;
 
@@ -97,34 +129,44 @@ export async function ownersOf(query: SqlQuery, org: string): Promise<Owner[]> {
 
 // ---- whose name a run's calls carry ------------------------------------------------------------------
 
-export type Asked = { userId: string; routineId?: string };
+/** `unasked`: the engine started it by itself, and `userId` is only whose Stick it is (asker.ts). */
+export type Asked = { userId: string; routineId?: string; unasked?: true };
 /** The engine user a call is made for, and which tools that covers. Undefined: nobody. */
 export type Caller = { userId: string; covers: (tool: string) => boolean };
 
 /**
  * Who a run's calls are for. A person who asked: all their apps. A check: the owner who switched it on, for reading that
- * mailbox only, and only by the chief of staff they switched it on for. A routine the engine gave the chief of staff: its
- * person, without their mail unless they switched a check of it on, and with nothing set up for later.
+ * mailbox only, and only by the chief of staff they switched it on for. Regular work an owner said yes to on a card
+ * (routine-offers.ts): that owner, while they own the business. A routine the engine gave a Stick: its person, without
+ * their mail unless they switched a check of it on, and with nothing set up for later. A run nobody asked for: the same,
+ * and no mail with the switch on either, because its words can come from another business.
  */
 export async function callerFor(query: SqlQuery, stick: string, asked: Asked | undefined): Promise<Caller | undefined> {
   if (!asked) return undefined;
+  if (asked.unasked) return { userId: asked.userId, covers: (tool) => !NEW_WORK_TOOLS.includes(tool) && !opensMail(tool) };
   if (!asked.routineId) return { userId: asked.userId, covers: () => true };
   const check = (await rowsOf(query, "inbox_routine = $1 OR replies_routine = $1", [asked.routineId]))[0];
   if (check) {
     if (check.bot_id !== stick || !(await saidYes(query, check.bot_id, check.user_id, check.app))) return undefined;
     return { userId: check.user_id, covers: (tool) => CHECK_TOOLS[check.app].has(tool) };
   }
-  const [routine] = (await query(`SELECT "botId", name FROM routines WHERE id = $1`, [asked.routineId])) as Array<{ botId: string; name: string }>;
-  if (!routine || !OWN_ROUTINES.has(routine.name) || !(await isChiefOfStaff(query, routine.botId))) return { userId: asked.userId, covers: () => true };
+  const starter = await startedBy(query, asked.routineId);
+  if (starter) return (await ownsBusinessOf(query, stick, starter)) ? { userId: starter, covers: () => true } : undefined;
+  const gift = await engineGave(query, asked.routineId);
+  if (!gift) return { userId: asked.userId, covers: () => true };
   const mail: App[] = [];
-  if (routine.botId === stick) for (const app of APPS) if (await saidYes(query, stick, asked.userId, app)) mail.push(app);
+  if (gift.botId === stick) for (const app of APPS) if (await saidYes(query, stick, asked.userId, app)) mail.push(app);
   // What such a routine set up for later would run as that person's own wish, with their mail, also after a no or off.
   return { userId: asked.userId, covers: (tool) => !NEW_WORK_TOOLS.includes(tool) && (!opensMail(tool) || mail.some((app) => CHECK_TOOLS[app].has(tool))) };
 }
 
 /** Whether this owner's switch is on now, and they are still an owner of the Stick's business. */
 export async function saidYes(query: SqlQuery, stick: string, userId: string, app: App): Promise<boolean> {
-  if ((await rowOf(query, stick, userId, app))?.state !== "on") return false;
+  return (await rowOf(query, stick, userId, app))?.state === "on" && ownsBusinessOf(query, stick, userId);
+}
+
+/** Whether this person is an owner of the Stick's business now. */
+async function ownsBusinessOf(query: SqlQuery, stick: string, userId: string): Promise<boolean> {
   const [at] = (await query(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1 AND b."archivedAt" IS NULL`, [stick])) as Array<{ org: string }>;
   return at !== undefined && (await ownerName(query, at.org, userId)) !== undefined;
 }
@@ -211,6 +253,10 @@ async function onlyNewMail(query: SqlQuery): Promise<void> {
   );
 }
 
+/** Whether a check that is on has lost its inbox watch, so that nothing reads new mail any more. */
+const watchGone = async (query: SqlQuery, row: Row): Promise<boolean> =>
+  row.state === "on" && !((await query(`SELECT 1 FROM routines WHERE id = $1`, [row.inbox_routine])) as unknown[]).length;
+
 /** One pass: ends a check that no longer stands, and takes back the question cards of before. Nobody is asked anything. */
 export async function mailboxPass(deps: CheckDeps, now: Date = new Date()): Promise<void> {
   const { query } = deps;
@@ -224,7 +270,10 @@ export async function mailboxPass(deps: CheckDeps, now: Date = new Date()): Prom
   for (const row of await rowsOf(query, "true", [])) {
     // An owner who is one no more, a Stick that is no longer the chief of staff, or a mailbox that was disconnected.
     const stands = owners.has(`${row.bot_id} ${row.user_id}`) && (row.state === "off" || (row.state === "on" && (await deps.connected(row.bot_id, row.user_id, row.app).catch(() => undefined)) !== false));
-    if (stands) continue;
+    if (stands) {
+      if (await watchGone(query, row)) await turnOff(query, row.bot_id, row.user_id, row.app, now);
+      continue;
+    }
     await turnOff(query, row.bot_id, row.user_id, row.app, now);
     await closeCard(deps, row);
     await forget(query, row);
@@ -238,7 +287,11 @@ export async function checkSwitch(deps: CheckDeps, org: string, userId: string, 
   const owner = (await ownersOf(deps.query, org)).find((o) => o.userId === userId);
   const stick = owner && (await chiefs(deps.query, await deps.leads())).find((s) => s.org === org);
   if (!owner || !stick) return undefined;
-  if ((await rowOf(deps.query, stick.id, userId, app))?.state === "on") return { stick, owner, on: true };
+  const row = await rowOf(deps.query, stick.id, userId, app);
+  if (row?.state === "on") {
+    if (!(await watchGone(deps.query, row))) return { stick, owner, on: true };
+    await turnOff(deps.query, stick.id, userId, app, new Date());
+  }
   return (await deps.connected(stick.id, userId, app).catch(() => undefined)) === true ? { stick, owner, on: false } : undefined;
 }
 
