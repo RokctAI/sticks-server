@@ -178,7 +178,7 @@ describe("AI work that no credit is taken for", () => {
     await handles.app.request("/internal/stick-tools/call", {
       method: "POST",
       headers: { authorization: `Bearer ${ENGINE_SECRET}`, "content-type": "application/json" },
-      body: JSON.stringify({ stick_id: id, thread_id: threadId, run_id: "r1", tool: "gmail_send", args: { to: "thandi@example.com", subject: "Quote", body: "Here it is." } }),
+      body: JSON.stringify({ stick_id: id, thread_id: threadId, run_id: "r1", tool: "email_send", args: { to: "thandi@example.com", subject: "Quote", body: "Here it is." } }),
     });
     expect(asked.map((a) => a.prompt)).toEqual([expect.stringContaining("cannot be undone")]);
     await settled();
