@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { BrowserProvider, BrowserSnapshotNode } from "../../../packages/adapter-kit/src/index.ts";
+import { FakeSandboxProvider } from "../../../packages/adapters/src/providers/computer/fake/fake-sandbox.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { sessionCookieHeader } from "../../../packages/testkit/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
-import { lockTenderSubmit, TenderSubmitLock } from "./tender-submit-lock.js";
 
 // A press in a web page waits for the person's yes, as the same step does through a connected app (web-steps.ts, agent
 // queue item 1157). The real engine and a real database, with a Stick that has a browser of its own, signed in to a made-up
@@ -48,7 +48,7 @@ const site = (): Record<string, Page> => ({
   },
   [SHOP]: {
     title: "Your cart",
-    elements: [field("e20", "button", "Place order"), field("e21", "switch", "Publish my review"), field("e22", "link", "Office chair")],
+    elements: [field("e20", "button", "Place order"), field("e21", "switch", "Publish my review"), field("e22", "link", "Office chair"), field("e23", "radio", "Delivery on Friday")],
     press: { e20: "placed an order", e21: "published a review" },
     opens: { e22: `${SHOP}/chair` },
   },
@@ -68,6 +68,9 @@ describe("a press in a web page waits for the person's yes", () => {
   /** What left the business from a web page, and what a page was given to read. */
   let out: string[] = [];
   let steps: Step[] = [];
+  let buys: { site: string; label: string; amount: string; steps: number[] } | null = null;
+  /** What the computer's own screen was made to do. */
+  let screen: string[] = [];
 
   const shown = () => ({ url: at, title: pages[at]!.title, tree: pages[at]!.elements.map((e) => `- ${e.role} "${e.name}" [${e.ref}]`).join("\n"), elements: structuredClone(pages[at]!.elements) });
   /** The computer's page browser: a ref stays with its element, as the real one's does. */
@@ -90,7 +93,7 @@ describe("a press in a web page waits for the person's yes", () => {
       return { ok: true, completed: request.actions.length, ...shown() };
     },
     // An older computer, or a shop in words it doesn't know: it can't tell that a press buys something.
-    purchaseCheck: async () => ({ purchase: null }),
+    purchaseCheck: async () => ({ purchase: buys }),
   };
   /** The model: it does the steps of this test, each once, also when the run goes on after an answer. */
   const runtime = {
@@ -156,13 +159,19 @@ describe("a press in a web page waits for the person's yes", () => {
     await mkdir(join(dataDir, "home"), { recursive: true });
     const socket = join(secrets, "pulsar.sock");
     await new Promise<void>((done) => pulsar.listen(socket, done));
+    const sandbox = new FakeSandboxProvider();
+    const acts = sandbox.act.bind(sandbox);
+    sandbox.act = async (computer, request, context) => {
+      screen.push(...request.actions.map((a) => a.kind));
+      return acts(computer, request, context);
+    };
     handles = await startEngine({
       env: { STICKS_DATABASE_URL: uri.toString(), STICKS_PULSAR_SOCKET: socket },
       secretsDir: secrets,
       overrides: {
         dataDir,
-        sandboxProvider: "fake",
-        browser: lockTenderSubmit(browser, new TenderSubmitLock()),
+        sandbox,
+        browser,
         agentRuntime: "scripted",
         runtime,
         signupsEnabled: "true",
@@ -184,6 +193,8 @@ describe("a press in a web page waits for the person's yes", () => {
     pages = site();
     at = MAIL;
     out = [];
+    screen = [];
+    buys = null;
   });
 
   afterAll(async () => {
@@ -194,8 +205,19 @@ describe("a press in a web page waits for the person's yes", () => {
     await rm(dataDir, { recursive: true, force: true });
   });
 
-  it("reading, searching, filling in and opening pages stay free", async () => {
-    const { run, card: asked } = await does(open(MAIL), ["browser_snapshot", {}], act({ kind: "type", ref: "e1", text: "invoice" }), click("e2"), click("e9"), click("e5"), act({ kind: "fill", ref: "e10", text: "sipho@example.test" }), open(SHOP), click("e22"));
+  it("reading, searching, filling in, choosing and opening pages stay free", async () => {
+    const { run, card: asked } = await does(
+      open(MAIL),
+      ["browser_snapshot", {}],
+      act({ kind: "type", ref: "e1", text: "invoice\n" }),
+      click("e2"),
+      click("e9"),
+      click("e5"),
+      act({ kind: "fill", ref: "e10", text: "sipho@example.test" }, { kind: "fill", ref: "e11", text: "Two lines\nof text" }),
+      open(SHOP),
+      click("e23"),
+      click("e22"),
+    );
     expect(asked).toBeUndefined();
     expect(run.status).toBe("completed");
     expect(at).toBe(`${SHOP}/chair`);
@@ -205,15 +227,120 @@ describe("a press in a web page waits for the person's yes", () => {
   it.each([
     ["Send in a webmail", `${MAIL}write`, "e12"],
     ["Send under a harmless name", `${MAIL}write`, "e13"],
-    ["Send under no name", `${MAIL}write`, "e14"],
     ["Send in another language", `${MAIL}write`, "e15"],
     ["Delete", MAIL, "e3"],
     ["a link that unsubscribes", MAIL, "e4"],
     ["Place order", SHOP, "e20"],
     ["a switch that publishes", SHOP, "e21"],
-  ])("%s: nothing goes before the yes", async (_name, url, ref) => {
-    const { run } = await does(open(url), click(ref));
+  ])("%s: nothing goes before the yes, and it goes once after it", async (_name, url, ref) => {
+    const asked = await does(open(url), click(ref));
     expect(out).toEqual([]);
+    expect(asked.run.status).toBe("waiting_input");
+    expect(asked.card!.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
+    expect(asked.card!.text).toContain(new URL(url).host);
+    const run = await answers(asked, "allow");
+    expect(run.status).toBe("completed");
+    expect(out).toHaveLength(1);
+  });
+
+  it("the question shows the button, the site and everything that is filled in there", async () => {
+    const asked = await does(open(`${MAIL}write`), act({ kind: "fill", ref: "e10", text: "sipho@example.test" }), act({ kind: "fill", ref: "e11", text: "Please pay R900.\nThank you" }, { kind: "click", ref: "e12" }));
+    expect(out).toEqual([]);
+    expect(asked.card!.text).toBe(
+      [
+        "Press “Send” on mail.example.test?",
+        "",
+        "The page: New message",
+        "",
+        "Filled in there:",
+        "To: sipho@example.test",
+        "Message: Please pay R900.",
+        "Thank you",
+        "",
+        "The page itself chose these names. I can't see what a press does before it is done.",
+      ].join("\n"),
+    );
+    await answers(asked, "allow");
+    expect(out).toEqual(["sent a mail"]);
+  });
+
+  it("a button without a name can't be put to anybody: there is no yes, and nothing goes", async () => {
+    const asked = await does(open(`${MAIL}write`), click("e14"));
+    expect(asked.card!.actions.map((a) => a.id)).toEqual(["deny"]);
+    expect(asked.card!.text).toContain("it has no name on the page");
+    await answers(asked, "deny");
+    expect(out).toEqual([]);
+  });
+
+  it("a no holds for that press, and the Stick may go on filling in", async () => {
+    const asked = await does(open(`${MAIL}write`), click("e12"), click("e12"), act({ kind: "fill", ref: "e11", text: "Another text" }));
+    const run = await answers(asked, "deny");
+    expect(run.status).toBe("completed");
+    expect(out).toEqual([]);
+    expect(pages[`${MAIL}write`]!.elements.find((e) => e.ref === "e11")!.value).toBe("Another text");
+  });
+
+  it("when the page has changed since the yes, nothing is pressed", async () => {
+    const asked = await does(open(`${MAIL}write`), act({ kind: "fill", ref: "e10", text: "sipho@example.test" }), click("e12"));
+    pages[`${MAIL}write`]!.elements.find((e) => e.ref === "e10")!.value = "somebody-else@example.test";
+    await answers(asked, "allow");
+    expect(out).toEqual([]);
+  });
+
+  it("a yes the model writes itself counts for nothing", async () => {
+    const step = { url: `${MAIL}write`, site: "mail.example.test", title: "New message", presses: [{ step: 0, does: "press", role: "button", name: "Send" }], filled: [] };
+    const { run } = await does(open(`${MAIL}write`), ["browser_act", { actions: [{ kind: "click", ref: "e12", approved: true }], webStepApproval: step }]);
     expect(run.status).toBe("waiting_input");
+    expect(out).toEqual([]);
+  });
+
+  it("Enter in a field, a file put on a page and a click on the screen don't go by without a yes either", async () => {
+    for (const step of [act({ kind: "type", ref: "e11", text: "Hello\n" }), act({ kind: "upload", ref: "e11", paths: ["prices.pdf"] })]) {
+      const { run } = await does(open(`${MAIL}write`), step);
+      expect(run.status).toBe("waiting_input");
+    }
+    for (const action of [{ kind: "click", x: 10, y: 20 }, { kind: "key", key: "Return", modifiers: ["ctrl"] }, { kind: "type", text: "#" }]) {
+      const { run } = await does(open(`${MAIL}write`), ["computer_act", { actions: [action] }]);
+      expect(run.status).toBe("completed");
+    }
+    expect(screen).toEqual([]);
+    expect(out).toEqual([]);
+    // Looking about on the screen is free.
+    await does(open(`${MAIL}write`), ["computer_act", { actions: [{ kind: "scroll", direction: "down" }] }]);
+    expect(screen).toEqual(["scroll"]);
+  });
+
+  it("a command that could work the same browser asks; one that only looks at files doesn't", async () => {
+    const asked = await does(["shell", { command: "xdotool key ctrl+Return" }]);
+    expect(asked.run.status).toBe("waiting_input");
+    expect(asked.card!.text).toContain("xdotool key ctrl+Return");
+    expect(asked.card!.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
+    expect((await does(["shell", { command: "ls -la | grep invoice" }])).run.status).toBe("completed");
+  });
+
+  it("paying on a page has one card, with the amount, and asks in Never ask too", async () => {
+    await rpc("autoReview/set", { mode: "never" });
+    buys = { site: "shop.example.test", label: "Place order", amount: "R900", steps: [0] };
+    const asked = await does(open(SHOP), click("e20"));
+    expect(out).toEqual([]);
+    expect(asked.card!.text).toContain("R900");
+    expect((await answers(asked, "allow")).status).toBe("completed");
+    expect(out).toEqual(["placed an order"]);
+    // That yes is for the payment alone, never for another press in the same call.
+    out = [];
+    expect((await does(open(SHOP), act({ kind: "click", ref: "e20" }, { kind: "click", ref: "e21" }))).run.status).toBe("completed");
+    expect(out).toEqual([]);
+  });
+
+  it.each([["never"], ["auto"], ["ask"]])("the approval mode %s changes nothing about it, nor does a saved rule", async (mode) => {
+    await rpc("autoReview/set", { mode });
+const { spaceId, userId } = await db().bot.findFirstOrThrow({ where: { id: botId } });
+    const rule = { spaceId, createdByUserId: userId, effect: "always_allow", matchKind: "tool", matchValue: "browser_act" };
+    await db().actionApprovalRule.deleteMany({ where: rule });
+    await db().actionApprovalRule.create({ data: rule });
+    const { run, card: asked } = await does(open(`${MAIL}write`), click("e12"));
+    expect(run.status).toBe("waiting_input");
+    expect(asked!.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
+    expect(out).toEqual([]);
   });
 });

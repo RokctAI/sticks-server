@@ -22,6 +22,9 @@ import { PlatformSkills, SkillVersionError } from "./platform-skills.js";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
 import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
+import { judgeWebCall, noteShown, ShownThings } from "./web-steps.js";
+import { sticksWebSteps } from "../../../packages/adapters/src/runs/tools/web-step-gate.ts";
+import type { BrowserProvider } from "../../../packages/adapter-kit/src/index.ts";
 import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
 import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
@@ -300,6 +303,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // Local tool servers would run outside every Stick's allowed websites: kept off while the lists are on (queue item 84).
   limitToolServers(env);
   const tenderLock = new TenderSubmitLock();
+  // A press in a web page waits for the person's yes, in every approval mode (web-steps.ts, patch 0137).
+  const shown = new ShownThings();
+  sticksWebSteps.judge = (call) => judgeWebCall(call, shown, portalHosts(env));
+  const { browser: ownBrowser, ...overrides } = options.overrides ?? {};
   const realtime = new InMemoryRealtimeFanout();
   // Jobs survive a restart (durable-jobs.ts, patch 0081): the in-memory queue keeps a copy of each in sticks_jobs.
   await ensureDurableJobsTable(ownerSql);
@@ -318,8 +325,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Commands and files for computers go to the sandbox helper when STICKS_COMPUTER=helper (brief task 16).
     sandbox,
     // The page browser, with a tender portal's final Submit locked until the owner approves (tender-submit-lock.ts).
-    browser: lockTenderSubmit(createBrowserProvider(undefined, { sandbox }), tenderLock),
-    ...options.overrides,
+    browser: lockTenderSubmit(noteShown((ownBrowser as BrowserProvider | undefined) ?? createBrowserProvider(undefined, { sandbox }), shown), tenderLock),
+    ...overrides,
   });
 
   // What the last process left queued goes back on the queue, as it was (durable-jobs.ts); each start is counted
