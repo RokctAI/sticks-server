@@ -1,0 +1,192 @@
+From 2bd79290bdda8839628ebbcde29d3d49cb7c2e2f Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 14:52:19 +0000
+Subject: [PATCH] Sticks: a nightly summary keeps what is open, and a routine
+ still reads its chat
+
+Each chat is summarized every night on its business's own clock, so a Stick starts the day from the summary while the
+person keeps the whole chat (Ray 2026-12-27, end-of-day.ts). compactHistory takes the last message to put in. A summary
+is told what to keep, and when each message was sent, so that "tomorrow" becomes a date. A routine is never given a
+summary, so it reads the latest messages of its chat whether they are summarized or not. Empty hooks mean upstream
+behaviour. Built by Claude Duet.
+---
+ .../src/runs/assembly/run-assembly-history.ts |  3 +-
+ .../src/runs/assembly/run-assembly-records.ts | 12 ++++++--
+ .../src/runtime/context/history-compaction.ts | 28 +++++++++++++++++--
+ packages/db/src/threads/messages.ts           |  8 ++++++
+ 4 files changed, 45 insertions(+), 6 deletions(-)
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-history.ts b/packages/adapters/src/runs/assembly/run-assembly-history.ts
+index abfb547..9a76b49 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-history.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-history.ts
+@@ -10,6 +10,7 @@ import {
+ import {
+   isPartialReplyClientNonce,
+   loadCurrentRunImageMessages,
++  sticksRoutineReads,
+   storedMessageBlocks,
+ } from "@rakazo/db";
+ import { loadAgentMemory } from "../../memory/memory-context.js";
+@@ -57,7 +58,7 @@ export async function readThreadHistory(hold: RunHold, parts: { records: RunReco
+     parts.records;
+   // Compaction can advance while the routine's history and thread records are loading.
+   const cursor =
+-    run.trigger === "routine" && messages.length > 0
++    run.trigger === "routine" && messages.length > 0 && !sticksRoutineReads.pastSummary
+       ? (
+           await deps.prisma.thread.findUniqueOrThrow({
+             where: { id: thread.id },
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-records.ts b/packages/adapters/src/runs/assembly/run-assembly-records.ts
+index 78fdd0f..b19718a 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-records.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-records.ts
+@@ -24,6 +24,7 @@ import {
+   privateMemberOfRun,
+   readMessageBlocks,
+   readSpacePolicy,
++  sticksRoutineReads,
+   teamChatRunFromOwner,
+ } from "@rakazo/db";
+ import { bestEffort } from "@rakazo/logging";
+@@ -59,7 +60,11 @@ import {
+ import { routineTimerScheduledFor } from "../../routines/routine-coalescing.js";
+ import { routineRunUsesOwnerComputer } from "../../routines/routine-owner-computer.js";
+ import { routineTaskInstructions } from "../../routines/routine-watch.js";
+-import { LEGACY_HISTORY_WINDOW_SIZE } from "../../runtime/context/history-compaction.js";
++import {
++  COMPACTION_BATCH_SIZE,
++  HISTORY_WINDOW_SIZE,
++  LEGACY_HISTORY_WINDOW_SIZE,
++} from "../../runtime/context/history-compaction.js";
+ import {
+   restoreComputerModels,
+   restoreTurnModel,
+@@ -273,7 +278,10 @@ export async function loadRunRecords(
+         ? 0
+         : historyReach === "recent"
+           ? ROUTINE_RECENT_MESSAGES
+-          : LEGACY_HISTORY_WINDOW_SIZE,
++          : // Sticks (patch 0142): as many as a chat ever holds before it is summarized.
++            run.trigger === "routine" && sticksRoutineReads.pastSummary
++            ? HISTORY_WINDOW_SIZE + COMPACTION_BATCH_SIZE
++            : LEGACY_HISTORY_WINDOW_SIZE,
+       run.trigger === BACKGROUND_HELPER_TRIGGER
+         ? undefined
+         : channelId
+diff --git a/packages/adapters/src/runtime/context/history-compaction.ts b/packages/adapters/src/runtime/context/history-compaction.ts
+index 3daec7b..01b1d66 100644
+--- a/packages/adapters/src/runtime/context/history-compaction.ts
++++ b/packages/adapters/src/runtime/context/history-compaction.ts
+@@ -222,10 +222,18 @@ export const sticksSummaryModels: Array<
+   (model: AgentRunRequest["model"]) => AgentRunRequest["model"]
+ > = [];
+ 
++/** Sticks (patch 0142): what a summary keeps, and when each message was sent. */
++export type SticksSummaryNotes = { keep: string; stamp: (createdAt: Date) => string };
++/** Sticks (patch 0142): the first gives the notes for a bot's summaries. Empty means upstream behaviour. */
++export const sticksSummaryNotes: Array<(bot: { botId: string }) => Promise<SticksSummaryNotes>> =
++  [];
++
+ export async function compactHistory(
+   deps: CompactHistoryDeps,
+   threadId: string,
+   requesterId?: string,
++  /** Sticks (patch 0142): summarize no message after this one; nothing further is enqueued. */
++  throughSeq?: number,
+ ): Promise<void> {
+   const thread = await deps.prisma.thread.findUniqueOrThrow({ where: { id: threadId } });
+   const botId = thread.botId ?? thread.memberBotId;
+@@ -270,6 +278,7 @@ export async function compactHistory(
+     botId?: string | null;
+     authorUserId?: string | null;
+     blocks: unknown;
++    createdAt?: Date;
+   }> = [];
+   let bootstrappingLocalSummary = false;
+   if (needsLocalBootstrap) {
+@@ -288,6 +297,7 @@ export async function compactHistory(
+         botId: true,
+         authorUserId: true,
+         blocks: true,
++        createdAt: true,
+       },
+     });
+     batch = bootstrapCandidates.reverse();
+@@ -314,7 +324,13 @@ export async function compactHistory(
+     const range = nextCompactionBatchRange(previousCursor, COMPACTION_BATCH_SIZE);
+     fromSeqExclusive = range.fromSeqExclusive;
+     batch = await deps.prisma.message.findMany({
+-      where: { threadId, seq: { gt: range.fromSeqExclusive } },
++      where: {
++        threadId,
++        seq: {
++          gt: range.fromSeqExclusive,
++          ...(throughSeq === undefined ? {} : { lte: throughSeq }),
++        },
++      },
+       orderBy: { seq: "asc" },
+       take: range.take,
+       select: {
+@@ -324,6 +340,7 @@ export async function compactHistory(
+         botId: true,
+         authorUserId: true,
+         blocks: true,
++        createdAt: true,
+       },
+     });
+     if (batch.some((message, index) => message.seq !== fromSeqExclusive + index + 1)) {
+@@ -355,8 +372,12 @@ export async function compactHistory(
+     if (botId) return botNames.get(botId) ?? UNKNOWN_BOT_SPEAKER;
+     return message.role === "user" ? personLineSpeaker(people, message) : message.role;
+   };
++  const notes = await sticksSummaryNotes[0]?.({ botId });
++  const sent = (message: (typeof batch)[number]) =>
++    notes && message.createdAt ? `[${notes.stamp(message.createdAt)}] ` : "";
+   const transcriptParts = batch.map(
+-    (message) => `${speaker(message)}: ${blocksToAgentHistoryText(storedMessageBlocks(message))}`,
++    (message) =>
++      `${sent(message)}${speaker(message)}: ${blocksToAgentHistoryText(storedMessageBlocks(message))}`,
+   );
+   let transcript = transcriptParts.join("\n\n");
+   if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+@@ -461,7 +482,7 @@ export async function compactHistory(
+         });
+       },
+       prompt,
+-      instructions: historyCompactionInstructions(),
++      instructions: [historyCompactionInstructions(), notes?.keep].filter(Boolean).join(" "),
+       history: [],
+       tools: [],
+       model,
+@@ -612,6 +633,7 @@ export async function compactHistory(
+   // for a thread that accumulated thousands of messages before semantic memory was enabled would
+   // otherwise leave most of that history in neither the verbatim window nor the external store.
+   if (
++    throughSeq === undefined &&
+     shouldEnqueueCompaction(
+       latest.nextMessageSeq,
+       latest.historyCompactedUpToSeq,
+diff --git a/packages/db/src/threads/messages.ts b/packages/db/src/threads/messages.ts
+index 7df117b..c14732a 100644
+--- a/packages/db/src/threads/messages.ts
++++ b/packages/db/src/threads/messages.ts
+@@ -95,7 +95,15 @@ export function routineReadableSql(ownerId: string, botId: string): Prisma.Sql {
+         AND owned.trigger IN (${Prisma.join(OWNER_TURN_TRIGGERS)}))))`;
+ }
+ 
++/**
++ * Sticks (patch 0142): each chat is summarized every night and a routine is never given that summary, so it would start
++ * the morning with nothing. When this is on a routine reads its chat's latest messages, summarized or not, under the
++ * same rule on whose words it may read. Off means upstream behaviour.
++ */
++export const sticksRoutineReads = { pastSummary: false };
++
+ function afterCompactionCursorSql(threadId: string): Prisma.Sql {
++  if (sticksRoutineReads.pastSummary) return Prisma.sql`TRUE`;
+   return Prisma.sql`m.seq > COALESCE((
+     SELECT t."historyCompactedUpToSeq" FROM threads t WHERE t.id = ${threadId}
+   ), -1)`;
+-- 
+2.43.0
+
