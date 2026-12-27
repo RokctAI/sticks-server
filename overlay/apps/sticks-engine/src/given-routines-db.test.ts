@@ -9,6 +9,8 @@ import { createScheduleFromTool } from "../../../packages/adapters/src/tools/sch
 import { asSystem, runAsTenant } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
+import { ensureOwnerPa } from "./owner-pa.js";
+import { mayEditPlan } from "./plan-editor.js";
 import { exportEngineRows } from "./engine-rows.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { BRIEF_NAME, ensureMorningBrief, leadSticks } from "./lead-stick.js";
@@ -176,8 +178,6 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
   it("the Stick that leads after it doesn't bring back what was removed, and gets the rest", async () => {
     await app("globex", "routines/remove", { routineId: (await named("globex", BRIEF_NAME)).id });
     const next = await hire("globex", "Thandi", "Customer care", people.globex!.id);
-    // The Stick made first after the chief of staff leads next, so she was there before the Market watch.
-    await handles.sql(`UPDATE bots SET "createdAt" = (SELECT "createdAt" FROM bots WHERE id = $2) + interval '1 millisecond' WHERE id = $1`, [next, chief.globex]);
     await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE id = $1`, [chief.globex]);
     await pass();
     await pass();
@@ -224,5 +224,71 @@ describe("regular work the engine gives once (agent queue item 1149)", () => {
     const added = await Promise.all([1, 2, 3, 4].map(() => ensureMorningBrief(handles.sql, TZ, wake)));
     expect(added.reduce((a, b) => a + b)).toBe(1);
     expect(await names("newco")).toEqual([BRIEF_NAME]);
+  });
+
+  // ---- who leads once the chief of staff is archived (agent queue item 1152) --------------------------
+
+  const LEADING = [BRIEF_NAME, REVIEW_NAME, ...MEETINGS.map((m) => m.name)].sort();
+  const leadOf = async (tenant: string) => (await leadSticks(handles.sql)).find((l) => l.spaceId === tenants[tenant]!.spaceId)?.id;
+  /** The regular work of a Stick that is on. */
+  const works = async (botId: string) => (await prisma.routine.findMany({ where: { botId, active: true } })).map((r) => r.name).sort();
+  const watchOf = async (tenant: string) => (await prisma.bot.findFirstOrThrow({ where: { spawnKey: `sticks-market-watch:${tenants[tenant]!.spaceId}` } })).id;
+  let thandi = "";
+
+  it("the first Stick somebody hired leads next, never one the platform made for another job", async () => {
+    await signUp("initech");
+    const ann = await signIn("initech", "ann@initech.co");
+    await pass();
+    expect(await leadOf("initech")).toBe(chief.initech);
+    await ensureOwnerPa(handles.sql, tenants.initech!.spaceId, ann);
+    thandi = await hire("initech", "Thandi", "Customer care", ann);
+    const watch = await watchOf("initech");
+    await app("initech", "bots/archive", { botId: chief.initech });
+    await pass();
+    expect(await leadOf("initech")).toBe(thandi);
+    expect(await works(thandi)).toEqual(LEADING);
+    expect(await works(watch)).toEqual([MARKET_WATCH_ROUTINE]);
+    expect([await mayEditPlan(handles.sql, thandi), await mayEditPlan(handles.sql, watch)]).toEqual([true, false]);
+  });
+
+  it("her brief opens her owner's mail no more than the chief of staff's did", async () => {
+    const brief = await prisma.routine.findFirstOrThrow({ where: { botId: thandi, name: BRIEF_NAME } });
+    const caller = await callerFor(handles.sql, thandi, { userId: people.initech!.id, routineId: brief.id });
+    expect([caller?.covers("gmail_search"), caller?.covers("xero_list_invoices")]).toEqual([false, true]);
+  });
+
+  it("the chief of staff restored leads again: the brief comes once, from him", async () => {
+    await app("initech", "bots/restore", { botId: chief.initech });
+    await pass();
+    expect(await leadOf("initech")).toBe(chief.initech);
+    expect(await works(chief.initech!)).toEqual(expect.arrayContaining(LEADING));
+    expect(await works(thandi)).toEqual([]);
+    await pass();
+    expect(await works(thandi)).toEqual([]);
+  });
+
+  it("archived once more she takes it over again, and with nobody left there is no brief", async () => {
+    await app("initech", "bots/archive", { botId: chief.initech });
+    await pass();
+    expect(await works(thandi)).toEqual(LEADING);
+    await app("initech", "bots/archive", { botId: thandi });
+    await pass();
+    expect(await leadOf("initech")).toBeUndefined();
+    expect(await works(await watchOf("initech"))).toEqual([MARKET_WATCH_ROUTINE]);
+  });
+
+  it("a chief of staff hired after the others takes the lead, and an older brief comes back only when its owner says so", async () => {
+    tenants.soloco = await registerTenant(handles.sql, { tenant: "soloco", site: "soloco.usesticks.com", company: "Soloco", publicKey: PUBLIC_KEY });
+    const sam = await signIn("soloco", "sam@solo.co");
+    const books = await hire("soloco", "Books", "Bookkeeper", sam);
+    await pass();
+    expect(await works(books)).toEqual(LEADING);
+    const mandy = await hire("soloco", "Mandy", "Chief of Staff", sam);
+    await pass();
+    expect([await leadOf("soloco"), await works(mandy), await works(books)]).toEqual([mandy, LEADING, []]);
+    const hers = await prisma.routine.findFirstOrThrow({ where: { botId: books, name: BRIEF_NAME } });
+    await app("soloco", "routines/update", { routineId: hers.id, active: true });
+    await pass();
+    expect(await works(books)).toEqual([BRIEF_NAME]);
   });
 });

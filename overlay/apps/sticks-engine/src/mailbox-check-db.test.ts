@@ -334,6 +334,40 @@ describe("a chief of staff reads every new email only when the mailbox's owner s
     await vi.waitFor(() => expect(opened).toContain("acme.usesticks.com gmail ann@acme.co"), { timeout: 60_000, interval: 250 });
   }, 90_000);
 
+  it("its routine removed on the Stick's page, the switch says off, and on makes it anew (agent queue item 1151)", async () => {
+    const ann = "acme Ann@acme.co";
+    const remove = async (routineId: string) => {
+      const res = await handles.app.request("/rpc/routines/remove", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: ORIGIN, authorization: `Bearer ${people[ann]!.bearer}`, "x-rakazo-space-id": tenants.acme!.spaceId },
+        body: JSON.stringify({ json: { routineId } }),
+      });
+      expect(res.status, await res.clone().text()).toBe(200);
+    };
+    const row = async () => (await rowOf("acme", "Ann@acme.co"))!;
+    // Without Waiting on replies new mail is still read: that is the check, so it stays on.
+    await remove((await row()).replies_routine!);
+    await pass();
+    expect((await theSwitch(ann)).body).toEqual({ available: true, on: true });
+    expect(await activeChecks("acme")).toEqual([INBOX_WATCH_NAME]);
+    await theSwitch(ann, false);
+    await theSwitch(ann, true);
+    expect(await activeChecks("acme")).toHaveLength(2);
+    // The inbox watch gone, nothing reads new mail: the page says so at once, and what was left of the check stops.
+    await remove((await row()).inbox_routine!);
+    expect((await theSwitch(ann)).body).toEqual({ available: true, on: false });
+    expect(await activeChecks("acme")).toEqual([]);
+    expect((await theSwitch(ann, true)).body).toEqual({ available: true, on: true });
+    expect(await activeChecks("acme")).toHaveLength(2);
+    // Nobody looks at the page: the next pass sees it.
+    await remove((await row()).inbox_routine!);
+    await pass();
+    expect((await row()).state).toBe("off");
+    expect(await activeChecks("acme")).toEqual([]);
+    expect((await theSwitch(ann, true)).body).toEqual({ available: true, on: true });
+    expect(await activeChecks("acme")).toHaveLength(2);
+  });
+
   it("two owners are two mailboxes: each check opens its own", async () => {
     connected.add("acme.usesticks.com gmail cy@acme.co");
     await theSwitch("acme cy@acme.co", true);
