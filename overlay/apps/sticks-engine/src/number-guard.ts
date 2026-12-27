@@ -22,6 +22,25 @@ const CODE = /```[\s\S]*?```|`[^`\n]*`/g;
  *  approval and credits, for a clock time). A length of time in the same form is let through with it. */
 const CLOCK = /(?<![\w.:])(?:[01]?\d|2[0-4])[:h][0-5]\d(?::[0-5]\d)?(?![\w:])/gi;
 
+/** A number that is part of a name (Ray 2026-12-27: his brief came twice for the 365 in "Microsoft 365"): nobody works it
+ *  out. Only after words that make such names: "Total 365" and "Office 4120" are amounts, and an R, a thousands space or
+ *  comma, a percentage or a count behind it makes it one too. The live evals have the same list (tests/test_role_evals.py). */
+const NAME_ENDS = String.raw`(?![\d.,]*\d|[ \t]?%|[ \t]\d{3}\b|[ \t]*[×x*+÷=][ \t]*R?\d|[ \t]+(?:per|each|times|rand|zar|usd|units?|items?|boxes|hours?|days?|sold|paid|km|kg|m2|m²)\b)`;
+const NAMES = [
+  // Products.
+  String.raw`\b(?:Microsoft|MS|Office|Dynamics|Windows|Outlook|Teams|Business|Copilot|SharePoint)[ \t]365`,
+  String.raw`\b(?:Boeing|Airbus|Peugeot|LaserJet|OfficeJet|DeskJet|PIXMA|EcoTank|Latitude|Inspiron|OptiPlex|RTX|GTX|Sage)[ \t](?:Pro[ \t])?\d{2,4}[a-z]{0,2}`,
+  // Forms, laws, standards, versions and codes. "Act 75 of 2008", "section 12.4", "ISO 9001", "HTTP 404".
+  String.raw`\b(?:ISO|IEC|IFRS|IAS|SANS|DIN|SOC|RFC|HTTP|ICAO|IATA|UN)[ \t-]\d{1,5}`,
+  String.raw`\b(?:form|vorm|section|artikel|article|clause|klousule|regulation|regulasie|schedule|bylae|annexure|chapter|hoofstuk|page|bladsy|version|weergawe|error|status code)[ \t](?:no\.?[ \t]|nr\.?[ \t]|number[ \t])?\d{1,5}(?:\.\d{1,3}){0,3}`,
+  String.raw`\b(?:Act|Wet)[ \t](?:No\.?[ \t]|Nr\.?[ \t])?\d{1,3}(?=[ \t](?:of|van)[ \t](?:19|20)\d\d)`,
+  String.raw`\bv\d{1,3}(?:\.\d{1,3}){1,3}`,
+  // Places: a room, a plan or a road by its number, inside a sentence; a street with its house number.
+  String.raw`\b(?:in|at|to|from|outside|near|on|of|op|na|the|die)[ \t](?:Room|Kamer|Suite|Unit|Eenheid|Flat|Stand|Erf|Block|Blok|Floor|Gate|Hek|Platform|Route|Roete|Highway|Plan)[ \t]\d{1,4}`,
+  String.raw`\b\d{1,4}[A-Z]?(?=(?:[ \t][A-Z][\w'’-]+){1,3}[ \t](?:Street|St|Road|Rd|Avenue|Ave|Drive|Lane|Close|Crescent|Boulevard|Straat|Weg|Laan|Rylaan)\b)`,
+].map((name) => new RegExp(name + NAME_ENDS, /[A-Z]/.test(name.replace(/\\[a-zA-Z]/g, "")) ? "g" : "gi"));
+const withoutNames = (text: string) => NAMES.reduce((t, name) => t.replace(name, " "), text);
+
 /** A number as it stands in a text: its size without the sign, the decimals it was written with, and whether it is a percentage. */
 type Figure = { size: number; decimals: number; percent: boolean };
 
@@ -136,7 +155,7 @@ function allowRightSums(text: string, allowed: Set<number>): void {
  *  sources allowed in turn. */
 export function uncalculatedNumbers(reply: string, sources: string[], passedOn: PassedOn[] = []): string[] {
   const allowed = allowedBy(sources, passedOn);
-  const said = reply.replace(CODE, " ").replace(CLOCK, " ");
+  const said = withoutNames(reply.replace(CODE, " ").replace(CLOCK, " ").replace(SPACES, " "));
   allowRightSums(said, allowed);
   const bad = new Set<number>();
   for (const f of figuresIn(said)) if (!stands(f, allowed)) bad.add(f.size);
@@ -161,7 +180,7 @@ export function numberGuardPrompt(bad: { inReply: string[]; onTheWay?: string[];
       ? "Then fix your last reply in place with correct_last_reply: the whole reply with those figures fixed, in plain words with no tool names and no sums as you typed them, and what_changed naming the figures. If they were all right, change nothing."
       : "If they were all right, change nothing. If one was wrong, fix your last reply in place with correct_last_reply: the whole reply, and what_changed naming the figure.",
     ...(onTheWay.length ? ["The earlier message can't be changed, so for each figure in it that was wrong the reply gets one line that says what it should have been."] : []),
-    "Only if correct_last_reply refuses, send the corrected reply in full, starting with \"Corrected:\", and never mention this check. Otherwise answer with only NO_RESPONSE: the person already has the reply.",
+    "Never send the whole reply again: the person already has it. Only if correct_last_reply changed nothing, say in one or two short sentences which figure was wrong and what it should be, and never mention this check. Otherwise answer with only NO_RESPONSE.",
   ].join(" ");
 }
 

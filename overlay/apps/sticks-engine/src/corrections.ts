@@ -3,17 +3,23 @@
 //
 //   draft_check     a reply was sent back before the person had it (plain-answer.ts)
 //   number_guard    a figure was found after the reply went out (number-guard.ts), and the Stick looked again
-//   own_correction  the Stick changed its answer after it was sent, without a check asking for it
+//   own_correction  the Stick changed its answer after it was sent, without a check asking for it (detail.asked: a person
+//                   had pointed out the mistake)
 //
 // Each holds which kind of fault it was (FAULTS, one short list), whether the second try came out right and what it cost.
 // Never the words, and never a figure: a customer's chat is theirs. Only in the platform owner's own chats, in businesses
 // of their own, the first and the corrected words are kept as well (sticks_correction_words, encrypted), for 30 days.
+//
+// Which model wrote the answer isn't kept again: it stands in the usage records of the run (detail.answer_run when that
+// was an earlier one than the run that changed it), and the report reads it there, as a share of each model's answers (Ray
+// 2026-12-27: "it might be model but we don't know").
 //
 // Read by GET /internal/corrections (engine secret), which Pulsar puts on the hub's Errors board, and by the senior chief
 // of staff's weekly read, which gets one line when one kind stands out (weekly-briefing.ts).
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
+import { askedToCorrect } from "./correction-limit.js";
 import { type HarnessEvent, HARNESS_EVENTS_TABLE_SQL } from "./harness.js";
 import { CHIEF_OF_STAFF_SPAWN_KEY } from "./onboarding-sessions.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
@@ -26,7 +32,7 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { MICROS_PER_CREDIT } from "./pulsar-credits.js";
 import { ownerName } from "./record-access.js";
 import { ROLE_PACKS } from "./role-packs.generated.js";
-import { rolesIn } from "./run-examples.js";
+import { dropExample, rolesIn } from "./run-examples.js";
 import { pulsarNameOf } from "./stick-access.js";
 
 export type Kind = Fault | "sent";
@@ -170,10 +176,12 @@ export class Corrections {
       [e.threadId, e.botId, from],
     )) as Array<{ message_id: string }>;
     const read = (where: { id: string } | { runId: string; role: "bot" }) =>
-      this.d.asSystem(() => this.d.prisma.message.findFirst({ where, orderBy: { seq: "desc" }, select: { blocks: true } }));
-    const edited = edits[0] ? (await read({ id: edits[0].message_id }))?.blocks : undefined;
+      this.d.asSystem(() => this.d.prisma.message.findFirst({ where, orderBy: { seq: "desc" }, select: { blocks: true, runId: true } }));
+    const changed = edits[0] ? await read({ id: edits[0].message_id }) : undefined;
+    const edited = changed?.blocks;
     const said = edited ? "" : blocksText((await read({ runId: e.runId, role: "bot" }))?.blocks);
-    const again = /^\W*Corrected:/i.test(said);
+    // The look after a reply ends without a message when nothing was wrong, so whatever it says is the right figure.
+    const again = check ? said.trim() !== "" : /^\W*Corrected:/i.test(said);
     if (!check && !edited && !again) return;
     const stick = await this.stick(e.botId);
     const kinds: Kind[] = [check ? "figure" : "sent"];
@@ -189,9 +197,14 @@ export class Corrections {
     } else {
       await this.d.record({
         kind: "own_correction", stick: e.botId, thread: e.threadId, run: e.runId, role: roleFor(stick), reason: "sent",
-        detail: { kinds, right: true },
+        detail: {
+          kinds, right: true, asked: await askedToCorrect(this.d, e.runId),
+          ...(edits[0] ? { message: edits[0].message_id } : {}), ...(changed?.runId ? { answer_run: changed.runId } : {}),
+        },
       });
     }
+    // An answer that had to be changed is no example to learn from.
+    if (changed?.runId) await dropExample(this.d.query, changed.runId).catch(() => {});
     const block = Array.isArray(edited) ? (edited as Array<{ originalText?: unknown }>).find((b) => typeof b?.originalText === "string") : undefined;
     if (block) await this.keep(e, run.userId, stick?.org, kinds, String(block.originalText), blocksText(edited).replace(/\n\n_Edited: [^\n]*_$/, ""));
   };
@@ -199,8 +212,10 @@ export class Corrections {
 
 // ---- what is read --------------------------------------------------------------------------------------
 
-export type CorrectionRow = { kind: string; role: string; at: Date | string; detail: { kinds?: unknown; right?: unknown; fault?: unknown; cost_micros?: unknown } | null };
+export type CorrectionRow = { kind: string; role: string; at: Date | string; model?: string | null; detail: { kinds?: unknown; right?: unknown; fault?: unknown; cost_micros?: unknown } | null };
 export type Count = { count: number; right: number; before: number };
+/** A model with the answers it wrote, how many of them were put right, and that as a share of its answers, in percent. */
+export type ModelCount = { model: string; answers: number; count: number; share: number };
 export type CorrectionsReport = {
   days: number;
   /** Replies that people had from Sticks in these days, so that a count can be read against them. */
@@ -214,17 +229,24 @@ export type CorrectionsReport = {
   /** Looks after a reply that found nothing wrong. */
   needless: number;
   credits: number;
-  kinds: Array<Count & { kind: Kind; name: string; previous: number; roles: Array<{ role: string; count: number }> }>;
+  kinds: Array<Count & { kind: Kind; name: string; previous: number; roles: Array<{ role: string; count: number }>; models: Array<{ model: string; count: number }> }>;
   roles: Array<{ role: string; count: number }>;
+  /** The highest share first. Answers whose model nobody can tell are left out. */
+  models: ModelCount[];
 };
 
 const mostFirst = (m: Map<string, number>) => [...m].map(([role, count]) => ({ role, count })).sort((a, b) => b.count - a.count || a.role.localeCompare(b.role));
 
+/** "openai/gpt-oss-120b" and "gpt-oss-120b" are one model, whichever door it came through. */
+const modelName = (id: string | null | undefined) => (id ?? "").trim().replace(/^.*\//, "");
+const modelsFirst = (m: Map<string, number>) => mostFirst(m).map(({ role: model, count }) => ({ model, count }));
+
 /** Counts the corrections of the last `days`, with the days before them as `previous`. Pure; tested. */
-export function countCorrections(rows: CorrectionRow[], answers: number, days: number, now: Date): CorrectionsReport {
+export function countCorrections(rows: CorrectionRow[], answers: number, days: number, now: Date, byModel: Array<{ model: string | null; n: number }> = []): CorrectionsReport {
   const since = now.getTime() - days * DAY_MS;
-  const kinds = new Map<Kind, Count & { previous: number; roles: Map<string, number> }>();
+  const kinds = new Map<Kind, Count & { previous: number; roles: Map<string, number>; models: Map<string, number> }>();
   const roles = new Map<string, number>();
+  const models = new Map<string, number>();
   const out = { total: 0, before: 0, right: 0, needless: 0 };
   let micros = 0;
   for (const r of rows) {
@@ -238,15 +260,17 @@ export function countCorrections(rows: CorrectionRow[], answers: number, days: n
     const of = (Array.isArray(d.kinds) ? d.kinds : r.kind === "number_guard" ? ["figure"] : []).filter((k): k is Kind => Object.hasOwn(FAULTS, String(k)));
     if (!of.length) continue;
     const role = r.role || OTHER_ROLE;
+    const model = modelName(r.model);
     const [before, right] = [r.kind === "draft_check", d.right === true];
     if (recent) {
       out.total++;
       if (before) out.before++;
       if (right) out.right++;
       roles.set(role, (roles.get(role) ?? 0) + 1);
+      if (model) models.set(model, (models.get(model) ?? 0) + 1);
     }
     for (const k of of) {
-      const c = kinds.get(k) ?? { count: 0, right: 0, before: 0, previous: 0, roles: new Map<string, number>() };
+      const c = kinds.get(k) ?? { count: 0, right: 0, before: 0, previous: 0, roles: new Map<string, number>(), models: new Map<string, number>() };
       kinds.set(k, c);
       if (!recent) {
         c.previous++;
@@ -256,24 +280,46 @@ export function countCorrections(rows: CorrectionRow[], answers: number, days: n
       if (before) c.before++;
       if (right) c.right++;
       c.roles.set(role, (c.roles.get(role) ?? 0) + 1);
+      if (model) c.models.set(model, (c.models.get(model) ?? 0) + 1);
     }
   }
+  const wrote = new Map<string, number>();
+  for (const m of byModel) if (modelName(m.model)) wrote.set(modelName(m.model), (wrote.get(modelName(m.model)) ?? 0) + m.n);
   return {
     days, answers, ...out, credits: Math.ceil(micros / MICROS_PER_CREDIT),
-    kinds: [...kinds].filter(([, c]) => c.count > 0).map(([kind, c]) => ({ kind, name: FAULTS[kind], ...c, roles: mostFirst(c.roles) }))
+    kinds: [...kinds].filter(([, c]) => c.count > 0).map(([kind, c]) => ({ kind, name: FAULTS[kind], ...c, roles: mostFirst(c.roles), models: modelsFirst(c.models) }))
       .sort((a, b) => b.count - a.count || a.kind.localeCompare(b.kind)),
     roles: mostFirst(roles),
+    models: [...new Set([...wrote.keys(), ...models.keys()])]
+      .map((model) => {
+        const count = models.get(model) ?? 0;
+        // An answer from just before these days can be put right in them.
+        const all = Math.max(wrote.get(model) ?? 0, count);
+        return { model, answers: all, count, share: Math.round((1000 * count) / all) / 10 };
+      })
+      .sort((a, b) => b.share - a.share || b.answers - a.answers || a.model.localeCompare(b.model)),
   };
 }
 
+/** The model that wrote a run's answer: the one of its last call. A backup model that stepped in is the one that counts. */
+const modelOfRun = (since: string) => `SELECT DISTINCT ON ("runId") "runId", model FROM usage_records WHERE "runId" IS NOT NULL AND "operationKind" = 'answer' AND "createdAt" >= ${since}::timestamp(3)`;
+
 export async function correctionsReport(query: SqlQuery, days: number, now: Date = new Date()): Promise<CorrectionsReport> {
   const from = (n: number) => new Date(now.getTime() - n * DAY_MS);
-  const rows = (await query(`SELECT kind, role, at, detail FROM sticks_harness_events WHERE kind = ANY($1::text[]) AND at >= $2`, [[...CORRECTION_KINDS], from(2 * days)])) as CorrectionRow[];
-  const [a] = (await query(
-    `SELECT count(*)::int AS n FROM runs WHERE status = 'completed' AND trigger IN ('user', 'follow_up', 'routine', 'messaging') AND "createdAt" >= $1::timestamp(3)`,
+  const rows = (await query(
+    `WITH e AS (SELECT kind, role, at, detail, COALESCE(detail->>'answer_run', run) AS wrote FROM sticks_harness_events WHERE kind = ANY($1::text[]) AND at >= $2),
+          u AS (${modelOfRun("$3")} AND "runId" IN (SELECT wrote FROM e) ORDER BY "runId", "createdAt" DESC)
+     SELECT e.kind, e.role, e.at, e.detail, COALESCE(u.model, r."modelId") AS model FROM e LEFT JOIN u ON u."runId" = e.wrote LEFT JOIN runs r ON r.id = e.wrote`,
+    // The answer may be a day or two older than its correction.
+    [[...CORRECTION_KINDS], from(2 * days), from(2 * days + 2).toISOString()],
+  )) as CorrectionRow[];
+  const byModel = (await query(
+    `WITH u AS (${modelOfRun("$1")} ORDER BY "runId", "createdAt" DESC)
+     SELECT COALESCE(u.model, r."modelId") AS model, count(*)::int AS n FROM runs r LEFT JOIN u ON u."runId" = r.id
+      WHERE r.status = 'completed' AND r.trigger IN ('user', 'follow_up', 'routine', 'messaging') AND r."createdAt" >= $1::timestamp(3) GROUP BY 1`,
     [from(days).toISOString()],
-  )) as Array<{ n: number }>;
-  return countCorrections(rows, a?.n ?? 0, days, now);
+  )) as Array<{ model: string | null; n: number }>;
+  return countCorrections(rows, byModel.reduce((n, m) => n + m.n, 0), days, now, byModel);
 }
 
 export type CorrectionWords = { at: string; stick: string; kinds: string[]; first: string; right: string };
@@ -296,11 +342,21 @@ export async function correctionWords(query: SqlQuery, secret: string, now: Date
 /** One kind stands out when it happened at least this often, and is half of all or twice what it was the week before. */
 export const STANDS_OUT = 5;
 
+/** A model with fewer answers than this says nothing yet. */
+const ENOUGH_ANSWERS = 20;
+
+/** "gpt-oss-120b 6% of its 200 answers", the highest share first, three at most. Empty when there is nothing to compare. */
+function modelShares(r: CorrectionsReport): string {
+  const known = r.models.filter((m) => m.answers >= ENOUGH_ANSWERS).slice(0, 3);
+  if (!known.some((m) => m.count)) return "";
+  return ` By model: ${known.map((m) => `${m.model} ${m.share}% of its ${m.answers} answers`).join(", ")}.`;
+}
+
 /** One line for the weekly read, or undefined when nothing stands out. Pure; tested. */
 export function standsOutLine(r: CorrectionsReport): string | undefined {
   const k = r.kinds.find((x) => x.count >= STANDS_OUT && (x.count * 2 > r.total || x.count >= 2 * x.previous));
   if (!k) return undefined;
   const most = k.roles[0];
   return `Your Sticks put themselves right ${r.total} times this week. Most often: ${k.name.charAt(0).toLowerCase()}${k.name.slice(1)}, ${k.count} times` +
-    `${most && most.role !== OTHER_ROLE && k.roles.length > 1 ? `, ${most.count} of them by the role ${most.role}` : ""} (the week before: ${k.previous}). The numbers are under Errors.`;
+    `${most && most.role !== OTHER_ROLE && k.roles.length > 1 ? `, ${most.count} of them by the role ${most.role}` : ""} (the week before: ${k.previous}).${modelShares(r)} The numbers are under Errors.`;
 }
