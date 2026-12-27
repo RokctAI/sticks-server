@@ -22,8 +22,8 @@ const ANSWERS = ["yes", "later", "no"] as const;
 const LISTS = ["customers", "suppliers", "products", "people"] as const;
 const OPEN_MS = 5 * 60_000;
 const NONE_MS = 6 * 60 * 60_000;
-/** Where a person finds the page, in the app and on the website alike. */
-export const WHERE = "Tasks, then Business, then Bring your lists over";
+/** Where a person finds the page. */
+export const WHERE = "Bring your lists over (in the app under Tasks, then Business; on usesticks.com under Your business)";
 
 export function bringOverPluginDocument(engineUrl: string): unknown {
   return {
