@@ -178,9 +178,9 @@ describe("AI work that no credit is taken for", () => {
     await handles.app.request("/internal/stick-tools/call", {
       method: "POST",
       headers: { authorization: `Bearer ${ENGINE_SECRET}`, "content-type": "application/json" },
-      body: JSON.stringify({ stick_id: id, thread_id: threadId, run_id: "r1", tool: "pulsar_create", args: { area: "accounts", doctype: "Payment Entry", values: { paid_amount: 500 } } }),
+      body: JSON.stringify({ stick_id: id, thread_id: threadId, run_id: "r1", tool: "gmail_send", args: { to: "thandi@example.com", subject: "Quote", body: "Here it is." } }),
     });
-    expect(asked.map((a) => a.prompt)).toEqual([expect.stringContaining("moves money")]);
+    expect(asked.map((a) => a.prompt)).toEqual([expect.stringContaining("cannot be undone")]);
     await settled();
     const all = await platform();
     expect(kind(all.not_charged, "second_look")).toMatchObject({ calls: 1 });
@@ -209,7 +209,7 @@ describe("AI work that no credit is taken for", () => {
     expect(rows.map((r) => `${r.kind} ${Object.keys(tenants).find((t) => tenants[t]!.orgId === r.org_id)} ${r.calls}`).sort()).toEqual([
       "model_choice acme 1", "model_choice globex 1", "second_look acme 1",
     ]);
-    expect(JSON.stringify(rows, (_, v) => (typeof v === "bigint" ? String(v) : v))).not.toMatch(/harbour|budget|money|r1|r2/);
+    expect(JSON.stringify(rows, (_, v) => (typeof v === "bigint" ? String(v) : v))).not.toMatch(/harbour|budget|thandi|r1|r2/);
   });
 
   it("no business is charged for any of it: only the platform's own figure moves", async () => {
