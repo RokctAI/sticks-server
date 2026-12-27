@@ -1,0 +1,33 @@
+From 6e9b1cb358132768031f131574ba6c6dc7a77e3b Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 08:44:42 +0000
+Subject: [PATCH] Sticks: set_duty takes a word on the weekend's morning brief
+
+The morning brief comes on Saturdays and Sundays too, and on Friday the owner is asked whether they want it (Ray, 27 Dec
+2026). A no may come in any words in the chat, so the duty tool gets one field for it, weekend_brief, which the Sticks engine
+answers (weekend-brief.ts): for that weekend only, and nobody pauses the routine for it. Built by Claude Duet.
+---
+ packages/adapters/src/tools/builtin-sticks.tool-definition.ts | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 0c2195f..cd886ef 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -53,11 +53,12 @@ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "set_duty",
+     description:
+-      "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on.",
++      "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on. weekend_brief: when your owner says, in any words and on any day, that they don't want your morning brief this weekend, or want it after all; it is for that Saturday and Sunday only, so never pause or change the routine for it.",
+     inputSchema: obj({
+       off: obj({ until: { type: "string", format: "date-time" }, reason: str() }),
+       on: { type: "boolean" },
+       always_on: { type: "boolean", description: "On duty around the clock, whatever the company's hours" },
++      weekend_brief: { type: "string", enum: ["send", "skip", "skip_saturday", "skip_sunday"], description: "The morning brief this weekend, or the next one on a weekday: skip both days, one of them, or send it" },
+       hours: weeklyHours("This Stick's own weekly hours; null to follow the company's hours"),
+       company_hours: weeklyHours("Chief of staff only: the business's working hours for every Stick that has none of its own"),
+     }),
+-- 
+2.43.0
+

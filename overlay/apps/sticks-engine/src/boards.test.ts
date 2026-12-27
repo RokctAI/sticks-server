@@ -60,7 +60,7 @@ function fakeDeps(opts: { notes?: Record<string, string>; sittings?: Row[]; onbo
       if (opts.investors instanceof Error) throw opts.investors;
       return opts.investors ?? false;
     },
-    timezone: TZ,
+    timezone: async () => TZ,
   };
   return { deps, notes, setNote, sittings, bots, started, posted, memberDeletes, setOnboarding: (x: OnboardingState) => { onboarding = x; } };
 }

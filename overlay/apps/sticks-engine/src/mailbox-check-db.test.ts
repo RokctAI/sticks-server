@@ -126,7 +126,7 @@ describe("a chief of staff reads every new email only when the mailbox's owner s
         const tenant = Object.keys(chief).find((t) => chief[t] === stick);
         return connected.has(`${tenant}.usesticks.com ${app} ${userId.slice(userId.indexOf("/") + 1).toLowerCase()}`);
       },
-      timezone: "Africa/Johannesburg",
+      timezone: async () => "Africa/Johannesburg",
       wake: async () => undefined,
       closeAsk: (a) => sys(() => store().closeAsk(a)),
     };
