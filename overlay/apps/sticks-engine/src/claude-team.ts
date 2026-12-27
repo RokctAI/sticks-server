@@ -178,6 +178,14 @@ const at = (v: When): number => (v ? new Date(v).getTime() : 0);
 
 export class ClaudeTeam {
   constructor(private readonly d: ClaudeTeamDeps) {}
+  private seen: { ok: boolean; at: number } | undefined;
+  /** Whether GitHub lets the hub read the queue's repository: without it nothing can start, and the page says so. */
+  private async githubOpen(): Promise<boolean> {
+    const now = this.now().getTime();
+    // A yes stands for ten minutes; a no is looked at again each time, because the person is connecting it.
+    if (!this.seen?.ok || now - this.seen.at > 10 * MINUTE) this.seen = { ok: (await this.d.github(`/repos/${REPO_OWNER}/agent`, "application/vnd.github+json")) !== undefined, at: now };
+    return this.seen.ok;
+  }
   private now(): Date {
     return this.d.now?.() ?? new Date();
   }
@@ -215,6 +223,8 @@ export class ClaudeTeam {
       connected: Boolean(link),
       running: link?.running === true,
       refused: link?.refused === true,
+      // Only asked once somebody is connected: before that nothing is read at GitHub.
+      needs_github: link?.running === true && !(await this.githubOpen()) ? REPO_OWNER : null,
       today: (await this.today(userId, lead)).length,
       a_day: JOBS_A_DAY,
       prompt: TASK_PROMPT,

@@ -38,6 +38,7 @@ describe("the hub's dev team hands coding to Claude Code", () => {
   let woken: Array<{ stick: string; prompt: string }> = [];
   let notes: string[] = [];
   let reads = 0;
+  let noGithub = false;
   let team: ClaudeTeam;
 
   const fetcher = (async (url: string, init?: { headers?: Record<string, string>; body?: string }) => {
@@ -89,6 +90,7 @@ describe("the hub's dev team hands coding to Claude Code", () => {
       query: handles.sql, secret: () => ENGINE_SECRET, fetcher,
       github: async (path) => {
         reads++;
+        if (noGithub) return undefined;
         if (path.includes("/contents/")) return QUEUE;
         const at = github[path.split("?")[0]!];
         return typeof at === "string" ? at : JSON.stringify(at ?? []);
@@ -339,6 +341,18 @@ describe("the hub's dev team hands coding to Claude Code", () => {
     await team.pass();
     expect((await jobs())[0]).toMatchObject({ state: "ready", reviewed: false });
     expect(woken).toEqual([]);
+  });
+
+  it("says so when GitHub isn't connected, and then starts nothing", async () => {
+    noGithub = true;
+    await connect();
+    later(11);
+    expect(await team.view(people.ray!.id)).toMatchObject({ connected: true, needs_github: "RokctAI" });
+    await team.pass();
+    expect((await start(629)).status).toBe(404);
+    expect([fired.length, woken.length]).toEqual([0, 0]);
+    noGithub = false;
+    expect(await team.view(people.ray!.id)).toMatchObject({ needs_github: null });
   });
 
   it("Stop ends the work here and starts nothing more until Start", async () => {
