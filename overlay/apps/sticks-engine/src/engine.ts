@@ -3308,6 +3308,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       {
         const offerSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks project offers", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+        const tellTenders = async (botId: string, cmd: string, payload: Record<string, unknown>, owner?: string) => {
+          const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
+          const res = await fetchForSite(await pulsarSiteForStick(sql, botId))(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json", ...requesterHeaders(secret, botId, owner) },
+            body: JSON.stringify({ cmd, payload }),
+          });
+          if (!res.ok) throw new Error(`Pulsar answered ${res.status}`);
+        };
         const offerDeps: ProjectOfferDeps = {
           query: sql,
           chiefs: () => businessChiefs(sql),
@@ -3316,14 +3325,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             if (!target) return { ok: false, reason: "no_pulsar" };
             return pulsarCall(target, path, secret, body);
           },
-          bidSent: async (botId, kind, slug) => {
-            const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
-            const res = await fetchForSite(await pulsarSiteForStick(sql, botId))(`${pulsarUrl}${GATEWAY_PATH}`, {
-              method: "POST",
-              headers: { authorization: `token ${token}`, "content-type": "application/json" },
-              body: JSON.stringify({ cmd: "api.sticks.tenders.submitted", payload: { kind, slug, how: "owner" } }),
-            });
-            if (!res.ok) throw new Error(`Pulsar answered ${res.status}`);
+          bidSent: (botId, kind, slug) => tellTenders(botId, "api.sticks.tenders.submitted", { kind, slug, how: "owner" }),
+          bidResult: async (botId, kind, slug, result, userId) => {
+            const who = await pulsarNameFor(sql, botId, userId);
+            if (who) await tellTenders(botId, "api.sticks.tenders.result", { kind, slug, result, tapped: 1 }, who);
           },
           ownerName: (org, userId) => ownerName(sql, org, userId),
           postCard: (lead, blocks, task) => offerSys(() => store.postBlocks(lead, blocks, task)),
