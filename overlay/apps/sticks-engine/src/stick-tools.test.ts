@@ -78,7 +78,7 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
   it("every tool that our words tell a Stick to use is one that a Stick can call", () => {
     const can = new Set<string>(builtinAgentTools.map((t) => t.name));
     // Named the same way in our words, but no tools: a function of the calculator, and fields of a call.
-    const notTools = new Set(["add_working_days", "which_one", "read_id", "make_form", "week_of", "get_branch", "weekend_brief"]);
+    const notTools = new Set(["add_working_days", "which_one", "read_id", "make_form", "week_of", "get_branch", "weekend_brief", "weather_town"]);
     const here = dirname(fileURLToPath(import.meta.url));
     const files = readdirSync(here).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
     const missing: string[] = [];
