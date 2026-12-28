@@ -230,6 +230,38 @@ describe("the model a Stick works on", () => {
     }
   }, 90_000);
 
+  it("the default picked under Account, Models is read back, runs the Sticks on Auto, and counts for that business alone", async () => {
+    const shown = async (tenant: string, space?: string) => {
+      const me = await app<{ defaultProvider: string; defaultModel: string }>(tenant, "me", {}, space);
+      return `${me.defaultProvider}/${me.defaultModel}`;
+    };
+    const setDefault = (tenant: string, modelId: string) => app(tenant, "models/setDefault", { provider: "anthropic", modelId });
+    const [palesa, picked] = [await hire("acme", "Palesa", "Sales"), await hire("acme", "Kagiso", "Sales")];
+    const elsewhere = await hire("globex", "Sipho", "Sales");
+    await pick("acme", picked, CHEAPEST);
+    expect(await shown("acme")).toBe(`anthropic/${CHEAPEST}`);
+    for (const model of [EVERYDAY, STRONGEST]) {
+      await setDefault("acme", model);
+      expect(await shown("acme")).toBe(`anthropic/${model}`);
+      expect(await ranOn("acme", palesa)).toBe(model);
+    }
+    expect(await ranOn("acme", picked)).toBe(CHEAPEST);
+    expect(await shown("globex")).toBe(`anthropic/${CHEAPEST}`);
+    expect(await ranOn("globex", elsewhere)).toBe(CHEAPEST);
+    // In the hub it counts in Sticks Platforms and the team space alike.
+    await setDefault("hub", EVERYDAY);
+    expect([await shown("hub"), await shown("hub", team)]).toEqual([`anthropic/${EVERYDAY}`, `anthropic/${EVERYDAY}`]);
+    // With STICKS_AUTO_START off a saved default doesn't run, and isn't shown as if it did.
+    process.env.STICKS_AUTO_START = "off";
+    try {
+      expect(await shown("acme")).not.toBe(`anthropic/${STRONGEST}`);
+    } finally {
+      delete process.env.STICKS_AUTO_START;
+    }
+    await setDefault("acme", CHEAPEST);
+    expect(await shown("acme")).toBe(`anthropic/${CHEAPEST}`);
+  }, 90_000);
+
   it("the setting: every business when unset, the hub alone, businesses by name, nowhere", async () => {
     tenants.juvo = await registerTenant(handles.sql, { tenant: "juvo", site: "juvo.usesticks.com", company: "Juvo", publicKey: PUBLIC_KEY });
     await signIn("juvo", "thabo@juvo.co");
