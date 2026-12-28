@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, business-plan, automations, mail-tracking, bbbee, drafts, claude-code) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code) are the engine's own and always on.
 // - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
 //   Stick may do what.
 // - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
@@ -17,6 +17,7 @@
 // Tool names and the patch's definitions are checked against the plugin documents in stick-tools.test.ts.
 import { AUTOMATIONS_PLUGIN, automationsPluginDocument } from "./automations.js";
 import { BBBEE_PLUGIN, bbbeePluginDocument } from "./bbbee.js";
+import { BRING_OVER_PLUGIN, BRING_OVER_TOOL, bringOverPluginDocument } from "./bring-over.js";
 import { calculatorPluginDocument } from "./calculator.js";
 import { CLAUDE_CODE_PLUGIN, CLAUDE_CODE_TOOL, claudeCodePluginDocument } from "./claude-team.js";
 import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
@@ -44,6 +45,7 @@ const LOCAL = "https://engine.local";
 // pulsar-plan: every company has its Plan On A Page, so every Stick may read it (writes: plan-editor.ts).
 // company-vat: the chief of staff keeps the business's VAT number on the owner's word (company-vat.ts).
 // first-number: the number a business's first quote or invoice gets, as the person answered (first-number.ts).
+// bring-over: the lists of another system that a business brings along, handed in for a person to look over (bring-over.ts).
 // business-plan: the chief of staff asks the owner the onboarding questions where nobody did (plan-answers.ts).
 // automations: the chief of staff switches the messages to customers on and off for the owner (automations.ts).
 // mail-tracking: a Stick waits for an email without looking for it (mail-tracking.ts).
@@ -55,7 +57,7 @@ const LOCAL = "https://engine.local";
 // drafts: a Stick that Pulsar woke hands in the letter it was asked for (wakes.ts).
 // claude-code: the hub's dev lead and security reviewer only, once the platform's administrator connected it (claude-team.ts).
 // owner-time: the chief of staff looks up when the owner who asks is free (owner-time.ts).
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN] as const;
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -69,6 +71,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed("duty", dutyPluginDocument, ["set_duty"]),
   ...fixed(COMPANY_VAT_PLUGIN, companyVatPluginDocument, ["set_vat_number"]),
   ...fixed(FIRST_NUMBER_PLUGIN, firstNumberPluginDocument, [FIRST_NUMBER_TOOL]),
+  ...fixed(BRING_OVER_PLUGIN, bringOverPluginDocument, [BRING_OVER_TOOL]),
   ...fixed(PLAN_ANSWERS_PLUGIN, planAnswersPluginDocument, ["business_plan_questions", "business_plan_save"]),
   ...fixed(AUTOMATIONS_PLUGIN, automationsPluginDocument, ["list_automations", "switch_on_automation", "switch_off_automation", "leave_out_of_automations"]),
   ...fixed(ROOMS_PLUGIN, roomsPluginDocument, ["hand_in_answer"]),
