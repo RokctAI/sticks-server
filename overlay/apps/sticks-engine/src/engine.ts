@@ -101,7 +101,7 @@ import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pl
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
 import { CodeJobs, type Repo } from "./code-jobs.js";
-import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingNeeds, missingNote, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
+import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -145,6 +145,7 @@ import {
   type ExampleDeps,
 } from "./run-examples.js";
 import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
+import { storedMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
 import { sticksStepLooks } from "../../../packages/adapters/src/runs/tools/run-tools.ts";
 import { sticksRunLimits } from "../../../packages/adapters/src/runs/turn/sticks-run-limits.ts";
 import { parseProfileLimits, parseProfileRules, profileFor, runLimitsFor, threadProfile } from "./model-profile.js";
@@ -3508,6 +3509,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       {
         const connectSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks connect card", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        /** Whether the person that Pulsar knows by this name is the business's owner or an admin. */
+        const runsBusiness = async (org: string, stick: string, name: string): Promise<boolean> => {
+          const people = (await sql(`SELECT "userId" AS id, role FROM member WHERE "organizationId" = $1`, [org])) as Array<{ id: string; role: string | null }>;
+          for (const p of people) if (holdsOrgAdminRole(p.role) && (await nameFor(stick, p.id))?.toLowerCase() === name.toLowerCase()) return true;
+          return false;
+        };
         /** What the plan has and a person can sign in to in the app. `fresh`: asked of Pulsar now. */
         const statesOf = async (stick: string, name: string | undefined, fresh: boolean): Promise<States> => {
           const call = name ? await stickGateway(stick, name) : undefined;
@@ -3519,7 +3526,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const out: Record<string, States[string]> = Object.fromEntries(Object.entries(all).filter(([app]) => SIGN_IN.includes(app) && has(app)));
           if (githubConfig && approved.has(GITHUB_PLUGIN_NAME) && has(GITHUB_PLUGIN_NAME)) {
             const [at] = (await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as Array<{ org: string }>;
-            if (at) out.github = { connected: (await githubStatus(sql, at.org, true)).connected };
+            // `ready`: whether this person may connect it, as /internal/github/install-link checks again.
+            if (at) out.github = { connected: (await githubStatus(sql, at.org, true)).connected, ready: await runsBusiness(at.org, stick, name!) };
           }
           return out;
         };
@@ -3541,10 +3549,27 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const who = await madeFor(stick, asked);
           return asked && who && NEW_WORK_TOOLS.every((tool) => who.covers(tool)) ? { userId: asked.userId, name: who.name, routine: asked.routineId !== undefined } : undefined;
         };
+        /**
+         * Who a connect card can be for in this run. Beside a person's own ask that is the person of a brief the engine gave
+         * the Stick: `there` once they answered a question in that very run. A card nobody answered in time, or put away, is
+         * not an answer. The card opens nothing by itself: they still sign in themselves.
+         */
+        const cardFor = async (stick: string, runId: unknown, someoneElse: boolean) => {
+          const own = await ownAsk(stick, runId, someoneElse);
+          if (own) return { ...own, there: true };
+          const asked = typeof runId === "string" && runId ? await askerOfRun(askerDeps, stick, runId, someoneElse) : undefined;
+          if (!asked?.routineId || asked.unasked) return undefined;
+          const who = await madeFor(stick, asked);
+          if (!who || who.userId !== asked.userId) return undefined;
+          const said = await connectSys(() => handles.prisma.message.findMany({ where: { runId: runId as string, role: "bot" }, orderBy: { seq: "desc" }, take: 20 }));
+          const there = said.some((m) => storedMessageBlocks(m as never).some((b) => b.kind === "ask" && b.status === "answered" && !b.dismissed && !b.expired));
+          return { userId: asked.userId, name: who.name, routine: false, there };
+        };
         sticksRunNotes.push(async (r) => {
-          const who = await ownAsk(r.botId, r.runId, false);
+          const who = await cardFor(r.botId, r.runId, false);
           if (!who) return undefined;
           const missing = missingNeeds(await statesOf(r.botId, who.name, false));
+          if (!who.there) return missingInBrief(missing);
           return missingNote(missing, missing.length ? await goneWithout(sql, r.botId, who.userId) : []);
         });
         // Which first numbers the business still has to choose (first-number.ts, patch 0129).
@@ -3565,8 +3590,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const stick = typeof body.stick_id === "string" ? body.stick_id : "";
           if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick) || typeof body.thread_id !== "string") return c.json({ error: "stick_id and thread_id are required" }, 400);
           const owns = (await sql(`SELECT 1 FROM threads WHERE id = $1 AND "botId" = $2`, [body.thread_id, stick])) as unknown[];
-          const who = owns.length ? await ownAsk(stick, body.run_id, body.someone_else !== false) : undefined;
-          if (!who) return c.json({ result: { error: "The card shows only in your own chat with the person who asked you. Say in one line what is not connected, and that they connect it under Plugins. No card was shown." } });
+          const who = owns.length ? await cardFor(stick, body.run_id, body.someone_else !== false) : undefined;
+          if (!who?.there) return c.json({ result: { error: NOBODY_THERE } });
           return c.json({ result: await showConnectCard(connectDeps, stick, who.userId, body.app, who.routine) });
         });
         // The app, after this person connected something: look now, so the Stick carries on at once.
@@ -4324,7 +4349,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // A hung GitHub connection must not hold a Stick's run forever.
   const githubFetch: GithubFetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
   const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
-  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: githubConfig ? "The company's owner or an admin connects it under Connect GitHub." : "" };
+  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: githubConfig ? "Call connect_app with \"github\": its card has the button that connects it." : "" };
   // A Stick asks before it works on a business's code (code-jobs.ts, patch 0126).
   {
     const jobSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks code jobs", fn);

@@ -75,4 +75,22 @@ describe("plan gating per site", () => {
     expect(parseAllowedPlugins(["email", "bad name", 3, "email"])).toEqual(["email"]);
     expect(parseAllowedPlugins("email")).toBeUndefined();
   });
+  it("the hub's own business has what comes with Team and Ultra, and nobody else gets it from that", async () => {
+    const was = process.env.STICKS_HUB_SITE;
+    process.env.STICKS_HUB_SITE = "sp.example";
+    try {
+      const q = siteDb();
+      await saveSitePlan(q, "SP.example", { voice_calls: false });
+      const hub = await readSitePlan(q, "SP.example");
+      expect([hub.features.operator, hub.features.assign_people, hub.features.voice_calls]).toEqual([true, true, false]);
+      expect((await readSitePlan(q, "sp.example")).features.assign_people).toBe(true);
+      for (const site of ["", "acme.example"]) {
+        const f = (await readSitePlan(q, site)).features;
+        expect([f.operator, f.assign_people]).toEqual([false, false]);
+      }
+    } finally {
+      if (was === undefined) delete process.env.STICKS_HUB_SITE;
+      else process.env.STICKS_HUB_SITE = was;
+    }
+  });
 });

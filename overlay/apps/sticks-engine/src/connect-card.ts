@@ -9,6 +9,9 @@
 // - The app signs in on the person's own phone. Pulsar keeps the connection; nothing of it passes through here.
 // - The card closes when Pulsar says the app is connected, wherever the person did it: the app tells the engine to look
 //   (POST /internal/connect-card/look), and a pass looks every minute. Then the Stick carries on with what was asked.
+// - A brief the engine gave the Stick shows none by itself. Once its person answered a question of that brief they are there,
+//   so the card may show (Ray 2026-12-28: a tap on "Connect GitHub" in a morning brief came to nothing).
+// - Offering to connect is the card itself, never one of a question's choices: that would only lead to the card.
 // - "Go on without it" and "Not now" hold for a day in that Stick's chat; a routine never shows a card twice in a week.
 import { randomUUID } from "node:crypto";
 
@@ -81,11 +84,18 @@ export function missingNote(missing: readonly string[], without: readonly string
     `Not connected for the person who asked: ${list}. You cannot read, send or save anything there.`,
     "When what they ask needs one of these, call connect_app with the name in quotes FIRST, before you write, draft, look up or prepare any of it, even when they only asked for a draft of an email to send.",
     "Its card says what is missing and has the button to connect it, so never repeat that in text and never send them to a menu. Then end your reply with one short sentence and stop: you carry on by yourself once it is connected.",
-    "Say nothing about these when the work does not need them.",
+    "Say nothing about these when the work does not need them. The card is the only way to offer to connect one: never make that a choice in ask_user, and never say that you are connecting anything yourself.",
   ];
   const said = missing.filter((need) => without.includes(need));
   if (said.length) lines.push(`They chose today to go on without ${said.map((need) => (need === MAILBOX ? "a mailbox" : nameOf(need))).join(" and ")}: do the work here in the chat, show no card for it, and say once what cannot be done until it is connected. Show the card again only when they ask to connect it.`);
   return lines.join(" ");
+}
+
+/** The same for a brief that the engine gave the Stick, while its person has not answered: nobody is there to press. Pure; tested. */
+export function missingInBrief(missing: readonly string[]): string | undefined {
+  if (!missing.length) return undefined;
+  const list = missing.map((need) => (need === MAILBOX ? "a mailbox" : nameOf(need))).join(", ");
+  return `Not connected for the person this is for: ${list}. Do not offer to connect any of these in this message, neither in words nor as a choice in ask_user, whatever your instructions say of a first chat: you show the card for it when they write to you.`;
 }
 
 /** The card's words. The app draws its own from the facts in `detail`, in its own language. Pure; tested. */
@@ -142,6 +152,11 @@ const stickOf = async (query: SqlQuery, id: string, userId: string): Promise<Lea
   return bot ? { ...bot, userId } : undefined;
 };
 
+/** GitHub is the business's, not a person's own, so only who runs the business connects it. */
+export const NOT_THEIRS = "GitHub is connected by the business's owner or an admin, and the person you are working for is neither. Say so in one line. No card was shown.";
+/** connect_app in a brief whose person has not answered, or for somebody else's message. */
+export const NOBODY_THERE = "The card shows only in your own chat with the person who asked you, and nobody is there now. Leave this out of what you write: do not offer to connect it, and do not say that it failed. You show the card when they write to you. No card was shown.";
+
 /** What connect_app answers the Stick. `routine`: nobody is in the chat right now. */
 export async function showConnectCard(deps: ConnectDeps, stickId: string, userId: string, app: unknown, routine: boolean, now: Date = new Date()): Promise<Record<string, unknown>> {
   const need = needOf(app);
@@ -154,6 +169,7 @@ export async function showConnectCard(deps: ConnectDeps, stickId: string, userId
     return { connected: true, note: `${name} is connected. If a tool for it is missing or refuses, say so in one line and ask them to disconnect it and connect it again under Plugins. No card was shown.` };
   }
   const apps = canConnect(states, need);
+  if (need === "github" && found === "missing" && !apps.length) return { error: NOT_THEIRS };
   if (found === "unknown" || !apps.length) return { error: `${name} cannot be connected right now. Say so in one line. No card was shown.` };
   const [last] = await rowsOf(deps.query, "bot_id = $1 AND user_id = $2 AND need = $3", [stickId, userId, need]);
   const shown = { card_shown: true, note: "The card is in the chat and says it all. End your reply now with one short sentence, and draft nothing: you carry on by yourself once it is connected, or when they choose to go on without it." };
