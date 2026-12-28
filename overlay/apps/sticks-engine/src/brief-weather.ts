@@ -11,7 +11,7 @@
 //   brings none until its owner turns it on (setWeatherChoice), because other businesses never asked for it.
 // - Which town (Ray 2026-12-28: "Take from company address if no address or no town it ask"): the one the owner named, else
 //   the one in the business's own company address, which Pulsar looks up. Without either the Stick asks once, in its brief,
-//   and keeps the answer with set_duty (weather_town, patch 0148). Another town later goes the same way.
+//   and keeps the answer with set_duty (weather_town, patch 0149). Another town later goes the same way.
 // - A forecast that can't be read is never a guess and never left out without a word: the brief says in one line why. On 28
 //   December the town had gone with the clean start and the brief just held no weather.
 import { BRIEF_WEATHER_TABLE_SQL, WEATHER_TOWN_TABLE_SQL } from "./brief-weather-tables.js";
