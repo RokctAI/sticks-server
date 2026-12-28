@@ -3,8 +3,6 @@ name: Run seconds
 
 on:
   workflow_dispatch:
-  push:
-    branches: [rokct/project-thread-76lpe6]
   pull_request:
     paths: ["overlay/apps/sticks-engine/src/run-seconds-db.test.ts", ".github/workflows/run-seconds.yml"]
 

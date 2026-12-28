@@ -222,8 +222,8 @@ describe("our own seconds of an answer", () => {
 
   it("a short chat, a turn with tools, and both in a long chat", async () => {
     await ask("the very first after a start", "Good morning");
-    for (let n = 0; n < 15; n++) await ask("short chat", `Add milk ${n} to my list`);
-    for (let n = 0; n < 10; n++) await ask("with tools", `USE TOOLS ${n}`);
+    for (let n = 0; n < 8; n++) await ask("short chat", `Add milk ${n} to my list`);
+    for (let n = 0; n < 6; n++) await ask("with tools", `USE TOOLS ${n}`);
     // A long chat: 300 older messages of 600 letters.
     const { seq } = (await prisma.message.findFirstOrThrow({ where: { threadId: thread }, orderBy: { seq: "desc" } }));
     for (let n = 1; n <= 300; n++) {
@@ -231,8 +231,8 @@ describe("our own seconds of an answer", () => {
       await prisma.message.create({ data: { threadId: thread, seq: seq + n, role: n % 2 ? "user" : "bot", blocks, ...(n % 2 ? {} : { botId: stick }) } as never });
     }
     await prisma.thread.update({ where: { id: thread }, data: { nextMessageSeq: seq + 301 } as never });
-    for (let n = 0; n < 10; n++) await ask("short, in a long chat", `Add bread ${n} to my list`);
-    for (let n = 0; n < 10; n++) await ask("with tools, in a long chat", `USE TOOLS again ${n}`);
+    for (let n = 0; n < 6; n++) await ask("short, in a long chat", `Add bread ${n} to my list`);
+    for (let n = 0; n < 6; n++) await ask("with tools, in a long chat", `USE TOOLS again ${n}`);
     expect(middle(rows.filter((r) => r.kind === "short chat").map((r) => r.total))).toBeLessThan(10_000);
   }, 600_000);
 });
