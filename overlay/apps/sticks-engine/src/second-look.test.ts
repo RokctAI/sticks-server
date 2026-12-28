@@ -55,7 +55,7 @@ describe("second look before risky steps", () => {
   it("looks at every way out of the business alike: another mailbox, Gmail, Outlook, the Stick's own address, invites, posts", () => {
     for (const tool of [
       "email_send", "gmail_send", "m365_send_mail", "send_email", "slack_post_message", "slack_reply_thread", "whatsapp_send_text", "whatsapp_send_template", "whatsapp_send_file",
-      "gmail_unsubscribe", "github_create_issue", "github_comment_on_issue", "github_merge_pull_request", "send_mac_message", "place_call", "delete_email",
+      "gmail_unsubscribe", "github_create_issue", "github_comment_on_issue", "github_merge_pull_request", "send_mac_message", "place_call", "delete_email", "linkedin_post",
     ]) expect(riskyStep(tool, { to: "x@example.com" }), tool).toBe("irreversible");
     for (const tool of ["qbo_create_invoice", "sage_create_invoice", "xero_create_invoice"]) expect(riskyStep(tool), tool).toBe("money");
   });
@@ -68,7 +68,7 @@ describe("second look before risky steps", () => {
   });
 
   it("leaves what only reads or can be undone alone", () => {
-    for (const tool of ["gmail_send_as", "gmail_search", "gmail_senders", "gmail_awaiting_reply", "gmail_sort", "gdrive_create_text_file", "m365_list_mail", "slack_read_channel", "qbo_list_invoices", "github_write_file", "email_move", "read_email"])
+    for (const tool of ["gmail_send_as", "gmail_search", "gmail_senders", "gmail_awaiting_reply", "gmail_sort", "gdrive_create_text_file", "m365_list_mail", "slack_read_channel", "linkedin_profile", "qbo_list_invoices", "github_write_file", "email_move", "read_email"])
       expect(riskyStep(tool), tool).toBeUndefined();
   });
 
