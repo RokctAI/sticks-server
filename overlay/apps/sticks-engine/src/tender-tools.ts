@@ -27,6 +27,8 @@ const whole = (v: unknown): number | undefined => {
 export function tenderTools(deps: TenderToolDeps) {
   /** Packs under way or just made, by business, tender and what was asked: a second call gets the one that is being made. */
   const making = new Map<string, Promise<PackAnswer>>();
+  /** Tenders of which a Stick was told that they want ink. "typed" counts after that alone: no owner can have said it before. */
+  const toldInk = new Set<string>();
 
   const accepted = async (call: TenderCall, args: Record<string, unknown>) => {
     const slug = typeof args.slug === "string" ? args.slug.trim() : "";
@@ -69,7 +71,7 @@ export function tenderTools(deps: TenderToolDeps) {
             ...(forms.length ? { forms_in_the_files: forms.slice(0, 30), forms_note: "The pack takes these in by itself." } : {}),
             ...(not.length ? { look_once_more: `Nothing on the list says anything about: ${not.join(", ").replace("hand_in", "how to hand in")}. If the documents do, add it; if they don't, tell the owner so.` } : {}),
             ...(opening.length ? { still_opening: opening } : {}),
-            next: "When the list holds what the documents ask for, call tenders_pack.",
+            next: "When the list holds what the documents ask for: call tenders_plan once if you haven't, then tenders_pack, before you write to the owner. The pack takes the business's facts from its records and says what is left to ask.",
           },
         };
       } catch (error) {
@@ -101,7 +103,8 @@ export function tenderTools(deps: TenderToolDeps) {
           const got = obj(await deps.pulsar(call, "api.sticks.tenders.paper", { key, slug: t.slug, kind: t.kind }));
           return typeof got.content === "string" && got.content ? { name: String(got.name ?? key), data: new Uint8Array(Buffer.from(got.content, "base64")) } : undefined;
         };
-        const typed = yes(args.typed);
+        const tender = `${call.org}/${t.kind}/${t.slug}`;
+        const typed = yes(args.typed) && toldInk.has(tender);
         const today = deps.today();
         const key = JSON.stringify([call.org, call.stick, call.requestedBy ?? "", t.kind, t.slug, typed, today, facts.facts, checklist, held, docs.map((d) => [d.id, d.problem ?? ""])]);
         let work = making.get(key);
@@ -115,6 +118,7 @@ export function tenderTools(deps: TenderToolDeps) {
         const made = await Promise.race([work, new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ANSWER_WITHIN_MS / 2)))]);
         clearTimeout(timer);
         if (!made) return { status: 200, body: { making: true, note: "The pack is being made. Call tenders_pack again in a moment, with the same words." } };
+        if (made.said.by_hand) toldInk.add(tender);
         for (const f of made.files) await deps.put(call.stick, f.name, f.bytes);
         return {
           status: 200,

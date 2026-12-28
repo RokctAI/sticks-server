@@ -513,7 +513,7 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
       ]
     : [
         `work the bid in this order: 1) bid or no-bid, with your reason from the documents; 2) what is on the checklist`,
-        `(tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
+        `and nothing that the documents don't ask for (often tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
         `must still get; 3) the pack with tenders_pack, before you ask the owner for anything: it takes the business's name, numbers and`,
         `addresses from its records and writes them on the buyer's forms (SBD/MBD)`,
         `and says what is missing; then ask the owner for only the facts it left open, in one message, and make it again; 4) the`,

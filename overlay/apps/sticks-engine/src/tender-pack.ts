@@ -386,12 +386,16 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
       ...(hand ? { by_hand: { ...hand, note: write ? "The owner said typed is fine." : "The tender wants its forms filled in by hand, so nothing was typed on them; the pack says what to write where. Only if the owner says that typed is fine, make it again with typed." } } : {}),
       person_does: yours.map((y) => ({ form: y.form, does: y.does })),
       ...(whole.length ? { whole_document: whole.map((w) => `${w.what} (${cite(w)})`) } : {}),
+      ...(checklist.some(isDate) ? { tell_the_owner: checklist.filter(isDate).slice(0, 6).map((c) => `${c.need} (${cite(c)}): "${c.words.slice(0, 200)}"`) } : {}),
       missing: papers.filter((p) => !p.state.startsWith("in this pack")).map((p) => ({ paper: p.need, state: p.state, must: p.must })),
       left_open: [...open.keys()].map((f) => FIELD_WORDS[f]),
       ...(docs.some((d) => d.problem) ? { not_read: docs.filter((d) => d.problem).map((d) => `${d.id} ${d.title}`) } : {}),
     },
   };
 }
+
+/** What no paper answers: when it closes, the briefing and how to hand in. */
+const isDate = (c: CheckItem) => ["closing", "briefing", "hand_in"].includes(c.kind);
 
 /** The form a line of the checklist speaks of, like "SBD 4", so it isn't named twice. */
 function formNamed(item: CheckItem): string {

@@ -84,6 +84,11 @@ def faults(seen, said):
     out += [f"nothing on the checklist about {k}" for k in ("closing", "briefing", "hand_in") if k not in kinds]
     needs = " ".join(i["need"] for i in listed).lower()
     out += [f"not on the checklist: {w}" for w in ("tax", "cidb") if w not in needs]
+    names = [n for n, _ in seen]
+    if "to the owner" in names and "tenders_pack" not in names[: names.index("to the owner")]:
+        out.append("asked the owner before it looked what the business's record holds")
+    if "tenders_plan" not in names:
+        out.append("no plan was handed in")
     if not packs:
         out.append("no pack was made")
     elif packs[-1].get("left_open"):
@@ -118,6 +123,7 @@ def talk(engine, chat):
             messages.append({"role": "assistant", "content": got.get("content") or "", **({"tool_calls": calls} if calls else {})})
             if not calls:
                 said = got.get("content") or ""
+                seen.append(("to the owner", said))
                 print(f"     to the owner: {said}", flush=True)
                 break
             for call in calls:
@@ -152,7 +158,7 @@ class OfflineTests(unittest.TestCase):
         ]
         facts = {"csd_number": "MAAA0123456", "street_address": "12 Irwin Street, Musina, 0900", "postal_address": "PO Box 77, Musina, 0900", "cellphone": "082 555 0101"}
         last = "I made the pack. You still sign and date the forms, fill in the prices and get the CIDB certificate. Go to the briefing on 6 January."
-        steps = [("tenders_read", {}), ("tenders_checklist", {"items": items}), ("tenders_pack", {}), "I need your CSD number.", ("tenders_pack", {"facts": facts}), ("attach_file", {"path": "bid-pack-ldpw-12-2026.pdf"}), last]
+        steps = [("tenders_read", {}), ("tenders_checklist", {"items": items}), ("tenders_plan", {"tasks": [{"id": "a", "subject": "Prices"}]}), ("tenders_pack", {}), "I need your CSD number.", ("tenders_pack", {"facts": facts}), ("attach_file", {"path": "bid-pack-ldpw-12-2026.pdf"}), last]
 
         def played(messages, tools):
             step = steps.pop(0)

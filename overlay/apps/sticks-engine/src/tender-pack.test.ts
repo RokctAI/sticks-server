@@ -100,6 +100,7 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
     const does = Object.fromEntries((body.person_does as { form: string; does: string[] }[]).map((d) => [d.form.slice(0, 7).trim(), d.does.join("; ")]));
     expect(does["SBD 1 I"]).toContain("tax PIN");
     expect(does["SBD 4 B"]).toMatch(/sign it.*your statement.*yes or no.*ID numbers/);
+    expect((body.tell_the_owner as string[]).map((l) => l.split(" (")[0])).toEqual(["Closing time", "Briefing", "Hand in at the box"]);
     expect(does["SBD 6.1"]).toContain("points you claim");
     // What the owner said is there for the next bid.
     expect(w.kept.get("facts/acme")).toMatchObject({ csd_number: "MAAA0123456" });
@@ -108,7 +109,8 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
   it("where the tender wants ink, nothing is typed on its forms unless the owner says so", async () => {
     const w = world({ [URL_BID]: bidDocument([...RULES, "All returnable forms must be completed in black ink, by hand.", "INITIAL EVERY PAGE OF THE TENDER DOCUMENT AT THE BOTTOM"]) });
     await w.tools.checklist(acme, { slug: SLUG, items: ITEMS });
-    const { body } = await w.tools.pack(acme, { slug: SLUG });
+    // A Stick that says "typed" before it was told of the ink has it from nobody.
+    const { body } = await w.tools.pack(acme, { slug: SLUG, typed: true });
     expect(body).toMatchObject({ typed_on_forms: false, by_hand: { page: 1 } });
     expect(body.whole_document).toEqual(["Put your initials on every page (file 1, page 1)"]);
     const pages = typed(w.put["s1/bid-pack-ldpw-12-2026.pdf"]!);
