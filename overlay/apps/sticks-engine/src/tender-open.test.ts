@@ -1,4 +1,5 @@
 // The final Submit against the bid's last pack (tender-open.ts).
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { notNamed, staysLocked } from "./tender-open.js";
 import { acme, ITEMS, SLUG, world } from "./tender-pack.fixture.js";
@@ -21,7 +22,10 @@ describe("what a bid still misses stands on the card of its Submit", () => {
   });
 });
 
-describe("the pack leaves its open lines behind, for its own business only", () => {
+// The pack reads its files with poppler, as in the engine's image; a runner without it leaves this to the build's own tests.
+const POPPLER = spawnSync("pdftotext", ["-v"]).status !== null;
+
+describe.skipIf(!POPPLER)("the pack leaves its open lines behind, for its own business only", () => {
   it("keeps what is missing, out of date or open, and forgets it when it is put right", async () => {
     const w = world();
     await w.tools.checklist(acme, { slug: SLUG, items: ITEMS });
