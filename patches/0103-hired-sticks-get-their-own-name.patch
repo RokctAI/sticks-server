@@ -52,7 +52,7 @@ index 01a00f0..78dae4a 100644
 +  const description = (input.description ?? "").trim().slice(0, BOT_DESCRIPTION_MAX_LENGTH - 20);
 +  let named = { name, description, job: false };
 +  for (const hook of newBotHooks)
-+    named = await hook({ name, description, userId: actor.userId, ownersName: input.ownersName === true });
++    named = await hook({ name, description, userId: actor.userId, spaceId: input.spawnedBy.spaceId, ownersName: input.ownersName === true });
    let insertedId: string | undefined;
    let created: Pick<Bot, "id" | "name" | "threadId">;
    try {
@@ -118,7 +118,7 @@ index 0000000..95c9024
 +++ b/packages/adapters/src/bots/new-bot-names.ts
 @@ -0,0 +1,22 @@
 +/** Sticks: what the bot that makes another one asked for. `ownersName`: its owner chose the name. */
-+export type NewBotAsk = { name: string; description: string; userId: string; ownersName: boolean };
++export type NewBotAsk = { name: string; description: string; userId: string; spaceId: string; ownersName: boolean };
 +/** `job`: the name that was asked for is only the job's, like "Bookkeeper". */
 +export type NewBotNamed = { name: string; description: string; job: boolean };
 +

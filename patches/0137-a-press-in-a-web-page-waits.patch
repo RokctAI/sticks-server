@@ -1,0 +1,296 @@
+From 3cf83d41c4b94f424cb109be7df24b9e4b1a3b32 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 07:21:26 +0000
+Subject: [PATCH] Sticks: a press in a web page waits for the person's yes
+
+The bot's own browser may be signed in to somebody's webmail or shop, and its clicks there asked nobody but for a button that
+pays. Now each page step, screen step and command of a computer with a browser of its own comes by the engine first
+(web-steps.ts, agent queue item 1157). What it holds asks the person every time, in Never ask too: no saved rule and no
+reviewer passes it. The page is read again after the yes, and when it isn't the same nothing is pressed. Without the engine
+nothing changes. Built by Claude Duet.
+---
+ .../adapters/src/runs/tools/run-tool-gate.ts  |  13 ++-
+ .../src/runs/tools/run-tool-request.ts        |  59 ++++++++++
+ .../adapters/src/runs/tools/web-step-gate.ts  | 101 ++++++++++++++++++
+ .../tools/builtin-computer.tool-definition.ts |   2 +
+ 4 files changed, 172 insertions(+), 3 deletions(-)
+ create mode 100644 packages/adapters/src/runs/tools/web-step-gate.ts
+
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index b735595..de82ae7 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -103,6 +103,7 @@ import {
+   userComputerCallRefusal,
+   userComputerGate,
+ } from "./run-tools-user-computer.js";
++import { webStepKey } from "./web-step-gate.js";
+ 
+ export type AppliedEffect = Awaited<ReturnType<typeof recordEffect>>;
+ 
+@@ -370,11 +371,13 @@ export async function gateToolCall(
+     ownComputerActionReviewed ||
+     (Boolean(request.settingsChange) && (await isRunTainted(ctx)));
+   const { purchase, cardUse, loginUse } = request;
++  const webStep = request.webStep === true;
+   // Saved logins that ask first require the owner on every use, like saved cards.
+   const paying = Boolean(purchase) || Boolean(cardUse) || Boolean(loginUse);
+   const requiresApprovalByDefault =
+     request.heldForApproval ||
+     paying ||
++    webStep ||
+     unattendedWatch ||
+     explicitApproval ||
+     routineWrittenAfterOutside ||
+@@ -394,6 +397,7 @@ export async function gateToolCall(
+   const mandatoryInAnyRun =
+     toInvestors ||
+     paying ||
++    webStep ||
+     unattendedWatch ||
+     linkFromOutside ||
+     (approvalToolNames.some((toolName) => taintedRunNeedsPerson(toolName, true, viaConnector)) &&
+@@ -405,7 +409,7 @@ export async function gateToolCall(
+   // No allow rule skips these, and without them the tool needs no approval, so "Always allow"
+   // on their card would save a rule that never takes effect.
+   const asksEveryTime =
+-    (unattendedWatch || scheduleNamesNewSite || routineAddsEvents || ignoresAllowRules || linkFromOutside) &&
++    (unattendedWatch || scheduleNamesNewSite || routineAddsEvents || ignoresAllowRules || linkFromOutside || webStep) &&
+     !toolRequiresApproval(name, viaConnector);
+   // Never ask refuses a capture that outside content could have requested.
+   const outsideScreenshot = attachesScreenshot && request.heldForApproval;
+@@ -478,7 +482,8 @@ export async function gateToolCall(
+         // A suggested rule changes what the owner approves, so it waits for them even in Never ask.
+         mode: name === SUGGEST_APPROVAL_RULE && mode === "never" ? "ask" : mode,
+         mandatory: mandatoryInAnyRun,
+-        everyMode: toInvestors || toolAsksInEveryMode(name),
++        // Sticks (patch 0137): a press in a web page may send, order or delete, so it asks in Never ask too.
++        everyMode: toInvestors || webStep || toolAsksInEveryMode(name),
+         steerable:
+           mode === "never" &&
+           (outsideScreenshot ||
+@@ -666,7 +671,9 @@ export async function gateToolCall(
+         (!pageAction ||
+           purchaseApprovalOf(
+             (effect.request as { purchaseApproval?: unknown } | null)?.purchaseApproval,
+-          )?.site === purchase?.site)
++          )?.site === purchase?.site &&
++            // Sticks (patch 0137): a "no" to one press is not a "no" to filling in the next page.
++            webStepKey(effect.request) === webStepKey(args))
+           ? [
+               boundDirectApprovalDetails(effect.request, CATALOG_APPROVAL_TOOL)?.args ??
+                 effect.request,
+diff --git a/packages/adapters/src/runs/tools/run-tool-request.ts b/packages/adapters/src/runs/tools/run-tool-request.ts
+index 7c82246..b2c2f04 100644
+--- a/packages/adapters/src/runs/tools/run-tool-request.ts
++++ b/packages/adapters/src/runs/tools/run-tool-request.ts
+@@ -91,6 +91,13 @@ import { holdSharedPageSave } from "./run-tools-pages.js";
+ import { preparePlaceCall } from "./run-tools-phone-calls.js";
+ import { scheduleCreateRefusal, scheduleUpdatePreview } from "./run-tools-tasks.js";
+ import { USER_COMPUTER_TOOLS } from "./run-tools-user-computer.js";
++import {
++  sameWebStep,
++  sticksWebAnswer,
++  sticksWebSteps,
++  WEB_STEP_CHANGED,
++  WEB_STEP_NOT_APPROVED,
++} from "./web-step-gate.js";
+ 
+ /** A tool call resolved to the tool it runs and the exact request an approval covers. */
+ export interface ToolRequest {
+@@ -120,6 +127,8 @@ export interface ToolRequest {
+   cardUse: VaultCardUse | undefined;
+   /** This browser_act call signs in with a saved login that asks first, approved like a card. */
+   loginUse: VaultLoginUse | undefined;
++  /** Sticks (patch 0137): this step in a web page, or a command that could make one, needs a person every time, in every mode. */
++  webStep?: boolean;
+ }
+ 
+ type ToolError = { error: string };
+@@ -795,6 +804,11 @@ export async function prepareToolRequest(
+     )
+       request.effectRequest = args;
+   }
++  if (sticksWebSteps.judge) {
++    const refused = await holdWebStep(ctx, request, args);
++    if (refused) return refused;
++    args = request.args;
++  }
+   request.args = args;
+   if (
+     name === "respond_agent_connection" ||
+@@ -809,6 +823,51 @@ export async function prepareToolRequest(
+   return undefined;
+ }
+ 
++/**
++ * Sticks (patch 0137): holds a press in a web page, and a command that could make one, for the person. The approval is
++ * written here from the page as it is; one the model supplies is dropped, and after the yes the page must still be the same.
++ */
++async function holdWebStep(
++  ctx: RunContext,
++  request: ToolRequest,
++  args: Record<string, unknown>,
++): Promise<PrepareRefusal | undefined> {
++  const { name, nextApprovedTool } = request;
++  const { webStepApproval: given, ...rest } = args;
++  request.args = rest;
++  const answer = await sticksWebAnswer(ctx, name, rest);
++  if (given !== undefined && (!answer || "refuse" in answer)) request.effectRequest = rest;
++  if (!answer) return undefined;
++  if ("refuse" in answer) return refusal("web_step_refused", answer.refuse);
++  const step = answer.ask;
++  const purchase = purchaseApprovalOf(rest.purchaseApproval);
++  if (purchase && typeof step === "object") {
++    // The card for a purchase shows its button and total: that yes is for that press alone.
++    if (step.presses.some((press) => !purchase.steps.includes(press.step)))
++      return refusal(
++        "web_step_with_purchase",
++        "This presses something else as well as paying, so nothing was pressed. Do each in a call of its own.",
++      );
++    // Without a card here the person approved it in their wallet.
++    request.webStep = Boolean(request.purchase);
++    if (given !== undefined) request.effectRequest = rest;
++    return undefined;
++  }
++  if (request.loginUse || request.cardUse)
++    return refusal(
++      "web_step_with_login",
++      "This types a saved login or card and presses something, so nothing was done. Type it first, then press in a separate call.",
++    );
++  if (nextApprovedTool === name && !sameWebStep(given, step))
++    return given === undefined
++      ? refusal("web_step_not_approved", WEB_STEP_NOT_APPROVED)
++      : refusal("web_step_page_changed", WEB_STEP_CHANGED);
++  request.webStep = true;
++  request.args = { ...rest, webStepApproval: step };
++  request.effectRequest = request.args;
++  return undefined;
++}
++
+ /** Prepare the review and persist its before-values only in the request replayed after approval. */
+ export async function prepareScheduleUpdateApproval(ctx: RunContext, request: ToolRequest) {
+   const prepared = await scheduleUpdatePreview(ctx, request.args);
+diff --git a/packages/adapters/src/runs/tools/web-step-gate.ts b/packages/adapters/src/runs/tools/web-step-gate.ts
+new file mode 100644
+index 0000000..5898791
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/web-step-gate.ts
+@@ -0,0 +1,101 @@
++import type { BrowserSnapshotNode } from "@rakazo/adapter-kit";
++import { getLogger } from "@rakazo/logging";
++import { redactConnectorPayload } from "../../integrations/connector-safety.js";
++import type { RunContext } from "../assembly/run-context.js";
++
++/** Sticks (patch 0137): one call that works the bot's own browser, or could, as the engine looks at it before it runs. */
++export interface SticksWebCall {
++  tool: string;
++  args: Record<string, unknown>;
++  stick: string;
++  /** The page as it is now, or undefined when it can't be read. */
++  page: () => Promise<
++    { url: string; title: string; elements: BrowserSnapshotNode[] } | undefined
++  >;
++}
++
++/** What a page step waits for the person with: the page, what is pressed there and what is filled in. */
++export interface SticksWebStep {
++  url: string;
++  site: string;
++  title: string;
++  presses: Array<{ step: number; does: string; role: string; name: string }>;
++  filled: Array<{ name: string; value: string }>;
++}
++
++/** `ask`: the person says yes first, to these presses or to the command. `refuse`: it isn't done, and why. */
++export type SticksWebAnswer = { ask: SticksWebStep | "command" } | { refuse: string } | undefined;
++
++/**
++ * Sticks (patch 0137): the engine decides which steps in a web page wait for the person (its web-steps.ts). Empty means
++ * upstream behaviour.
++ */
++export const sticksWebSteps: { judge?: (call: SticksWebCall) => Promise<SticksWebAnswer> } = {};
++
++const WEB_STEP_TOOLS = new Set(["browser_act", "computer_act", "shell"]);
++
++const NOT_CHECKED =
++  "Nothing was done: the page couldn't be looked at first. Take a snapshot and try once more; if it still can't be read, tell the user.";
++export const WEB_STEP_CHANGED =
++  "The page changed since the user said yes, so nothing was pressed. Take a snapshot; if the step is still right, call the tool again, which asks the user again.";
++export const WEB_STEP_NOT_APPROVED =
++  "The user hasn't said yes to pressing this, so nothing was pressed. Call the tool again with only that step; that asks the user.";
++
++/** What the engine makes of this call; undefined when it is free, or this computer has no browser of its own. */
++export async function sticksWebAnswer(
++  ctx: RunContext,
++  tool: string,
++  args: Record<string, unknown>,
++): Promise<SticksWebAnswer> {
++  if (!sticksWebSteps.judge || !WEB_STEP_TOOLS.has(tool)) return undefined;
++  const { browser } = ctx.providers;
++  // Also while a person has the screen: what they sign in to is what a command could use.
++  if (!ctx.computer.graphical || !browser.describe().capabilities.page) return undefined;
++  try {
++    const answer = await sticksWebSteps.judge({
++      tool,
++      args,
++      stick: ctx.bot.id,
++      page: async () => {
++        const seen = await browser.snapshot(
++          await ctx.computer.get("tool", tool),
++          { signal: ctx.context.signal },
++          ctx.context,
++        );
++        return seen.fallback || seen.error ? undefined : seen;
++      },
++    });
++    // Page text is stored with the question: a value the run keeps secret never goes with it.
++    return answer && "ask" in answer
++      ? { ask: redactConnectorPayload(answer.ask, ctx.secrets) as SticksWebStep | "command" }
++      : answer;
++  } catch (error) {
++    ctx.context.signal.throwIfAborted();
++    getLogger().warn("web step check failed, refusing the step", {
++      errorName: error instanceof Error ? error.name : typeof error,
++    });
++    return { refuse: NOT_CHECKED };
++  }
++}
++
++/** Whether the page still is what the person said yes to: the same address, the same presses, the same things filled in. */
++export function sameWebStep(approved: unknown, now: SticksWebStep | "command"): boolean {
++  const key = (step: unknown) => {
++    if (!step || typeof step !== "object") return JSON.stringify(step ?? null);
++    const { url, presses, filled } = step as Partial<SticksWebStep>;
++    return JSON.stringify([
++      url,
++      (presses ?? []).map((p) => [p.step, p.does, p.role, p.name]),
++      (filled ?? []).map((f) => [f.name, f.value]),
++    ]);
++  };
++  return approved !== undefined && key(approved) === key(now);
++}
++
++/** The site and names of what a stored page step presses: a "no" holds for these, not for the rest of the page work. */
++export function webStepKey(request: unknown): string {
++  const step = (request as { webStepApproval?: unknown } | null)?.webStepApproval;
++  if (!step || typeof step !== "object") return "";
++  const { site, presses } = step as Partial<SticksWebStep>;
++  return JSON.stringify([site, ...(presses ?? []).map((p) => `${p.does} ${p.name}`)]);
++}
+diff --git a/packages/adapters/src/tools/builtin-computer.tool-definition.ts b/packages/adapters/src/tools/builtin-computer.tool-definition.ts
+index 99258ff..4664274 100644
+--- a/packages/adapters/src/tools/builtin-computer.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-computer.tool-definition.ts
+@@ -172,6 +172,8 @@ export const computerTools: ConnectorTool[] = [
+       properties: {
+         actions: {
+           type: "array",
++          description:
++            "Buttons, menus, switches and uploads may ask the user each time: fill in and press in one call.",
+           items: {
+             type: "object",
+             properties: {
+-- 
+2.43.0
+

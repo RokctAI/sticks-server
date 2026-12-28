@@ -4,6 +4,7 @@ import { usageByKind, WORK_KINDS, type WorkKind } from "./usage-kinds.js";
 import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
 import { FORGET_EVERY_MS, forgetGoneChats } from "./chat-memory-forget.js";
+import { forgetChatRest, REST_EVERY_MS, restMode } from "./chat-rest.js";
 import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { gatewayAnswer } from "./pulsar-answer.js";
 import { requesterHeaders } from "./pulsar-signing.js";
@@ -23,8 +24,10 @@ import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
 import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
 import { createRuntimeModels } from "../../../packages/adapters/src/runtime/pi/pi-runtime-models.ts";
+import { judgeWebCall, noteShown, ShownThings } from "./web-steps.js";
+import { sticksWebSteps } from "../../../packages/adapters/src/runs/tools/web-step-gate.ts";
+import type { BrowserProvider } from "../../../packages/adapter-kit/src/index.ts";
 import { createBrowserProvider } from "../../../packages/adapters/src/browser/browser-provider-factory.ts";
-import { activeChatsWhere } from "./end-of-day-adapters.js";
 import { ensurePluginDraftTable } from "./plugin-draft-store.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 import { grantMessageEditsToRuntime, MESSAGE_EDITS_INDEX_SQL, MESSAGE_EDITS_TABLE_SQL } from "./message-edits-table.js";
@@ -32,24 +35,31 @@ import { applyStickDefaults, ensureTenantSpace } from "./first-boot.js";
 import { BOARD_KNOWLEDGE, type BoardRules, seatKnowledge } from "./board-knowledge.js";
 import { boardsPass, meetingCosts } from "./boards.js";
 import { lastResults } from "./last-results.js";
+import { noteMail, ownTimes, readTimes, saveTimes } from "./own-times.js";
+import { answerFromPhone, phoneNotes } from "./phone-notes.js";
 import { answerOffer, collectOffers, offerBot, openOffer } from "./instruction-offers.js";
 import { answerNoticed, collectNoticed, listNoticed, noticedBot } from "./noticed.js";
-import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, openRoutineOffer, routineOfferBot } from "./routine-offers.js";
+import { answerRoutineOffer, askOnConnect, collectRoutineOffers, CONNECTIONS_EVERY_MS, offeredOnOwnClock, openRoutineOffer, routineOfferBot } from "./routine-offers.js";
 import { prismaStickNotes } from "./stick-notes.js";
 import { repairScrambled } from "./stick-notes-repair.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
 import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
-import { ensureMorningBrief, leadSticks, moveInboxWatches, tenantTimezone } from "./lead-stick.js";
+import { chiefsOnEveryday, everydayModel, putChiefsOnEveryday } from "./chief-model.js";
+import { ensureMorningBrief, leadSticks, moveInboxWatches } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
+import { briefWeatherForRun } from "./brief-weather.js";
 import { businessChiefs } from "./business-chiefs.js";
 import { companyName, ensureSpaceNames } from "./company-name.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
+import { WEEKEND_CHOICES, WeekendBrief } from "./weekend-brief.js";
+import { OLD_ZONE } from "./given-routines.js";
 import { signalsFrom, wakeReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { ensureHiringRule, hiringKind } from "./hiring.js";
 import { mayEditPlan, NOT_PLAN_EDITOR, PLAN_AREA, PLAN_READ_OPS } from "./plan-editor.js";
 import { PLAN_QUESTIONS_PATH, PLAN_SAVE_PATH, planAnswersCall } from "./plan-answers.js";
-import { askWords, wordsForRules } from "./ask-words.js";
+import { askWords, type Look, wordsForRules } from "./ask-words.js";
+import { changedSinceAsked } from "./as-shown.js";
 import { AUTOMATION_ACTIONS, AUTOMATIONS_PATH, automationsCall, automationsDeps } from "./automations.js";
 import {
   answerLetter, DRAFTS_PATH, handInDraft, LETTER_ACTIONS, LETTER_TASK, readWake, WAKES_PATH, wakeStick, type CardDeps, type WakeDeps,
@@ -70,6 +80,7 @@ import {
 } from "./mail-tracking.js";
 import { incoming as gmailIncoming } from "./plugins/gmail.js";
 import { AssignError, clearAssignment, clearAssignmentsOf, listAssignments, saveAssignment } from "./assigned-people.js";
+import { eraseDueTenants, keepDays, LEAVING_TABLE_SQL, type LeaveHooks, LeaveRefused, LeaveUnknownSite, tenantLeaves } from "./tenant-leave.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
@@ -82,7 +93,8 @@ import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onb
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
-import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { connectLink, disconnectOwner, githubOwners, ownersLink } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
@@ -95,8 +107,8 @@ import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsV
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay } from "./credits-look.js";
 import { creditsRunHook } from "./credits-run-hook.js";
-import { clearLowMarker, earlySummaryDeps, payingOrg, summariseOnceWhenLow } from "./credits-low.js";
-import { dayEndingAt, runEndOfDay } from "./end-of-day.js";
+import { chatsOfToday, clearLowMarker, payingOrg, summariseEarly, summariseOnceWhenLow } from "./credits-low.js";
+import { daySummaryOn, KEEP, LOOK_EVERY_MS as NIGHT_LOOK_MS, type NightResult, NightSummaries, stampIn, summariseThrough } from "./end-of-day.js";
 import { sticksAskWords } from "../../../packages/adapters/src/approvals/approval-ask.ts";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
@@ -108,14 +120,17 @@ import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js
 import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
 import { figuresOf } from "./figure-sources.js";
+import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
+import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
+import { CORRECT_TOOL, noMoreCorrections } from "./correction-limit.js";
 import { Corrections, CORRECTIONS_PATH, correctionsReport, correctionWords, ensureCorrections, standsOutLine } from "./corrections.js";
 import { estimate, hasAllowedJobCard, jobApproval } from "./tool-facts.js";
 import { FixTries, fixItReply, HARNESS_EVENTS_TABLE_SQL, safeRecorder, STUCK_TELL, triesLeft, unverifiedReply, validationIn, verifiedIn } from "./harness.js";
-import { answerStuckCard, raiseStuckCard, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
+import { answerStuckCard, raiseStuckCard, STUCK_CARDS_TABLE_SQL, type StuckCardDeps, type StuckStep } from "./stuck-cards.js";
 import { stuckCardStore } from "./stuck-card-store.js";
 import { SECOND_LOOK_TOKENS, secondLook, SecondLookHolds, ThinkHarder, thinkingBoost } from "./second-look.js";
 import {
@@ -134,23 +149,27 @@ import { sticksRunLimits } from "../../../packages/adapters/src/runs/turn/sticks
 import { parseProfileLimits, parseProfileRules, profileFor, runLimitsFor, threadProfile } from "./model-profile.js";
 import { gatewayHeaders, gatewayUrlFor } from "./gateway.js";
 import { claudeStatus, reportOutage, startClaudeProbe } from "./claude-status.js";
+import { LOOK_EVERY_MS as VERSION_LOOK_MS, WATCH_EVERY_MS as VERSION_WATCH_MS } from "./model-follow.js";
+import { startModelFollower } from "./model-follow-live.js";
+import { sticksModelVersions } from "../../../packages/adapters/src/models/sticks-model-versions.ts";
 import { blocksText } from "./keep-going-wiring.js";
 import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/runs/wakeups/in-memory-job-queue.ts";
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
-import { compactHistory, sticksSummaryModels } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
+import { compactHistory, sticksSummaryModels, sticksSummaryNotes } from "../../../packages/adapters/src/runtime/context/history-compaction.ts";
 import { createLessonHost, END_OLD_LESSONS_EVERY_MS, endLesson, endOldLessons, ensureLessonSpace, isLessonStudent, lessonHostSpawnKey, lessonStudentUserId, LessonHostError } from "./lesson-host.js";
 import { openAsks } from "./asks.js";
 import { homeView, waitingRows } from "./home.js";
 import { endUnanswerableWaits, UNANSWERABLE_EVERY_MS } from "./unanswerable-waits.js";
 import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
-import { lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
+import { LESSON_RUNS_TABLE_SQL, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
-import { isGuestSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
-import { endOfDayHookFromEnv, engineEndOfDayDeps, tzOffsetFromEnv } from "./end-of-day-wiring.js";
+import { isGuestSession, isHubAdminSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
+import { tzOffsetFromEnv } from "./tz-offset.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
+import { LessonsPass } from "./lessons-pass.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
@@ -173,6 +192,7 @@ import {
 } from "./weekly-briefing.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
+import { CLAUDE_CODE_TOOL, CLAUDE_CODE_TOOL_PATH, ClaudeTeam, claudeTeamOn, PASS_EVERY_MS as CLAUDE_TEAM_EVERY_MS } from "./claude-team.js";
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
@@ -205,12 +225,14 @@ import { ticketMovedHooks } from "../../../packages/adapters/src/tasks/ticket-ch
 import { ticketWakeHooks } from "../../../packages/adapters/src/tasks/ticket-wake.ts";
 import { routineGates, routineHolds } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
 import { type RunFinishedEvent, runFinishedHooks } from "../../../packages/db/src/threads/events.ts";
+import { sticksRoutineReads } from "../../../packages/db/src/threads/messages.ts";
 import { runAsSystem } from "../../../packages/db/src/database/row-security.ts";
+import { cancelPausedSpaceRuns, setSpacePaused } from "../../../packages/db/src/spaces/space-pause.ts";
 import { watchToolProviders } from "../../../packages/adapters/src/routines/routine-watch.ts";
 import { routineRetryJob, routineWakeupJob, runContinueJob } from "../../../packages/adapter-kit/src/index.ts";
 import { HELPER_LOOK_EVERY_MS, HelperWait } from "./helper-wait.js";
 import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
-import { DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks, spentSince } from "./day-limit.js";
+import { clockOf, DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks, spentSince } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
 import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
@@ -244,6 +266,8 @@ export type EngineHandles = AppHandles & {
   sql: (text: string, values?: unknown[]) => Promise<unknown[]>;
   /** Reads what a pupil of a live lesson just wrote to its host (lesson-help.ts). */
   pupilSaid: (userId: string, text: string) => Promise<void>;
+  /** One look of the night at which chats are to be summarised (end-of-day.ts). Unset when that is switched off. */
+  nightLook?: (now?: Date) => Promise<NightResult>;
 };
 
 export async function startEngine(options: EngineStartOptions = {}): Promise<EngineHandles> {
@@ -302,6 +326,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // Local tool servers would run outside every Stick's allowed websites: kept off while the lists are on (queue item 84).
   limitToolServers(env);
   const tenderLock = new TenderSubmitLock();
+  // A press in a web page waits for the person's yes, in every approval mode (web-steps.ts, patch 0137).
+  const shown = new ShownThings();
+  sticksWebSteps.judge = (call) => judgeWebCall(call, shown, portalHosts(env));
+  const { browser: ownBrowser, ...overrides } = options.overrides ?? {};
   const realtime = new InMemoryRealtimeFanout();
   // Jobs survive a restart (durable-jobs.ts, patch 0081): the in-memory queue keeps a copy of each in sticks_jobs.
   await ensureDurableJobsTable(ownerSql);
@@ -320,8 +348,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Commands and files for computers go to the sandbox helper when STICKS_COMPUTER=helper (brief task 16).
     sandbox,
     // The page browser, with a tender portal's final Submit locked until the owner approves (tender-submit-lock.ts).
-    browser: lockTenderSubmit(createBrowserProvider(undefined, { sandbox }), tenderLock),
-    ...options.overrides,
+    browser: lockTenderSubmit(noteShown((ownBrowser as BrowserProvider | undefined) ?? createBrowserProvider(undefined, { sandbox }), shown), tenderLock),
+    ...overrides,
   });
 
   // What the last process left queued goes back on the queue, as it was (durable-jobs.ts); each start is counted
@@ -365,6 +393,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // default block in every active Stick. The block is re-applied every 15 minutes, so a new Stick or one
   // whose block was edited away gets it back (scripts/apply_stick_defaults.py ran nightly before).
   const sql = (text: string, values: unknown[] = []) => ownerSql<unknown[]>(text, values);
+  // A family named in STICKS_AUTO_MODELS or STICKS_BACKUP_MODELS runs on its newest tested version (model-follow.ts, patch
+  // 0141). Before anything reads those settings. Without such an entry nothing is looked at.
+  delete sticksModelVersions.current;
+  const versionsGateway = env.STICKS_GATEWAY_URL?.trim();
+  if (versionsGateway) {
+    const versionStore = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+    const versionSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks model versions", fn);
+    const follower = await startModelFollower({
+      query: sql,
+      env,
+      baseFor: (p) => gatewayUrlFor(versionsGateway, p),
+      headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)),
+      postNote: (lead, text) => versionSys(() => versionStore.postNote(lead, text)),
+      postAsk: (lead, text, detail, card) => versionSys(() => versionStore.postAsk(lead, text, detail, undefined, card)),
+      closeAsk: (a) => versionSys(() => versionStore.closeAsk(a)),
+      withdrawAsk: (a) => versionSys(() => versionStore.withdrawAsk(a)),
+      answered: countUncharged(sql, "version_test"),
+      log: (msg, fields) => logger.info(msg, fields as never),
+    });
+    if (follower) {
+      askAnswerHooks.push((input) => follower.answer(input));
+      // STICKS_MODEL_LOOK=off: every family stays on the version it runs now.
+      const looks = env.STICKS_MODEL_LOOK?.trim().toLowerCase() !== "off";
+      const lookAtVersions = once(() => (drainFlag.draining ? Promise.resolve() : follower.look()));
+      const watchVersions = once(() => (drainFlag.draining ? Promise.resolve() : follower.watch()));
+      // A turn that failed may be a new version's doing: looked into now, not in five minutes.
+      runFinishedHooks.push((e) => (e.outcome === "failed" ? watchVersions() : undefined));
+      if (looks) {
+        setTimeout(() => void lookAtVersions(), 60_000).unref();
+        setInterval(() => void lookAtVersions(), VERSION_LOOK_MS).unref();
+      }
+      setInterval(() => void watchVersions(), VERSION_WATCH_MS).unref();
+    }
+  }
   // Stick job VMs (sandbox/microvm.ts): each job carries its tenant's site and plan tier, so the VM queue holds each
   // tenant to 2 jobs at once, or 10 on Team/Ultra (Ray 2026-12-07). Team/Ultra = the plan that turns on operator or
   // assigning Sticks to people (features.ts); no plan name reaches the engine.
@@ -425,9 +487,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
 
   // Recover what a restart lost, before anything serves (spec 7.6, brief task 7). The one timer for
   // the nearest due item is held by the scheduler; stop() clears it before upstream shuts down.
-  // The end-of-day job (brief task 18) is held in the scheduler's one timer when STICKS_END_OF_DAY is set.
-  // Each active chat is summarised by upstream's compactHistory (its own model and memory deps) and the summary
-  // goes to Engram over the Pulsar socket. A chat that fails keeps its context and is tried again the next day.
   const offset = tzOffsetFromEnv(env);
   // The Pulsar unix socket (credits, Engram) and the per-tenant engine secret.
   const pulsarSocket = env.STICKS_PULSAR_SOCKET?.trim();
@@ -443,31 +502,31 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     useSiteOrigins((site) => siteWebOrigin(sql, site, webPort));
   }
   const deploymentModel = resolveDeploymentModel(env);
-  const endOfDayDeps = engineEndOfDayDeps({
-    ...(meterRuns
-      ? { engram: tenantEngram(sql, creditsSecret!, pulsarSocket ? { socketPath: pulsarSocket, tenant: env.STICKS_TENANT?.trim() ?? "" } : undefined) }
-      : {}),
-    compact: (threadId) =>
-      compactHistory(
-        {
-          prisma: handles.prisma,
-          runtime: handles.runtime,
-          jobs: handles.jobs,
-          memoryProviders: handles.memoryProviders,
-          deploymentModelKey: deploymentModel.key,
-          deploymentModelConfigured: deploymentModel.configured,
-          ...(handles.executor.resolveModel ? { resolveModel: handles.executor.resolveModel } : {}),
-        },
-        threadId,
-      ),
-    activeChats: (day) =>
-      handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset), select: { id: true }, take: 500 }),
-    readThread: (threadId) =>
-      handles.prisma.thread.findUniqueOrThrow({
-        where: { id: threadId },
-        select: { nextMessageSeq: true, historyCompactedUpToSeq: true, historyCompactionSummary: true },
-      }),
-  });
+  // A chat's summary (end-of-day.ts, credits-low.ts): upstream's compactHistory with the engine's own model and memory.
+  const compactChat = (threadId: string, through?: number) =>
+    compactHistory(
+      {
+        prisma: handles.prisma,
+        runtime: handles.runtime,
+        jobs: handles.jobs,
+        memoryProviders: handles.memoryProviders,
+        deploymentModelKey: deploymentModel.key,
+        deploymentModelConfigured: deploymentModel.configured,
+        ...(handles.executor.resolveModel ? { resolveModel: handles.executor.resolveModel } : {}),
+      },
+      threadId,
+      undefined,
+      through,
+    );
+  const readChat = (threadId: string) =>
+    handles.prisma.thread.findUniqueOrThrow({
+      where: { id: threadId },
+      select: { nextMessageSeq: true, historyCompactedUpToSeq: true, historyCompactionSummary: true },
+    });
+  // Where a summary is written away as well: the business's own Pulsar.
+  const engram = meterRuns
+    ? tenantEngram(sql, creditsSecret!, pulsarSocket ? { socketPath: pulsarSocket, tenant: env.STICKS_TENANT?.trim() ?? "" } : undefined)
+    : undefined;
   // Hold queued work and routines while the whole engine drains before an update (Hermes-style "wait until idle").
   routineHolds.push(() => drainFlag.draining);
   // Backup mode (claude-status.ts): while all of Anthropic is down, routines wait too (held, not skipped).
@@ -488,18 +547,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     jobs: handles.jobs,
     held: () => drainFlag.draining,
     asSystem: (fn) => runAsSystem("sticks boot pass", fn),
-    endOfDay: endOfDayHookFromEnv(
-      env,
-      endOfDayDeps,
-
-    ),
-    onError: (error) => logger.error("boot scheduler error (boot pass or end of day)", error),
+    onError: (error) => logger.error("boot scheduler error (boot pass)", error),
   });
   await scheduler.ready;
 
   // The lead Stick's morning brief (owner's ruling of 27 Nov; lead-stick.ts): added once, re-checked with the
   // defaults pass so a tenant's first Stick gets it soon after it is made.
-  const briefZone = tenantTimezone(env, offset);
+  /** Regular work goes by the clock of the Stick's own business (day-limit.ts). */
+  await ensureDayStops(sql);
+  const clock = (stickId: string) => clockOf(sql, stickId, env);
+  // Each Stick starts the day from a summary of its chat, and the person keeps the whole chat (end-of-day.ts, patch 0142).
+  sticksSummaryNotes[0] = async ({ botId }) => ({ keep: KEEP, stamp: stampIn(await clock(botId)) });
+  let nightLook: EngineHandles["nightLook"];
+  if (daySummaryOn(env)) {
+    // A routine is never given the summary, so the morning brief goes on reading the chat's latest messages themselves.
+    sticksRoutineReads.pastSummary = true;
+    for (const ddl of [LESSON_RUNS_TABLE_SQL, STUCK_CARDS_TABLE_SQL]) await sql(ddl);
+    const nights = new NightSummaries({
+      query: sql,
+      clock,
+      summarise: (chatId, through) => summariseThrough(compactChat, readChat, chatId, through),
+      ...(engram ? { remember: engram.remember } : {}),
+      stop: () => drainFlag.draining || claudeStatus.down,
+    });
+    nightLook = (now) => runAsSystem("the night's chat summaries", () => nights.look(now));
+    const look = () =>
+      nightLook!()
+        .then((r) => {
+          if (r.summarised || r.held) logger.info("the night's chat summaries", { summarised: r.summarised, held: r.held } as never);
+          if (r.failed.length) logger.warn("the night's chat summaries: some failed", { failed: r.failed } as never);
+        })
+        .catch((error) => logger.error("the night's chat summaries failed", error));
+    setTimeout(() => void look(), 5 * 60_000).unref();
+    setInterval(() => void look(), NIGHT_LOOK_MS).unref();
+  }
   const wakeRoutine = (id: string, at: Date) => handles.jobs.enqueue(routineWakeupJob(id, at));
   // Whose apps a Stick may open (asker.ts, agent queue item 393): Pulsar is told who asked, by the name it knows them by.
   const nameFor = (stick: string, userId: string) => pulsarNameFor(sql, stick, userId);
@@ -568,13 +649,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   let gendersSeen = "";
   const ensureBrief = () =>
     Promise.all([
-      ensureMorningBrief(sql, briefZone, wakeRoutine)
+      ensureMorningBrief(sql, clock, wakeRoutine)
         .then(() => syncBriefAudience(sql))
         .catch((error) => logger.error("morning brief setup failed", error)),
       moveInboxWatches(sql).catch((error) => logger.error("inbox watch setup failed", error)),
       // Every company's permanent Market watch, never the hub team's, and its Monday check (market-watch.ts).
       leadSticks(sql)
-        .then((leads) => ensureMarketWatchRoutines(sql, leads, briefZone, wakeRoutine))
+        .then((leads) => ensureMarketWatchRoutines(sql, leads, clock, wakeRoutine))
         .catch((error) => logger.error("market watch setup failed", error)),
       // Each Stick's own Pulsar account, for Sticks made outside signup such as the hub's (stick-account-ensure.ts).
       (async () => {
@@ -593,8 +674,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (spaces) logger.info("spaces took their company's name", { spaces } as never);
         })
         .catch((error) => logger.error("space names failed", error)),
+      offeredOnOwnClock(sql, clock, wakeRoutine).catch((error) => logger.error("offered work's clock failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
-      ensureWeeklyReview(sql, briefZone, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
+      ensureWeeklyReview(sql, clock, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // Every Stick is a man or a woman, and one we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
       ensureStickGenders(sql)
         .then(({ mended, differ, chance }) => {
@@ -615,7 +697,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         .catch((error) => logger.error("v2 looks failed", error)),
       // The owner's first Stick invites them to personalise it, once (personalize.ts).
       // One after the other: both rewrite a Stick's instructions.
-      ensurePersonalizeOffer(sql, briefZone, wakeRoutine)
+      ensurePersonalizeOffer(sql, clock, wakeRoutine)
         .catch((error) => logger.error("personalise offer failed", error))
         // Only the chief of staff and HR Sticks make new Sticks (hiring.ts).
         .then(() => ensureHiringRule(sql))
@@ -630,6 +712,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         })
         .catch((error) => logger.error("role training failed", error)),
     ]);
+  // Every chief of staff works on Everyday (chief-model.ts, Ray 2026-12-27). Every minute, so a new one has it for its
+  // first talks. The model is run by the gateway, so without one nothing is given.
+  const chiefsWhere = chiefsOnEveryday(env.STICKS_CHIEFS_ON_EVERYDAY);
+  const everyday = env.STICKS_GATEWAY_URL?.trim() ? everydayModel(parseAutoTiers(env.STICKS_AUTO_MODELS)) : undefined;
+  const chiefModels = () =>
+    putChiefsOnEveryday(sql, everyday, chiefsWhere, env)
+      .then((sticks) => sticks.length && logger.info("chiefs of staff on Everyday", { sticks } as never))
+      .catch((error) => logger.error("the chiefs' model failed", error));
+  await chiefModels();
+  setInterval(() => void chiefModels(), 60_000).unref();
   await ensureBrief();
   const briefTimer = setInterval(() => void ensureBrief(), 15 * 60_000);
   briefTimer.unref();
@@ -672,6 +764,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     setTimeout(forgetGone, 3 * 60_000).unref();
     setInterval(forgetGone, FORGET_EVERY_MS).unref();
   }
+
+  // What our own tables keep of a chat goes with it too (chat-rest.ts, agent queue item 1098 (c)). The first look comes at
+  // once: it writes down since when, and leaves alone what was stored before.
+  const chatRest = restMode(env);
+  const restLook = () =>
+    void forgetChatRest(sql, chatRest)
+      .then((gone) => {
+        if (Object.keys(gone).length > 0) logger.info("what was left of deleted or emptied chats is gone", gone as never);
+      })
+      .catch((error) => logger.error("the look for what is left of chats failed", error));
+  restLook();
+  setInterval(restLook, REST_EVERY_MS).unref();
 
   // Settings from Pulsar (brief task 11): stored settings first, then a pull from STICKS_SETTINGS_URL when set.
   // A failed pull keeps the stored settings. Pulsar also pushes changes to POST /internal/settings.
@@ -937,10 +1041,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return { upToSeq: t.historyCompactedUpToSeq, generation: t.historyCompactionGeneration };
     };
     // As the system: the run that ended was one person's, and the summary is of all of the business's chats of today.
-    const summariseEarly = (org: string) =>
+    const early = (org: string) =>
       runAsSystem("credits low: a business's chats of today", async () => {
-        const deps = earlySummaryDeps(endOfDayDeps, {
-          active: (day) => handles.prisma.thread.findMany({ where: activeChatsWhere(day, offset, org), select: { id: true }, take: 500 }),
+        const now = new Date();
+        const r = await summariseEarly(await chatsOfToday(sql, org, clock, now), now.toISOString().slice(0, 10), {
+          summarise: async (chatId) => (await summariseThrough(compactChat, readChat, chatId)).summary,
+          remember: engram!.remember,
           window,
           putBack: (id, now, before) =>
             handles.prisma.thread.updateMany({
@@ -948,14 +1054,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
               data: { historyCompactedUpToSeq: before.upToSeq },
             }),
         });
-        const r = await runEndOfDay(dayEndingAt(new Date(), offset), deps);
         console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length }));
       });
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
       // The business's credits low: summarise its chats of today into Engram now, once per low event (credits-low.ts).
       const org = await payingOrg(sql, e.spaceId);
-      if (org) await summariseOnceWhenLow(orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket), sql, org, summariseEarly);
+      if (org) await summariseOnceWhenLow(orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket), sql, org, early);
     });
   }
   // "Done" only when a check ran (checked-before-done.ts, queue item 88): a run that made or changed something and has
@@ -1025,6 +1130,48 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json(result);
     } catch (e) {
       if (e instanceof AccountDeleteRefused) return c.json({ error: e.message }, 403);
+      throw e;
+    }
+  });
+
+  // A business that leaves (tenant-leave.ts): its Pulsar posts {site} when it is switched off and {site, keep_days} once
+  // its rows are gone; what the engine holds for it is erased after those days.
+  await ownerSql(LEAVING_TABLE_SQL);
+  const leaveHooks: LeaveHooks = {
+    pause: (spaceId) =>
+      runAsSystem("sticks business left", async () => {
+        await setSpacePaused(handles.prisma, spaceId, true);
+        // Nobody of the business is signed in any more, so there is no open chat to tell.
+        await cancelPausedSpaceRuns(handles.prisma, { notify: async () => {} }, spaceId);
+      }),
+    deleteOrganization: handles.deleteOrganization,
+  };
+  let erasing: Promise<unknown> | undefined; // one at a time
+  const eraseLeavers = () =>
+    (erasing ??= eraseDueTenants(sql, leaveHooks)
+      .then((done) => {
+        if (done.erased.length) console.log(JSON.stringify({ msg: "businesses that left were erased", sites: done.erased }));
+      })
+      .catch((error) => logger.error("erasing a business that left failed", error))
+      .finally(() => {
+        erasing = undefined;
+      }));
+  const leaversTimer = setInterval(() => void eraseLeavers(), 60 * 60_000);
+  leaversTimer.unref();
+  handles.app.post("/internal/tenants/leave", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
+    if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { site?: unknown; keep_days?: unknown };
+    if (typeof body.site !== "string" || !body.site) return c.json({ error: "site required" }, 400);
+    try {
+      const days = keepDays(body.keep_days);
+      const out = await tenantLeaves(sql, body.site, days, leaveHooks);
+      if (days === 0) void eraseLeavers();
+      return c.json(out);
+    } catch (e) {
+      if (e instanceof LeaveUnknownSite) return c.json({ error: e.message }, 404);
+      if (e instanceof LeaveRefused) return c.json({ error: e.message }, 403);
       throw e;
     }
   });
@@ -1395,7 +1542,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
     const signals = signalsFrom(await c.req.json().catch(() => ({})));
     if (!signals.length) return c.json({ error: "no signals" }, 400);
-    const run = await wakeReliabilityEngineer(sql, signals, briefZone, wakeRoutine);
+    const run = await wakeReliabilityEngineer(sql, signals, OLD_ZONE, wakeRoutine);
     return c.json({ woken: run !== undefined, run: run ?? null });
   });
   // How often Sticks put themselves right, and at what (corrections.ts). `words=1` adds the kept words of the platform
@@ -1619,7 +1766,30 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     atWork = async (botId, at) => dutyState(await duty.get(botId), at).on_duty;
     const overtimeStore = new OvertimeStore(sql);
     await overtimeStore.ensure();
-    routineGates.push(async (routine, at) => dutyState(await duty.get(routine.botId), at).on_duty);
+    // The morning brief and the weekend (weekend-brief.ts): the owner is asked on Friday, and a no skips it. It is the one
+    // thing a Stick does outside its working hours by itself.
+    const weekendCards = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+    const weekendSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks weekend brief", fn);
+    const weekendBrief = new WeekendBrief({
+      query: sql,
+      postAsk: (stick, text, detail, actions, task) => weekendSys(() => weekendCards.postAsk(stick, text, detail, undefined, { actions, task })),
+      closeAsk: (a) => weekendSys(() => weekendCards.closeAsk(a)),
+      owns: async (stick, userId) => {
+        const [at] = (await sql(`SELECT "organizationId" AS org FROM spaces WHERE id = $1`, [stick.spaceId])) as Array<{ org: string }>;
+        return stick.userId === userId || (at !== undefined && (await ownerName(sql, at.org, userId)) !== undefined);
+      },
+    });
+    await weekendBrief.ensure();
+    askAnswerHooks.push((input) => weekendBrief.answer(input));
+    sticksRunNotes.push((r) => weekendBrief.note(r));
+    runFinishedHooks.push((e) => weekendBrief.afterRun(e));
+    const weekendLook = once(() => weekendBrief.pass().catch((error) => logger.error("weekend brief look failed", error)));
+    setInterval(() => void weekendLook(), 60_000).unref();
+    routineGates.push(async (routine, at) => {
+      const { on_duty, state } = dutyState(await duty.get(routine.botId), at);
+      return on_duty || (state === "resting" && (await weekendBrief.isBrief(routine.id)));
+    });
+    routineGates.push(weekendBrief.gate);
     // A routine that comes round often skips its tick while the Stick is still busy, so ticks don't pile up behind a
     // long run or after an outage (queue item 87, routine-busy-skip.ts). Pushed last: asked only when the other gates allow.
     // Each skip is logged and counted per day, Stick and routine for the reliability report (queue item 101).
@@ -1663,7 +1833,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...dutyState(d, new Date()) });
     });
     handles.app.post("/internal/duty", async (c) => {
-      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; company_hours?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; company_hours?: unknown; weekend_brief?: unknown };
       const bot = await botOf(body.stick_id, body.thread_id);
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
       if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
@@ -1672,9 +1842,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (!(await mayKeepCompanyHours(c, bot))) return c.json({ error: "only the chief of staff or the business's owner sets the company's hours" }, 403);
           await duty.setCompanyHours(bot.org, body.company_hours === null ? null : parseHours(body.company_hours), "owner");
         }
+        const choice = body.weekend_brief === undefined ? undefined : WEEKEND_CHOICES.find((x) => x === body.weekend_brief);
+        if (body.weekend_brief !== undefined && !choice) throw new DutyError(`weekend_brief must be one of ${WEEKEND_CHOICES.join(", ")}`);
+        const weekend = choice && (await weekendBrief.say(bot.id, choice));
+        if (weekend && "error" in weekend) throw new DutyError(weekend.error);
         const state = await applyDutyChange(duty, bot.id, body, new Date());
         const d = await duty.get(bot.id);
-        return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...state });
+        return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...state, ...(weekend ? { weekend_brief: weekend } : {}) });
       } catch (error) {
         if (error instanceof DutyError) return c.json({ error: error.message }, 400);
         throw error;
@@ -1830,7 +2004,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     await helperWait.ensure();
     // The day limit of a Stick that keeps working by itself (day-limit.ts, agent queue item 754): what it spent today
     // is counted, at the limit it asks its owner on a card, and a run of its own that passes it is told to stop.
-    await ensureDayStops(sql);
     const limitCards = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
     const dayLimit = new DayLimit({
       query: sql,
@@ -2369,6 +2542,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         ),
       );
     });
+    /** Upstream's own threads.answer, as the person who asks. */
+    const answerAs = (c: { req: { header: (name: string) => string | undefined } }) => async (space: string, input: unknown): Promise<Response> => {
+      // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
+      const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
+      for (const name of ["authorization", "cookie", "origin"]) {
+        const value = c.req.header(name);
+        if (value) headers.set(name, value);
+      }
+      return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
+    };
     // The page where they answer (waiting.ts): GET /internal/waiting -> every open question in full, and
     // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer, as the person.
     handles.app.get("/internal/waiting", async (c) => {
@@ -2381,16 +2564,40 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
       const rows = await runAsSystem("sticks waiting", () => waitingRows(handles.prisma, user));
-      const out = await answerWaiting(rows, given, async (space, input) => {
-        // The app's own origin: the website calls from its server, which sends none, and upstream refuses a call without.
-        const headers = new Headers({ "content-type": "application/json", origin: "rakazo://", "x-rakazo-space-id": space });
-        for (const name of ["authorization", "cookie", "origin"]) {
-          const value = c.req.header(name);
-          if (value) headers.set(name, value);
-        }
-        return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
-      });
+      const out = await answerWaiting(rows, given, answerAs(c));
       return c.json(out.body, out.status);
+    });
+    // What the phone's notifications may do with each question, and today's morning brief (phone-notes.ts, Ray 2026-12-25):
+    // GET /internal/phone-notes[?since=<start of the person's day>], and POST {message, yes, seal} for a tap on one.
+    handles.app.get("/internal/phone-notes", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const dayAgo = Date.now() - 24 * 3_600_000;
+      const since = new Date(Math.max(Date.parse(c.req.query("since") ?? "") || dayAgo, dayAgo));
+      return c.json(await phoneNotes({ prisma: handles.prisma, query: sql, asSystem: (fn) => runAsSystem("sticks phone notes", fn) }, user, since));
+    });
+    handles.app.post("/internal/phone-notes", async (c) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return c.json({ error: "unauthorized" }, 401);
+      const given = ((await c.req.json().catch(() => null)) ?? {}) as Record<string, unknown>;
+      const out = await answerFromPhone(await runAsSystem("sticks phone notes", () => waitingRows(handles.prisma, user)), given, answerAs(c));
+      return c.json(out.body, out.status);
+    });
+    // The owner's own minutes for an invoice, a quote and an email, and the emails the Sticks sent, for "Hours saved" on the
+    // app's report (own-times.ts, Ray 2026-12-25). Everybody in the business reads them; only the owner sets them.
+    handles.app.get("/internal/own-times", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      return c.json({ ...(await ownTimes(sql, org, c.req.query("until"), c.req.query("tz"))), may_set: owner });
+    });
+    handles.app.post("/internal/own-times", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const times = readTimes(await c.req.json().catch(() => null));
+      if (!times) return c.json({ error: "invoice, quote and email must each be whole minutes, 480 at most" }, 400);
+      await saveTimes(sql, org, user, times);
+      return c.json({ times });
     });
     // Storage for the app (Ray, 2026-12-06): GET /internal/storage -> used bytes (photos and files) against the
     // plan quota from Pulsar, with state "warn" at the plan's warn percent. See storage.ts.
@@ -2979,6 +3186,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           startStick: (lead, prompt, asked) => tenderSys(() => store.startStick(lead, prompt, asked)),
         };
         askAnswerHooks.push((input) => answerTenderAsk(tenderDeps, input));
+        // The weather line of the morning brief (brief-weather.ts, agent queue item 895): plain code reads today's weather
+        // from Pulsar and the morning run of the senior chief of staff (else the business's chief) gets it as a note.
+        sticksRunNotes.push((r) =>
+          briefWeatherForRun(
+            { query: sql, isChief: async (botId) => (await businessChiefs(sql)).some((c) => c.id === botId), pulsar: (botId, cmd, payload) => tenderPulsar(botId, cmd, payload) },
+            r,
+          ),
+        );
         askInvestors = (stick, need) => suggestEquity(tenderDeps, stick, need);
         const look = () => {
           const local = new Date(Date.now() + offset * 60_000);
@@ -3112,7 +3327,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
               });
               return res.ok && ((await res.json()) as { message?: { open?: unknown } }).message?.open === true;
             },
-            timezone: tenantTimezone(env, offset),
+            timezone: clock,
           }).catch((error) => logger.error("boards pass failed", error));
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
         const offersOnce = once(() => collectOffers(sql, stickNotes).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
@@ -3138,7 +3353,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
         const rhythm = () =>
           leadSticks(sql)
-            .then((leads) => syncRhythm(sql, leads, people, onboarding, tenantTimezone(env, offset), (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
+            .then((leads) => syncRhythm(sql, leads, people, onboarding, clock, (id, at) => handles.jobs.enqueue(routineWakeupJob(id, at))))
             .catch((error) => logger.error("meeting rhythm failed", error));
         const rhythmOnce = once(rhythm);
         setTimeout(() => void rhythmOnce(), 120_000).unref();
@@ -3171,6 +3386,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
       };
       appGateway = stickGateway;
+      const bringOverAsk = askLook((s) => isChiefOfStaff(sql, s), stickGateway); // bring-over.ts
       // Regular work offered when an app is connected (routine-offers.ts, queue item 298). Which apps are connected is
       // read every few minutes with the lead's account for each owner; an app the plan leaves out, or one paused
       // because the company uses another for its job, is left alone.
@@ -3204,7 +3420,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const cards = once(() =>
           duties
             .ensure()
-            .then(() => collectRoutineOffers(sql, stickNotes, async (bot) => (await duties.get(bot)).hours, tenantTimezone(env, offset)))
+            .then(() => collectRoutineOffers(sql, stickNotes, async (bot) => (await duties.get(bot)).hours, clock))
             .catch((error) => logger.error("regular work offers failed", error)),
         );
         setInterval(() => void cards(), 60_000).unref();
@@ -3293,6 +3509,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const who = await ownAsk(r.botId, r.runId, false);
           return who ? firstNumberNote(await numbersLeft(r.botId, who.name)) : undefined;
         });
+        // Whether the business ran on another system before, until somebody answered (bring-over.ts, patch 0145). Not in a routine.
+        sticksRunNotes.push(async (r) => {
+          const who = await ownAsk(r.botId, r.runId, false);
+          return who && !who.routine && (await bringOverAsk.look(r.botId, who.name)) ? BRING_OVER_NOTE : undefined;
+        });
         // connect_app (patch 0105). The Stick, the chat and the run come from the run itself.
         handles.app.post("/internal/connect-card", async (c) => {
           if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -3379,6 +3600,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
+        // When the owner who asks is free, over all their businesses (owner-time.ts, patch 0132, queue item 782).
+        const freeDeps = { isChief: briefDeps.isChief, gateway: stickGateway, facts: async (s: string) => timeFacts(sql, s, await clock(s)) };
+        fromStick(OWNER_TIME_PATH, (stick, asked, body) => ownerFreeTime(freeDeps, stick, asked, body));
         // A new business of the platform's owner and its team: their senior chief of staff says so once (new-business-news.ts).
         const newsOnce = once(() =>
           drainFlag.draining
@@ -3462,7 +3686,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           query: sql,
           leads: () => leadSticks(sql),
           connected: async (stick, userId, app) => (await mailbox(stick, userId, app))?.connected,
-          timezone: briefZone,
+          timezone: clock,
           wake: wakeRoutine,
           closeAsk: (a) => checkSys(() => store.closeAsk(a)),
         };
@@ -3550,13 +3774,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
         tracking = deps;
         askAnswerHooks.push((input) => answerWaitCard(deps, input));
-        const look = once(() => trackingPass(deps, new Date(), briefZone).then(() => undefined, (error) => logger.error("mail tracking pass failed", error)));
+        const look = once(() => trackingPass(deps, new Date(), clock).then(() => undefined, (error) => logger.error("mail tracking pass failed", error)));
         setTimeout(() => void look(), 90_000).unref();
         setInterval(() => void look(), MAIL_LOOK_EVERY_MS).unref();
         // A look now instead of within five minutes, for whoever keeps this server.
         handles.app.post(`${TRACKING_PATH}/look`, async (c) => {
           if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-          return c.json(await trackingPass(deps, new Date(), briefZone));
+          return c.json(await trackingPass(deps, new Date(), clock));
         });
         // What the Sticks wait for in this person's own mailbox, and taking one off (the app's page of that mailbox).
         handles.app.get(TRACKING_PATH, async (c) => {
@@ -3626,6 +3850,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             handles.prisma.message.findMany({ where: { threadId, thread: { botId }, role: "user", authorUserId: { not: null } }, orderBy: { seq: "desc" }, take: 30, select: { blocks: true } }),
           )).map((m) => blocksText(m.blocks));
         const r = await setFirstNumber({ typed, gateway: stickGateway }, stick, c.req.header("x-sticks-thread") ?? "", c.req.header("x-sticks-requested-by"), body);
+        return c.json(r.body, r.status);
+      });
+      // The lists of another system that the business brings along (bring-over.ts, patch 0145).
+      handles.app.post(BRING_OVER_PATH, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const r = await bringOver({ gateway: stickGateway, readFile: (s, path) => readOnComputer(s)(path) }, stick, c.req.header("x-sticks-requested-by"), body);
+        if (r.status === 200) bringOverAsk.done(stick);
         return c.json(r.body, r.status);
       });
       // The onboarding questions in the chief of staff's own chat (plan-answers.ts): only for the owner who asked.
@@ -3874,8 +4110,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
   // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
-  sticksAskWords.write = (asked) =>
-    askWords(asked, async (tool, args) => {
+  const readFor =
+    (asked: { stick: string; thread: string; run: string; someoneElse: boolean }): Look =>
+    async (tool, args) => {
       if (tool === "own_emails") {
         const ids = args.ids as string[];
         return runAsSystem("ask words: a Stick's own emails", async () =>
@@ -3900,7 +4137,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         ...(r.body ? { body: JSON.stringify(r.body) } : {}),
       });
       return res.ok ? await res.json() : undefined;
-    });
+    };
+  sticksAskWords.write = (asked) => askWords(asked, readFor(asked));
   handles.app.post("/internal/stick-tools/call", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -3936,6 +4174,22 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       }
       const r = stickToolRequest(String(body.tool ?? ""), body.args, { stickId, threadId }, await approvedPlugins(sql));
+      // A yes counts for the record as the card showed it (as-shown.ts, queue item 760).
+      {
+        const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
+        const run = typeof body.run_id === "string" ? body.run_id : "";
+        const changed = await changedSinceAsked(
+          {
+            chat: () =>
+              runAsSystem("as shown: this run's cards", async () =>
+                (await handles.prisma.message.findMany({ where: { threadId, runId: run, role: "bot" }, orderBy: { seq: "desc" }, select: { blocks: true } })).map((m) => m.blocks),
+              ),
+            look: readFor({ stick: stickId, thread: threadId, run, someoneElse: body.someone_else !== false }),
+          },
+          { stick: stickId, thread: threadId, run, tool: String(body.tool ?? ""), args },
+        );
+        if (changed) return c.json({ error: changed }, 409);
+      }
       // Second look (second-look.ts): a step that cannot be undone or moves money is checked against what the
       // person asked before it runs; a held step is not run, and the run's next model call thinks harder.
       {
@@ -3987,6 +4241,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       } catch {
         // not JSON: pass the text on
       }
+      // Counted for the owner's report (own-times.ts).
+      if (res.ok) await noteMail(sql, stickId, String(body.tool ?? ""), result).catch((error) => logger.error("a sent email is not counted", error));
       // The answer to an email that went out is waited for by itself.
       if (res.ok && tracking && who && requestedBy && result && typeof result === "object") {
         const args = body.args && typeof body.args === "object" && !Array.isArray(body.args) ? (body.args as Record<string, unknown>) : {};
@@ -4090,6 +4346,76 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json(r.body, r.status);
     });
   }
+  // The hub's dev team hands coding to Claude Code (claude-team.ts, patch 0146), for the platform's administrator alone. It
+  // does nothing until they connect their own task there.
+  const claudeTeam = ((): ClaudeTeam | undefined => {
+    if (!claudeTeamOn(env)) return undefined;
+    const teamSys = <T>(fn: () => Promise<T>) => runAsSystem("the hub's dev team", fn);
+    const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+    return new ClaudeTeam({
+      query: sql,
+      secret: () => engineSecretFrom(dir),
+      // Never followed to another address, because the token goes with it.
+      fetcher: (url, init) => fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(60_000) }),
+      github: async (path, accept) => {
+        const space = await hubTeamSpace(sql);
+        if (!githubTokens || !space) return undefined;
+        const [at] = (await sql(
+          `SELECT g.installation_id::text AS id FROM sticks_github_installs g JOIN spaces s ON s."organizationId" = g.org_id WHERE s.id = $1 AND lower(g.account) = lower($2) LIMIT 1`,
+          [space, path.split("/")[2] ?? ""],
+        ).catch(() => [])) as Array<{ id: string }>;
+        if (!at) return undefined;
+        try {
+          const res = await fetch(`https://api.github.com${path}`, { headers: { accept, "x-github-api-version": "2022-11-28", "user-agent": "sticks-engine", authorization: `Bearer ${await githubTokens.token(at.id)}` }, signal: AbortSignal.timeout(30_000) });
+          return res.ok ? await res.text() : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      space: () => hubTeamSpace(sql),
+      isAdmin: async (userId) => {
+        const admin = (env.HUB_ADMIN_EMAIL ?? "").trim().toLowerCase();
+        return admin.includes("@") && ((await sql(`SELECT 1 FROM "user" WHERE id = $1 AND lower(email) = $2`, [userId, admin])) as unknown[]).length > 0;
+      },
+      startStick: (stick, prompt) => teamSys(() => store.startStick(stick, prompt)),
+      postNote: (stick, text) => teamSys(() => store.postNote(stick, text)),
+      busy: async (stick) => ((await sql(`SELECT 1 FROM runs WHERE "botId" = $1 AND status::text NOT IN ('completed', 'failed', 'cancelled') LIMIT 1`, [stick])) as unknown[]).length > 0,
+      timezone: clock,
+    });
+  })();
+  if (claudeTeam) {
+    const team = claudeTeam;
+    // Both locks: the platform's administrator, in the hub team's own space. Anybody else is told that there is nothing here.
+    const adminOf = async (headers: Headers): Promise<string | undefined> => {
+      const raw = sessionTokenFrom(headers);
+      if (!raw || !(await isHubAdminSession(sql, raw, env)) || !(await hubTeamSpaceFor(sql, raw))) return undefined;
+      return (await signedPersonOf(sql, raw))?.userId;
+    };
+    const notHere = { error: "not found" };
+    handles.app.get("/internal/dev-team", async (c) => {
+      const user = await adminOf(c.req.raw.headers);
+      return user ? c.json(await team.view(user), 200, { "cache-control": "no-store" }) : c.json(notHere, 404);
+    });
+    const press = (path: string, act: (user: string, body: Record<string, unknown>) => ReturnType<ClaudeTeam["run"]>) =>
+      handles.app.post(`/internal/dev-team/${path}`, async (c) => {
+        const user = await adminOf(c.req.raw.headers);
+        if (!user) return c.json(notHere, 404);
+        const r = await act(user, (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+        return c.json(r.body, r.status);
+      });
+    press("connect", (user, body) => team.connect(user, body.url, body.token));
+    press("disconnect", (user) => team.disconnect(user));
+    press("start", (user) => team.run(user, true));
+    press("stop", (user) => team.run(user, false));
+    handles.app.post(CLAUDE_CODE_TOOL_PATH, async (c) => {
+      const secret = engineSecretFrom(dir);
+      if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+      const r = await team.tool(c.req.header("x-sticks-stick") ?? "", (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+      return c.json(r.body, r.status);
+    });
+    const look = once(() => (drainFlag.draining ? Promise.resolve() : team.pass()).catch((error) => logger.error("the dev team's look failed", error)));
+    setInterval(() => void look(), CLAUDE_TEAM_EVERY_MS).unref();
+  }
   const orgAdminOf = async (headers: Headers): Promise<string | undefined> => {
     const raw = sessionTokenFrom(headers);
     if (!raw) return undefined;
@@ -4101,6 +4427,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     )) as { org: string }[];
     return rows[0]?.org;
   };
+  // A short pass to read Supacharge's lessons, for this server's own Pulsar only (lessons-pass.ts, Ray 2026-12-27).
+  const lessonsPass = new LessonsPass(githubConfig, sql, githubFetch);
+  handles.app.post("/internal/lessons/pass", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    try {
+      return c.json(await lessonsPass.get(), 200, { "cache-control": "no-store" });
+    } catch (error) {
+      if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
+  });
   // What the app's Plugins screen shows on its GitHub row: whether this server has the App, and whether the signed-in
   // member's company has installed it. Any member of the session's active organization may read it.
   handles.app.get("/internal/github/status", async (c) => {
@@ -4113,14 +4451,30 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     )) as { org: string }[];
     const org = rows[0]?.org;
     if (!org) return c.json({ error: "sign in first" }, 401);
-    return c.json(await githubStatus(sql, org, Boolean(githubConfig)));
+    // The owners one by one, and whether this person may change them, for the page's Disconnect (github-owners.ts).
+    const status = await githubStatus(sql, org, Boolean(githubConfig));
+    if (!githubConfig) return c.json(status);
+    return c.json({ ...status, installations: await githubOwners(sql, org), can_change: (await orgAdminOf(c.req.raw.headers)) === org });
   });
   handles.app.get("/internal/github/install-link", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!githubConfig || !secret) return c.json({ error: "GitHub is not set up on this server" }, 503);
     const org = await orgAdminOf(c.req.raw.headers);
     if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
-    return c.json({ url: installLink(githubConfig, org, secret) });
+    return c.json({ url: await connectLink(sql, githubConfig, org, secret), owners: ownersLink(githubConfig, org, secret) });
+  });
+  // One GitHub owner off, the others stay. Before the Sticks' own /internal/github/:op, which takes the engine's secret.
+  handles.app.post("/internal/github/disconnect", async (c) => {
+    if (!githubConfig) return c.json({ error: "GitHub is not set up on this server" }, 503);
+    const org = await orgAdminOf(c.req.raw.headers);
+    if (!org) return c.json({ error: "Only the business's owner or an admin can disconnect GitHub. Nothing was changed." }, 401);
+    const body = (await c.req.json().catch(() => ({}))) as { installation?: unknown };
+    try {
+      return c.json({ disconnected: await disconnectOwner(sql, githubFetch, githubConfig, org, String(body?.installation ?? "")) });
+    } catch (error) {
+      if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
   });
   handles.app.get("/internal/github/setup", async (c) => {
     const secret = engineSecretFrom(dir);
@@ -4133,6 +4487,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       ).filter(Boolean);
       return c.text(`GitHub is connected${accounts.length ? ` for ${accounts.join(", ")}` : ""}. Your Sticks can now use the repos you picked. You can close this page.`);
     } catch (error) {
+      if (error instanceof NothingInstalled) return c.redirect(installLink(githubConfig, org, secret), 302);
       if (error instanceof GithubError) return c.text(error.message, error.status as 400);
       throw error;
     }
@@ -4190,8 +4545,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
     // Nobody's mailbox can be waited in: neither Gmail nor another one is connected.
     if (extra.includes("gmail_search") && extra.includes("email_search")) extra.push("track_email");
+    // Only the hub's dev lead and security reviewer, and only while somebody connected Claude Code (claude-team.ts).
+    if (!claudeTeam || !valid || !(await claudeTeam.offered(stick).catch(() => false))) extra.push(CLAUDE_CODE_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
+    // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).
+    const limit = { query: sql, prisma: handles.prisma, asSystem: <T>(fn: () => Promise<T>) => runAsSystem("a Stick's corrections today", fn) };
+    if (valid && (await noMoreCorrections(limit, stick, c.req.query("run") ?? "").catch(() => false))) extra.push(CORRECT_TOOL);
     const hidden = [...new Set([...hiddenStickTools(approved, { configured: Boolean(githubConfig) }), ...extra])];
     return c.json({ hidden });
   });
@@ -4251,11 +4611,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     ...handles,
     sql,
     pupilSaid: (userId, text) => lessonHelp.said(userId, text),
+    ...(nightLook ? { nightLook } : {}),
     stop: async () => {
       scheduler.stop();
       clearInterval(defaultsTimer);
       clearInterval(briefTimer);
       clearInterval(waitsTimer);
+      clearInterval(leaversTimer);
       clearInterval(pruneJobsTimer);
       clearTimeout(routineCheckFirst);
       clearInterval(routineCheckTimer);

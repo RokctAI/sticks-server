@@ -10,5 +10,5 @@ What the lock refuses on a portal page (`overlay/apps/sticks-engine/src/tender-s
 - Enter or Return typed or filled into a field;
 - any other step that is not a click, fill, type or upload.
 
-Limit: the lock covers the browser tool only. A desktop, screen clicks (`computer_act`) or a shell on the Stick's
-computer are not covered. The microVM sandbox work is meant to close that.
+The lock itself covers the browser tool only. Screen clicks and commands are held by the rule for every web page:
+[web-steps.md](web-steps.md). By that rule every other button on a portal asks too; only the files the Stick puts there don't.

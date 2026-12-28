@@ -29,7 +29,9 @@ import { ACCESS_TABLE_SQL } from "./record-access-tables.js";
 import { MAIL_LOOKS_TABLE_SQL, MAIL_TRACKING_TABLE_SQL } from "./mail-tracking-tables.js";
 import { MAILBOX_CHECK_TABLE_SQL } from "./mailbox-check-tables.js";
 import { OFFERED_ROUTINES_TABLE_SQL } from "./routine-offers-tables.js";
+import { CHIEF_MODELS_TABLE_SQL } from "./chief-model-tables.js";
 import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
+import { WEEKEND_BRIEF_TABLE_SQL } from "./weekend-brief-tables.js";
 import { CODE_JOBS_TABLE_SQL } from "./code-jobs-tables.js";
 import { CONNECT_CARD_TABLE_SQL } from "./connect-card-tables.js";
 import { RUN_FROM_TABLE_SQL } from "./run-from.js";
@@ -37,6 +39,7 @@ import { WAKE_CARDS_TABLE_SQL } from "./wakes-tables.js";
 import { KEEP_GOING_TABLE_SQL } from "./keep-going.js";
 import { CREDIT_PAUSED_TABLE_SQL } from "./pulsar-credits.js";
 import { RECORD_REQUESTS_TABLE_SQL } from "./record-requests.js";
+import { OWN_TIMES_TABLE_SQL, SENT_MAIL_TABLE_SQL } from "./own-times.js";
 import { ROOM_CALLS_TABLE_SQL } from "./rooms-tables.js";
 import { JOB_FEEDBACK_STAFF_TABLE_SQL } from "./job-feedback-tables.js";
 import { GUEST_TABLE_SQL } from "./pulsar-session.js";
@@ -50,6 +53,8 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_mailbox_check: MAILBOX_CHECK_TABLE_SQL,
   sticks_offered_routines: OFFERED_ROUTINES_TABLE_SQL,
   sticks_given_routines: GIVEN_ROUTINES_TABLE_SQL,
+  sticks_chief_models: CHIEF_MODELS_TABLE_SQL,
+  sticks_weekend_brief: WEEKEND_BRIEF_TABLE_SQL,
   sticks_mail_tracking: MAIL_TRACKING_TABLE_SQL,
   sticks_mail_looks: MAIL_LOOKS_TABLE_SQL,
   sticks_run_from: RUN_FROM_TABLE_SQL,
@@ -59,6 +64,8 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_record_requests: RECORD_REQUESTS_TABLE_SQL,
   sticks_v2_jobs: V2_JOBS_TABLE_SQL,
   sticks_v2_looks: V2_LOOKS_TABLE_SQL,
+  sticks_own_times: OWN_TIMES_TABLE_SQL,
+  sticks_sent_mail: SENT_MAIL_TABLE_SQL,
   sticks_former_people: FORMER_PEOPLE_TABLE_SQL,
   sticks_guest: GUEST_TABLE_SQL,
   sticks_job_feedback_staff: JOB_FEEDBACK_STAFF_TABLE_SQL,

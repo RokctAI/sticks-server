@@ -40,6 +40,7 @@ Without them the GitHub tools stay hidden from every Stick.
 ## Each company connects once
 
 The company's owner or an admin opens the link from `GET /internal/github/install-link` (signed in). GitHub
+signs them in first: owners that have Sticks already come in at once. With none, they go on to GitHub's install page, which
 asks which repos to give Sticks, then sends them back to `/internal/github/setup`. Before saving it in
 `sticks_github_installs`, the engine runs four checks:
 
@@ -52,6 +53,17 @@ asks which repos to give Sticks, then sends them back to `/internal/github/setup
 hour), so nobody pastes a token and no Stick sees one.
 
 In the app that is Home, their photo, Plugins, then GitHub.
+
+A business can connect several owners (a person's account or an organization), each with its own row on that page
+(`github-owners.ts`). `install-link` also gives `owners`, GitHub's plain sign-in: it brings in every owner of that person
+that has Sticks already, because GitHub's install page sends nobody back for one of those. **Disconnect** takes one owner
+off (`POST /internal/github/disconnect`, the owner or an admin): Sticks is uninstalled there at GitHub, so every key for it
+stops at once, and the others stay. When GitHub doesn't answer, nothing changes.
+
+## The server's own use: Supacharge's lessons
+
+The hub's connection also lets the server itself read the private lessons repo (Ray 2026-12-27; `lessons-pass.ts`). For that the
+hub, not Supacharge, connects GitHub and gives the App the lessons repo. No other business or Stick reaches it that way.
 
 ## What a Stick can do: a code job
 

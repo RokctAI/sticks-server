@@ -8,12 +8,13 @@
 // there. Never for anybody else, never where a Stick stands or ever stood (an archived one counts), and never while the
 // business is in its onboarding chat, whose Stick becomes the chief. It asks the questions of that chat itself, on the
 // owner's word (plan-answers.ts), and tells the owner so in the note that meetings wait for them (onboarding-gate.ts).
+import { COMPANY_TEMPLATES_PATH } from "./company-templates.js";
+import { fillDefaultCompanyHours } from "./duty.js";
 import {
   CHIEF_OF_STAFF_SPAWN_KEY,
   chiefInstructions,
   ensureOnboardingTable,
   giveCompanyTemplates,
-  giveDefaultHours,
   NEW_BUSINESS_CHIEF_INSTRUCTIONS,
 } from "./onboarding-sessions.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -64,12 +65,17 @@ export async function ensureNewBusinessChief(
 ): Promise<string | undefined> {
   const any = (await query(`SELECT 1 FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE s."organizationId" = $1 LIMIT 1`, [business.orgId])) as unknown[];
   if (any.length) {
-    // Made at an earlier sign-in that stopped halfway: it still gets the chat and the computer it needs.
+    // Made at an earlier sign-in that stopped halfway: it still gets what it missed.
     const own = (await query(
-      `SELECT b.id, b."userId" FROM bots b WHERE b.id = $1 AND (b."computerId" IS NULL OR NOT EXISTS (SELECT 1 FROM threads t WHERE t."botId" = b.id))`,
-      [newBusinessChiefId(business.spaceId)],
-    )) as Array<{ id: string; userId: string }>;
-    if (own[0]) await ensureStickSetup(query, { ...own[0], spaceId: business.spaceId }, now);
+      `SELECT b.id, b."userId", (b."computerId" IS NULL OR NOT EXISTS (SELECT 1 FROM threads t WHERE t."botId" = b.id)) AS bare,
+              (b."archivedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM memory_documents m WHERE m."botId" = b.id AND m.path = $2)) AS unfinished
+         FROM bots b WHERE b.id = $1`,
+      [newBusinessChiefId(business.spaceId), COMPANY_TEMPLATES_PATH],
+    )) as Array<{ id: string; userId: string; bare: boolean; unfinished: boolean }>;
+    if (!own[0]) return undefined;
+    const stick = { id: own[0].id, spaceId: business.spaceId, userId: own[0].userId };
+    if (own[0].bare) await ensureStickSetup(query, stick, now);
+    if (own[0].unfinished) await finishChief(query, business.tenant, stick, now);
     return undefined;
   }
   await ensureOnboardingTable(query);
@@ -80,14 +86,20 @@ export async function ensureNewBusinessChief(
   const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, team ? chiefInstructions(team.chief, team.ownHours) : NEW_BUSINESS_CHIEF_INSTRUCTIONS);
   const made = (await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT (id) DO NOTHING RETURNING id`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT DO NOTHING RETURNING id`,
     [stick.id, stick.spaceId, stick.userId, named.name, named.description, named.instructions, CHIEF_COLOR, `${CHIEF_OF_STAFF_SPAWN_KEY}:${stick.id}`, now],
   )) as unknown[];
   // Its chat and computer come first: a Stick without them breaks the whole team list.
   await ensureStickSetup(query, stick, now);
   if (!made.length) return undefined;
-  await giveCompanyTemplates(query, stick, now);
-  // A team that keeps its own hours is always on, so there are no company hours to follow.
-  if (!team?.ownHours) await giveDefaultHours(query, stick.id);
+  await finishChief(query, business.tenant, stick, now);
   return stick.id;
+}
+
+/** The business's working week, then the company templates. The templates come last: while they are missing, the next
+ * sign-in does this again, and once they stand the hours are the owner's alone. */
+async function finishChief(query: SqlQuery, tenant: string, stick: { id: string; spaceId: string; userId: string }, now: Date): Promise<void> {
+  // A team that keeps its own hours is always on, so there are no company hours to follow.
+  if (!presetTeam(tenant)?.ownHours) await fillDefaultCompanyHours(query, stick.id);
+  await giveCompanyTemplates(query, stick, now);
 }

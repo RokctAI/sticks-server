@@ -1,5 +1,5 @@
 # Upstream tests that fail on our engine ON PURPOSE. One line each: patch | file | test name | reason.
-# scripts/upstream_suite.py fails CI on any other upstream test that fails, and on any line here that now passes (remove it).
+# scripts/upstream_suite.py fails CI on any other test that fails, upstream's or one that a patch of ours brings, and on any line here that now passes (remove it).
 # Add a line only in the same PR as the patch that causes it.
 
 0001 | infra/updater/src/compose-env.test.ts | api and worker environment allowlists docker-compose.images.yml passes each process exactly the settings it reads | we pass 6 extra env settings (pool idle timeout and Sticks settings)

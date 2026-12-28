@@ -6,15 +6,13 @@
 //
 // The invite is a one-shot routine (like the morning brief in lead-stick.ts), so the Stick writes it in its own
 // words, in the owner's language. The guide block in its instructions says how to run the questions later.
-import { giveRoutine } from "./given-routines.js";
+import { giveRoutine, type Zone, zoneFor } from "./given-routines.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
 /** The name the invite is given under, once per Stick, ever (given-routines.ts). */
 export const PERSONALIZE_NAME = "Personalise me";
 export const ONCE_CRON = "@once";
-/** A short wait, so a Stick just made (or just finished onboarding) is ready first. */
-const DELAY_MS = 30_000;
 
 const GUIDE_START = "<!-- sticks-personalize:start -->";
 const GUIDE_END = "<!-- sticks-personalize:end -->";
@@ -61,7 +59,7 @@ async function firstSticks(query: SqlQuery): Promise<Array<{ id: string; spaceId
  */
 export async function ensurePersonalizeOffer(
   query: SqlQuery,
-  timezone: string,
+  zone: Zone,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
 ): Promise<number> {
@@ -71,8 +69,7 @@ export async function ensurePersonalizeOffer(
     if (guided !== (stick.instructions ?? "")) {
       await query(`UPDATE bots SET instructions = $2, "updatedAt" = $3 WHERE id = $1`, [stick.id, guided, now]);
     }
-    const next = new Date(now.getTime() + DELAY_MS);
-    const invite = { name: PERSONALIZE_NAME, prompt: PERSONALIZE_PROMPT, cron: ONCE_CRON, timezone, next, notify: true, leads: false };
+    const invite = { name: PERSONALIZE_NAME, prompt: PERSONALIZE_PROMPT, cron: ONCE_CRON, timezone: await zoneFor(zone, stick.id), notify: true, leads: false };
     if ((await giveRoutine(query, stick, invite, wake, now)).made) queued++;
   }
   return queued;

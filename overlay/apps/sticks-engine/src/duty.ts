@@ -22,6 +22,7 @@ import { DEFAULT_TIME_ZONE, readLocale } from "./company-locale.js";
 import { hiringKind } from "./hiring.js";
 import { HUB_TEAM_SPACE_TABLE_SQL } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 
 export const DUTY_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_duty (
   bot_id text PRIMARY KEY,
@@ -144,11 +145,9 @@ type DutyRow = {
 
 export class DutyStore {
   constructor(private readonly query: SqlQuery) {}
+  /** Its tables, made once for everybody who asks: Postgres fails one of two that make the same table at once. */
   async ensure(): Promise<void> {
-    await this.query(DUTY_TABLE_SQL, []);
-    await this.query(DUTY_ALWAYS_ON_SQL, []);
-    await this.query(COMPANY_HOURS_TABLE_SQL, []);
-    await this.query(HUB_TEAM_SPACE_TABLE_SQL, []);
+    for (const sql of [DUTY_TABLE_SQL, DUTY_ALWAYS_ON_SQL, COMPANY_HOURS_TABLE_SQL, HUB_TEAM_SPACE_TABLE_SQL]) await ensureTable(this.query, sql);
   }
   /** The Stick's duty as it applies now: its own hours, else its company's when it follows them (see the top). */
   async get(botId: string): Promise<Duty> {
@@ -258,7 +257,7 @@ export function dutyPluginDocument(engineUrl: string): unknown {
         post: {
           operationId: "set_duty",
           summary:
-            "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on.",
+            "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on. weekend_brief: when your owner says, in any words and on any day, that they don't want your morning brief this weekend, or want it after all; it is for that Saturday and Sunday only, so never pause or change the routine for it.",
           requestBody: {
             required: true,
             content: {
@@ -271,6 +270,7 @@ export function dutyPluginDocument(engineUrl: string): unknown {
                     on: { type: "boolean" },
                     always_on: { type: "boolean", description: "On duty around the clock, whatever the company's hours" },
                     hours: { ...hoursSchema, description: "This Stick's own weekly hours; null to follow the company's hours" },
+                    weekend_brief: { type: "string", enum: ["send", "skip", "skip_saturday", "skip_sunday"], description: "The morning brief this weekend, or the next one on a weekday: skip both days, one of them, or send it" },
                     company_hours: { ...hoursSchema, description: "Chief of staff only: the business's working hours for every Stick that has none of its own" },
                   },
                 },

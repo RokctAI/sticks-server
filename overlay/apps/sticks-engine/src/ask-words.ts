@@ -174,6 +174,15 @@ const dueLine = (r: Args): string[] => {
   return due ? [`${DUE_WORD[due]} ${when(r[due])}`] : [];
 };
 
+/** "Make sales invoice INV-0142 final" or "Cancel ...", when that is what the step does to a record in Pulsar. */
+export function finalStep(tool: string, args: Args): string | undefined {
+  const what = `${kindOf(args)} ${one(args.name)}`;
+  if (need(args, "doctype", "name").length) return undefined;
+  if (tool === "pulsar_submit") return `Make ${what} final`;
+  const status = tool === "pulsar_update" && isMap(args.fields) ? Number(args.fields.docstatus) : 0;
+  return status === 1 ? `Make ${what} final` : status === 2 ? `Cancel ${what}` : undefined;
+}
+
 async function record(args: Args, look: Look): Promise<Args | undefined> {
   return holding(await look("pulsar_get", { area: args.area, doctype: args.doctype, name: args.name }), ["docstatus", "owner", "creation", ...WHO, ...AMOUNT]);
 }
@@ -185,7 +194,7 @@ const pulsarSubmit = with_(["doctype", "name"], "Make a Pulsar record final", as
   const facts = about(r);
   const items = Array.isArray(r.items) ? (r.items as unknown[]).filter(isMap) : [];
   return {
-    ask: `Make ${what} final${facts ? `: ${facts}` : ""}?`,
+    ask: `${finalStep("pulsar_submit", args)}${facts ? `: ${facts}` : ""}?`,
     more: [
       ...(facts ? [] : lines(Object.fromEntries(Object.entries(r).filter(([k, v]) => typeof v !== "object" && !["owner", "creation", "modified", "modified_by", "docstatus", "idx", "name", "doctype"].includes(k) && one(v)).slice(0, 12)))),
       ...dueLine(r),
@@ -212,7 +221,7 @@ const pulsarUpdate = with_(["doctype", "name", "fields"], "Change a record in Pu
   const status = Number(fields.docstatus);
   if (status > 0 && !r) return { ask: "", unknown: `who ${what} is for and how much it is: I couldn't read it in Pulsar just now`, risky: true };
   const facts = r ? about(r) : "";
-  const verb = status === 1 ? `Make ${what} final` : status === 2 ? `Cancel ${what}` : `Change ${what}`;
+  const verb = finalStep("pulsar_update", args) ?? `Change ${what}`;
   return {
     ask: `${verb}${facts ? ` (${facts})` : ""}?`,
     more: Object.entries(fields).map(([k, v]) => {
@@ -378,6 +387,37 @@ export const SAY: Record<string, Say> = {
   delete_shared_memory: with_(["path"], "Delete a shared note", (a) => ({ ask: `Delete the note ${quoted(a.path)} that the Sticks share?`, risky: true })),
 };
 
+// --- Web pages --------------------------------------------------------------------------------------------------------
+
+/** What stands in a field; more than this isn't sent along by the page, so it isn't known whole. */
+const PAGE_VALUE = 2_000;
+/** A press in a web page of the Stick's own browser (web-steps.ts): which button, where, and what is filled in there. */
+function webStep(step: Args, args: Args): Said {
+  const presses = (Array.isArray(step.presses) ? step.presses : []).filter(isMap);
+  const filled = (Array.isArray(step.filled) ? step.filled : []).filter(isMap);
+  const typed = new Set((Array.isArray(args.actions) ? args.actions : []).filter(isMap).map((a) => String(a.text ?? "").trim()));
+  const by = (does: string) => presses.filter((p) => p.does === does).map((p) => quoted(p.name));
+  const does = [
+    by("attach").length ? `put the file ${people(by("attach"))} on the page` : "",
+    by("enter").length ? `press Enter in ${people(by("enter"))}` : "",
+    by("switch").length ? `switch ${people(by("switch"))}` : "",
+    by("press").length ? `press ${people(by("press"))}` : "",
+  ].filter(Boolean);
+  const where = one(step.site);
+  const base = { action: `Press something on ${where || "a web page"}`, risky: true };
+  const more = [
+    `The page: ${one(step.title) || one(step.url)}`,
+    ...(filled.length ? [`\nFilled in there:`, ...filled.map((f) => `${one(f.name)}: ${String(f.value ?? "").trim()}`)] : []),
+    "\nThe page itself chose these names. I can't see what a press does before it is done.",
+  ];
+  if (!presses.length || !where) return { ...base, ask: "", unknown: "what would be pressed" };
+  if (presses.some((p) => !one(p.name))) return { ...base, ask: "", more, unknown: `what I would press on ${where}: it has no name on the page` };
+  const cut = filled.find((f) => String(f.value ?? "").length >= PAGE_VALUE && !typed.has(String(f.value).trim()));
+  if (cut) return { ...base, ask: "", more, unknown: `everything that stands in ${quoted(cut.name)}: it is longer than I can read there` };
+  const ask = people(does);
+  return { ...base, ask: `${ask.charAt(0).toUpperCase()}${ask.slice(1)} on ${where}?`, more };
+}
+
 // --- Steps of apps we didn't write ----------------------------------------------------------------------------------
 
 /** Sends, pays, deletes or submits, read from a step's name. */
@@ -471,7 +511,8 @@ export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
       clearTimeout(timer);
     }
   };
-  const own = Object.hasOwn(SAY, a.tool) ? SAY[a.tool] : undefined;
+  const page = a.args.webStepApproval;
+  const own: Say | undefined = isMap(page) ? () => webStep(page, a.args) : Object.hasOwn(SAY, a.tool) ? SAY[a.tool] : undefined;
   let said: Said;
   try {
     said = own ? await own(a.args, look) : other(a);
