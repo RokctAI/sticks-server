@@ -1,0 +1,17 @@
+{
+  "name": "Task card",
+  "description": "A job a person does themselves (steps, timers, readings, every week): read this first, never a schedule or a board ticket",
+  "current": "1.0.0",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-28",
+      "rules_checked": "2026-12-28",
+      "check_every_days": 365,
+      "changed": "First version. Until now only the phone app told a Stick about the card.",
+      "sources": [
+        "https://github.com/RokctAI/agent/blob/main/agent/dart/lib/src/sticks/domain/my_task_card.dart"
+      ]
+    }
+  ]
+}
