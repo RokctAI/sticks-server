@@ -1,4 +1,4 @@
-From cc4692d3ca3a93cfb89d1ac7fd1ae0c23c87b0c9 Mon Sep 17 00:00:00 2001
+From 3832d560f41900c312cc48e4244f701764c1be15 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 28 Dec 2026 04:53:20 +0000
 Subject: [PATCH] Sticks: the app reads back the default model a person picked
@@ -7,20 +7,14 @@ A default picked under Account, Models was saved and run (patch 0140), but `me` 
 model with a connection of the member's own or the engine's own credits. The app then went on showing the server's
 default. Runs and `me` ask the same question now. Built by Claude Duet.
 ---
- apps/api/src/routes/shared.ts               |  5 ++++-
+ apps/api/src/routes/shared.ts               |  3 +++
  packages/adapters/src/models/model-roles.ts | 14 +++++++++++++-
- 2 files changed, 17 insertions(+), 2 deletions(-)
+ 2 files changed, 16 insertions(+), 1 deletion(-)
 
 diff --git a/apps/api/src/routes/shared.ts b/apps/api/src/routes/shared.ts
-index 9b1f09a..88cd977 100644
+index 9b1f09a..dfe0f91 100644
 --- a/apps/api/src/routes/shared.ts
 +++ b/apps/api/src/routes/shared.ts
-@@ -1,4 +1,4 @@
--// Modified for Sticks by ROKCT INTELLIGENCE (PTY) LTD; see sticks-server patches 0057.
-+// Modified for Sticks by ROKCT INTELLIGENCE (PTY) LTD; see sticks-server patches 0057, 0147.
- import { ORPCError } from "@orpc/server";
- import type { SavedDeploymentModel } from "@rakazo/adapters";
- import {
 @@ -12,6 +12,7 @@ import {
    resolveMemberMainModel,
    sandboxKindCapabilities,
