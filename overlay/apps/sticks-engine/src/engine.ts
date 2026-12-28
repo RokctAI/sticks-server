@@ -198,6 +198,9 @@ import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { CLAUDE_CODE_TOOL, CLAUDE_CODE_TOOL_PATH, ClaudeTeam, claudeTeamOn, PASS_EVERY_MS as CLAUDE_TEAM_EVERY_MS } from "./claude-team.js";
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
+import { tenderReader } from "./tender-files.js";
+import { packStore } from "./tender-pack.js";
+import { tenderTools } from "./tender-tools.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
@@ -3128,6 +3131,37 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
         await sendToHelper(socket, { op: "writeBytes", stickId: stick, path, base64: Buffer.from(bytes).toString("base64") });
       };
+      // The documents, the checklist and the pack of an accepted tender (tender-tools.ts): the engine answers these itself.
+      const tenderWork = tenderTools({
+        reader: tenderReader({ helper: helperFromEnv(env) }),
+        store: packStore(sql),
+        put: putOnComputer,
+        today: () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg" }).format(new Date()),
+        pulsar: async (call, cmd, payload) => {
+          const token = (await stickToken(sql, call.stick, secret)) ?? readSecret(`pulsar_token_${call.stick}`, dir);
+          const res = await fetchForSite(await pulsarSiteForStick(sql, call.stick))(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json", ...requesterHeaders(secret, call.stick, call.requestedBy) },
+            body: JSON.stringify({ cmd, payload }),
+          });
+          const out = (await res.json().catch(() => ({}))) as { message?: unknown };
+          return res.ok ? out.message : { status: "error", message: res.status === 403 ? "Only who runs the business may ask this." : "Pulsar did not answer. Try again in a minute." };
+        },
+      });
+      for (const op of ["read", "checklist", "pack"] as const) handles.app.on(op === "read" ? "GET" : "POST", `/internal/tenders/${op}`, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const plan = await readSitePlan(sql, site ?? "");
+        if (!pluginAllowed(plan, TENDERS_PLUGIN_NAME)) return c.json({ error: NOT_IN_PLAN }, 403);
+        const org = ((await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as { org?: string }[])[0]?.org;
+        if (!org) return c.json({ error: "unknown Stick" }, 403);
+        const args = op === "read" ? Object.fromEntries(new URL(c.req.url).searchParams) : ((await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+        const { status, body } = await tenderWork[op]({ stick, org, job: { tenant: site ?? `stick:${stick}`, plan: plan.features.operator || plan.features.assign_people ? "team" : "standard" }, requestedBy: c.req.header("x-sticks-requested-by") }, args);
+        return c.json(body, status);
+      });
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],

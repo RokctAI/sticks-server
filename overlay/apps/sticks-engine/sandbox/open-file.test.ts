@@ -88,6 +88,12 @@ describe.skipIf(!PYTHON || !WALLED)("a file from an email, opened in the sandbox
       const big = `${"Paint;R 100.00;in stock\n".repeat(260_000)}`;
       const reply = await send({ op: "openFile", stickId: "s1", base64: base64(big), id: "9" });
       expect(reply).toMatchObject({ id: "9", ok: true, result: { answer: { kind: "text", cut: true } } });
+      // A whole file goes to the Stick's computer and back up to 10 MB, as a chat takes it: a pack for a tender is several.
+      const whole = Buffer.alloc(6 * 1024 * 1024, 7).toString("base64");
+      expect(await send({ op: "writeBytes", stickId: "s1", path: "pack.pdf", base64: whole, id: "3" })).toMatchObject({ ok: true, result: { bytes: 6 * 1024 * 1024 } });
+      expect(((await send({ op: "readBytes", stickId: "s1", path: "pack.pdf", id: "4" })) as { result: { base64: string } }).result.base64 === whole).toBe(true);
+      expect(await send({ op: "read", stickId: "s1", path: "pack.pdf", id: "5" })).toMatchObject({ ok: false });
+      expect(await send({ op: "writeBytes", stickId: "s1", path: "b", base64: "A".repeat(15 * 1024 * 1024), id: "6" })).toBeUndefined();
       expect(await send({ op: "write", stickId: "s1", path: "a", content: "x".repeat(3 * 1024 * 1024), id: "1" })).toBeUndefined();
       expect(await send({ op: "list", stickId: "s1", id: "2" })).toMatchObject({ id: "2", ok: true });
     } finally {
