@@ -13,7 +13,7 @@
 //   the one in the business's own company address, which Pulsar looks up. Without either the Stick asks once, in its brief,
 //   and keeps the answer with set_duty (weather_town, patch 0149). Another town later goes the same way.
 // - A forecast that can't be read is never a guess and never left out without a word: the brief says in one line why. On 28
-//   December the town had gone with the clean start and the brief just held no weather.
+//   December no town had ever been saved, and the brief just held no weather.
 import { BRIEF_WEATHER_TABLE_SQL, WEATHER_TOWN_TABLE_SQL } from "./brief-weather-tables.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { BRIEF_NAME } from "./lead-stick.js";
