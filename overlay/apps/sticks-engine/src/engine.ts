@@ -117,6 +117,7 @@ import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapte
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { chatStick } from "./website-chat-stick.js";
 import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
 import { figuresOf } from "./figure-sources.js";
@@ -1348,15 +1349,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       },
       log: (msg, f) => logger.warn(msg, f as never),
     };
-    handles.app.post("/internal/website-chat/answer", async (c) => {
-      const secret = engineSecretFrom(dir);
-      if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
-      try {
-        return c.json(await answerVisitor(chatDeps, await c.req.json().catch(() => ({}))));
-      } catch (error) {
-        if (error instanceof WebsiteChatError) return c.json({ error: error.message }, error.status);
-        throw error;
-      }
+    // Both calls: Pulsar only, with the engine secret; what the visitor or the owner sent wrong is a 400 with its words.
+    const forPulsar = (path: string, answer: (body: unknown) => Promise<object>) =>
+      handles.app.post(path, async (c) => {
+        const secret = engineSecretFrom(dir);
+        if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        try {
+          return c.json(await answer(await c.req.json().catch(() => ({}))));
+        } catch (error) {
+          if (error instanceof WebsiteChatError) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+      });
+    forPulsar("/internal/website-chat/answer", (body) => answerVisitor(chatDeps, body));
+    // The owner switches the chat on: who answers, made for this business when it has nobody yet (website-chat-stick.ts).
+    forPulsar("/internal/website-chat/stick", async (body) => {
+      const b = (body ?? {}) as { site?: unknown; stick?: unknown };
+      const site = typeof b.site === "string" ? b.site.trim().toLowerCase() : "";
+      const t = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+      if (!t) throw new WebsiteChatError("no such business", 404);
+      return { stick: (await chatStick(sql, t, typeof b.stick === "string" ? b.stick : undefined)) ?? null };
     });
   }
 
