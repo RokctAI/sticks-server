@@ -69,8 +69,8 @@ class LiveForms(unittest.TestCase):
                 try:
                     said = groq.chat(model, [{"role": "system", "content": STICK + "\n\n" + note()}, {"role": "user", "content": ask}], None).get("content") or ""
                     break
-                except (groq.QuotaError, RuntimeError):
-                    continue
+                except RuntimeError as e:  # QuotaError too
+                    print(f"{model}: {str(e)[:300]}", flush=True)
             if said is None:
                 self.skipTest("no free model has room today")
             bad = faults(said, want)
