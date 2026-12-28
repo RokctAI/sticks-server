@@ -1,4 +1,4 @@
-From 393c97b25046219241208a53b516c4a9d57f90bf Mon Sep 17 00:00:00 2001
+From 4481c33f88126e9314d852dc3870d4c434caabbf Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Mon, 28 Dec 2026 10:56:15 +0000
 Subject: [PATCH] Sticks: tenders_keep and tenders_kept, so a Stick keeps an
@@ -14,10 +14,10 @@ keeps them for the person who asked. No approval is asked: nothing leaves the bu
  2 files changed, 27 insertions(+)
 
 diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-index e23ce7a..4698e3b 100644
+index 2a98b0d..8a4cece 100644
 --- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
 +++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
-@@ -451,6 +451,29 @@ export const sticksTools: ConnectorTool[] = [
+@@ -533,6 +533,29 @@ export const sticksTools: ConnectorTool[] = [
        ["slug", "tasks"],
      ),
    },
@@ -48,21 +48,21 @@ index e23ce7a..4698e3b 100644
      name: "tenders_equity",
      description:
 diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
-index 3a2ba94..2174c70 100644
+index ec3a0e0..06a8776 100644
 --- a/packages/contracts/src/bots/builtin-tools.ts
 +++ b/packages/contracts/src/bots/builtin-tools.ts
-@@ -98,6 +98,8 @@ export const BUILTIN_TOOL_NAMES = [
-   "email_send",
-   "tenders_prefs",
+@@ -101,6 +101,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "tenders_checklist",
+   "tenders_pack",
    "tenders_plan",
 +  "tenders_keep",
 +  "tenders_kept",
    "tenders_submit",
    "tenders_submitted",
    "tenders_equity",
-@@ -293,6 +295,8 @@ export const STICKS_TOOL_NAMES = [
-   "email_send",
-   "tenders_prefs",
+@@ -299,6 +301,8 @@ export const STICKS_TOOL_NAMES = [
+   "tenders_checklist",
+   "tenders_pack",
    "tenders_plan",
 +  "tenders_keep",
 +  "tenders_kept",
