@@ -47,7 +47,7 @@ import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js"
 import { chiefsOnEveryday, everydayModel, putChiefsOnEveryday } from "./chief-model.js";
 import { ensureMorningBrief, leadSticks, moveInboxWatches } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
-import { briefWeatherForRun } from "./brief-weather.js";
+import { type BriefWeatherDeps, briefWeatherForRun, sayWeatherTown } from "./brief-weather.js";
 import { businessChiefs } from "./business-chiefs.js";
 import { companyName, ensureSpaceNames } from "./company-name.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
@@ -1723,6 +1723,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     });
   }
 
+  // The weather of the morning brief (brief-weather.ts); set where the engine talks to Pulsar, further down.
+  let briefWeather: BriefWeatherDeps | undefined;
+
   // Working hours and off duty (Ray 11-09; duty.ts). Routines skip occurrences while a Stick is off duty or
   // outside its hours (upstream routine gate, patch 0006). The Stick sets it through the built-in "duty" plugin;
   // the app reads GET /internal/duty?stick=ID to show it resting. A signed-in caller must belong to the Stick's
@@ -1800,7 +1803,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...dutyState(d, new Date()) });
     });
     handles.app.post("/internal/duty", async (c) => {
-      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; company_hours?: unknown; weekend_brief?: unknown };
+      const body = (await c.req.json().catch(() => ({}))) as { stick_id?: unknown; thread_id?: unknown; company_hours?: unknown; weekend_brief?: unknown; weather_town?: unknown };
       const bot = await botOf(body.stick_id, body.thread_id);
       if (!bot) return c.json({ error: "unknown Stick" }, 404);
       if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
@@ -1813,9 +1816,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (body.weekend_brief !== undefined && !choice) throw new DutyError(`weekend_brief must be one of ${WEEKEND_CHOICES.join(", ")}`);
         const weekend = choice && (await weekendBrief.say(bot.id, choice));
         if (weekend && "error" in weekend) throw new DutyError(weekend.error);
+        let weather: Awaited<ReturnType<typeof sayWeatherTown>> | undefined;
+        if (body.weather_town !== undefined) {
+          if (typeof body.weather_town !== "string") throw new DutyError("weather_town must be the name of a town");
+          if (!(await mayKeepCompanyHours(c, bot))) return c.json({ error: "only the chief of staff or the business's owner sets the town for the weather" }, 403);
+          if (!briefWeather) return c.json({ error: "The engine is still starting. Try again in a minute." }, 503);
+          weather = await sayWeatherTown(briefWeather, bot.id, body.weather_town);
+          if ("error" in weather) throw new DutyError(weather.error);
+        }
         const state = await applyDutyChange(duty, bot.id, body, new Date());
         const d = await duty.get(bot.id);
-        return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...state, ...(weekend ? { weekend_brief: weekend } : {}) });
+        return c.json({ stick: bot.id, hours: d.hours, hours_from: d.source, company_hours: (await companyHoursView(bot.org)).hours, ...state, ...(weekend ? { weekend_brief: weekend } : {}), ...(weather ? { weather_town: weather } : {}) });
       } catch (error) {
         if (error instanceof DutyError) return c.json({ error: error.message }, 400);
         throw error;
@@ -3155,12 +3166,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         askAnswerHooks.push((input) => answerTenderAsk(tenderDeps, input));
         // The weather line of the morning brief (brief-weather.ts, agent queue item 895): plain code reads today's weather
         // from Pulsar and the morning run of the senior chief of staff (else the business's chief) gets it as a note.
-        sticksRunNotes.push((r) =>
-          briefWeatherForRun(
-            { query: sql, isChief: async (botId) => (await businessChiefs(sql)).some((c) => c.id === botId), pulsar: (botId, cmd, payload) => tenderPulsar(botId, cmd, payload) },
-            r,
-          ),
-        );
+        const weatherDeps: BriefWeatherDeps = {
+          query: sql,
+          isChief: async (botId) => (await businessChiefs(sql)).some((c) => c.id === botId),
+          pulsar: (botId, cmd, payload) => tenderPulsar(botId, cmd, payload),
+        };
+        briefWeather = weatherDeps;
+        sticksRunNotes.push((r) => briefWeatherForRun(weatherDeps, r));
         askInvestors = (stick, need) => suggestEquity(tenderDeps, stick, need);
         const look = () => {
           const local = new Date(Date.now() + offset * 60_000);

@@ -1,0 +1,35 @@
+From 58f1808443917cce6b59e46d6a935639064e04ef Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Mon, 28 Dec 2026 05:49:57 +0000
+Subject: [PATCH] Sticks: set_duty takes the town for the morning brief's
+ weather
+
+The brief's weather is that of the town in the company address, and without one the chief of staff asks once (Ray, 28 Dec
+2026: "Take from company address if no address or no town it ask"). The answer comes in the chat, so the duty tool gets one
+field for it, weather_town, which the Sticks engine keeps (brief-weather.ts). Built by Claude Duet.
+---
+ packages/adapters/src/tools/builtin-sticks.tool-definition.ts | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index e8102c8..1c30c3a 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -54,12 +54,13 @@ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "set_duty",
+     description:
+-      "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on. weekend_brief: when your owner says, in any words and on any day, that they don't want your morning brief this weekend, or want it after all; it is for that Saturday and Sunday only, so never pause or change the routine for it.",
++      "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on. weekend_brief: when your owner says, in any words and on any day, that they don't want your morning brief this weekend, or want it after all; it is for that Saturday and Sunday only, so never pause or change the routine for it. weather_town: when your owner names the town whose weather your morning brief should bring, or another one than now.",
+     inputSchema: obj({
+       off: obj({ until: { type: "string", format: "date-time" }, reason: str() }),
+       on: { type: "boolean" },
+       always_on: { type: "boolean", description: "On duty around the clock, whatever the company's hours" },
+       weekend_brief: { type: "string", enum: ["send", "skip", "skip_saturday", "skip_sunday"], description: "The morning brief this weekend, or the next one on a weekday: skip both days, one of them, or send it" },
++      weather_town: { type: "string", description: "The town for the weather in the morning brief, with its country when it is another one (Harare, Zimbabwe); empty to use the company address again" },
+       hours: weeklyHours("This Stick's own weekly hours; null to follow the company's hours"),
+       company_hours: weeklyHours("Chief of staff only: the business's working hours for every Stick that has none of its own"),
+     }),
+-- 
+2.43.0
+
