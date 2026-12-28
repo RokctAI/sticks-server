@@ -200,6 +200,7 @@ import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { tenderReader } from "./tender-files.js";
 import { packStore } from "./tender-pack.js";
+import { wordsOfPerson } from "./tender-said.js";
 import { tenderTools } from "./tender-tools.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
@@ -3135,6 +3136,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const tenderWork = tenderTools({
         reader: tenderReader({ helper: helperFromEnv(env) }),
         store: packStore(sql),
+        heard: (call) => wordsOfPerson({ query: sql, prisma: handles.prisma, asSystem: (fn) => runAsSystem("tender pack: what the owner wrote", fn) }, call.stick, call.requestedBy),
         put: putOnComputer,
         today: () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg" }).format(new Date()),
         pulsar: async (call, cmd, payload) => {

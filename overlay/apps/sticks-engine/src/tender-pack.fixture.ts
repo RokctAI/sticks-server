@@ -85,6 +85,8 @@ export function world(files: Record<string, Uint8Array | Error> = { [URL_BID]: b
   const kept = new Map<string, unknown>();
   const put: Record<string, Uint8Array> = {};
   const asked: string[] = [];
+  /** What the owner wrote to the Stick. */
+  const heard = ["Our CSD is maaa 0123456, we are at 12 Irwin Street, Musina, 0900."];
   const store: PackStore = {
     checklist: async (o, k, s) => (kept.get(`${o}/${k}/${s}`) as CheckItem[]) ?? [],
     keep: async (o, k, s, items, again) => {
@@ -110,6 +112,7 @@ export function world(files: Record<string, Uint8Array | Error> = { [URL_BID]: b
       },
     }),
     store,
+    heard: async (call) => (call.org === "acme" && call.requestedBy !== "clerk" ? heard : []),
     put: async (stick, path, bytes) => void (put[`${stick}/${path}`] = bytes),
     today: () => "2026-12-28",
     pulsar: async (call, cmd, payload) => {
@@ -124,7 +127,7 @@ export function world(files: Record<string, Uint8Array | Error> = { [URL_BID]: b
       return {};
     },
   });
-  return { tools, fetched, put, kept, asked };
+  return { tools, fetched, put, kept, asked, heard };
 }
 export const acme: TenderCall = { stick: "s1", org: "acme", job: {} };
 export const ITEMS = [

@@ -17,6 +17,7 @@ Rules that hold in code, not only in words:
 - The forms are the buyer's own pages: SBD 1 forbids retyped ones. Only labels in `FACT_FIELDS` are filled in. Prices,
   signatures, dates, the tax PIN, ID numbers, yes or no, points and declarations have no field, so nothing can fill them.
 - On SBD 1 only the part about the bidder is filled in; the buyer's contact boxes above it have the same labels.
+- A fact for the forms that the Stick gives counts only when the owner wrote it in a message to that Stick (`tender-said.ts`): a model can make one up.
 - Where the tender asks for ink or handwriting, nothing is typed unless the owner says that typed is fine.
 - What a buyer asks of the document as a whole (initials on every page, no page taken out) stands on the cover with its page. The wording comes from the ~1,200 real packs described in `corporate` `tender/research/`.
 - The business's facts and papers come from Pulsar only for who runs the business, or their Stick.

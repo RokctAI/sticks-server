@@ -116,6 +116,7 @@ def talk(engine, chat):
     messages = [{"role": "system", "content": STICK}, {"role": "user", "content": engine.given["prompt"]}]
     for turn in (None, OWNER):
         if turn:
+            engine.ask(heard=turn)
             messages.append({"role": "user", "content": turn})
         for _ in range(STEPS):
             got = chat(shortened(messages), tools)

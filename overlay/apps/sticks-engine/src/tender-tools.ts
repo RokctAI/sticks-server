@@ -2,8 +2,8 @@
 // call whether this business accepted the tender, which files the buyer published, what the business's records hold, and
 // whether the person who asks runs the business; the engine opens the files and makes the pack.
 import { ANSWER_WITHIN_MS, readTender, type Job, type ListedFile, type Reader } from "./tender-files.js";
-import { FACT_FIELDS, FIELD_WORDS } from "./tender-forms.js";
-import { CHECK_KINDS, checkedItems, joinFacts, makePack, PackError, saidFacts, type HeldPaper, type PackAnswer, type PackStore } from "./tender-pack.js";
+import { FACT_FIELDS, FIELD_WORDS, plain, type FactField } from "./tender-forms.js";
+import { CHECK_KINDS, checkedItems, joinFacts, makePack, PackError, saidFacts, toldIn, type HeldPaper, type PackAnswer, type PackStore } from "./tender-pack.js";
 
 export type TenderCall = { stick: string; org: string; job: Job; requestedBy?: string };
 export type TenderToolDeps = {
@@ -11,6 +11,8 @@ export type TenderToolDeps = {
   store: PackStore;
   /** One call to Pulsar as this Stick, for the person who asked. Answers Pulsar's message, or its refusal. */
   pulsar: (call: TenderCall, cmd: string, payload: Record<string, unknown>) => Promise<unknown>;
+  /** The messages that the person who asks wrote to this Stick (tender-said.ts). */
+  heard: (call: TenderCall) => Promise<string[]>;
   /** Puts a file on the Stick's own computer. */
   put: (stick: string, path: string, bytes: Uint8Array) => Promise<void>;
   today: () => string;
@@ -89,16 +91,27 @@ export function tenderTools(deps: TenderToolDeps) {
       const t = await accepted(call, args);
       if (t.refusal) return t.refusal;
       try {
-        const said = saidFacts(args.facts);
         // Pulsar answers this only for who runs the business, or their Stick: nothing is kept before that.
         const business = obj(await deps.pulsar(call, "api.sticks.tenders.business", {}));
         if (!business.facts) return no(typeof business.message === "string" && business.message ? business.message : "The business's own details could not be read. Try again in a minute. Nothing was made.");
+        // A fact that nobody wrote is left out before anything else is done with it: a model can make one up.
+        const given = obj(args.facts);
+        const told = Object.keys(given).some((k) => given[k]) ? await deps.heard(call) : [];
+        const record = obj(business.facts);
+        const notTold: string[] = [];
+        for (const key of Object.keys(given)) {
+          const value = given[key];
+          if (!(FACT_FIELDS as readonly string[]).includes(key) || typeof value !== "string" || !value.trim() || toldIn(key as FactField, value, told)) continue;
+          if (plain(String(record[key] ?? "")) !== plain(value)) notTold.push(FIELD_WORDS[key as FactField]);
+          delete given[key];
+        }
+        const said = saidFacts(given);
         const owner = Object.keys(said).length ? await deps.store.say(call.org, said) : await deps.store.facts(call.org);
         const checklist = await deps.store.checklist(call.org, t.kind, t.slug);
         if (!checklist.length) return no("There is no checklist yet: read the documents with tenders_read and hand it in with tenders_checklist first. Nothing was made.");
         const { docs, opening } = await deps.reader.open(call.stick, call.job, t.files, ANSWER_WITHIN_MS / 2);
         if (opening.length) return { status: 200, body: { making: true, note: "Some of the buyer's files are still being opened. Call tenders_pack again in a moment, with the same words." } };
-        const facts = joinFacts(obj(business.facts), owner);
+        const facts = joinFacts(record, owner);
         const held = Object.entries(obj(business.papers)).map(([key, v]): HeldPaper => {
           const p = obj(v);
           const text = (x: unknown) => (typeof x === "string" && x ? x : undefined);
@@ -130,6 +143,7 @@ export function tenderTools(deps: TenderToolDeps) {
           body: {
             files: made.files.map((f) => f.name),
             do_now: "Call attach_file for each of these files: the owner sees nothing of them before that.",
+            ...(notTold.length ? { not_used: notTold, not_used_note: "The owner didn't write these in this chat, so what you gave was not used. What the record holds stands on the forms; ask the owner for only what is in left_open." } : {}),
             ...made.said,
             next: "After attach_file, tell the owner in a few lines what is missing, what they do themselves (sign, date, prices, declarations) and each line of tell_the_owner. It is not handed in: never say it is.",
           },

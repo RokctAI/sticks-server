@@ -1,6 +1,7 @@
 // The tender tools' own code for the live try in test_tender_pack_talks.py, on the made-up tender of
 // tender-pack.fixture.ts. First prints what the Stick gets: the engine's own prompt after Accept, and the tools as the
-// patch names them. Then answers one JSON line {"tool","args"} at a time; {"files": dir} writes the packs there.
+// patch names them. Then answers one JSON line {"tool","args"} at a time; {"heard": text} is what the owner wrote,
+// {"files": dir} writes the packs there.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
@@ -36,12 +37,16 @@ const tools = new Function("str", "obj", "kind", `return [${lines.join("\n")}]`)
 
 const rules = [...RULES, ...JSON.parse(process.argv[2] ?? "[]")];
 const w = world({ [URL_BID]: bidDocument(rules) });
+w.heard.length = 0;
 const brief = { name: "PROJ-0007", title: "Fibre link", source: SLUG, buyer: "Limpopo Works", number: "LDPW 12/2026", closes: "2027-01-18 11:00", briefing: "2027-01-06 10:00", documents: [{ title: "bid.pdf" }] };
 console.log(JSON.stringify({ prompt: acceptedPrompt("tender", brief), tools }));
 
 for await (const line of createInterface({ input: process.stdin })) {
-  const { tool, args, files } = JSON.parse(line);
-  if (files) {
+  const { tool, args, files, heard } = JSON.parse(line);
+  if (heard) {
+    w.heard.push(heard);
+    console.log("{}");
+  } else if (files) {
     mkdirSync(files, { recursive: true });
     for (const [name, bytes] of Object.entries(w.put)) writeFileSync(join(files, name.split("/").pop()), bytes);
     console.log(JSON.stringify({ made: Object.keys(w.put).map((n) => n.split("/").pop()) }));

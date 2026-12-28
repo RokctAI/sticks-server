@@ -1,4 +1,6 @@
+import { pulsarNameFor } from "./asker.js";
 import { packStore } from "./tender-pack.js";
+import { wordsOfPerson } from "./tender-said.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -225,6 +227,26 @@ describe("a Stick's plan reaches the project of a tender its owner accepted", ()
     expect(await store.say(acme.tenant.orgId, { csd_number: "MAAA0123456", cellphone: "082 1" })).toEqual({ csd_number: "MAAA0123456", cellphone: "082 1" });
     expect(await store.say(acme.tenant.orgId, { cellphone: "" })).toEqual({ csd_number: "MAAA0123456" });
     expect(await store.facts(globex.tenant.orgId)).toEqual({});
+  });
+
+  it("what the owner wrote counts for the forms; what anybody else, the Stick or another business wrote doesn't (tender-said.ts)", async () => {
+    const acme = at.acme!;
+    const heard = (b: Business, by?: string) => wordsOfPerson({ query: handles.sql, prisma, asSystem: (fn) => runAsSystem("test", fn) }, b.stick, by);
+    const say = (b: Business, text: string, author: string | null, role = "user") =>
+      runAsSystem("test", async () => {
+        const thread = (await prisma.thread.findFirst({ where: { botId: b.stick } }))!;
+        const last = await prisma.message.findFirst({ where: { threadId: thread.id }, orderBy: { seq: "desc" }, select: { seq: true } });
+        await prisma.message.create({ data: { threadId: thread.id, seq: (last?.seq ?? 0) + 1, role, blocks: [{ kind: "text", text }], ...(author ? { authorUserId: author } : {}) } });
+      });
+    await say(acme, "Our cell is 082 555 0101", acme.owner);
+    await say(acme, "Our cell is 082 555 0199", null, "bot");
+    await say(acme, "An automatic line", null);
+    await say(at.globex!, "Our cell is 083 000 0000", at.globex!.owner);
+    await say(acme, "I am from another business", at.globex!.owner);
+    expect(await heard(acme)).toEqual(["Our cell is 082 555 0101"]);
+    expect(await heard(acme, (await pulsarNameFor(handles.sql, acme.stick, acme.owner))!)).toEqual(["Our cell is 082 555 0101"]);
+    expect(await heard(acme, "clerk")).toEqual([]);
+    expect(await heard(at.globex!)).toEqual(["Our cell is 083 000 0000"]);
   });
 
   it("a business whose plan has no tenders is not offered the tools, and a call is refused", async () => {

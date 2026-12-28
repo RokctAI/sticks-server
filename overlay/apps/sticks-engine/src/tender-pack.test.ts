@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { formsIn, handWork } from "./tender-forms.js";
-import { byHand, wholeDocument } from "./tender-pack.js";
+import { byHand, toldIn, wholeDocument } from "./tender-pack.js";
 import { acme, bidDocument, ITEMS, RULES, SLUG, URL_BID, world } from "./tender-pack.fixture.js";
 
 const POPPLER = spawnSync("pdftotext", ["-v"]).status !== null;
@@ -108,6 +108,26 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
     expect(w.kept.get("facts/acme")).toMatchObject({ csd_number: "MAAA0123456" });
   });
 
+  it("a fact that the owner never wrote is not used, whatever the Stick says", async () => {
+    const w = world();
+    await w.tools.checklist(acme, { slug: SLUG, items: ITEMS });
+    // As a test model did: made up, one of them not even a VAT number.
+    const { status, body } = await w.tools.pack(acme, { slug: SLUG, facts: { name: "Mopani Network Services (Pty) Ltd", registration_number: "2022/123456/07", telephone: "015 123 4567", vat_number: "VAT1234567", email: "info@mopaninet.example", csd_number: "MAAA0123456", postal_address: "PO Box 1, Musina" } });
+    expect(status).toBe(200);
+    expect(body.not_used).toEqual(["Company registration number", "Telephone number", "VAT registration number", "Email address", "Postal address"]);
+    expect(w.kept.get("facts/acme")).toEqual({ csd_number: "MAAA0123456" });
+    const all = typed(w.put["s1/bid-pack-ldpw-12-2026.pdf"]!).join(" ");
+    expect(all).toContain("2019/123456/07");
+    expect(all).not.toMatch(/2022.123456|123 4567|mopaninet|PO Box 1/);
+    expect(body.left_open).toContain("Postal address");
+  });
+
+  it("knows the owner's words by their numbers and words", () => {
+    const wrote = ["Hi. Cell is +27 82 555 0101 and we're at 12 Irwin street musina, code 0900", "vat 4123 456 789"];
+    for (const [field, value] of [["cellphone", "082 555 0101"], ["street_address", "12 Irwin Street, Musina, 0900"], ["vat_number", "4123456789"]] as const) expect(toldIn(field, value, wrote), value).toBe(true);
+    for (const [field, value] of [["cellphone", "082 555 0102"], ["street_address", "14 Irwin Street, Musina, 0900"], ["vat_number", "4123456780"], ["email", "hi@musina.example"], ["name", "A"]] as const) expect(toldIn(field, value, wrote), value).toBe(false);
+  });
+
   it("where the tender wants ink, nothing is typed on its forms unless the owner says so", async () => {
     const w = world({ [URL_BID]: bidDocument([...RULES, "All returnable forms must be completed in black ink, by hand.", "INITIAL EVERY PAGE OF THE TENDER DOCUMENT AT THE BOTTOM"]) });
     await w.tools.checklist(acme, { slug: SLUG, items: ITEMS });
@@ -128,6 +148,7 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
     await w.tools.checklist(acme, { slug: SLUG, items: ITEMS });
     expect(await w.tools.pack({ ...acme, requestedBy: "clerk" }, { slug: SLUG, facts: { name: "Other Ltd" } })).toMatchObject({ status: 400, body: { error: "Only who runs the business may ask this." } });
     expect(w.kept.has("facts/acme")).toBe(false);
+    w.heard.push("The VAT number is 123.");
     for (const facts of [{ price: "R1" }, { tax_pin: "1" }, { signature: "x" }, { vat_number: "123" }]) expect(await w.tools.pack(acme, { slug: SLUG, facts })).toMatchObject({ status: 400, body: { error: expect.stringContaining("Nothing was made.") } });
     expect(w.put).toEqual({});
   });

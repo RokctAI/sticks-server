@@ -121,6 +121,23 @@ export function saidFacts(raw: unknown): Facts {
   return out;
 }
 
+/** Whether this fact stands in one of the messages: a number by its digits, anything else by all of its words. */
+export function toldIn(field: FactField, value: string, messages: readonly string[]): boolean {
+  const squash = (t: string) => plain(t).replace(/ /g, "");
+  const digits = (t: string) => t.replace(/\D/g, "");
+  const wanted = squash(value);
+  if (wanted.length < 2) return false;
+  return messages.some((m) => {
+    // 082 555 0101 and +27 82 555 0101 are one number.
+    if (field === "telephone" || field === "cellphone") return digits(value).length >= 9 && digits(m).includes(digits(value).slice(-9));
+    if (field === "csd_number") return digits(value).length === 7 && digits(m).includes(digits(value));
+    if (squash(m).includes(wanted)) return true;
+    if (field === "email" || field === "vat_number" || field === "registration_number") return false;
+    const there = new Set(plain(m).split(" "));
+    return plain(value).split(" ").every((w) => there.has(w));
+  });
+}
+
 /** A paper the business keeps in Pulsar for its bids. */
 export type HeldPaper = { key: string; label: string; held: boolean; file?: string; expires?: string; expired?: boolean; note?: string };
 /** A line of the checklist that one of those papers answers. */
