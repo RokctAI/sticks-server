@@ -63,6 +63,8 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   gdrive_create_text_file: ONE_WRITE,
   slack_post_message: FOR_GOOD,
   slack_reply_thread: FOR_GOOD,
+  linkedin_profile: { perCall: 1, readOnly: true },
+  linkedin_post: FOR_GOOD,
   whatsapp_send_text: FOR_GOOD,
   whatsapp_send_template: FOR_GOOD,
   whatsapp_send_file: FOR_GOOD,
