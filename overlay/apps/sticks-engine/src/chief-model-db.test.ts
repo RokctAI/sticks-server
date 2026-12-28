@@ -258,8 +258,14 @@ describe("the model a Stick works on", () => {
     } finally {
       delete process.env.STICKS_AUTO_START;
     }
+    // Back to the cheapest is back to Auto: such a Stick goes higher for a harder task again; on another default it stays there.
+    const HARD = "Write a proposal for the harbour tender and compare it with last year's";
+    answer = "opus";
+    await setDefault("acme", EVERYDAY);
+    expect(await ranOn("acme", palesa, HARD)).toBe(EVERYDAY);
     await setDefault("acme", CHEAPEST);
     expect(await shown("acme")).toBe(`anthropic/${CHEAPEST}`);
+    expect([await ranOn("acme", palesa), await ranOn("acme", palesa, `${HARD}, with a table`)]).toEqual([CHEAPEST, STRONGEST]);
   }, 90_000);
 
   it("the setting: every business when unset, the hub alone, businesses by name, nowhere", async () => {
