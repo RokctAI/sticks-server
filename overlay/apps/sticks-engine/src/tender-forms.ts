@@ -106,6 +106,7 @@ export function formsNamed(text: string): FormAt[] {
 const HAND_WORK: readonly [RegExp, string][] = [
   [/\bSIGNATURE|\bSIGNED\b/, "sign it, with the date"],
   [/\bCAPACITY UNDER WHICH\b|\bCAPACITY\b.{0,40}\bSIGNED\b/, "write in which position you sign"],
+  [/\bPROOF OF AUTHORITY\b|\bCOMPANY RESOLUTION\b/, "attach the proof that you may sign, like a company resolution"],
   [/\bUNDERSIGNED\b|\bDECLARE\b|\bCERTIFY THAT\b/, "read what it declares; it is your statement"],
   [/\bYES ?NO\b|\bTICK\b|\bYES\b.{0,12}\bNO\b/, "answer each yes or no and tick the boxes"],
   [/\bIDENTITY NUMBER|\bID NUMBER/, "write in the names and ID numbers it asks for"],

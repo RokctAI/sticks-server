@@ -136,6 +136,8 @@ describe("the standard forms by their words", () => {
 
   it("names a person's own work from a form's words", () => {
     expect(handWork("TOTAL BID PRICE ... SIGNATURE OF BIDDER")).toEqual(["sign it, with the date", "fill in your prices"]);
+    // The last lines of SBD 1, part B.
+    expect(handWork("SIGNATURE OF BIDDER: ... CAPACITY UNDER WHICH THIS BID IS SIGNED: (Proof of authority must be submitted e.g. company resolution) DATE:")).toEqual(["sign it, with the date", "write in which position you sign", "attach the proof that you may sign, like a company resolution"]);
     expect(handWork("Terms of reference")).toEqual([]);
   });
 
