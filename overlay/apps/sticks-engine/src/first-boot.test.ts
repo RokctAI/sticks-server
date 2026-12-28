@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyBlock, applyStickDefaults, DEFAULT_BLOCK, END, ensureTenantSpace, spaceName, START } from "./first-boot.js";
+import { PLATFORM_SKILLS } from "./skills.generated.js";
 
 describe("first boot (brief task 10)", () => {
   it("applyBlock adds, replaces and repairs the block like scripts/stick_defaults.py", () => {
@@ -63,10 +64,11 @@ describe("default block content limits", () => {
     expect(DEFAULT_BLOCK.indexOf("Adult and indecent")).toBeLessThan(DEFAULT_BLOCK.indexOf(END));
   });
   // Ray 2026-12-28: a Stick asked for maintenance steps made schedules, then a board ticket. It had never heard of the card.
-  it("teaches the card for what a person does themselves, not a schedule or a ticket", () => {
-    expect(DEFAULT_BLOCK).toContain("the repeat belongs to the task");
-    const card = /```task and holds JSON: (\{.*?\]\})\. Leave out/.exec(DEFAULT_BLOCK)?.[1] ?? "";
-    expect(JSON.parse(card)).toMatchObject({ repeat: "weekly", day: "saturday", time: "08:00", steps: [{ minutes: 30 }, { readings: [{ min: 6, max: 10 }] }, { photo: true, optional: true }] });
+  it("sends a job that a person does themselves to the task card, and the skill holds a card that the app can read", () => {
+    expect(DEFAULT_BLOCK).toContain("no ticket or schedule: skill_read Task card");
+    const skill = PLATFORM_SKILLS.find((s) => s.name === "Task card")!;
+    const card = /\n```task\n([\s\S]*?)\n```/.exec(skill.versions.at(-1)!.body)![1]!;
+    expect(JSON.parse(card)).toMatchObject({ repeat: "weekly", day: "saturday", steps: [{}, { minutes: 30 }, { readings: [{ min: 6, max: 10 }] }, { photo: true, optional: true }] });
   });
   it("asks for a step checklist on longer tasks and a new approach after a failed step", () => {
     expect(DEFAULT_BLOCK).toContain("For a task of 3+ steps, first list the steps in the ticket");

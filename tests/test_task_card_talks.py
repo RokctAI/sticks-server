@@ -1,5 +1,5 @@
 """A person asks a Stick for a job that they do themselves: it answers with the task card that the app can add to their own
-list (templates/stick-defaults.md, "Their own tasks"), not with a schedule, a board ticket or steps as plain text.
+list (skills/task-card, which templates/stick-defaults.md names), not with a schedule, a board ticket or steps as plain text.
 
 Ray 2026-12-28 asked his Stick for the weekly maintenance of his water plant in the words below. It made schedules, then
 wrote the steps as text, then made a board ticket: the server had never told it about the card.
@@ -10,7 +10,7 @@ import json
 import re
 import unittest
 
-from scripts import stick_defaults
+from scripts import build_skills, stick_defaults
 from tests import test_role_evals as groq
 
 STICK = "You are the chief of staff of a small water business in Musina. You talk with its owner in short, plain words. Today is 28 December 2026."
@@ -39,8 +39,12 @@ def tool(called, says, /, **properties):
     return {"type": "function", "function": {"name": called, "description": says, "parameters": {"type": "object", "properties": {k: {"type": "string", "description": v} for k, v in properties.items()}}}}
 
 
+# The engine's own: a Stick sees each skill's name and line, and reads the rest when a job needs it.
+SKILLS = {s["name"]: s for s in build_skills.read_all()}
+LIST = "Skills (skill_read one before you do its job):\n" + "\n".join(f"- {s['name']}: {s['description']}" for s in SKILLS.values())
 # What tempted the Stick, as the engine offers them.
 TOOLS = [
+    tool("skill_read", "Read one of the skills by its name.", name="Its name"),
     tool("schedule_create", "Create a schedule for yourself: a prompt that runs later, once or again and again.", name="Short name", prompt="What to do then", cron="When it runs"),
     tool("board_tickets", "List the tickets on the team board."),
     tool("ticket_create", "Create a ticket on the team board.", title="Title", description="Details, with a checklist", status="todo, doing, review, blocked or done"),
@@ -50,7 +54,7 @@ CARD = re.compile(r"```[ \t]*task[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```", re.IGNORE
 
 def faults(calls, reply, minutes, repeat, when=None):
     """What is wrong with an answer, [] when the person gets the card they asked for."""
-    out = [f"used {name}" for name in calls if name != "board_tickets"]
+    out = [f"used {name}" for name in calls if name not in ("board_tickets", "skill_read")]
     found = CARD.findall(reply)
     if len(found) != 1:
         return out + [f"{len(found)} cards"]
@@ -73,9 +77,19 @@ def faults(calls, reply, minutes, repeat, when=None):
     return out
 
 
-def play(chat, ask, block=None):
+def answer(call):
+    if call["function"]["name"] == "skill_read":
+        try:
+            skill = SKILLS.get(json.loads(call["function"]["arguments"])["name"])
+        except (ValueError, KeyError, TypeError):
+            skill = None
+        return skill["versions"][-1]["body"] if skill else "There is no skill with that name."
+    return "[]" if call["function"]["name"] == "board_tickets" else '{"ok": true}'
+
+
+def play(chat, ask):
     """One ask, with what the tools answer. Returns (the tools used, the last words)."""
-    messages = [{"role": "system", "content": STICK + "\n\n" + (block or stick_defaults.default_block())}, {"role": "user", "content": ask}]
+    messages = [{"role": "system", "content": "\n\n".join([STICK, stick_defaults.default_block(), LIST])}, {"role": "user", "content": ask}]
     used, said = [], ""
     for _ in range(5):
         got = chat(messages, TOOLS)
@@ -86,7 +100,7 @@ def play(chat, ask, block=None):
             break
         for call in calls:
             used.append(call["function"]["name"])
-            messages.append({"role": "tool", "tool_call_id": call["id"], "content": "[]" if used[-1] == "board_tickets" else '{"ok": true}'})
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": answer(call)})
     return used, said
 
 
@@ -104,6 +118,8 @@ class Offline(unittest.TestCase):
     def test_a_played_talk(self):
         answers = [{"tool_calls": [{"id": "1", "function": {"name": "board_tickets", "arguments": "{}"}}]}, {"content": "done"}]
         self.assertEqual(play(lambda messages, tools: answers.pop(0), "x"), (["board_tickets"], "done"))
+        self.assertIn("```task", answer({"function": {"name": "skill_read", "arguments": '{"name": "Task card"}'}}))
+        self.assertIn("Task card: A job a person does themselves", LIST)
 
 
 class LiveCards(unittest.TestCase):
