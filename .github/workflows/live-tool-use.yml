@@ -12,6 +12,9 @@ on:
       tender_pack:
         description: "Instead: a Stick takes a made-up tender from Accept to its pack (tests/test_tender_pack_talks.py). Any word"
         required: false
+      task_card:
+        description: "Instead: a Stick gives its owner a task card, never a schedule or a ticket (tests/test_task_card_talks.py). Any word"
+        required: false
 
 permissions:
   contents: read
@@ -38,6 +41,7 @@ jobs:
           WEBSITE_TALKS: ${{ inputs.website_talks }}
           TENDER_PACK: ${{ inputs.tender_pack }}
           TENDER_PACK_OUT: tender-pack
+          TASK_CARD: ${{ inputs.task_card }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -52,6 +56,10 @@ jobs:
           fi
           if [ -n "$TENDER_PACK" ]; then
             python -m unittest tests.test_tender_pack_talks.LiveTender -v
+            exit
+          fi
+          if [ -n "$TASK_CARD" ]; then
+            python -m unittest tests.test_task_card_talks.LiveCards -v
             exit
           fi
           python -m unittest tests.test_live_groq_tool_use -v
