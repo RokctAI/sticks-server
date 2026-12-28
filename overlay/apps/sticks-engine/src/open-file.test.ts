@@ -103,10 +103,10 @@ describe("a file attached to a Gmail email", () => {
   it("is fetched with the person's own connection and opened here: its bytes are in no answer", async () => {
     const got: Uint8Array[] = [];
     const { out, seen } = await withGmail(() =>
-      runPluginTool("gmail_open_file", { message_id: "m1", filename: "quote.pdf", start: 5 }, async () => ({ connection: { access_token: "t" } }), async (file) => {
+      runPluginTool("gmail_open_file", { message_id: "m1", filename: "quote.pdf", start: 5 }, async () => ({ connection: { access_token: "t" } }), { openFile: async (file) => {
         got.push(file.data);
         return { file: file.name, start: file.start, text: "Total" };
-      }),
+      } }),
     );
     expect(out).toEqual({ file: "Quote.pdf", start: 5, text: "Total" });
     expect(Buffer.from(got[0]!)).toEqual(Buffer.from(PDF));
@@ -115,10 +115,10 @@ describe("a file attached to a Gmail email", () => {
 
   it("is not opened for somebody without Gmail, from Spam, or where files can't be opened", async () => {
     const never = async () => { throw new Error("opened"); };
-    const { out, seen } = await withGmail(() => runPluginTool("gmail_open_file", { message_id: "m1", filename: "Quote.pdf" }, async () => ({ connection: {} }), never));
+    const { out, seen } = await withGmail(() => runPluginTool("gmail_open_file", { message_id: "m1", filename: "Quote.pdf" }, async () => ({ connection: {} }), { openFile: never }));
     expect(out).toMatchObject({ connected: false });
     expect(seen).toEqual([]);
-    const spam = await withGmail(() => runPluginTool("gmail_open_file", { message_id: "m1", filename: "Quote.pdf" }, async () => ({ connection: { access_token: "t" } }), never), { ...mail, labelIds: ["SPAM"] });
+    const spam = await withGmail(() => runPluginTool("gmail_open_file", { message_id: "m1", filename: "Quote.pdf" }, async () => ({ connection: { access_token: "t" } }), { openFile: never }), { ...mail, labelIds: ["SPAM"] });
     expect(spam.out).toMatchObject({ opened: false });
     expect(spam.seen).toHaveLength(1);
     await expect(runPluginTool("gmail_open_file", { message_id: "m1", filename: "Quote.pdf" }, async () => ({ connection: { access_token: "t" } }))).rejects.toThrow("can't be opened here");

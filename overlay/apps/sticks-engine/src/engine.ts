@@ -101,6 +101,7 @@ import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pl
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
 import { CodeJobs, type Repo } from "./code-jobs.js";
+import { type PictureDeps, pictureInChat, readChatPicture } from "./chat-picture.js";
 import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
@@ -4019,7 +4020,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (!call) return c.json({ error: "This Stick has no Pulsar account yet" }, 503);
         try {
           const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-          return c.json(await runPluginTool(hit.tool.name, body, call, openFileFor(stick, site, plan)));
+          const at = { thread: c.req.header("x-sticks-thread") ?? "", run: c.req.header("x-sticks-run") ?? "" };
+          return c.json(await runPluginTool(hit.tool.name, body, call, { openFile: openFileFor(stick, site, plan), picture: async (id) => readChatPicture(pictures, { stick, threads: await chatsOf(at), id }) }));
         } catch (error) {
           if (error instanceof PluginToolError) return c.json({ error: error.message }, error.status);
           throw error;
@@ -4177,6 +4179,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
     return at;
   };
+  /** The chat a step is done in, and for a helper the chat of the Stick that sent it: where its pictures stand. */
+  const chatsOf = async (at: { thread: string; run: string }) => [at.thread, (await stickChatOf(at.run, at.thread)).thread];
+  const pictures: PictureDeps = { prisma: handles.prisma, artifacts: handles.artifacts, asSystem: (fn) => runAsSystem("a picture in a Stick's chat", fn) };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
   // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
   const readFor =
@@ -4188,6 +4193,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           (await handles.prisma.botEmailMessage.findMany({ where: { id: { in: ids }, botId: asked.stick }, select: { subject: true, fromAddress: true } })).map((m) => ({ subject: m.subject, from: m.fromAddress })),
         );
       }
+      // A picture that would go out with the step: only one that stands in this chat.
+      if (tool === "chat_picture") return pictureInChat(pictures, { stick: asked.stick, threads: await chatsOf(asked), id: args.id });
       const secret = engineSecretFrom(dir);
       if (!secret) return undefined;
       const r = stickToolRequest(tool, args, { stickId: asked.stick, threadId: asked.thread }, await approvedPlugins(sql));

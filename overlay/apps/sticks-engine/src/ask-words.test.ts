@@ -140,6 +140,37 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     expect(file.text).toMatch(/more characters that I can't show here/);
   });
 
+  it("asks for a LinkedIn post with whose profile it is, who sees it and every word", async () => {
+    const me = reads({ linkedin_profile: { profile: "p1", name: "Ann Example" }, chat_picture: { id: "art1", name: "shop.png", mimeType: "image/png" } });
+    const post = { profile: "p1", text: "We did it.\n\nThank you all. #work" };
+    const w = await ask("linkedin_post", post, me);
+    expect(w).toEqual({ text: "Post this on Ann Example's LinkedIn profile?\n\nEveryone can see it.\n\nWe did it.\n\nThank you all. #work", about: "Post this on Ann Example's LinkedIn profile: We did it.", action: "Post on LinkedIn", yes: true });
+    expect((await ask("linkedin_post", { ...post, visibility: "connections" }, me)).text).toContain("Only your connections can see it.");
+    const pic = await ask("linkedin_post", { ...post, picture: "art1" }, me);
+    expect(pic.text).toContain("Everyone can see it.\nThe picture “shop.png” from this chat goes with it.\n\nWe did it.");
+    expect(pic).toMatchObject({ yes: true, picture: { artifactId: "art1", name: "shop.png" } });
+  });
+
+  it("gives no yes to a LinkedIn post when the profile, the picture or who sees it isn't known, or not all of it shows", async () => {
+    const profile = { profile: "p1", name: "Ann Example" };
+    const post = { profile: "p1", text: "Hello" };
+    for (const [args, answers] of [
+      [post, {}],
+      [post, { linkedin_profile: { connected: false, note: "LinkedIn is not connected." } }],
+      [post, { linkedin_profile: { ...profile, profile: "p2", name: "Bob" } }],
+      [post, { linkedin_profile: { ...profile, name: "" } }],
+      [{ ...post, picture: "art1" }, { linkedin_profile: profile }],
+      [{ ...post, picture: "" }, { linkedin_profile: profile }],
+      [{ ...post, visibility: "PUBLIC" }, { linkedin_profile: profile }],
+      [{ profile: "p1" }, { linkedin_profile: profile }],
+      [{ ...post, text: "a".repeat(MAX_ASK) }, { linkedin_profile: profile }],
+    ] as [Args, Record<string, unknown>][]) {
+      const w = await ask("linkedin_post", args, reads(answers));
+      expect(w.yes, JSON.stringify([args, answers]).slice(0, 200)).toBe(false);
+      expect(w.picture).toBeUndefined();
+    }
+  });
+
   it("says a channel, a customer and a sender by name, not by number", async () => {
     const slack = reads({ slack_list_channels: { channels: [{ id: "C9", name: "sales" }] } });
     expect(first((await ask("slack_post_message", { channel_id: "C9", text: "Hello" }, slack)).text)).toBe("Post this in #sales on Slack?");
@@ -239,6 +270,12 @@ describe("the card (patch 0094)", () => {
     expect(block.print).toEqual({ doc_type: "Sales Invoice", name: "INV-0142" });
     expect(block.actions.map((a) => a.label)).toEqual(["Allow once", "Always allow this kind of step", "Deny"]);
     expect(action).toBe("Make a Pulsar record final");
+  });
+
+  it("a LinkedIn post carries its picture, and never offers Always allow", async () => {
+    const { block } = await card("linkedin_post", { profile: "p1", text: "Hello", picture: "art1" }, reads({ linkedin_profile: { profile: "p1", name: "Ann Example" }, chat_picture: { id: "art1", name: "shop.png", mimeType: "image/png" } }));
+    expect(block).toMatchObject({ picture: { artifactId: "art1", name: "shop.png" }, about: "Post this on Ann Example's LinkedIn profile: Hello" });
+    expect(block.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
   });
 
   it("carries a rule a Stick offers, with its own buttons", async () => {
