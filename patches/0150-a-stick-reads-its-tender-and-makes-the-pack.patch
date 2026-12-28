@@ -1,0 +1,190 @@
+From 1255adcfab8bb1c4d41bbf1b89a3cb479268b1af Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Mon, 28 Dec 2026 10:46:17 +0000
+Subject: [PATCH] Sticks: a Stick reads its tender's documents, keeps a
+ checklist and makes the bid pack
+
+Sticks: three built-in tools for a tender or grant the owner accepted. tenders_read opens the buyer's own files (PDF,
+Word, Excel, zip) and gives what they say with file and page; a page that is a picture reaches the model as one, as
+patch 0114 does for a file from an email. tenders_checklist takes what the documents ask for, each line with its page and
+its own words. tenders_pack makes one file to check, sign and hand in: the buyer's own forms with the business's name,
+numbers and addresses written in, never a price, a signature or a declaration. The Sticks engine answers all three
+(tender-tools.ts). They ask no approval: nothing leaves the business, and the owner's yes to the tender came first.
+---
+ .../adapters/src/media/tool-result-image.ts   |  2 +
+ .../src/runs/tools/run-tools-file-pictures.ts |  2 +
+ .../src/runs/tools/run-tools-sticks.ts        |  6 +-
+ .../tools/builtin-sticks.tool-definition.ts   | 82 +++++++++++++++++++
+ packages/contracts/src/bots/builtin-tools.ts  |  6 ++
+ 5 files changed, 95 insertions(+), 3 deletions(-)
+
+diff --git a/packages/adapters/src/media/tool-result-image.ts b/packages/adapters/src/media/tool-result-image.ts
+index 9a2cbf4..0d423d3 100644
+--- a/packages/adapters/src/media/tool-result-image.ts
++++ b/packages/adapters/src/media/tool-result-image.ts
+@@ -30,6 +30,8 @@ export const PICTURE_READING_TOOLS = new Set([
+   // Sticks (patch 0114)
+   "gmail_open_file",
+   "email_open_file",
++  // Sticks (patch 0150)
++  "tenders_read",
+ ]);
+ 
+ type ToolResultImage = Extract<AgentToolResultContent, { type: "image" }>;
+diff --git a/packages/adapters/src/runs/tools/run-tools-file-pictures.ts b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
+index 13ffd42..d66ad1a 100644
+--- a/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
++++ b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
+@@ -8,6 +8,8 @@ import { IMAGE_MODEL_CANNOT_SEE, IMAGE_UNREADABLE } from "../../media/tool-resul
+ 
+ /** The Sticks tools that open a file attached to an email. */
+ export const EMAIL_FILE_TOOLS: readonly string[] = ["gmail_open_file", "email_open_file"];
++/** And the one that shows a page of a tender's documents (Sticks patch 0150). */
++export const PAGE_READING_TOOLS: readonly string[] = [...EMAIL_FILE_TOOLS, "tenders_read"];
+ const MOST_PICTURES = 3;
+ 
+ export async function filePicturesResult(
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+index 36eba90..7ee5e1b 100644
+--- a/packages/adapters/src/runs/tools/run-tools-sticks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+@@ -7,7 +7,7 @@ import { STICKS_TOOL_NAMES } from "@rakazo/contracts";
+ import { resolveBotWorkspacePath } from "../../computers/screens/computer-support.js";
+ import type { RunContext } from "../assembly/run-context.js";
+ import type { ToolHandler, ToolHandlers } from "./run-tool-gate.js";
+-import { EMAIL_FILE_TOOLS, filePicturesResult } from "./run-tools-file-pictures.js";
++import { PAGE_READING_TOOLS, filePicturesResult } from "./run-tools-file-pictures.js";
+ 
+ const engineBase = () => `http://127.0.0.1:${process.env.API_PORT || "3100"}`;
+ 
+@@ -94,8 +94,8 @@ const sticksTool =
+         const error = typeof body.error === "string" ? body.error : `HTTP ${res.status}`;
+         return call.finish({ error: /nothing was/i.test(error) ? error : `${error}. Nothing was done.` });
+       }
+-      // Sticks (patch 0114): the pages of a scan or a picture that came with an email.
+-      if (EMAIL_FILE_TOOLS.includes(name) && body.result && typeof body.result === "object")
++      // Sticks (patches 0114, 0150): the pages of a scan or a picture that came with an email or a tender.
++      if (PAGE_READING_TOOLS.includes(name) && body.result && typeof body.result === "object")
+         return call.finish(
+           await filePicturesResult(
+             body.result as Record<string, unknown>,
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index e23ce7a..2a98b0d 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -424,6 +424,88 @@ export const sticksTools: ConnectorTool[] = [
+     inputSchema: obj({ kind }),
+     readOnly: true,
+   },
++  {
++    name: "tenders_read",
++    description:
++      "Open and read the buyer's own documents of an accepted tender: PDF, Word, Excel and zip. Call it with the slug alone first: it lists every file, the standard forms in them and the lines that matter most, each with its file and page. Then read on with file and page, or look for words in all files with find. Never look for these documents on the web yourself.",
++    inputSchema: obj(
++      {
++        slug: str("The source in the accepted brief"),
++        kind,
++        file: str("The file's number from the list, like 2, or 3.1 for the first file in a zip"),
++        page: { type: "integer", description: "The page to start at" },
++        start: { type: "integer", description: "For a long file: the character to read on from, as the last answer said" },
++        find: str("Words to look for in all files"),
++        picture: { type: "boolean", description: "Show that page as a picture: for a scan, a drawing or a stamp" },
++      },
++      ["slug"],
++    ),
++    readOnly: true,
++  },
++  {
++    name: "tenders_checklist",
++    description:
++      "Hand in the checklist of what an accepted tender asks for, from its documents: papers, forms, prices, briefing, gradings, closing time, how to hand in, rules that put a bid out. Give for each the file and page it stands on and its exact words there; a line whose words don't stand there is given back. Call again to add or change lines.",
++    inputSchema: obj(
++      {
++        slug: str("The source in the accepted brief"),
++        kind,
++        items: {
++          type: "array",
++          maxItems: 80,
++          items: obj(
++            {
++              need: str("What is asked for, in a few plain words"),
++              must: { type: "boolean", description: "false when it is asked for only in some cases; true by default" },
++              kind: {
++                type: "string",
++                enum: ["paper", "form", "price", "briefing", "grading", "closing", "hand_in", "rule"],
++                description: "What it is about",
++              },
++              file: str("The file's number from tenders_read"),
++              page: { type: "integer", description: "The page it stands on; leave out for a Word or Excel file" },
++              words: str("The document's own words, copied exactly, one sentence at most"),
++            },
++            ["need", "kind", "file", "words"],
++          ),
++        },
++        start_again: { type: "boolean", description: "true to throw away the lines that were there" },
++      },
++      ["slug", "items"],
++    ),
++  },
++  {
++    name: "tenders_pack",
++    description:
++      "Make the bid pack of an accepted tender, after its checklist: one PDF with what the person does themselves, the papers with what is missing, the standard forms (SBD, MBD) on the buyer's own pages with the business's name, numbers and addresses written in, and the papers it uploaded. It never fills in a price, signature, date, tax PIN, ID number, yes or no, points or declaration, and it hands nothing in. Call again after something changed.",
++    inputSchema: obj(
++      {
++        slug: str("The source in the accepted brief"),
++        kind,
++        facts: {
++          ...obj({
++            name: str("Name of the business"),
++            trading_name: str("Trading name"),
++            registration_number: str("Company registration number"),
++            vat_number: str("VAT registration number"),
++            csd_number: str("Central Supplier Database number"),
++            contact_person: str("Contact person"),
++            telephone: str("Telephone number"),
++            cellphone: str("Cellphone number"),
++            email: str("Email address"),
++            street_address: str("Street address"),
++            postal_address: str("Postal address"),
++          }),
++          description: "Only what the owner told you in the chat for the forms, never a guess. It is kept for the next bid.",
++        },
++        typed: {
++          type: "boolean",
++          description: "true only when the owner said that typed forms are fine, though the tender asks for ink or handwriting",
++        },
++      },
++      ["slug"],
++    ),
++  },
+   {
+     name: "tenders_plan",
+     description:
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 3a2ba94..ec3a0e0 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -97,6 +97,9 @@ export const BUILTIN_TOOL_NAMES = [
+   "email_move",
+   "email_send",
+   "tenders_prefs",
++  "tenders_read",
++  "tenders_checklist",
++  "tenders_pack",
+   "tenders_plan",
+   "tenders_submit",
+   "tenders_submitted",
+@@ -292,6 +295,9 @@ export const STICKS_TOOL_NAMES = [
+   "email_move",
+   "email_send",
+   "tenders_prefs",
++  "tenders_read",
++  "tenders_checklist",
++  "tenders_pack",
+   "tenders_plan",
+   "tenders_submit",
+   "tenders_submitted",
+-- 
+2.43.0
+

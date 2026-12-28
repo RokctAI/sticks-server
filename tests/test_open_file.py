@@ -228,6 +228,51 @@ class OpenFile(unittest.TestCase):
         for data in (b"<html><body>hi</body></html>", b"<svg xmlns='x'/>", b"{\\rtf1 hi}", archive.getvalue(), b"MZ\x90\0\x03\0\0\0", bytes([1, 2, 3, 4, 5, 6, 7, 8] * 50)):
             self.assertEqual(self.read(data), {"problem": "kind"}, data[:12])
 
+    # -- a tender's own files (src/tender-files.ts)
+
+    def test_a_zip_is_opened_only_for_a_tender_and_one_file_at_a_time(self):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("Bid/Bid document.pdf", pdf([[(50, 780, "Closing date 18 January 2027")]]))
+            z.writestr("__MACOSX/._x", "junk")
+            z.writestr("Bid/Annexure.docx", docx(p("Specification")))
+            z.writestr("more.zip", b"PK\x03\x04")
+        self.assertEqual(self.read(b.getvalue()), {"problem": "kind"})
+        out = self.read(b.getvalue(), archive=True)
+        self.assertEqual((out["kind"], [e["name"] for e in out["entries"]]), ("zip", ["Bid/Bid document.pdf", "Bid/Annexure.docx", "more.zip"]))
+        self.assertIn("18 January 2027", self.read(b.getvalue(), archive=True, entry=1)["text"])
+        self.assertEqual(self.read(b.getvalue(), archive=True, entry=2), {"kind": "Word", "text": "Specification"})
+        self.assertEqual(self.read(b.getvalue(), archive=True, entry=3), {"problem": "damaged"})
+        self.assertEqual(self.read(b.getvalue(), archive=True, entry=4), {"problem": "page"})
+
+    def test_a_long_pdf_is_read_on_from_a_page(self):
+        long = pdf([[(20, 800 - 9 * i, "x" * 90) for i in range(85)] for _ in range(60)] + [[(50, 700, "This is the last page of it")]])
+        first = self.read(long)
+        self.assertTrue(first["cut"])
+        self.assertGreater(first["next_page"], 10)
+        rest = self.read(long, first=first["next_page"])
+        self.assertTrue(rest["text"].startswith("[page %d]" % first["next_page"]))
+        self.assertTrue(rest["text"].endswith("[page 61]\nThis is the last page of it"))
+        self.assertNotIn("next_page", rest)
+        self.assertEqual(self.read(long, first=62), {"problem": "page"})
+
+    def test_the_pages_to_write_on_give_words_and_ruled_lines_with_their_places(self):
+        page = pdf([[(60, 700, "NAME OF BIDDER")]])
+        # Two boxes side by side: 50 to 200 and 200 to 500 across, 690 to 720 up from the foot of the page.
+        lines = b"0.6 w 50 690 150 30 re S 200 690 300 30 re S\n"
+        old = page[page.index(b"<< /Length "):page.index(b"endstream")]
+        draw = old.split(b"stream\n", 1)[1]
+        page = page.replace(old, b"<< /Length %d >>\nstream\n" % (len(draw) - 1 + len(lines)) + lines + draw)
+        out = self.read(page, sheets=[1])
+        sheet = out["sheets"][0]
+        self.assertEqual((sheet["page"], round(sheet["width"]), round(sheet["height"])), (1, 595, 842))
+        self.assertEqual([w[4] for w in sheet["words"]], ["NAME", "OF", "BIDDER"])
+        self.assertEqual([[round(v / 5) * 5 for v in d] for d in sheet["down"]], [[50, 120, 150], [200, 120, 150], [500, 120, 150]])
+        for y, x1, x2 in sheet["across"]:
+            self.assertTrue(abs(y - 122) < 2 or abs(y - 152) < 2, y)
+        with open(os.path.join(self.dir, out["pictures"][0]), "rb") as f:
+            self.assertEqual(f.read(3), b"\xff\xd8\xff")
+
 
 class OneSource(unittest.TestCase):
     def test_the_script_can_stand_in_a_typescript_string(self):

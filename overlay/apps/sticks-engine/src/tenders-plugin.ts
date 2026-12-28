@@ -7,9 +7,13 @@
 // customer's own connected mailbox (email plugin), or on the portal after the owner's Approve.
 import type { DraftRepository } from "./plugin-draft-store.js";
 import { seedOwnPlugin } from "./plugin-seed.js";
+import { FACT_FIELDS, FIELD_WORDS } from "./tender-forms.js";
+import { CHECK_KINDS, MOST_ITEMS } from "./tender-pack.js";
 
 export const TENDERS_PLUGIN_NAME = "tenders";
-export const TENDERS_OPS = ["prefs", "submit", "submitted", "plan", "equity"] as const;
+export const TENDERS_OPS = ["prefs", "submit", "submitted", "plan", "equity", "read", "checklist", "pack"] as const;
+/** The engine answers these itself (tender-tools.ts, equity-asks.ts and the Submit lock); the others go to Pulsar as they are. */
+type OwnOp = "submit" | "equity" | "read" | "checklist" | "pack";
 
 const KINDS = ["tender", "grant"] as const;
 /** The kinds of business Pulsar's funder list knows (plugins repo, tenders/pulsar/equity.py FIELDS). */
@@ -34,6 +38,92 @@ export function tendersPluginDocument(engineUrl: string): unknown {
     paths: {
       "/internal/tenders/prefs": {
         get: { operationId: "tenders_prefs", summary: "What the owner asked to look for (categories, provinces, keywords)", parameters: [kind], responses: { "200": { description: "The picks" } } },
+      },
+      "/internal/tenders/read": {
+        get: {
+          operationId: "tenders_read",
+          summary:
+            "Open and read the buyer's own documents of an accepted tender: PDF, Word, Excel and zip. Call it with the slug alone first: it lists every file, the standard forms in them and the lines that matter most, each with its file and page. Then read on with file and page, or look for words in all files with find. Never look for these documents on the web yourself.",
+          parameters: [
+            slug,
+            kind,
+            { name: "file", in: "query", required: false, schema: { type: "string" }, description: "The file's number from the list, like 2, or 3.1 for the first file in a zip" },
+            { name: "page", in: "query", required: false, schema: { type: "integer" }, description: "The page to start at" },
+            { name: "start", in: "query", required: false, schema: { type: "integer" }, description: "For a long file: the character to read on from, as the last answer said" },
+            { name: "find", in: "query", required: false, schema: { type: "string" }, description: "Words to look for in all files" },
+            { name: "picture", in: "query", required: false, schema: { type: "boolean" }, description: "Show that page as a picture: for a scan, a drawing or a stamp" },
+          ],
+          responses: { "200": { description: "What the documents say, with files and pages" } },
+        },
+      },
+      "/internal/tenders/checklist": {
+        post: {
+          operationId: "tenders_checklist",
+          summary:
+            "Hand in the checklist of what an accepted tender asks for, from its documents: papers, forms, prices, briefing, gradings, closing time, how to hand in, rules that put a bid out. Give for each the file and page it stands on and its exact words there; a line whose words don't stand there is given back. Call again to add or change lines.",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["slug", "items"],
+                  properties: {
+                    slug: { type: "string", description: "The source in the accepted brief" },
+                    kind: { type: "string", enum: [...KINDS], description: "tender (default) or grant" },
+                    items: {
+                      type: "array",
+                      maxItems: MOST_ITEMS,
+                      items: {
+                        type: "object",
+                        required: ["need", "kind", "file", "words"],
+                        properties: {
+                          need: { type: "string", description: "What is asked for, in a few plain words" },
+                          must: { type: "boolean", description: "false when it is asked for only in some cases; true by default" },
+                          kind: { type: "string", enum: [...CHECK_KINDS], description: "What it is about" },
+                          file: { type: "string", description: "The file's number from tenders_read" },
+                          page: { type: "integer", description: "The page it stands on; leave out for a Word or Excel file" },
+                          words: { type: "string", description: "The document's own words, copied exactly, one sentence at most" },
+                        },
+                      },
+                    },
+                    start_again: { type: "boolean", description: "true to throw away the lines that were there" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "The list, and the lines that were given back" } },
+        },
+      },
+      "/internal/tenders/pack": {
+        post: {
+          operationId: "tenders_pack",
+          summary:
+            "Make the bid pack of an accepted tender, after its checklist: one PDF with what the person does themselves, the papers with what is missing, the standard forms (SBD, MBD) on the buyer's own pages with the business's name, numbers and addresses written in, and the papers it uploaded. It never fills in a price, signature, date, tax PIN, ID number, yes or no, points or declaration, and it hands nothing in. Call again after something changed.",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["slug"],
+                  properties: {
+                    slug: { type: "string", description: "The source in the accepted brief" },
+                    kind: { type: "string", enum: [...KINDS], description: "tender (default) or grant" },
+                    facts: {
+                      type: "object",
+                      description: "Only what the owner told you in the chat for the forms, never a guess. It is kept for the next bid.",
+                      properties: Object.fromEntries(FACT_FIELDS.map((f) => [f, { type: "string", description: FIELD_WORDS[f] }])),
+                    },
+                    typed: { type: "boolean", description: "true only when the owner said that typed forms are fine, though the tender asks for ink or handwriting" },
+                  },
+                },
+              },
+            },
+          },
+          responses: { "200": { description: "The files on your computer, what is missing and what the person does" } },
+        },
       },
       "/internal/tenders/submit": {
         post: {
@@ -155,7 +245,7 @@ export class TendersProxyError extends Error {
   }
 }
 
-const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], "submit" | "equity">, "GET" | "POST"> = { prefs: "GET", submitted: "GET", plan: "POST" };
+const METHOD: Record<Exclude<(typeof TENDERS_OPS)[number], OwnOp>, "GET" | "POST"> = { prefs: "GET", submitted: "GET", plan: "POST" };
 
 /** Maps one plugin call to the single Pulsar gateway call. Only kind, slug, reference, how and a plan's tasks pass. */
 export function tendersGatewayRequest(op: string, method: string, q: URLSearchParams, body: Record<string, unknown>): { cmd: string; payload: Record<string, unknown> } {
