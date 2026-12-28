@@ -3,14 +3,18 @@
 // 2026-12-26: "Every morning", with the hours on hot days, and "Weather needs to come from senior chief of staff. If no
 // senior then chief of staff"; 2026-12-27: "Home too".
 //
-// - The data is plain code, no model: the weather SDK's api.get_brief_weather answers today's block for the town in the
-//   business's settings (the hub's is Musina). The engine adds it as a note to the morning run (patch 0075) and the Stick
+// - The data is plain code, no model: the weather SDK's api.get_brief_weather answers today's block. The engine adds it as a note to the morning run (patch 0075) and the Stick
 //   puts it in the brief as it is; the app draws it as a row of icons in the chat and on Home.
 // - Who brings it: the owner's senior chief of staff; a business's own chief of staff only when its owner has no senior
 //   one. So an owner with several businesses gets it once.
 // - When: the one rule is showWeatherLine(). The senior chief brings it every morning (Ray's pick). A business's chief
 //   brings none until its owner turns it on (setWeatherChoice), because other businesses never asked for it.
-// - A forecast that can't be read gives no note and so no line: never a guess.
+// - Which town (Ray 2026-12-28: "Take from company address if no address or no town it ask"): the one the owner named, else
+//   the one in the business's own company address, which Pulsar looks up. Without either the Stick asks once, in its brief,
+//   and keeps the answer with set_duty (weather_town, patch 0149). Another town later goes the same way.
+// - A forecast that can't be read is never a guess and never left out without a word: the brief says in one line why. On 28
+//   December no town had ever been saved, and the brief just held no weather.
+import { BRIEF_WEATHER_TABLE_SQL, WEATHER_TOWN_TABLE_SQL } from "./brief-weather-tables.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { BRIEF_NAME } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -32,12 +36,6 @@ export type WeatherBlock = {
   hot_to?: string;
   wind_from?: string;
 };
-
-export const BRIEF_WEATHER_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_brief_weather (
-  bot_id text PRIMARY KEY,
-  choice text NOT NULL,
-  updated_at timestamptz NOT NULL DEFAULT now()
-)`;
 
 /** The one rule on when the line shows. "changes_day": only on a hot, windy or wet day. Pure; tested. */
 export function showWeatherLine(choice: WeatherChoice, block: WeatherBlock): boolean {
@@ -81,8 +79,36 @@ export function weatherNote(block: WeatherBlock): string {
   ].join("\n");
 }
 
+/** A name from somebody's address as it may stand in a note: one short line of plain text. */
+const plain = (name: unknown): string => (typeof name === "string" ? name.replace(/[^\p{L}\p{M}\p{N} .,'()-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60) : "");
+
+const NO_FORECAST = "the weather service gave no forecast";
+const NO_ANSWER = "our own server gave no answer";
+
+/** The note of a morning whose forecast could not be read: the brief says so, and why. Pure; tested. */
+export function noForecastNote(town?: string, why: string = NO_FORECAST): string {
+  const where = plain(town) && ` for ${plain(town)}`;
+  return [
+    `Today's weather${where} is missing: ${why} this morning. Say so in your brief in one plain line, such as`,
+    `"I couldn't read today's weather${where}: ${why}." Don't guess the weather and say nothing else about it. If the brief`,
+    "is not for the owner, leave this out.",
+  ].join("\n");
+}
+
+/** The note of the one morning on which the Stick asks which town to use. Pure; tested. */
+export function askTownNote(unknownTown?: string): string {
+  const name = plain(unknownTown);
+  return [
+    name ? `Today's weather is missing: no town called "${name}" was found.` : "Today's weather is missing: this business has no company address with a town in it.",
+    `End your brief with one question on its own line: "${name ? `I couldn't find ${name}. ` : ""}Which town should I use for the weather?" Ask it only this`,
+    "once and don't guess a town. When your owner names one, today or on any other day, call set_duty with weather_town and say in",
+    "one short line which town you will use. If the brief is not for the owner, leave this out.",
+  ].join("\n");
+}
+
 export async function ensureBriefWeatherTable(query: SqlQuery): Promise<void> {
   await ensureTable(query, BRIEF_WEATHER_TABLE_SQL);
+  await ensureTable(query, WEATHER_TOWN_TABLE_SQL);
 }
 
 /**
@@ -139,11 +165,65 @@ export async function briefWeatherForRun(deps: BriefWeatherDeps, run: { runId: s
   if (!who) return undefined;
   const choice = await weatherChoice(deps.query, run.botId, who.senior);
   if (choice === "off") return undefined;
-  let block: WeatherBlock | undefined;
+  const kept = await weatherTown(deps.query, run.botId);
+  let answer: unknown;
   try {
-    block = validBlock(await deps.pulsar(run.botId, BRIEF_WEATHER_CMD, {}));
+    answer = await deps.pulsar(run.botId, BRIEF_WEATHER_CMD, kept.town ? { place: kept.town } : {});
   } catch {
-    return undefined; // no forecast, no line
+    answer = undefined;
   }
-  return block && showWeatherLine(choice, block) ? weatherNote(block) : undefined;
+  const block = validBlock(answer);
+  if (block) return showWeatherLine(choice, block) ? weatherNote(block) : undefined;
+  const { reason, town } = (answer && typeof answer === "object" ? answer : {}) as { reason?: unknown; town?: unknown };
+  if (reason === "no_town" || reason === "town_not_found") {
+    // Asked once: the next mornings go without the line until a town is named, unless the brief that asked never came out.
+    if (kept.asked && kept.askedRun !== run.runId) return undefined;
+    await deps.query(
+      `INSERT INTO sticks_weather_town (org_id, asked_run) VALUES ($1, $2)
+       ON CONFLICT (org_id) DO UPDATE SET asked_run = EXCLUDED.asked_run, updated_at = now()`,
+      [kept.org, run.runId],
+    );
+    return askTownNote(reason === "town_not_found" && typeof town === "string" ? town : undefined);
+  }
+  // "Only when it changes the day" says nothing on a day it can't tell.
+  return choice === "every_morning" ? noForecastNote(typeof town === "string" ? town : (kept.town ?? undefined), reason === "no_forecast" ? NO_FORECAST : NO_ANSWER) : undefined;
+}
+
+type KeptTown = { org: string; town: string | null; askedRun: string | null; asked: boolean };
+
+/** What a business's row says: the town its owner named, and whether the question has reached them. */
+async function weatherTown(query: SqlQuery, botId: string): Promise<KeptTown> {
+  await ensureBriefWeatherTable(query);
+  const [row] = (await query(
+    `SELECT s."organizationId" AS org, w.town, w.asked_run, r.status FROM bots b JOIN spaces s ON s.id = b."spaceId"
+       LEFT JOIN sticks_weather_town w ON w.org_id = s."organizationId" LEFT JOIN runs r ON r.id = w.asked_run WHERE b.id = $1`,
+    [botId],
+  )) as Array<{ org: string; town: string | null; asked_run: string | null; status: string | null }>;
+  if (!row) throw new Error("weather: unknown Stick");
+  return { org: row.org, town: row.town, askedRun: row.asked_run, asked: row.asked_run !== null && row.status !== "failed" && row.status !== "cancelled" };
+}
+
+/**
+ * The town an owner named in the chat (set_duty weather_town): looked up first, so that a name nobody knows is asked about
+ * at once and not the next morning. An empty name goes back to the company address. When Pulsar can't be asked it is kept
+ * as said.
+ */
+export async function sayWeatherTown(deps: BriefWeatherDeps, botId: string, said: string): Promise<{ town: string | null; in_brief: boolean } | { error: string }> {
+  const name = said.replace(/\s+/g, " ").trim();
+  if (name.length > 80) return { error: "weather_town is the name of a town, such as Polokwane, or Harare, Zimbabwe" };
+  const who = await bringsWeather(deps.query, botId, deps.isChief);
+  if (!who) return { error: "You don't bring the weather: your owner's chief of staff does, the senior one where there is one. Tell your owner to name the town there." };
+  let town: string | null = name || null;
+  if (name) {
+    const answer = (await deps.pulsar(botId, BRIEF_WEATHER_CMD, { place: name }).catch(() => undefined)) as { reason?: unknown; town?: unknown } | undefined;
+    if (answer?.reason === "town_not_found") return { error: `No town called "${plain(name)}" was found. Ask for the nearest bigger town, or the town with its country.` };
+    if (typeof answer?.town === "string" && answer.town.trim()) town = answer.town.trim().slice(0, 120);
+  }
+  const { org } = await weatherTown(deps.query, botId);
+  await deps.query(
+    `INSERT INTO sticks_weather_town (org_id, town) VALUES ($1, $2)
+     ON CONFLICT (org_id) DO UPDATE SET town = EXCLUDED.town, asked_run = NULL, updated_at = now()`,
+    [org, town],
+  );
+  return { town, in_brief: (await weatherChoice(deps.query, botId, who.senior)) !== "off" };
 }

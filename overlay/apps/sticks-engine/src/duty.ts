@@ -257,7 +257,7 @@ export function dutyPluginDocument(engineUrl: string): unknown {
         post: {
           operationId: "set_duty",
           summary:
-            "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on. weekend_brief: when your owner says, in any words and on any day, that they don't want your morning brief this weekend, or want it after all; it is for that Saturday and Sunday only, so never pause or change the routine for it.",
+            "Go off duty when the owner says to stop working (optionally until a time), come back on duty when told, or set weekly working hours. Off duty or outside hours you start no work by yourself; you still answer people. hours:null drops your own hours so you follow the company's working hours; always_on:true keeps you on duty around the clock. The chief of staff alone sets the company's working hours (company_hours), which every Stick without hours of its own follows. Outside your hours, work a person gives you is approved overtime: do it, never refuse it or ask them to wait for working hours. Finish work still under way when your day ends; if you reach the overtime limit you are told, and then you ask before going on. weekend_brief: when your owner says, in any words and on any day, that they don't want your morning brief this weekend, or want it after all; it is for that Saturday and Sunday only, so never pause or change the routine for it. weather_town: when your owner names the town whose weather your morning brief should bring, or another one than now.",
           requestBody: {
             required: true,
             content: {
@@ -271,6 +271,7 @@ export function dutyPluginDocument(engineUrl: string): unknown {
                     always_on: { type: "boolean", description: "On duty around the clock, whatever the company's hours" },
                     hours: { ...hoursSchema, description: "This Stick's own weekly hours; null to follow the company's hours" },
                     weekend_brief: { type: "string", enum: ["send", "skip", "skip_saturday", "skip_sunday"], description: "The morning brief this weekend, or the next one on a weekday: skip both days, one of them, or send it" },
+                    weather_town: { type: "string", description: "The town for the weather in the morning brief, with its country when it is another one (Harare, Zimbabwe); empty to use the company address again" },
                     company_hours: { ...hoursSchema, description: "Chief of staff only: the business's working hours for every Stick that has none of its own" },
                   },
                 },
