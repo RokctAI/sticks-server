@@ -57,6 +57,20 @@ export const TENDER_ROUNDS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender
   urgent_day text
 )`;
 
+/**
+ * The finds whose card was taken off the Asks list because the business's picks no longer fit them (withdrawUnfitAsks),
+ * so that the card comes back while the find is open and the picks fit it again. Per business, like the cards.
+ */
+export const TENDER_UNFIT_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender_unfit (
+  org_id text NOT NULL,
+  kind text NOT NULL,
+  slug text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, kind, slug)
+)`;
+/** A find taken off is remembered this long; every tender and grant on the list has closed well before. */
+export const TENDER_UNFIT_KEEP_DAYS = 180;
+
 export type TenderMatch = {
   slug?: unknown;
   title?: unknown;
@@ -296,6 +310,78 @@ export async function settleTenderAsks(deps: TenderAskDeps): Promise<number> {
     }
   }
   return taken;
+}
+
+/**
+ * Takes off the Asks list each open card whose find its business's picks no longer fit, and brings one back once the
+ * picks fit it again while it is open (Ray 2026-12-28: "Il need the app now as now il get flooded with tenders for one
+ * business"; coordinator: narrowing or clearing the picks takes the open asks that no longer fit off by themselves).
+ * Only open cards at a business's chief, only by that business's own picks: Pulsar says which (tender_matches with
+ * among). A card that was answered is never touched, and neither is one that Pulsar names in neither list (closed,
+ * gone from the list, answered there). With a Pulsar that doesn't know among, or a list that didn't load, nothing
+ * changes. A card that comes back counts in no round: it was shown before. Returns how many went and came back.
+ */
+export async function withdrawUnfitAsks(deps: TenderAskDeps): Promise<{ taken: number; back: number }> {
+  await deps.query(TENDER_ASKS_TABLE_SQL, []);
+  await deps.query(TENDER_UNFIT_TABLE_SQL, []);
+  await deps.query(`DELETE FROM sticks_tender_unfit WHERE created_at < now() - make_interval(days => $1)`, [TENDER_UNFIT_KEEP_DAYS]);
+  let taken = 0;
+  let back = 0;
+  for (const lead of await deps.chiefs()) {
+    if (!(await deps.allowed(lead.id).catch(() => false))) continue;
+    for (const kind of TENDER_ASK_KINDS) {
+      try {
+        const open = (await deps.query(`SELECT slug, run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND kind = $2 AND answer IS NULL ORDER BY created_at, slug`, [
+          lead.id,
+          kind,
+        ])) as Array<{ slug: string; run_id: string; message_id: string }>;
+        const gone = ((await deps.query(`SELECT slug FROM sticks_tender_unfit WHERE org_id = $1 AND kind = $2 ORDER BY created_at, slug`, [lead.org, kind])) as Array<{ slug: string }>).map(
+          (r) => r.slug,
+        );
+        if (!open.length && !gone.length) continue;
+        const got = (await deps.pulsar(lead.id, "api.sticks.tenders.matches", { kind, among: [...open.map((o) => o.slug), ...gone] }).catch(() => undefined)) as
+          | { fit?: unknown; unfit?: unknown }
+          | undefined;
+        if (!got || !Array.isArray(got.fit) || !Array.isArray(got.unfit)) continue;
+        const unfit = new Set(got.unfit.map(str));
+        for (const card of open) {
+          if (!unfit.has(card.slug)) continue;
+          const old: PostedAsk = { runId: card.run_id, messageId: card.message_id };
+          // Claimed first: an answer given at this moment wins, and the card stays.
+          const claimed = (await deps.query(`DELETE FROM sticks_tender_asks WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [old.runId, old.messageId])) as unknown[];
+          if (!claimed.length) continue;
+          try {
+            await deps.withdrawAsk(old);
+          } catch (error) {
+            await keepAsk(deps.query, lead.id, kind, card.slug, old);
+            throw error;
+          }
+          await deps.query(`INSERT INTO sticks_tender_unfit (org_id, kind, slug) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [lead.org, kind, card.slug]);
+          taken++;
+        }
+        const fits = (got.fit as TenderMatch[]).filter((m) => gone.includes(str(m.slug)));
+        const business = fits.length ? await deps.businessName(lead).catch(() => "") : "";
+        for (const m of fits) {
+          const slug = str(m.slug);
+          const forget = () => deps.query(`DELETE FROM sticks_tender_unfit WHERE org_id = $1 AND kind = $2 AND slug = $3`, [lead.org, kind, slug]);
+          // Raised again some other way meanwhile: it needs no second card.
+          if ((await cardsOf(deps.query, { org: lead.org, kind, slug })).length) {
+            await forget();
+            continue;
+          }
+          const { text, detail, tender } = tenderAskText(kind, m, business);
+          const ask = await deps.postAsk(lead, text, detail, tender);
+          if (!ask) continue;
+          await keepAsk(deps.query, lead.id, kind, slug, ask);
+          await forget();
+          back++;
+        }
+      } catch (error) {
+        console.error("tender finds: cards that no longer fit could not be settled", { bot: lead.id, kind, error: String(error) });
+      }
+    }
+  }
+  return { taken, back };
 }
 
 export async function keepAsk(query: SqlQuery, botId: string, kind: string, slug: string, ask: PostedAsk): Promise<void> {
