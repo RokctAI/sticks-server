@@ -32,7 +32,7 @@ export type Asked = {
  * nobody. `yes`: whether the card may offer one.
  */
 export type AskWords = { text: string; about: string; action: string; yes: boolean; rule?: RuleOffer; labels?: { allow: string; deny: string }; picture?: AskPicture; recommend?: false; post?: string };
-/** A picture that goes out with the step (patch 0150): the app draws it under the question. */
+/** A picture that goes out with the step (patch 0151): the app draws it under the question. */
 export type AskPicture = { artifactId: string; name: string };
 /** A rule a Stick offers: `change` is ask, allow, block or remove; `kind` and `value` are the approval rule's own. */
 export type RuleOffer = { change: string; kind: string; value: string };
@@ -117,7 +117,7 @@ type Said = {
   picture?: AskPicture;
   /** False: neither answer is marked, so no app or widget offers a yes where only the first lines show. */
   recommend?: false;
-  /** The argument that holds a public post's words. They stand on the card as a draft the person can change (patch 0150). */
+  /** The argument that holds a public post's words. They stand on the card as a draft the person can change (patch 0151). */
   post?: string;
 };
 type Say = (args: Args, look: Look) => Promise<Said> | Said;
