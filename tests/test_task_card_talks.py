@@ -48,7 +48,7 @@ TOOLS = [
 CARD = re.compile(r"```[ \t]*task[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```", re.IGNORECASE)  # as the app reads it (agent my_task_card.dart)
 
 
-def faults(calls, reply, minutes, repeat):
+def faults(calls, reply, minutes, repeat, when=None):
     """What is wrong with an answer, [] when the person gets the card they asked for."""
     out = [f"used {name}" for name in calls if name != "board_tickets"]
     found = CARD.findall(reply)
@@ -61,6 +61,8 @@ def faults(calls, reply, minutes, repeat):
         return out + ["the card can't be read"]
     if card.get("repeat") != repeat:
         out.append(f"repeat is {card.get('repeat')}")
+    if when and (str(card.get("day")).lower(), card.get("time")) != when:
+        out.append(f"when is {card.get('day')} {card.get('time')}")
     if minutes is None:
         return out + ([] if any(s.get("minutes") for s in steps) else ["no timer"])
     if [s.get("minutes") or None for s in steps] != minutes:
@@ -118,7 +120,7 @@ class LiveCards(unittest.TestCase):
                     continue
             if used is None:
                 self.skipTest("no free model has room today")
-            bad = faults(used, said, minutes, "monthly" if "every month" in ask else "weekly")
+            bad = faults(used, said, minutes, "monthly" if "every month" in ask else "weekly", ("monday", "08:00") if "08:00" in ask else None)
             print(f"RESULT {name} ({model}): {'FAIL ' + '; '.join(bad) if bad else 'PASS'}\n{said}", flush=True)
             if bad:
                 wrong[name] = bad
