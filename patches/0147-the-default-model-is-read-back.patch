@@ -1,0 +1,69 @@
+From 3832d560f41900c312cc48e4244f701764c1be15 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 04:53:20 +0000
+Subject: [PATCH] Sticks: the app reads back the default model a person picked
+
+A default picked under Account, Models was saved and run (patch 0140), but `me` left it out, because it counts only a
+model with a connection of the member's own or the engine's own credits. The app then went on showing the server's
+default. Runs and `me` ask the same question now. Built by Claude Duet.
+---
+ apps/api/src/routes/shared.ts               |  3 +++
+ packages/adapters/src/models/model-roles.ts | 14 +++++++++++++-
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/apps/api/src/routes/shared.ts b/apps/api/src/routes/shared.ts
+index 9b1f09a..dfe0f91 100644
+--- a/apps/api/src/routes/shared.ts
++++ b/apps/api/src/routes/shared.ts
+@@ -12,6 +12,7 @@ import {
+   resolveMemberMainModel,
+   sandboxKindCapabilities,
+   selectConfiguredModel,
++  sticksRunsSavedDefault,
+ } from "@rakazo/adapters";
+ import type { Actor, Me } from "@rakazo/contracts";
+ import {
+@@ -185,6 +186,8 @@ export async function modelSetup(deps: RouterDeps, actor: Actor) {
+     member &&
+     (member.credential ||
+       member.organizationConnectionId ||
++      // Sticks (patch 0147): a default saved on the gateway's model has no connection; it runs, so `me` names it.
++      sticksRunsSavedDefault(member) ||
+       (deps.billing?.modelCreditsEnabled &&
+         (await hasHostedModelCredits(deps.prisma, actor, member.provider))))
+       ? member
+diff --git a/packages/adapters/src/models/model-roles.ts b/packages/adapters/src/models/model-roles.ts
+index e4675da..7c4937c 100644
+--- a/packages/adapters/src/models/model-roles.ts
++++ b/packages/adapters/src/models/model-roles.ts
+@@ -290,6 +290,18 @@ export async function resolveMemberMainModel(
+   return { ...primary, credential };
+ }
+ 
++/**
++ * Sticks (patch 0147): whether the default a member saved runs through the model gateway, where the hub pays and no
++ * connection of the member's own is needed. Runs and `me` ask the same, so the app shows the default that really runs.
++ */
++export function sticksRunsSavedDefault(main: Pick<ModelRoleChoice, "provider" | "modelId">) {
++  return (
++    sticksAutoStartsCheapest() &&
++    sticksGatewayRunsProvider(main.provider) &&
++    isCatalogModelChoice(main.provider, main.modelId)
++  );
++}
++
+ /** Select configuration without loading secrets or applying a runtime-specific fallback. */
+ export function selectConfiguredModel(input: {
+   /** The bot's or the run's own model; null follows the main model. */
+@@ -335,7 +347,7 @@ export function selectConfiguredModel(input: {
+     (Boolean(main.credentialId || main.creditOfferingId || main.organizationConnectionId) ||
+       runnable(main.provider, main.credential, main.modelId) ||
+       // The default a member saved counts too, unless STICKS_AUTO_START is "off".
+-      (sticksAutoStartsCheapest() && gatewayRuns(main.provider, main.modelId)));
++      sticksRunsSavedDefault(main));
+   const fallback = deploymentModelRole("main", input.defaults).primary;
+   const selected = useOverride
+     ? {
+-- 
+2.43.0
+
