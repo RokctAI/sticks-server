@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
 import { type Block, isMap, type WaitingRow, waitingRows, words } from "./home.js";
+import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { BRIEF_NAME } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { type Answered, answerWaiting } from "./waiting.js";
@@ -88,22 +89,24 @@ export function phoneAsk(row: Pick<WaitingRow, "waiting" | "block">): PhoneAsk {
 const BRIEF_SQL = `SELECT r."botId" AS stick,
     (SELECT x.id FROM runs x WHERE x."routineId" = r.id AND x.status = 'completed' AND x."completedAt" >= $3 ORDER BY x."completedAt" DESC LIMIT 1) AS run
   FROM routines r JOIN bots b ON b.id = r."botId"
- WHERE r."userId" = $1 AND r.name = $2 AND r.active AND b."archivedAt" IS NULL ORDER BY r."createdAt" LIMIT 1`;
+ WHERE r."userId" = $1 AND r.name = $2 AND r.active AND b."archivedAt" IS NULL ORDER BY (b."spawnKey" = $4) IS TRUE DESC, r."createdAt" LIMIT 1`;
 
 /** The chief of staff who gives this person a morning brief, and that brief's words once it is there. */
 export type Brief = { stick: string; text: string | null };
 
 export type PhoneNotes = { asks: PhoneAsk[]; brief: Brief | null };
 
-type Deps = { prisma: PrismaClient; query: SqlQuery; asSystem: <T>(fn: () => Promise<T>) => Promise<T> };
+type Deps = { prisma: PrismaClient; query: SqlQuery; asSystem: <T>(fn: () => Promise<T>) => Promise<T>; reports: (stick: string) => Promise<boolean> };
 
-/** `since`: the start of the person's day. No brief when nobody gives this person one, or they switched it off. */
+/** `since`: the start of the person's day. No brief when nobody gives this person one, they switched it off, or this chief
+ *  reports to the senior one, whose brief comes first (weekly-briefing.ts). */
 export async function phoneNotes(deps: Deps, userId: string, since: Date): Promise<PhoneNotes> {
   const [asks, [routine]] = await Promise.all([
     deps.asSystem(() => waitingRows(deps.prisma, userId)),
-    deps.query(BRIEF_SQL, [userId, BRIEF_NAME, since]) as Promise<Array<{ stick: string; run: string | null }>>,
+    deps.query(BRIEF_SQL, [userId, BRIEF_NAME, since, SENIOR_CHIEF_SPAWN_KEY]) as Promise<Array<{ stick: string; run: string | null }>>,
   ]);
-  return { asks: asks.map(phoneAsk), brief: routine ? { stick: routine.stick, text: routine.run ? await briefText(deps, routine.run) : null } : null };
+  const own = routine && !(await deps.reports(routine.stick));
+  return { asks: asks.map(phoneAsk), brief: own ? { stick: routine.stick, text: routine.run ? await briefText(deps, routine.run) : null } : null };
 }
 
 /** The brief as the chat shows it: the words of its last message. */

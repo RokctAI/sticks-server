@@ -83,6 +83,8 @@ describe("the morning brief at the weekend", () => {
   const setDuty = (tenant: string, body: object) =>
     handles.app.request("/internal/duty", { method: "POST", headers: { "content-type": "application/json", authorization: ["Bearer", ENGINE_SECRET].join(" ") }, body: JSON.stringify({ stick_id: chief[tenant], ...body }) });
 
+  const reporting = new Set<string>();
+
   beforeAll(async () => {
     pg = await startPostgres();
     const uri = new URL(pg.getConnectionUri());
@@ -118,6 +120,7 @@ describe("the morning brief at the weekend", () => {
       postAsk: (stick, text, detail, actions, task) => runAsSystem("test", () => store.postAsk(stick, text, detail, undefined, { actions, task })),
       closeAsk: (a) => runAsSystem("test", () => store.closeAsk(a)),
       owns: async () => true,
+      reports: async (stick) => reporting.has(stick),
     });
   }, 600_000);
 
@@ -158,6 +161,13 @@ describe("the morning brief at the weekend", () => {
     const all = await cards("acme");
     expect(all).toHaveLength(1);
     expect(all[0]!.block).toMatchObject({ text: "Do you want the morning brief this weekend?", detail: "It comes on Saturday and Sunday at 07:30. If you don't answer, I send it.", status: "pending" });
+  });
+
+  it("doesn't ask a chief that reports to the senior one: it gives no brief of its own (weekly-briefing.ts)", async () => {
+    reporting.add(chief.acme!);
+    expect((await ran("acme", FRIDAY_REPORT, FRI)).asked).toBe(false);
+    reporting.clear();
+    expect((await ran("acme", FRIDAY_REPORT, FRI)).asked).toBe(true);
   });
 
   it("Not this weekend skips that Saturday and Sunday only, and the owner alone may say it", async () => {

@@ -15,7 +15,7 @@
 // 2026-12-27: "it might be model but we don't know").
 //
 // Read by GET /internal/corrections (engine secret), which Pulsar puts on the hub's Errors board, and by the senior chief
-// of staff's weekly read, which gets one line when one kind stands out (weekly-briefing.ts).
+// of staff's brief on Monday, which gets one line when one kind stands out (weekly-briefing.ts).
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
@@ -352,7 +352,7 @@ function modelShares(r: CorrectionsReport): string {
   return ` By model: ${known.map((m) => `${m.model} ${m.share}% of its ${m.answers} answers`).join(", ")}.`;
 }
 
-/** One line for the weekly read, or undefined when nothing stands out. Pure; tested. */
+/** One line for Monday's brief, or undefined when nothing stands out. Pure; tested. */
 export function standsOutLine(r: CorrectionsReport): string | undefined {
   const k = r.kinds.find((x) => x.count >= STANDS_OUT && (x.count * 2 > r.total || x.count >= 2 * x.previous));
   if (!k) return undefined;
