@@ -235,10 +235,45 @@ describe("a Stick's plan reaches the project of a tender its owner accepted", ()
     expect(await store.work(globex.tenant.orgId)).toEqual({});
   });
 
+  it("the final Submit stays locked while the card leaves out what the bid's last pack still misses (tender-open.ts)", async () => {
+    const acme = at.acme!;
+    const globex = at.globex!;
+    const submit = async (b: Business, more: Record<string, unknown>) => {
+      const res = await handles.app.request("/internal/tenders/submit", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-sticks-stick": b.stick, authorization: `Bearer ${ENGINE_SECRET}` },
+        body: JSON.stringify({ portal_url: "https://www.etenders.gov.za/bid/final", tender: "R 24", closes: "2027-01-28", files: ["pack.pdf"], ...more }),
+      });
+      return { status: res.status, body: (await res.json()) as { error?: string; status?: string } };
+    };
+    // A table from before the open lines were kept: the column comes by itself, and such a bid goes as before.
+    await handles.sql(`ALTER TABLE sticks_tender_packs DROP COLUMN IF EXISTS open`);
+    const store = packStore(handles.sql);
+    expect(await store.openOf(acme.tenant.orgId, "road-24")).toBeNull();
+    expect((await submit(acme, {})).status).toBe(200);
+    await store.leaveOpen(acme.tenant.orgId, "tender", "road-24", ["B-BBEE certificate: missing"]);
+    expect(await submit(acme, { slug: "road-24" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("B-BBEE certificate: missing") } });
+    expect((await submit(acme, {})).body.error).toContain("Say which bid this is");
+    expect((await submit(acme, { slug: "road-24", still_open: ["B-BBEE certificate: missing"] })).body.status).toBe("approved");
+    // Put right, and nothing has to be said; a funder's form has no pack; another business hears nothing of it.
+    expect((await submit(acme, { portal_url: "https://www.nefcorp.co.za/apply" })).status).toBe(200);
+    await store.leaveOpen(acme.tenant.orgId, "tender", "road-24", []);
+    expect((await submit(acme, { slug: "road-24" })).status).toBe(200);
+    expect(await store.openOf(globex.tenant.orgId, "road-24")).toBeNull();
+    expect((await submit(globex, {})).status).toBe(200);
+  });
+
   it("what the owner wrote counts for the forms; what anybody else, the Stick or another business wrote doesn't (tender-said.ts)", async () => {
     const acme = at.acme!;
     const heard = (b: Business, by?: string) => wordsOfPerson({ query: handles.sql, prisma, asSystem: (fn) => runAsSystem("test", fn) }, b.stick, by);
-    const say = (b: Business, text: string, author: string | null, role = "user") =>
+    // The engine writes in this chat too (the work after the yes above), so a number somebody else just took is asked again.
+    const say = async (b: Business, text: string, author: string | null, role = "user"): Promise<void> => {
+      for (let left = 5; ; left--) {
+        const taken = await sayOnce(b, text, author, role).then(() => false, (e: { code?: string }) => { if (e.code === "P2002" && left) return true; throw e; });
+        if (!taken) return;
+      }
+    };
+    const sayOnce = (b: Business, text: string, author: string | null, role: string) =>
       runAsSystem("test", async () => {
         const thread = (await prisma.thread.findFirst({ where: { botId: b.stick } }))!;
         const last = await prisma.message.findFirst({ where: { threadId: thread.id }, orderBy: { seq: "desc" }, select: { seq: true } });

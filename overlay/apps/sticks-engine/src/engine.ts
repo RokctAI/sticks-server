@@ -22,7 +22,7 @@ import { affidavitFileName, affidavitPdf, BBBEE_PATH, BBBEE_SKILL, BbbeeError, t
 import { PlatformSkills, SkillVersionError } from "./platform-skills.js";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
-import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
+import { FUNDER_SITES, lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
 import { createRuntimeModels } from "../../../packages/adapters/src/runtime/pi/pi-runtime-models.ts";
 import { judgeWebCall, noteShown, ShownThings } from "./web-steps.js";
 import { sticksWebSteps } from "../../../packages/adapters/src/runs/tools/web-step-gate.ts";
@@ -199,7 +199,9 @@ import { CLAUDE_CODE_TOOL, CLAUDE_CODE_TOOL_PATH, ClaudeTeam, claudeTeamOn, PASS
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { tenderReader } from "./tender-files.js";
+import { staysLocked } from "./tender-open.js";
 import { packStore } from "./tender-pack.js";
+import { remindOfTenders } from "./tender-reminders.js";
 import { wordsOfPerson } from "./tender-said.js";
 import { tenderTools } from "./tender-tools.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
@@ -3103,6 +3105,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
         const portal = portalOf(String(body.portal_url ?? ""), portalHosts(env));
         if (!portal) return c.json({ error: "portal_url must be the tender portal's page" }, 400);
+        // What the last pack still missed has to stand on the card that the owner approved (tender-open.ts).
+        if (!FUNDER_SITES.includes(portal)) {
+          const slug = typeof body.slug === "string" ? body.slug.trim().slice(0, 200) : "";
+          const org = ((await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as { org?: string }[])[0]?.org;
+          const locked = org ? staysLocked(await packStore(sql).openOf(org, slug), body.still_open, Boolean(slug)) : undefined;
+          if (locked) return c.json({ error: locked }, 409);
+        }
         const until = tenderLock.unlock(stick, portal);
         return c.json({ status: "approved", portal, until: new Date(until).toISOString(), note: "Click Submit once now, then save the portal's reference number." });
       });
@@ -3289,6 +3298,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             .catch((error) => logger.error("opening earlier tender projects failed", error))
             .then(() => giveBriefings(tenderDeps))
             .catch((error) => logger.error("giving tender briefings to their owners failed", error))
+            .then(() => remindOfTenders(tenderDeps))
+            .catch((error) => logger.error("reminding of tenders that close and papers that run out failed", error))
             .then(() => readBriefings(tenderDeps))
             .catch((error) => logger.error("reading recorded briefings failed", error))
             .then(() => planAccepted(tenderDeps))

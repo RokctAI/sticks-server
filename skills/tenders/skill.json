@@ -1,0 +1,24 @@
+{
+  "name": "South African tenders",
+  "description": "Public tenders and RFQs in South Africa: bid or no bid, what puts a bid out, papers, points, proof, price checks, handing in",
+  "current": "1.0.0",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-28",
+      "rules_checked": "2026-12-28",
+      "check_every_days": 90,
+      "changed": "First version. The know-how of the older tender assistant, which no Stick had.",
+      "sources": [
+        "https://infrastructurenews.co.za/2026/10/07/public-procurement-reform-returns-to-the-starting-blocks/",
+        "https://polity.org.za/article/the-shift-in-the-evaluation-criteria-in-south-african-public-procurement-2026-06-29",
+        "https://www.sourcefin.co.za/80-20-preference-points-system-south-africa/"
+      ],
+      "watch": [
+        "The points (80/20 up to R50 million, 90/10 above) are those of the Preferential Procurement Regulations of 2022, read on 28 December 2026 in the press and at a funder, not at the Treasury: its site isn't open to us.",
+        "The Constitutional Court declared the Public Procurement Act 28 of 2024 invalid on 17 September 2026, so the older rules stay. A new law would change part 4.",
+        "What puts bids out, and which papers are asked for, comes from about 1,200 tender packs of 2026 that we read ourselves (RokctAI/corporate, tender/research), not from a law. The tender's own documents always win."
+      ]
+    }
+  ]
+}

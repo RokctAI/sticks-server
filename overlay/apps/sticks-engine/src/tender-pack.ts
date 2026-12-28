@@ -11,12 +11,12 @@ import { FormPdf, jpegSize, MARGIN, printable, WIDTH } from "./form-pdf.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { pageOf, type Job, type Reader, type TenderDoc } from "./tender-files.js";
 import { boxTexts, FACT_FIELDS, labelOf, FIELD_WORDS, fillPage, handWork, plain, type FactField, type Facts, type FormAt, type Written } from "./tender-forms.js";
-import { asksFor, pointsIn, provenBy, scoreOf, type PaperText, type Work } from "./tender-marks.js";
-import { BID_FACTS_TABLE_SQL, TENDER_PACKS_TABLE_SQL } from "./tender-pack-table.js";
+import { asksFor, pointsIn, provenBy, scoreOf, twoWaysOfPoints, type PaperText, type Work } from "./tender-marks.js";
+import { BID_FACTS_TABLE_SQL, TENDER_PACKS_OPEN_SQL, TENDER_PACKS_TABLE_SQL } from "./tender-pack-table.js";
 
 export const CHECK_KINDS = ["paper", "form", "price", "briefing", "grading", "closing", "hand_in", "rule", "score", "minimum"] as const;
 export type CheckKind = (typeof CHECK_KINDS)[number];
-export type CheckItem = { need: string; must: boolean; kind: CheckKind; file: string; page?: number; words: string; seen?: true; points?: number; expect?: number; why?: string };
+export type CheckItem = { need: string; must: boolean; kind: CheckKind; file: string; page?: number; words: string; seen?: true; points?: number; expect?: number; why?: string; part?: string };
 export const MOST_ITEMS = 80;
 
 export class PackError extends Error {}
@@ -55,7 +55,7 @@ export function checkedItems(raw: unknown, docs: TenderDoc[]): { kept: CheckItem
           const expect = one.expect === undefined || one.expect === null || one.expect === "" ? undefined : Number(one.expect);
           if (points === undefined) no("points is the number of points as it stands in those words. Copy the words with the number in them.");
           else if (expect !== undefined && !(expect >= 0 && expect <= points)) no(`expect is your guess of what this bid gets, from 0 to ${points}`);
-          else kept.push({ need, must: true, kind, file: doc.id, ...(at.page ? { page: at.page } : {}), words, ...(at.found === "seen" ? { seen: true as const } : {}), points, ...(kind === "score" && expect !== undefined ? { expect, why: line(one.why, 200) } : {}) });
+          else kept.push({ need, must: true, kind, file: doc.id, ...(at.page ? { page: at.page } : {}), words, ...(at.found === "seen" ? { seen: true as const } : {}), points, ...(line(one.part, 80) ? { part: line(one.part, 80) } : {}), ...(kind === "score" && expect !== undefined ? { expect, why: line(one.why, 200) } : {}) });
         }
         else kept.push({ need, must: one.must !== false && one.must !== "false", kind, file: doc.id, ...(at.page ? { page: at.page } : {}), words, ...(at.found === "seen" ? { seen: true as const } : {}) });
       }
@@ -69,7 +69,7 @@ const sameNeed = (a: CheckItem, b: CheckItem) => a.kind === b.kind && plain(a.ne
 export type PackStore = ReturnType<typeof packStore>;
 export function packStore(query: SqlQuery) {
   let ready: Promise<unknown> | undefined;
-  const tables = () => (ready ??= Promise.all([query(TENDER_PACKS_TABLE_SQL, []), query(BID_FACTS_TABLE_SQL, [])]).catch((error) => {
+  const tables = () => (ready ??= Promise.all([query(TENDER_PACKS_TABLE_SQL, []).then(() => query(TENDER_PACKS_OPEN_SQL, [])), query(BID_FACTS_TABLE_SQL, [])]).catch((error) => {
     ready = undefined;
     throw error;
   }));
@@ -90,6 +90,17 @@ export function packStore(query: SqlQuery) {
         [org, kind, slug, JSON.stringify(all)],
       );
       return all;
+    },
+    /** What the last pack still missed, so that the final Submit can be held against it (tender-open.ts). */
+    async leaveOpen(org: string, kind: string, slug: string, open: string[]): Promise<void> {
+      await tables();
+      await query(`UPDATE sticks_tender_packs SET open = $4::jsonb WHERE org_id = $1 AND kind = $2 AND slug = $3`, [org, kind, slug, JSON.stringify(open)]);
+    },
+    /** By slug; null for a bid without a pack. Without a slug: whether this business has any pack at all. */
+    async openOf(org: string, slug: string): Promise<string[] | null> {
+      await tables();
+      const rows = (await query(`SELECT open FROM sticks_tender_packs WHERE org_id = $1 AND ($2 = '' OR slug = $2) AND open IS NOT NULL LIMIT 1`, [org, slug])) as { open: string[] }[];
+      return rows[0]?.open ?? null;
     },
     async facts(org: string): Promise<Facts> {
       await tables();
@@ -163,6 +174,11 @@ const PAPER_FOR: readonly [string, RegExp][] = [
   ["csd", /\bCSD\b|\bCENTRAL SUPPLIER/],
   ["bbbee", /\bB ?B ?BEE\b|\bBROAD BASED\b/],
   ["cidb", /\bCIDB\b|\bCONTRACTOR GRADING\b/],
+  ["coida", /\bCOIDA\b|\bLETTER OF GOOD STANDING\b|\bCOMPENSATION (FUND|COMMISSIONER)\b/],
+  ["cipc", /\bCIPC\b|\b(COMPANY|BUSINESS|ENTITY) REGISTRATION (DOCUMENTS?|PAPERS?|CERTIFICATE)\b|\bCERTIFICATE OF INCORPORATION\b/],
+  ["rates", /\bMUNICIPAL (RATES|ACCOUNTS?|SERVICES|CLEARANCE)\b|\bRATES AND TAXES\b/],
+  ["financials", /\bFINANCIAL STATEMENTS?\b/],
+  ["bank_letter", /\bBANK(ING)? (CONFIRMATION|RATING|CODE|LETTER|DETAILS LETTER)\b|\bLETTER FROM (THE|YOUR|A) BANK\b/],
 ];
 export const paperFor = (item: CheckItem): string | undefined => (item.kind === "paper" || item.kind === "grading" ? PAPER_FOR.find(([, is]) => is.test(plain(item.need)))?.[0] : undefined);
 
@@ -318,15 +334,19 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     return by === undefined ? "" : by ? `. Proven by: ${by}` : ". Not proven by a paper you keep here";
   };
   const score = scoreOf(checklist);
+  const twoWays = twoWaysOfPoints(docs);
   const wants = asksFor(checklist);
   const references = input.work?.references ?? [];
   const people = input.work?.people ?? [];
+  const closes = /^\d{4}-\d{2}-\d{2}/.exec(String(input.tender.closes ?? ""))?.[0];
   const state = (item: CheckItem): string => {
     const key = paperFor(item);
     const p = key ? have.get(key) : undefined;
-    if (!key) return "you add it";
-    if (!p?.held) return "missing";
+    // Pulsar names the four usual papers always, and the others only when the business keeps them.
+    if (!key || !p) return "you add it";
+    if (!p.held) return "missing";
     if (p.expired) return `out of date${p.expires ? ` since ${p.expires}` : ""}: get a new one`;
+    if (p.expires && closes && p.expires < closes) return `runs out on ${p.expires}, before the tender closes: get a new one`;
     if (inside.some((i) => i.label === p.label)) return `in this pack${beside.has(key) ? ` (${beside.get(key)})` : ""}${p.expires ? `, good until ${p.expires}` : ""}`;
     return beside.get(key) ?? "you say you have it; add it";
   };
@@ -351,6 +371,14 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     const value = w.field === "telephone" ? (facts.facts.telephone ?? w.value) : w.field === "csd_number" ? (facts.facts.csd_number ?? w.value) : w.value;
     shown.set(`${w.where}\0${w.field}`, { where: w.where, what: FIELD_WORDS[w.field], value, from: w.field === "bid_number" ? "the tender" : facts.from[w.field] === "owner" ? "you said so in the chat" : "your business's record", field: w.field });
   }
+
+  // What a bid can't go in with, in words that the owner reads on the card of the final Submit.
+  const stillOpen = [
+    ...papers.filter((p) => p.must && !ready(p) && p.state !== "you add it").map((p) => `${p.need}: ${p.state}`),
+    ...[...open.keys()].map((f) => `${FIELD_WORDS[f]}: left open on the forms`),
+    ...(score?.minimums ?? []).filter((m) => m.below).map((m) => `Points${m.part ? ` for ${m.part}` : ""}: below the ${m.needs} that is needed, by your own guess`),
+    ...docs.filter((d) => d.problem).map((d) => `File ${d.id} ${line(d.title, 60)}: not read`),
+  ].slice(0, 20);
 
   const cover = (part?: string): FormPdf => {
     const pdf = new FormPdf();
@@ -379,6 +407,7 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     for (const y of yours) pdf.para([{ text: `${print(y.form)} (${y.where}): `, bold: true }, `${y.does.join("; ") || "check it"}.`], 20, `${++n}.`, 4);
     for (const i of checklist.filter((c) => ["price", "briefing", "hand_in", "form"].includes(c.kind) && !yours.some((y) => formNamed(c) && plain(y.form).startsWith(plain(formNamed(c)))))) pdf.para([{ text: `${print(i.need)} `, bold: true }, `(${cite(i)}): "${print(i.words).slice(0, 220)}"`], 20, `${++n}.`, 4);
     for (const w of whole) pdf.para([{ text: `${w.what} `, bold: true }, `(${cite(w)}): "${print(w.words).slice(0, 220)}"`], 20, `${++n}.`, 4);
+    if (twoWays) pdf.para([{ text: "Fill in and sign the forms of every way of claiming points ", bold: true }, `(${twoWays.map((w) => `${w.what}: ${cite(w)}`).join("; ")}). Only one of them counts for the points, but a form left out can put the bid out.`], 20, `${++n}.`, 4);
     if (!yours.length) pdf.para(["The tender's standard forms were not found in its files. Look in the documents yourself."]);
     head(papers.length ? `Papers it asks for: ${papers.filter(ready).length} of ${papers.length} ready` : "Papers it asks for");
     if (papers.length) pdf.table([WIDTH * 0.46, WIDTH * 0.2, WIDTH * 0.34], [["Paper", "Asked for in", "Where it is"], ...papers.map((p) => [print(p.need) + (p.must ? "" : " (if it applies)"), p.where, print(p.state)])]);
@@ -392,9 +421,9 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     if (score) {
       head("What the buyer gives points for");
       pdf.para(["The points are the buyer's. What this bid may get is a guess by your Stick, not the buyer's score: change it where you know better."], 0, "", 6);
-      pdf.table([WIDTH * 0.32, WIDTH * 0.17, WIDTH * 0.1, WIDTH * 0.1, WIDTH * 0.31], [["What", "Stands in", "Points", "Guess", "Why"], ...score.lines.map((l) => [print(l.need), cite(l.where), String(l.points), l.expect === undefined ? "?" : String(l.expect), print(l.why)]), ["Together", "", String(score.points), score.guessed ? String(score.expect) : "?", score.minimum ? `The buyer wants at least ${score.minimum}.` : ""]]);
+      pdf.table([WIDTH * 0.32, WIDTH * 0.17, WIDTH * 0.1, WIDTH * 0.1, WIDTH * 0.31], [["What", "Stands in", "Points", "Guess", "Why"], ...score.lines.map((l) => [print(l.need), cite(l.where), String(l.points), l.expect === undefined ? "?" : String(l.expect), print(l.why)]), ["Together", "", String(score.points), score.guessed ? String(score.expect) : "?", score.minimums.map((m) => `The buyer wants at least ${m.needs}${m.part ? ` for ${print(m.part)}` : ""}.`).join(" ")]]);
       pdf.y += 6;
-      if (score.below) pdf.para([{ text: `By this guess the bid stays below the ${score.minimum} it needs, and then its price isn't looked at. `, bold: true }, "Look at the lines with the most points first."], 0, "", 8);
+      for (const m of score.minimums.filter((m) => m.below)) pdf.para([{ text: `By this guess the bid stays below the ${m.needs} it needs${m.part ? ` for ${print(m.part)}` : ""}, and then its price isn't looked at. `, bold: true }, "Look at the lines with the most points first."], 0, "", 8);
     }
     if (references.length || people.length) {
       head("References and people");
@@ -465,12 +494,14 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
       person_does: yours.map((y) => ({ form: y.form, does: y.does })),
       ...(whole.length ? { whole_document: whole.map((w) => `${w.what} (${cite(w)})`) } : {}),
       ...(checklist.some(isDate) ? { tell_the_owner: checklist.filter(isDate).slice(0, 6).map((c) => `${c.need} (${cite(c)}): "${c.words.slice(0, 200)}"`) } : {}),
+      ...(twoWays ? { two_ways_of_points: twoWays.map((w) => `${w.what} (${cite(w)})`) } : {}),
+      still_open: stillOpen,
       missing: papers.filter((p) => !ready(p)).map((p) => ({ paper: p.need, state: p.state, must: p.must })),
       left_open: [...open.keys()].map((f) => FIELD_WORDS[f]),
       ...(wants.references && !references.length ? { ask_references: "The buyer looks at earlier jobs, and none are known. Ask the owner for them once: the client, the work, the year, what it was worth and who to call. Give them back as references." } : {}),
       ...(wants.people && !people.length ? { ask_people: "The buyer looks at who does the work, and nobody is known. Ask the owner once for each person's name, role and experience. Give them back as people." } : {}),
       ...(Object.values(proven).includes("") ? { no_paper_shows: Object.entries(proven).filter(([, by]) => !by).map(([f]) => FIELD_WORDS[f as FactField]) } : {}),
-      ...(score ? { points: { buyer: score.points, ...(score.minimum ? { at_least: score.minimum } : {}), ...(score.guessed ? { your_guess: score.expect } : {}), ...(score.guessed < score.lines.length ? { no_guess_for: score.lines.filter((l) => l.expect === undefined).map((l) => l.need) } : {}), ...(score.below ? { below: "By your guess it stays below what the buyer wants. Tell the owner, and which lines have the most points to win." } : {}) } } : {}),
+      ...(score ? { points: { buyer: score.points, ...(score.minimums.length ? { at_least: score.minimums.map((m) => (m.part ? `${m.needs} for ${m.part}` : m.needs)) } : {}), ...(score.guessed ? { your_guess: score.expect } : {}), ...(score.guessed < score.lines.length ? { no_guess_for: score.lines.filter((l) => l.expect === undefined).map((l) => l.need) } : {}), ...(score.minimums.some((m) => m.below) ? { below: "By your guess it stays below what the buyer wants. Tell the owner, and which lines have the most points to win." } : {}) } } : {}),
       ...(docs.some((d) => d.problem) ? { not_read: docs.filter((d) => d.problem).map((d) => `${d.id} ${d.title}`) } : {}),
     },
   };

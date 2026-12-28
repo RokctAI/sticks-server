@@ -51,7 +51,18 @@ export function tenderTools(deps: TenderToolDeps) {
       const find = typeof args.find === "string" ? args.find.trim().slice(0, 120) : "";
       const file = args.file === undefined ? "" : String(args.file).trim();
       const answer = await readTender(deps.reader, call, { facts: t.facts, files: t.files }, { ...(find ? { find } : {}), ...(file ? { file } : {}), page: whole(args.page), start: whole(args.start), picture: yes(args.picture) });
-      return typeof answer.error === "string" ? no(answer.error) : { status: 200, body: answer };
+      if (typeof answer.error === "string") return no(answer.error);
+      // At the first look only: who wins at this buyer, and how this business's own bids ended. An older Pulsar doesn't know it.
+      const market = file || find || t.kind !== "tender" ? {} : obj(await deps.pulsar(call, "api.sticks.tenders.market", { slug: t.slug }).catch(() => undefined));
+      const own = obj(market.own);
+      return {
+        status: 200,
+        body: {
+          ...answer,
+          ...(market.known === true ? { who_wins_there: { buyer: market.buyer, says: market.says, awards_read: market.read, ...(market.top ? { won_most: market.top } : {}), up_to: market.to, note: market.note } } : {}),
+          ...(Number(own.won) + Number(own.lost) > 0 ? { own_bids: { won: own.won, lost: own.lost } } : {}),
+        },
+      };
     },
 
     async checklist(call: TenderCall, args: Record<string, unknown>): Promise<ToolAnswer> {
@@ -146,6 +157,7 @@ export function tenderTools(deps: TenderToolDeps) {
         if (!made) return { status: 200, body: { making: true, note: "The pack is being made. Call tenders_pack again in a moment, with the same words." } };
         if (made.said.by_hand) toldInk.add(tender);
         for (const f of made.files) await deps.put(call.stick, f.name, f.bytes);
+        await deps.store.leaveOpen(call.org, t.kind, t.slug, made.said.still_open as string[]);
         return {
           status: 200,
           body: {

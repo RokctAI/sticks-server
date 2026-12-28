@@ -87,12 +87,20 @@ export function world(files: Record<string, Uint8Array | Error> = { [URL_BID]: b
   const asked: string[] = [];
   /** What the owner wrote to the Stick. */
   const heard = ["Our CSD is maaa 0123456, we are at 12 Irwin Street, Musina, 0900."];
+  /** What Pulsar says of the buyer's published awards; an older one doesn't know the call. */
+  const papers: Record<string, { label: string; held: boolean; file?: string; expires?: string }> = { tax_clearance: { label: "Tax clearance", held: true, file: "tax.pdf", expires: "2027-03-01" }, cidb: { label: "CIDB certificate", held: false } };
+  const market: Record<string, unknown> = {};
   const store: PackStore = {
     checklist: async (o, k, s) => (kept.get(`${o}/${k}/${s}`) as CheckItem[]) ?? [],
     keep: async (o, k, s, items, again) => {
       const all = [...(again ? [] : ((kept.get(`${o}/${k}/${s}`) as CheckItem[]) ?? [])), ...items];
       kept.set(`${o}/${k}/${s}`, all);
       return all;
+    },
+    leaveOpen: async (o, _k, s, open) => void kept.set(`open/${o}/${s}`, open),
+    openOf: async (o, s) => {
+      const [, open] = [...kept].find(([key]) => (s ? key === `open/${o}/${s}` : key.startsWith(`open/${o}/`))) ?? [];
+      return (open as string[]) ?? null;
     },
     facts: async (o) => (kept.get(`facts/${o}`) as object) ?? {},
     say: async (o, facts) => {
@@ -128,12 +136,13 @@ export function world(files: Record<string, Uint8Array | Error> = { [URL_BID]: b
         const list: ListedFile[] = Object.keys(files).map((url) => ({ url, title: url.split("/").pop()! }));
         return { facts: { title: "Fibre link", number: "LDPW 12/2026", buyer: "Limpopo Works", closes: "2027-01-18 11:00" }, files: list };
       }
-      if (cmd.endsWith(".business")) return call.requestedBy === "clerk" ? { status: "error", message: "Only who runs the business may ask this." } : { facts: RECORD, papers: { tax_clearance: { label: "Tax clearance", held: true, file: "tax.pdf", expires: "2027-03-01" }, cidb: { label: "CIDB certificate", held: false } } };
+      if (cmd.endsWith(".business")) return call.requestedBy === "clerk" ? { status: "error", message: "Only who runs the business may ask this." } : { facts: RECORD, papers };
+      if (cmd.endsWith(".market")) return market;
       if (cmd.endsWith(".paper")) return { name: "tax.pdf", content: Buffer.from(taxPaper()).toString("base64") };
       return {};
     },
   });
-  return { tools, fetched, put, kept, asked, heard };
+  return { tools, store, fetched, put, kept, asked, heard, market, papers };
 }
 export const acme: TenderCall = { stick: "s1", org: "acme", job: {} };
 export const ITEMS = [

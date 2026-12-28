@@ -2,6 +2,7 @@
 // whether a paper proves each fact on the forms, what the bid may score against the buyer's own points, and the business's
 // references and people. Plain code does the marking and the sums. The points and the minimum are the buyer's, held
 // against the page they stand on; what the bid may get of them is the Stick's guess and is always called that.
+import type { TenderDoc } from "./tender-files.js";
 import type { CheckItem, HeldPaper } from "./tender-pack.js";
 import { plain, type FactField, type Facts } from "./tender-forms.js";
 
@@ -40,23 +41,48 @@ export function pointsIn(points: unknown, words: string): number | undefined {
   return (words.match(/\d+(?:[.,]\d+)?/g) ?? []).some((d) => Number(d.replace(",", ".")) === n) ? n : undefined;
 }
 
+export type Minimum = { part?: string; needs: string; points: number; expect: number; below: boolean };
 export type Score = {
-  lines: { need: string; where: { file: string; page?: number }; points: number; expect?: number; why: string }[];
+  lines: { need: string; where: { file: string; page?: number }; points: number; expect?: number; why: string; part?: string }[];
   /** All of the buyer's points on the list, and what the Stick guesses this bid gets of those it gave a guess for. */
   points: number;
   expect: number;
   guessed: number;
-  minimum?: number;
-  below: boolean;
+  /** The lowest scores the buyer accepts: of everything, or of one part ("each envelope needs 75%"). One that is missed puts the bid out. */
+  minimums: Minimum[];
 };
+const inPercent = (item: CheckItem) => new RegExp(`(^|\\D)${String(item.points).replace(".", "[.,]")}\\s*(%|per\\s?cent)`, "i").test(item.words);
+const samePart = (a?: string, b?: string) => plain(a ?? "") === plain(b ?? "");
 export function scoreOf(checklist: readonly CheckItem[]): Score | undefined {
-  const lines = checklist.filter((c) => c.kind === "score" && c.points).map((c) => ({ need: c.need, where: { file: c.file, ...(c.page ? { page: c.page } : {}) }, points: c.points!, ...(c.expect !== undefined ? { expect: c.expect } : {}), why: c.why ?? "" }));
-  const minimum = checklist.find((c) => c.kind === "minimum" && c.points)?.points;
+  const lines = checklist.filter((c) => c.kind === "score" && c.points).map((c) => ({ need: c.need, where: { file: c.file, ...(c.page ? { page: c.page } : {}) }, points: c.points!, ...(c.expect !== undefined ? { expect: c.expect } : {}), why: c.why ?? "", ...(c.part ? { part: c.part } : {}) }));
   if (!lines.length) return undefined;
   const sum = (list: number[]) => Math.round(list.reduce((a, b) => a + b, 0) * 100) / 100;
-  const expect = sum(lines.map((l) => l.expect ?? 0));
-  const guessed = lines.filter((l) => l.expect !== undefined).length;
-  return { lines, points: sum(lines.map((l) => l.points)), expect, guessed, ...(minimum ? { minimum } : {}), below: guessed === lines.length && minimum !== undefined && expect < minimum };
+  const minimums = checklist.filter((c) => c.kind === "minimum" && c.points).map((c): Minimum => {
+    const of = c.part && lines.some((l) => samePart(l.part, c.part)) ? lines.filter((l) => samePart(l.part, c.part)) : lines;
+    const percent = inPercent(c);
+    const points = percent ? sum([(sum(of.map((l) => l.points)) * c.points!) / 100]) : c.points!;
+    const expect = sum(of.map((l) => l.expect ?? 0));
+    return { ...(c.part ? { part: c.part } : {}), needs: percent ? `${c.points}%` : String(c.points), points, expect, below: of.every((l) => l.expect !== undefined) && expect < points };
+  });
+  return { lines, points: sum(lines.map((l) => l.points)), expect: sum(lines.map((l) => l.expect ?? 0)), guessed: lines.filter((l) => l.expect !== undefined).length, minimums };
+}
+
+/**
+ * Some documents carry more than one way of claiming preference points: today's specific goals beside an old form for
+ * ownership or a certificate under an ordinance of 1939 (Musina 18-2025/26 has all three). Only one counts, but a form
+ * that is left out can put a bid out. The ways that stand there, when there are two or more.
+ */
+const WAYS: readonly [string, RegExp][] = [
+  ["specific goals", /\bSPECIFIC GOALS\b|\bPREFERENTIAL PROCUREMENT REGULATIONS 2022\b/],
+  ["an older form for ownership", /\bHDI EQUITY\b|\bEQUITY OWNERSHIP\b|\bNEP NOP\b|\bPOINTS OUT OF 20\b|\bPREFERENTIAL PROCUREMENT REGULATIONS 2001\b/],
+  ["a certificate under the ordinance of 1939", /\bORDINANCE (\d+ OF )?1939\b|\bLOCAL GOVERNMENT ORDINANCE\b/],
+];
+export function twoWaysOfPoints(docs: readonly TenderDoc[]): { what: string; file: string; page?: number }[] | undefined {
+  const found = WAYS.flatMap(([what, is]) => {
+    for (const doc of docs) for (const [page, text] of doc.texts) if (is.test(plain(text))) return [{ what, file: doc.id, ...(doc.pages ? { page } : {}) }];
+    return [];
+  });
+  return found.length > 1 ? found : undefined;
 }
 
 export const REFERENCE_FIELDS = ["client", "work", "year", "worth", "contact"] as const;
