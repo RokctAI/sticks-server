@@ -10,7 +10,7 @@
 import { FormPdf, jpegSize, MARGIN, printable, WIDTH } from "./form-pdf.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { pageOf, type Job, type Reader, type TenderDoc } from "./tender-files.js";
-import { boxTexts, FACT_FIELDS, FIELD_WORDS, fillPage, handWork, plain, type FactField, type Facts, type FormAt, type Written } from "./tender-forms.js";
+import { boxTexts, FACT_FIELDS, labelOf, FIELD_WORDS, fillPage, handWork, plain, type FactField, type Facts, type FormAt, type Written } from "./tender-forms.js";
 import { BID_FACTS_TABLE_SQL, TENDER_PACKS_TABLE_SQL } from "./tender-pack-table.js";
 
 export const CHECK_KINDS = ["paper", "form", "price", "briefing", "grading", "closing", "hand_in", "rule"] as const;
@@ -274,7 +274,12 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     if (inside.some((i) => i.label === p.label)) return `in this pack${beside.has(key) ? ` (${beside.get(key)})` : ""}${p.expires ? `, good until ${p.expires}` : ""}`;
     return beside.get(key) ?? "you say you have it; add it";
   };
-  const papers = checklist.filter((i) => paperFor(i) || i.kind === "paper").map((i) => ({ need: i.need, must: i.must, where: cite(i), state: state(i) }));
+  // A number like the VAT number is no paper, though a Stick may list it as one: it stands on the forms.
+  const onForms = (i: CheckItem) => {
+    const field = labelOf(i.need);
+    return field && write && pages.some((p) => p.written.some((w) => w.field === field)) ? "written on the forms in this pack" : undefined;
+  };
+  const papers = checklist.filter((i) => paperFor(i) || i.kind === "paper").map((i) => ({ need: i.need, must: i.must, where: cite(i), state: onForms(i) ?? state(i) }));
 
   // What only the person does, form by form, read from the form's own words.
   const yours = [...forms.map((f) => ({ ...f, words: [...f.form.pages.map((p) => f.doc.texts.get(p) ?? ""), ...pages.filter((p) => p.form === f.form).map((p) => p.words)].join("\n"), at: cite({ file: f.doc.id }) + `, page ${f.form.pages.join(", ")}` })), ...wordOnly.map((w) => ({ ...w, words: "", at: `${cite({ file: w.doc.id })}, a Word file: open it and fill it in` }))].map((f) => ({
@@ -387,7 +392,7 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
       person_does: yours.map((y) => ({ form: y.form, does: y.does })),
       ...(whole.length ? { whole_document: whole.map((w) => `${w.what} (${cite(w)})`) } : {}),
       ...(checklist.some(isDate) ? { tell_the_owner: checklist.filter(isDate).slice(0, 6).map((c) => `${c.need} (${cite(c)}): "${c.words.slice(0, 200)}"`) } : {}),
-      missing: papers.filter((p) => !p.state.startsWith("in this pack")).map((p) => ({ paper: p.need, state: p.state, must: p.must })),
+      missing: papers.filter((p) => !p.state.startsWith("in this pack") && !p.state.startsWith("written on")).map((p) => ({ paper: p.need, state: p.state, must: p.must })),
       left_open: [...open.keys()].map((f) => FIELD_WORDS[f]),
       ...(docs.some((d) => d.problem) ? { not_read: docs.filter((d) => d.problem).map((d) => `${d.id} ${d.title}`) } : {}),
     },

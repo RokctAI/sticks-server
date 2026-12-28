@@ -2,6 +2,7 @@
 // call whether this business accepted the tender, which files the buyer published, what the business's records hold, and
 // whether the person who asks runs the business; the engine opens the files and makes the pack.
 import { ANSWER_WITHIN_MS, readTender, type Job, type ListedFile, type Reader } from "./tender-files.js";
+import { FACT_FIELDS, FIELD_WORDS } from "./tender-forms.js";
 import { CHECK_KINDS, checkedItems, joinFacts, makePack, PackError, saidFacts, type HeldPaper, type PackAnswer, type PackStore } from "./tender-pack.js";
 
 export type TenderCall = { stick: string; org: string; job: Job; requestedBy?: string };
@@ -58,6 +59,9 @@ export function tenderTools(deps: TenderToolDeps) {
         const { kept, refused, forms: byItself } = checkedItems(args.items, docs);
         const all = await deps.store.keep(call.org, t.kind, t.slug, kept, yes(args.start_again));
         const forms = docs.flatMap((d) => d.forms.map((f) => ({ form: f.form, what: f.what, file: d.id, ...(d.pages ? { page: f.pages[0] } : {}) })));
+        // What the forms can take from the record, so that nobody asks the owner for it. A clerk hears nothing of it.
+        const business = forms.length ? obj(await deps.pulsar(call, "api.sticks.tenders.business", {}).catch(() => undefined)) : {};
+        const known = business.facts ? joinFacts(obj(business.facts), await deps.store.facts(call.org)).facts : undefined;
         const about = (kind: string) => all.some((i) => i.kind === kind);
         const not = (["closing", "hand_in", "briefing"] as const).filter((k) => !about(k));
         return {
@@ -69,6 +73,7 @@ export function tenderTools(deps: TenderToolDeps) {
             ...(refused.length ? { not_kept: refused } : {}),
             ...(byItself.length ? { no_line_needed: byItself } : {}),
             ...(forms.length ? { forms_in_the_files: forms.slice(0, 30), forms_note: "The pack takes these in by itself." } : {}),
+            ...(known ? { already_known: FACT_FIELDS.filter((f) => known[f]).map((f) => FIELD_WORDS[f]), already_known_note: "These are in the business's record, and the pack writes them on the forms. Never ask the owner for them." } : {}),
             ...(not.length ? { look_once_more: `Nothing on the list says anything about: ${not.join(", ").replace("hand_in", "how to hand in")}. If the documents do, add it; if they don't, tell the owner so.` } : {}),
             ...(opening.length ? { still_opening: opening } : {}),
             next: "When the list holds what the documents ask for: call tenders_plan once if you haven't, then tenders_pack, before you write to the owner. The pack takes the business's facts from its records and says what is left to ask.",
@@ -124,8 +129,9 @@ export function tenderTools(deps: TenderToolDeps) {
           status: 200,
           body: {
             files: made.files.map((f) => f.name),
+            do_now: "Call attach_file for each of these files: the owner sees nothing of them before that.",
             ...made.said,
-            next: "Attach each file with attach_file. Tell the owner in a few lines what is missing and what they do themselves: sign, date, prices, declarations. It is not handed in: never say it is.",
+            next: "After attach_file, tell the owner in a few lines what is missing, what they do themselves (sign, date, prices, declarations) and each line of tell_the_owner. It is not handed in: never say it is.",
           },
         };
       } catch (error) {

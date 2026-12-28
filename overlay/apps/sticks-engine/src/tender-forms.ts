@@ -136,7 +136,7 @@ const LABELS: readonly [Label, RegExp][] = [
   ["postal_address", /^POSTAL ADDRESS$/],
   ["bid_number", /^(BID|TENDER) (NUMBER|NO)$/],
 ];
-const labelOf = (text: string): Label | undefined => {
+export const labelOf = (text: string): Label | undefined => {
   // "4.3. Name of company/firm:": the number in front isn't part of the label.
   const words = plain(text).replace(/^(\d+ )+(?=[A-Z])/, "");
   return LABELS.find(([, is]) => is.test(words))?.[0];

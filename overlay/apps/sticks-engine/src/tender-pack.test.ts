@@ -55,6 +55,8 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
     const w = world();
     const made = { need: "Turnover", kind: "paper", file: "1", page: 1, words: "Bidders must have a turnover of R5 million." };
     const inTable = { need: "CSD number", kind: "form", file: "1", page: 2, words: "CENTRAL SUPPLIER DATABASE No:" };
+    expect((await w.tools.checklist(acme, { slug: SLUG, items: ITEMS })).body.already_known).toEqual(["Name of the business", "Company registration number", "VAT registration number", "Telephone number", "Email address"]);
+    expect((await w.tools.checklist({ ...acme, requestedBy: "clerk" }, { slug: SLUG, items: ITEMS })).body.already_known).toBeUndefined();
     const wrongPage = { ...ITEMS[0]!, need: "Closing, wrong page", page: 4 };
     const { body } = await w.tools.checklist(acme, { slug: SLUG, items: [...ITEMS, made, inTable, wrongPage, { ...ITEMS[0], file: "9" }] });
     expect(body.kept).toBe(7);
@@ -81,7 +83,7 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
   it("makes the pack: the facts on the buyer's own pages, and nothing where only a person may write", async () => {
     const w = world();
     expect((await w.tools.pack(acme, { slug: SLUG })).body.error).toContain("no checklist yet");
-    await w.tools.checklist(acme, { slug: SLUG, items: ITEMS });
+    await w.tools.checklist(acme, { slug: SLUG, items: [...ITEMS, { need: "VAT registration number", kind: "paper", file: "1", words: "VAT REGISTRATION NUMBER" }] });
     const { status, body } = await w.tools.pack(acme, { slug: SLUG, facts: { csd_number: "maaa 0123456", street_address: "12 Irwin Street, Musina, 0900" } });
     expect(status).toBe(200);
     expect(body.files).toEqual(["bid-pack-ldpw-12-2026.pdf"]);
