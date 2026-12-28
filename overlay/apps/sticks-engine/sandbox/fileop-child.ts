@@ -7,7 +7,10 @@ export const FILEOP_CHILD_SOURCE = String.raw`
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
-const MAX_FILE_BYTES = 1024 * 1024;
+// A file read or written as bytes (a filled form, a pack for a tender, an attachment) may be as large as a chat takes.
+const MAX_TEXT_BYTES = 1024 * 1024;
+const MAX_WHOLE_BYTES = 10 * 1024 * 1024;
+const most = (req) => (req.whole === true ? MAX_WHOLE_BYTES : MAX_TEXT_BYTES);
 const LEAVES = "path leaves the Stick's folder";
 
 function inside(realHome, real) {
@@ -40,13 +43,13 @@ const ops = {
     const target = relativeTarget(home, req.path);
     const info = fs.statSync(target);
     if (!info.isFile()) throw new Error("not a file");
-    if (info.size > MAX_FILE_BYTES) throw new Error("file is too large to read in one go");
+    if (info.size > most(req)) throw new Error("file is too large to read in one go");
     if (!inside(fs.realpathSync(home), fs.realpathSync(target))) throw new Error(LEAVES);
     return { base64: fs.readFileSync(target).toString("base64") };
   },
   write(home, req) {
     const data = Buffer.from(req.base64, "base64");
-    if (data.byteLength > MAX_FILE_BYTES) throw new Error("content is too large");
+    if (data.byteLength > most(req)) throw new Error("content is too large");
     const target = relativeTarget(home, req.path);
     const folder = path.dirname(target);
     // Before anything is created: the nearest existing folder must resolve inside the home.

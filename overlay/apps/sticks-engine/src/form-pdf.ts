@@ -81,23 +81,53 @@ const literal = (text: string): string => {
   }
   return `(${out})`;
 };
+/** Width and height of a JPEG in pixels, from its own header, and how many colours a pixel has. */
+export function jpegSize(data: Uint8Array): { width: number; height: number; colours: number } | undefined {
+  if (data[0] !== 0xff || data[1] !== 0xd8) return undefined;
+  for (let i = 2; i + 9 < data.length; ) {
+    if (data[i] !== 0xff) return undefined;
+    const mark = data[i + 1]!;
+    if (mark === 0xff) {
+      i += 1;
+      continue;
+    }
+    if (mark >= 0xc0 && mark <= 0xcf && mark !== 0xc4 && mark !== 0xc8 && mark !== 0xcc) return { height: (data[i + 5]! << 8) | data[i + 6]!, width: (data[i + 7]! << 8) | data[i + 8]!, colours: data[i + 9]! };
+    i += 2 + ((data[i + 2]! << 8) | data[i + 3]!);
+  }
+  return undefined;
+}
+
 const n2 = (n: number) => String(Math.round(n * 100) / 100);
 
 export type TextStyle = { size?: number; bold?: boolean; underline?: boolean };
 /** A piece of a sentence with its own style; a paragraph is a list of them. */
 export type Piece = string | ({ text: string } & Pick<TextStyle, "bold" | "underline">);
 
+type Page = { ops: string[]; width: number; height: number; picture?: Uint8Array };
+
 export class FormPdf {
-  private readonly pages: string[][] = [[]];
+  private readonly pages: Page[] = [{ ops: [], width: PAGE_W, height: PAGE_H }];
   /** Where the next line goes, counted down from the top of the page. */
   y = 70;
   readonly size = 9;
 
-  private get page(): string[] {
+  private get sheet(): Page {
     return this.pages[this.pages.length - 1]!;
   }
+  private get page(): string[] {
+    return this.sheet.ops;
+  }
+  get pageCount(): number {
+    return this.pages.length;
+  }
   newPage(): void {
-    this.pages.push([]);
+    this.pages.push({ ops: [], width: PAGE_W, height: PAGE_H });
+    this.y = 70;
+  }
+  /** A page that is a picture of a page (a JPEG), as large as that page was: what is written next stands on top of it. */
+  picturePage(picture: Uint8Array, width: number, height: number): void {
+    if (!jpegSize(picture)) throw new Error("only a JPEG can be a page");
+    this.pages.push({ ops: [`q ${n2(width)} 0 0 ${n2(height)} 0 0 cm /P Do Q`], width, height, picture });
     this.y = 70;
   }
   /** Starts a new page when `height` no longer fits on this one. */
@@ -107,15 +137,15 @@ export class FormPdf {
   /** One line of text at a place on the page; y is its top. */
   at(x: number, y: number, text: string, style: TextStyle = {}): void {
     const size = style.size ?? this.size;
-    const base = PAGE_H - y - size;
+    const base = this.sheet.height - y - size;
     this.page.push(`BT /${style.bold ? "F2" : "F1"} ${n2(size)} Tf ${n2(x)} ${n2(base)} Td ${literal(text)} Tj ET`);
     if (style.underline) this.line(x, y + size + 1.5, x + textWidth(text, size, style.bold), y + size + 1.5);
   }
   line(x1: number, y1: number, x2: number, y2: number, thick = 0.6): void {
-    this.page.push(`${n2(thick)} w ${n2(x1)} ${n2(PAGE_H - y1)} m ${n2(x2)} ${n2(PAGE_H - y2)} l S`);
+    this.page.push(`${n2(thick)} w ${n2(x1)} ${n2(this.sheet.height - y1)} m ${n2(x2)} ${n2(this.sheet.height - y2)} l S`);
   }
   box(x: number, y: number, w: number, h: number): void {
-    this.page.push(`0.6 w ${n2(x)} ${n2(PAGE_H - y - h)} ${n2(w)} ${n2(h)} re S`);
+    this.page.push(`0.6 w ${n2(x)} ${n2(this.sheet.height - y - h)} ${n2(w)} ${n2(h)} re S`);
   }
   centred(text: string, style: TextStyle = {}): void {
     const size = style.size ?? this.size;
@@ -183,27 +213,48 @@ export class FormPdf {
 
   /** The finished file. `title` is what a PDF reader shows on top. */
   bytes(title: string): Uint8Array {
-    const objects: string[] = [];
+    // Each object as its text, with the bytes of a picture behind it.
+    const objects: { text: string; data?: Uint8Array }[] = [];
     const kids = this.pages.map((_, i) => `${6 + i * 2} 0 R`).join(" ");
-    objects.push(`<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /DisplayDocTitle true >> >>`);
-    objects.push(`<< /Type /Pages /Kids [${kids}] /Count ${this.pages.length} >>`);
-    objects.push(`<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>`);
-    objects.push(`<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>`);
-    objects.push(`<< /Title ${literal([...title.replace(/[–—]/g, "-")].filter((c) => (code(c) ?? 999) <= 126).join(""))} >>`);
-    this.pages.forEach((ops, i) => {
-      const body = ops.join("\n");
-      objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${7 + i * 2} 0 R >>`);
-      objects.push(`<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
+    objects.push({ text: `<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /DisplayDocTitle true >> >>` });
+    objects.push({ text: `<< /Type /Pages /Kids [${kids}] /Count ${this.pages.length} >>` });
+    objects.push({ text: `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>` });
+    objects.push({ text: `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>` });
+    objects.push({ text: `<< /Title ${literal([...title.replace(/[–—]/g, "-")].filter((c) => (code(c) ?? 999) <= 126).join(""))} >>` });
+    const pictures = this.pages.flatMap((p) => (p.picture ? [p.picture] : []));
+    let shown = 0;
+    this.pages.forEach((page, i) => {
+      const body = page.ops.join("\n");
+      const picture = page.picture ? ` /XObject << /P ${6 + this.pages.length * 2 + shown++} 0 R >>` : "";
+      objects.push({ text: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width} ${page.height}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${picture} >> /Contents ${7 + i * 2} 0 R >>` });
+      objects.push({ text: `<< /Length ${body.length} >>\nstream\n${body}\nendstream` });
     });
-    let out = "%PDF-1.4\n";
+    for (const data of pictures) {
+      const { width, height, colours } = jpegSize(data)!;
+      const space = colours === 1 ? "/DeviceGray" : "/DeviceRGB";
+      objects.push({ text: `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace ${space} /BitsPerComponent 8 /Filter /DCTDecode /Length ${data.length} >>\nstream\n`, data });
+    }
+    const out: Buffer[] = [];
+    let length = 0;
+    const add = (part: string | Uint8Array) => {
+      const bytes = typeof part === "string" ? Buffer.from(part, "latin1") : Buffer.from(part);
+      out.push(bytes);
+      length += bytes.length;
+    };
+    add("%PDF-1.4\n");
     const offsets = objects.map((o, i) => {
-      const at = out.length;
-      out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+      const at = length;
+      add(`${i + 1} 0 obj\n${o.text}`);
+      if (o.data) {
+        add(o.data);
+        add("\nendstream");
+      }
+      add("\nendobj\n");
       return at;
     });
-    const xref = out.length;
-    out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
-    out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-    return new Uint8Array([...out].map((c) => c.charCodeAt(0)));
+    const xref = length;
+    add(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`);
+    add(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+    return new Uint8Array(Buffer.concat(out));
   }
 }

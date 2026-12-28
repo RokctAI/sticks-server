@@ -53,7 +53,7 @@ export type SandboxRequest =
   | { id: string; op: "writeBytes"; stickId: string; path: string; base64: string }
   | { id: string; op: "list"; stickId: string; path?: string }
   /** Reads a file that came with an email (open-file-script.ts). `page`: show that page of a PDF as a picture. */
-  | { id: string; op: "openFile"; stickId: string; base64: string; page?: number; tenant?: string; plan?: string };
+  | { id: string; op: "openFile"; stickId: string; base64: string; page?: number; archive?: boolean; entry?: number; first?: number; sheets?: number[]; tenant?: string; plan?: string };
 
 export type SandboxReply = { id: string; ok: true; result: unknown } | { id: string; ok: false; error: string };
 
@@ -255,7 +255,7 @@ async function runFallback(home: string, command: string, timeoutMs: number, uid
 function runFileOp(
   home: string,
   uid: number | undefined,
-  body: { op: "read" | "write" | "list"; path?: string; base64?: string },
+  body: { op: "read" | "write" | "list"; path?: string; base64?: string; whole?: boolean },
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["-e", FILEOP_CHILD_SOURCE], {
@@ -329,18 +329,18 @@ function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
 }
 
 /** Reads a file inside the Stick's folder, with the limits and checks every read uses. */
-async function readInside(home: string, uid: number | undefined, requested: string): Promise<Buffer> {
+async function readInside(home: string, uid: number | undefined, requested: string, whole = false): Promise<Buffer> {
   assertNotHidden(requested, "read");
   insideHome(home, requested);
-  const reply = (await runFileOp(home, uid, { op: "read", path: requested })) as { base64: string };
+  const reply = (await runFileOp(home, uid, { op: "read", path: requested, whole })) as { base64: string };
   return Buffer.from(reply.base64, "base64");
 }
 
 /** Writes a file inside the Stick's folder. Refuses symlinks and any path that leaves the folder. */
-async function writeInside(home: string, uid: number | undefined, requested: string, data: Buffer): Promise<void> {
+async function writeInside(home: string, uid: number | undefined, requested: string, data: Buffer, whole = false): Promise<void> {
   assertNotHidden(requested, "write");
   insideHome(home, requested);
-  await runFileOp(home, uid, { op: "write", path: requested, base64: data.toString("base64") });
+  await runFileOp(home, uid, { op: "write", path: requested, base64: data.toString("base64"), whole });
 }
 
 /** The largest file the helper opens. The engine checks first (src/open-file.ts); a request over it is dropped. */
@@ -348,6 +348,19 @@ export const OPEN_FILE_BYTES = 20 * 1024 * 1024;
 const OPEN_FILE_TIMEOUT_MS = 30_000;
 /** Address space for reading one file: a file made to fill the memory ends its own reader and nothing else. */
 const OPEN_FILE_COMMAND = "ulimit -v 1572864; exec python3 -I open.py";
+
+/** What the reader is asked for: whole numbers from 1 on, and nothing else of the request. */
+function openFileAsk(request: Extract<SandboxRequest, { op: "openFile" }>): Record<string, unknown> {
+  const number = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n > 0;
+  const sheets = Array.isArray(request.sheets) ? request.sheets.filter(number).slice(0, 3) : [];
+  return {
+    ...(number(request.page) ? { page: request.page } : {}),
+    ...(request.archive === true ? { archive: true } : {}),
+    ...(number(request.entry) ? { entry: request.entry } : {}),
+    ...(number(request.first) ? { first: request.first } : {}),
+    ...(sheets.length ? { sheets } : {}),
+  };
+}
 
 /**
  * Reads a stranger's file in a scratch folder of its own, never in the Stick's: as a uid that owns nothing else, with no
@@ -369,7 +382,7 @@ async function openFile(root: string, request: Extract<SandboxRequest, { op: "op
     try {
       await writeFile(join(dir, "file"), data, { mode: 0o600 });
       await writeFile(join(dir, "open.py"), OPEN_FILE_SCRIPT, { mode: 0o600 });
-      await writeFile(join(dir, "ask.json"), JSON.stringify(Number.isInteger(request.page) ? { page: request.page } : {}), { mode: 0o600 });
+      await writeFile(join(dir, "ask.json"), JSON.stringify(openFileAsk(request)), { mode: 0o600 });
       if (uid !== undefined) await ownTree(dir, uid);
       const result: CommandResult =
         vmSettings && vmQueue
@@ -452,7 +465,7 @@ export async function handleRequest(
       }
       case "readBytes": {
         if (hiddenStatus(request.path) === "allowed") throw new Error("read this hidden file as text");
-        const bytes = await readInside(home, uid, request.path);
+        const bytes = await readInside(home, uid, request.path, true);
         return { id: request.id, ok: true, result: { base64: bytes.toString("base64") } };
       }
       case "write": {
@@ -461,7 +474,7 @@ export async function handleRequest(
       }
       case "writeBytes": {
         const data = Buffer.from(request.base64, "base64");
-        await writeInside(home, uid, request.path, data);
+        await writeInside(home, uid, request.path, data, true);
         return { id: request.id, ok: true, result: { bytes: data.byteLength } };
       }
       case "list": {
@@ -487,8 +500,11 @@ export async function handleRequest(
 }
 
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
-/** Only a file to open may be longer: its bytes in base64, and room for the rest of the request. */
+/** A file to open may be longer: its bytes in base64, and room for the rest of the request. */
 const MAX_OPEN_FILE_LINE = Math.ceil(OPEN_FILE_BYTES / 3) * 4 + 4096;
+/** And a whole file to write on a Stick's computer (fileop-child.ts, MAX_WHOLE_BYTES). */
+const MAX_WRITE_LINE = Math.ceil((10 * 1024 * 1024) / 3) * 4 + 4096;
+const longestLine = (start: string): number => (start.startsWith('{"op":"openFile"') ? MAX_OPEN_FILE_LINE : start.startsWith('{"op":"writeBytes"') ? MAX_WRITE_LINE : MAX_LINE_BYTES);
 
 function serveConnection(root: string, socket: Socket) {
   // Kept in the pieces it came in: a long line isn't copied or searched again with every piece.
@@ -501,7 +517,7 @@ function serveConnection(root: string, socket: Socket) {
       parts.push(chunk);
       length += chunk.length;
     }
-    if (length > MAX_LINE_BYTES && (length > MAX_OPEN_FILE_LINE || !parts[0]!.startsWith('{"op":"openFile"'))) {
+    if (length > MAX_LINE_BYTES && length > longestLine(parts[0]!)) {
       socket.destroy();
       return;
     }

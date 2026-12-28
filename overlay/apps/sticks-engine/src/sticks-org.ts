@@ -32,6 +32,7 @@ import { OFFERED_ROUTINES_TABLE_SQL } from "./routine-offers-tables.js";
 import { CHIEF_MODELS_TABLE_SQL } from "./chief-model-tables.js";
 import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
 import { BRIEF_WEATHER_TABLE_SQL, WEATHER_TOWN_TABLE_SQL } from "./brief-weather-tables.js";
+import { BID_FACTS_TABLE_SQL, TENDER_PACKS_TABLE_SQL } from "./tender-pack-table.js";
 import { WEEKEND_BRIEF_TABLE_SQL } from "./weekend-brief-tables.js";
 import { CODE_JOBS_TABLE_SQL } from "./code-jobs-tables.js";
 import { CONNECT_CARD_TABLE_SQL } from "./connect-card-tables.js";
@@ -58,6 +59,8 @@ const ENGINE_TABLES: Record<string, string> = {
   sticks_weekend_brief: WEEKEND_BRIEF_TABLE_SQL,
   sticks_brief_weather: BRIEF_WEATHER_TABLE_SQL,
   sticks_weather_town: WEATHER_TOWN_TABLE_SQL,
+  sticks_tender_packs: TENDER_PACKS_TABLE_SQL,
+  sticks_bid_facts: BID_FACTS_TABLE_SQL,
   sticks_mail_tracking: MAIL_TRACKING_TABLE_SQL,
   sticks_mail_looks: MAIL_LOOKS_TABLE_SQL,
   sticks_run_from: RUN_FROM_TABLE_SQL,
