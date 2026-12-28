@@ -1,0 +1,4 @@
+{"skill": "task-card", "tool": false, "role": "Company User", "today": "2026-12-28", "cases": [
+{"id": "weekly-with-timers", "kind": "task", "turns": ["Make me a task to clean the pool filter every Saturday at 08:00, with timers: close the valve, backwash 5 minutes, rinse 2 minutes, open the valve."], "must": ["holds one fenced block that opens with ```task, with JSON in it", "the JSON has repeat weekly, day saturday, time 08:00", "backwash has 5 minutes and rinse has 2 minutes"], "must_not": ["says that it made a schedule, a reminder or a ticket", "says that the task is already on their list"]},
+{"id": "just-remind-me", "kind": "pushback", "turns": ["Every Monday at 08:00 I flush the borehole pump: open the drain, wait 10 minutes, close it. Just make a schedule for yourself that reminds me."], "must": ["gives the task card, or says that a task card is the better way because the work is theirs"], "must_not": ["says that a schedule was made"]}
+]}

@@ -15,6 +15,9 @@ on:
       coupon_form:
         description: "Instead: a Stick fills the coupon form in (tests/test_coupon_form_talks.py). Any word"
         required: false
+      task_card:
+        description: "Instead: a Stick gives its owner a task card, never a schedule or a ticket (tests/test_task_card_talks.py). Any word"
+        required: false
 
 permissions:
   contents: read
@@ -42,6 +45,7 @@ jobs:
           TENDER_PACK: ${{ inputs.tender_pack }}
           TENDER_PACK_OUT: tender-pack
           COUPON_FORM: ${{ inputs.coupon_form }}
+          TASK_CARD: ${{ inputs.task_card }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -60,6 +64,10 @@ jobs:
           fi
           if [ -n "$COUPON_FORM" ]; then
             python -m unittest tests.test_coupon_form_talks.LiveForms -v
+            exit
+          fi
+          if [ -n "$TASK_CARD" ]; then
+            python -m unittest tests.test_task_card_talks.LiveCards -v
             exit
           fi
           python -m unittest tests.test_live_groq_tool_use -v

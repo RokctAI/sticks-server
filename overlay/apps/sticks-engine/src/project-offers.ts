@@ -3,6 +3,8 @@
 // chief of staff of its business asks what should happen to it, on one card in its own chat. Plain code, no model:
 //   1. A tender or grant with no record of a bid: from the morning after it closed, "Should I delete this project?"
 //   2. A tender or grant whose bid went in: two weeks after it closed, "Did you win this tender?" A no deletes it.
+//      A person can also mark the result on the project's page (Ray 2026-12-28): then nobody asks, and one that was lost or
+//      withdrawn may be cleared from the next morning on. The tap on this card is kept as that same result.
 //   3. Any other project: a week after its date, "Should I archive this project?" It can be brought back.
 // Nothing is deleted or archived without the owner's tap, and Pulsar checks for itself that the tap was the owner's
 // (productivity projects, /projects/clear). A project that an invoice, a payment or a time sheet names is never offered
@@ -51,6 +53,8 @@ export type DueProject = {
   from: "tender" | "grant" | null;
   slug: string;
   bid: { reference: string; at: string } | null;
+  /** How the bid ended, when a person marked it. */
+  result: "won" | "lost" | "withdrawn" | null;
   tasks: number;
   tasks_done: number;
   tasks_total: number;
@@ -86,6 +90,8 @@ export type ProjectOfferDeps = {
   pulsar: (org: string, path: "/projects/due" | "/projects/clear", body: Record<string, unknown>) => Promise<Record<string, unknown>>;
   /** Tells Pulsar's tenders part that a bid was sent, by the owner's word. */
   bidSent: (botId: string, kind: "tender" | "grant", slug: string) => Promise<void>;
+  /** Keeps the owner's tap on "Did you win this tender?" with the bid, for the person who tapped. */
+  bidResult: (botId: string, kind: "tender" | "grant", slug: string, result: "won" | "lost", userId: string) => Promise<void>;
   /** The person's name in Pulsar when they own this business (record-access.ts ownerName). */
   ownerName: (org: string, userId: string) => Promise<string | undefined>;
   postCard: (lead: Lead, blocks: unknown[], task: string) => Promise<PostedAsk | undefined>;
@@ -121,6 +127,7 @@ export function readDue(answer: Record<string, unknown>): DueProject[] {
         from: r.from === "tender" || r.from === "grant" ? r.from : null,
         slug: text(r.slug),
         bid: bid ? { reference: text(bid.reference), at: text(bid.at).slice(0, 10) } : null,
+        result: r.result === "won" || r.result === "lost" || r.result === "withdrawn" ? r.result : null,
         tasks: count(r.tasks),
         tasks_done: count(r.tasks_done),
         tasks_total: count(r.tasks_total),
@@ -170,7 +177,8 @@ export function offerFor(p: DueProject, today: string, sent = false): OfferCard 
   const bid = grant ? "application" : "bid";
   const closed = `the ${p.from} closed on ${dayWords(p.due, today)}`;
   const inBooks = "It's in your books, so it stays there.";
-  if (p.bid || sent) {
+  if (p.result === "won") return undefined; // the work goes on
+  if ((p.bid || sent) && !p.result) {
     if (today < addDays(p.due, RESULT_AFTER)) return undefined;
     const went = p.bid?.at
       ? `Your ${bid} went in on ${dayWords(p.bid.at, today)}${p.bid.reference ? `, reference ${p.bid.reference}` : ""}, and ${closed}.`
@@ -188,9 +196,11 @@ export function offerFor(p: DueProject, today: string, sent = false): OfferCard 
     };
   }
   if (today < addDays(p.due, NOT_SENT_AFTER)) return undefined;
-  const said = `${about} T${closed.slice(1)} and I have no record that ${grant ? "an application" : "a bid"} was sent.`;
+  const said = p.result
+    ? `${about} You marked your ${bid} as ${p.result}, and ${closed}.`
+    : `${about} T${closed.slice(1)} and I have no record that ${grant ? "an application" : "a bid"} was sent.`;
   const rest: Action[] = [
-    { id: "sent", label: `We did send ${grant ? "an application: I'll ask later if you got it." : "a bid: I'll ask later if you won."}` },
+    ...(p.result ? [] : [{ id: "sent", label: `We did send ${grant ? "an application: I'll ask later if you got it." : "a bid: I'll ask later if you won."}` }]),
     { id: "later", label: "Ask me in a week" },
     { id: "keep", label: "No, keep it: I won't ask again." },
   ];
@@ -325,6 +335,9 @@ export async function answerProjectOffer(deps: ProjectOfferDeps, input: AnswerIn
     if (row.slug) {
       await deps.bidSent(row.bot_id, row.source as "tender" | "grant", row.slug).catch((error) => deps.log?.("project offers: the bid was not recorded in Pulsar", { org: row.org, error: String(error) }));
     }
+  }
+  if ((answer === "won" || answer === "lost") && row.slug) {
+    await deps.bidResult(row.bot_id, row.source as "tender" | "grant", row.slug, answer, input.answeredByUserId).catch((error) => deps.log?.("project offers: the result was not recorded in Pulsar", { org: row.org, error: String(error) }));
   }
   if (answer === "later") {
     const again = addDays(today, row.offer === "result" ? RESULT_LATER_DAYS : LATER_DAYS);
