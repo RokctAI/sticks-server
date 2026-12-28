@@ -18,7 +18,7 @@ import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { ensureStickSetup } from "./stick-setup.js";
-import { answerTenderAsk, giveBriefings, openEarlierProjects, planAccepted, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, openEarlierProjects, planAccepted, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASKS_TABLE_SQL, type TenderAskDeps, tenderAskText, withdrawUnfitAsks } from "./tender-asks.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { registerTenant } from "./tenants.js";
 
@@ -52,6 +52,8 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
   const heard: Array<Record<string, unknown>> = [];
   /** What Pulsar still has without a plan at the hub's own business. Undefined: a Pulsar that doesn't know the call. */
   let unplanned: Array<Record<string, unknown>> | undefined;
+  /** The picks of a chief's business, for matches with among; a chief not here has a Pulsar that doesn't know among. */
+  const picksOf = new Map<string, string[]>();
 
   /** The engine from its start, as after a release. */
   const start = async () => {
@@ -94,6 +96,12 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
       allowed: async () => true,
       pulsar: async (bot, cmd, payload) => {
         const business = bot === sticks.acme?.id ? "acme" : "hub";
+        if (cmd === "api.sticks.tenders.matches" && payload.among !== undefined) {
+          const picks = picksOf.get(bot);
+          if (!picks) throw new Error("no such argument");
+          const among = payload.among as string[];
+          return { kind: payload.kind, fit: among.filter((slug) => picks.includes(slug)).map(T), unfit: among.filter((slug) => !picks.includes(slug)) };
+        }
         if (cmd === "api.sticks.tenders.matches") {
           const done = answers.filter(([b]) => b === business).map(([, slug]) => slug);
           return { matches: (payload.kind === "tender" ? [T("road"), T("fence")] : [T("seed-fund")]).filter((m) => !done.includes(m.slug)) };
@@ -393,5 +401,60 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     expect(await state()).toEqual(["A:null", "B:decline"]);
     await answer("twoA", atA, ownerAtA, "decline");
     expect(await state()).toEqual(["A:decline", "B:decline"]);
+  });
+
+  // Ray 2026-12-28: "Il need the app now as now il get flooded with tenders for one business". When a business's picks
+  // are narrowed or cleared, its open tender asks that no longer fit leave the Asks list by themselves, never an answered
+  // one and never another business's, and they come back if the picks fit them again while they are open.
+  it("narrowed picks take the open asks that no longer fit off, at that business only, and widened ones bring them back", async () => {
+    await registerTenant(handles.sql, { tenant: "pick-a", site: "pick-a.usesticks.com", company: "Pick A", publicKey: publicRaw });
+    await registerTenant(handles.sql, { tenant: "pick-b", site: "pick-b.usesticks.com", company: "Pick B", publicKey: publicRaw });
+    const now = new Date();
+    for (const [key, tenant] of [["pickA", "pick-a"], ["pickB", "pick-b"]] as const) {
+      const userId = await signIn(tenant, `${tenant}.usesticks.com`, `owner@${tenant}.test`);
+      const [space] = (await handles.sql(`SELECT space_id AS "spaceId" FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ spaceId: string }>;
+      sticks[key] = { id: randomUUID(), spaceId: space!.spaceId, userId };
+      await handles.sql(
+        `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "createdAt", "updatedAt") VALUES ($1,$2,$3,'Chief','Chief of Staff','You are Chief.','#3E63DD',$4,$4)`,
+        [sticks[key]!.id, sticks[key]!.spaceId, userId, now],
+      );
+      await ensureStickSetup(handles.sql, sticks[key]!, now, { SANDBOX_PROVIDER: "fake" });
+    }
+    await oldCard("pickA", "hall");
+    await oldCard("pickA", "clean");
+    await oldCard("pickA", "paid");
+    await handles.sql(`UPDATE sticks_tender_asks SET answer = 'accept' WHERE bot_id = $1 AND slug = 'paid'`, [sticks.pickA!.id]);
+    await oldCard("pickB", "clean");
+    const mine = async () => (await cards()).filter((c) => c.startsWith("pick")).sort();
+    const others = await (async () => (await cards()).filter((c) => !c.startsWith("pick")))();
+    const taken = () => withdrawUnfitAsks(deps());
+
+    // A Pulsar that doesn't know among: nothing changes anywhere.
+    expect(await taken()).toEqual({ taken: 0, back: 0 });
+    expect(await mine()).toEqual(["pickA:clean:null", "pickA:hall:null", "pickA:paid:accept", "pickB:clean:null"]);
+
+    // A narrows to halls; B still looks for cleaning. Only A's open cleaning card goes; the accepted one stays.
+    picksOf.set(sticks.pickA!.id, ["hall"]);
+    picksOf.set(sticks.pickB!.id, ["hall", "clean"]);
+    expect(await taken()).toEqual({ taken: 1, back: 0 });
+    expect(await mine()).toEqual(["pickA:hall:null", "pickA:paid:accept", "pickB:clean:null"]);
+    const chat = await rpc<{ messages: Array<{ blocks: Array<{ kind: string; text?: string }> }> }>("pick-a", sticks.pickA!.spaceId, "threads/messages", { botId: sticks.pickA!.id });
+    expect(JSON.stringify(chat.messages)).not.toContain("clean");
+    expect(await taken()).toEqual({ taken: 0, back: 0 });
+    expect((await cards()).filter((c) => !c.startsWith("pick"))).toEqual(others);
+
+    // Cleared, nothing fits: the hall goes too, never the accepted one.
+    picksOf.set(sticks.pickA!.id, []);
+    expect(await taken()).toEqual({ taken: 1, back: 0 });
+    expect(await mine()).toEqual(["pickA:paid:accept", "pickB:clean:null"]);
+
+    // Widened again while both are open: both come back, once, naming the business.
+    picksOf.set(sticks.pickA!.id, ["hall", "clean"]);
+    expect(await taken()).toEqual({ taken: 0, back: 2 });
+    expect(await taken()).toEqual({ taken: 0, back: 0 });
+    expect(await mine()).toEqual(["pickA:clean:null", "pickA:hall:null", "pickA:paid:accept", "pickB:clean:null"]);
+    expect(await handles.sql(`SELECT 1 FROM sticks_tender_unfit`, [])).toEqual([]);
+    expect((await cards()).filter((c) => !c.startsWith("pick"))).toEqual(others);
+    for (const key of ["pickA", "pickB"]) picksOf.delete(sticks[key]!.id);
   });
 });

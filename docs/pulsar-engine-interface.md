@@ -357,19 +357,24 @@ are the owner's own presses in the app, straight to Pulsar. Files go along with 
 own computer, one to a call (`api.rooms.add_work_file {name, data}`, base64, 7 MB each, five at most), and `files` puts the ones that
 came with a job there, in `from-other-businesses/` (`api.rooms.job_files {job, file?}`). Pulsar keeps the files and says which kinds go.
 
-### The weekly briefing
+### The morning briefing
 
-Once a week the chief of staff of each business a platform administrator runs briefs the hub's senior chief of staff, who
-makes one read of them for that person (Ray 2026-12-26: "Yes, weekly"). Core `pulsar/business_briefings.py` keeps the round;
-code here: `weekly-briefing.ts`. The calls take the engine secret or the site's caller key.
+Every morning the chief of staff of each business a platform administrator runs reports to the hub's senior chief of staff,
+who gives that person one morning brief of all of them (Ray 2026-12-28: "Let them not send if senior is there ... Senior
+gives consolidated"). Core `pulsar/business_briefings.py` keeps the round; code here: `weekly-briefing.ts`. The calls take the
+engine secret or the site's caller key.
 
 | Call | Body | Answer |
 |---|---|---|
-| `POST /internal/briefings/ask` | `{site, briefing, user}` | `{status}`: `woken` (that person's chief of staff in this business has a run for it; the same `briefing` again starts nothing), `later`, `nobody` (that person has no chief of staff there). Never the senior chief of staff. |
-| `POST /internal/briefings/read` | `{site, week, user, task}` | `{status}`: `woken` (that person's senior chief of staff has a run for this `week`, once), `later`, `nobody`. |
+| `POST /internal/briefings/when` | `{site, user}` | `{status}`: `due` (that person's senior chief of staff gives its morning brief within 45 minutes), `later`, `nobody` (no senior chief of staff, or its brief is paused). Starts nothing. |
+| `POST /internal/briefings/ask` | `{site, briefing, user, monday}` | `{status}`: `woken` (that person's chief of staff in this business has a quiet run for it; the same `briefing` again starts nothing), `later`, `nobody` (that person has no chief of staff there). Never the senior chief of staff. |
 
 The Sticks use one tool, `weekly_brief` (patch 0118): `hand_in` gives a chief's three lists to Pulsar (`api.briefings.hand_in`);
 `leave_out` and `take_in` are the senior chief's, only while the owner is the one who asked (`api.briefings.choose`).
+
+The engine asks Pulsar as the Stick, with that Stick's own person named and signed: `api.briefings.today` when the senior chief's
+morning brief starts (what came in, and from whom nothing did), and `api.briefings.joined` before a business's chief gives its
+own. `joined: true` skips that one; anything else, no answer included, lets it come.
 
 The chief of staff looks up when the owner is free with `owner_free_time` (patch 0132, code here `owner-time.ts`, agent queue item 782).
 The engine calls `api.my_calendar.days {day, count}` as the Stick, with the owner who asks named and signed; nobody asked, nothing is read.

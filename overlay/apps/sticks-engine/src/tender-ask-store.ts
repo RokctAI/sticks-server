@@ -128,16 +128,17 @@ export function tenderAskStore(deps: Deps) {
      * Starts a run of a Stick, with no card and no wait. `asked`: a person asked for it, or pressed a button that starts
      * it, so it opens what they connected. Without it nobody did, and it opens no mail (mailbox-check.ts callerFor).
      */
-    startStick: async (lead: Lead, prompt: string, asked = false) => {
+    /** `routineId`: the run is one of that scheduled task's. It opens what that task may open and may end without a message. */
+    startStick: async (lead: Lead, prompt: string, asked = false, routineId?: string) => {
       const threadId = await threadOf(prisma, lead.id);
       if (!threadId) return;
       const runId = await prisma.$transaction(async (tx) => {
         const task = await tx.task.create({ data: { spaceId: lead.spaceId, botId: lead.id, threadId, userId: lead.userId, prompt, status: "queued" } });
         const run = await tx.run.create({
-          data: { spaceId: lead.spaceId, botId: lead.id, threadId, taskId: task.id, userId: lead.userId, status: "queued", trigger: "follow_up" },
+          data: { spaceId: lead.spaceId, botId: lead.id, threadId, taskId: task.id, userId: lead.userId, status: "queued", trigger: routineId ? "routine" : "follow_up", routineId },
           select: { id: true },
         });
-        if (!asked) await tx.$executeRawUnsafe(BY_ITSELF_SQL, run.id);
+        if (!asked && !routineId) await tx.$executeRawUnsafe(BY_ITSELF_SQL, run.id);
         return run.id;
       });
       await deps.enqueue(runId);

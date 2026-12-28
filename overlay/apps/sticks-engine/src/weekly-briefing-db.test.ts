@@ -17,8 +17,14 @@ import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
 import { ensureStickAccounts } from "./stick-account-ensure.js";
 import { registerTenant } from "./tenants.js";
+import { BRIEF_NAME, ensureMorningBrief } from "./lead-stick.js";
+import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
+import { routineGates } from "../../../packages/adapters/src/runs/assembly/run-routines.ts";
+import { giveRoutine } from "./given-routines.js";
+import { REVIEW_CRON, REVIEW_NAME, REVIEW_PROMPT } from "./weekly-review.js";
 
-// The weekly briefing (Ray 2026-12-26: "Yes, weekly") on a real Postgres, through the engine's own routes. Hub is the
+// The morning briefing (Ray 2026-12-28: "Let them not send if senior is there") on a real Postgres, through the engine's own
+// routes, gates and notes. Hub is the
 // platform's own business, with the hub team's space and its senior chief of staff beside it; globex is another business of
 // Ray's. A stand-in plays Pulsar, and the Sticks' words are written by hand: no model runs.
 const ORIGIN = "http://127.0.0.1:5173";
@@ -32,7 +38,7 @@ const RAY = "ray@hub.example";
 const site = (tenant: string) => `${tenant}.usesticks.com`;
 const TASK = "Business: Hub\nOn track:\n- Paid\n\nNothing came in from: Globex";
 
-describe("the weekly briefing on a real database", () => {
+describe("the morning briefing on a real database", () => {
   let pg: DisposablePostgres;
   let secrets: string;
   let dataDir: string;
@@ -40,7 +46,11 @@ describe("the weekly briefing on a real database", () => {
   let pulsar: Server;
   let nonce = 0;
   const sticks: Record<string, string> = {};
-  const asked: Array<{ site: string; stick: string; cmd: string; payload: Record<string, unknown> }> = [];
+  const bearers: Record<string, string> = {};
+  /** What Pulsar answers: for which Sticks it says that they report to the senior one, and what came in. */
+  let joined: unknown = {};
+  let today: unknown = {};
+  const asked: Array<{ who: string; site: string; stick: string; cmd: string; payload: Record<string, unknown> }> = [];
 
   const signIn = async (tenant: string, user: string) => {
     const now = Math.floor(Date.now() / 1000);
@@ -74,9 +84,30 @@ describe("the weekly briefing on a real database", () => {
   };
   const ask = (tenant: string, briefing: string, more: Record<string, unknown> = {}, secret?: string) =>
     post("/internal/briefings/ask", { site: site(tenant), briefing, user: RAY, ...more }, secret);
-  const read = (tenant: string, more: Record<string, unknown> = {}, secret?: string) =>
-    post("/internal/briefings/read", { site: site(tenant), week: "2026-12-28", user: RAY, task: TASK, ...more }, secret);
-  const runs = async (name: string) => ((await handles.sql(`SELECT id FROM runs WHERE "botId" = $1 AND trigger = 'follow_up'`, [sticks[name]])) as unknown[]).length;
+  const when = (tenant: string, user = RAY, secret?: string) => post("/internal/briefings/when", { site: site(tenant), user }, secret);
+  const routine = async (name: string, called = BRIEF_NAME) =>
+    ((await handles.sql(`SELECT id, "botId" FROM routines WHERE "botId" = $1 AND name = $2`, [sticks[name], called])) as Array<{ id: string; botId: string }>)[0]!;
+  /** Whether a Stick's own morning brief comes when it is due. */
+  const comes = async (name: string) => {
+    const mine = await routine(name);
+    for (const gate of routineGates) if (!(await gate(mine as never, new Date()))) return false;
+    return true;
+  };
+  /** The notes that a scheduled task starts with. */
+  const notes = async (name: string, called = BRIEF_NAME) => {
+    const { id } = await routine(name, called);
+    const [t] = (await handles.sql(`SELECT id, "spaceId", "userId" FROM threads WHERE "botId" = $1`, [sticks[name]])) as Array<{ id: string; spaceId: string; userId: string }>;
+    const [task] = (await handles.sql(`INSERT INTO tasks (id, "spaceId", "botId", "threadId", "userId", prompt, status, "createdAt", "updatedAt") VALUES (gen_random_uuid(), $1, $2, $3, $4, 'x', 'completed', now(), now()) RETURNING id`, [t!.spaceId, sticks[name], t!.id, t!.userId])) as Array<{ id: string }>;
+    const [run] = (await handles.sql(
+      `INSERT INTO runs (id, "spaceId", "botId", "threadId", "taskId", "userId", status, trigger, "routineId", "createdAt", "updatedAt") VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'completed', 'routine', $6, now(), now()) RETURNING id`,
+      [t!.spaceId, sticks[name], t!.id, task!.id, t!.userId, id],
+    )) as Array<{ id: string }>;
+    const run0 = { runId: run!.id, botId: sticks[name]!, threadId: t!.id, spaceId: t!.spaceId, userId: t!.userId, trigger: "routine", prompt: "x", model: { id: "none", provider: "none" }, tools: [] };
+    const said = await Promise.all(sticksRunNotes.map((n) => Promise.resolve(n(run0 as never)).catch(() => undefined)));
+    return said.filter((n): n is string => typeof n === "string" && /reports|senior chief/.test(n)).join("\n");
+  };
+  /** The runs that a chief got for a report: in the name of its own morning brief, so they open what that brief may open. */
+  const runs = async (name: string) => ((await handles.sql(`SELECT r.id FROM runs r JOIN routines o ON o.id = r."routineId" AND o.name = '${BRIEF_NAME}' WHERE r."botId" = $1 AND r.trigger = 'routine'`, [sticks[name]])) as unknown[]).length;
   const tool = async (name: string, args: Record<string, unknown>) => {
     const [thread] = (await handles.sql(`SELECT id FROM threads WHERE "botId" = $1`, [sticks[name]])) as Array<{ id: string }>;
     return post("/internal/stick-tools/call", { stick_id: sticks[name], thread_id: thread!.id, tool: "weekly_brief", args });
@@ -92,8 +123,8 @@ describe("the weekly briefing on a real database", () => {
         let out: unknown = { ok: false, reason: "not_found" };
         if (req.url === "/sticks/account") out = { ok: true, user: `${body.stick}@sticks.local`, token: `stk_${body.stick}` };
         else if (body.cmd?.startsWith("api.briefings.")) {
-          asked.push({ site: String(req.headers["x-sticks-site"] ?? req.headers.host), stick: String(req.headers.authorization).replace("token stk_", ""), cmd: body.cmd, payload: body.payload ?? {} });
-          out = { message: { briefing: body.payload?.briefing, lines: 1 } };
+          asked.push({ who: String(req.headers["x-requested-by"] ?? ""), site: String(req.headers["x-sticks-site"] ?? req.headers.host), stick: String(req.headers.authorization).replace("token stk_", ""), cmd: body.cmd, payload: body.payload ?? {} });
+          out = { message: body.cmd.endsWith("joined") ? joined : body.cmd.endsWith("today") ? today : { briefing: body.payload?.briefing, lines: 1 } };
         }
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify(out));
@@ -120,6 +151,7 @@ describe("the weekly briefing on a real database", () => {
       await setTenantPulsar(handles.sql, tenant, pulsarUrl);
     }
     const [atHub, atGlobex, someone] = [await signIn("hub", "Administrator"), await signIn("globex", RAY), await signIn("initech", "gia@initech.co")];
+    Object.assign(bearers, { hub: atHub.bearer, globex: atGlobex.bearer, initech: someone.bearer });
     const [org] = (await handles.sql(`SELECT org_id FROM sticks_tenants WHERE tenant = 'hub'`)) as Array<{ org_id: string }>;
     const senior = await ensureSeniorChiefOfStaff(handles.sql, await ensureHubTeamSpace(handles.sql, org!.org_id, atHub.userId), atHub.userId);
     sticks.senior = senior.id;
@@ -140,6 +172,7 @@ describe("the weekly briefing on a real database", () => {
       });
       expect(res.status, await res.text()).toBe(200);
     }
+    await ensureMorningBrief(handles.sql, "Africa/Johannesburg", async () => undefined);
   }, 900_000);
 
   afterAll(async () => {
@@ -153,10 +186,10 @@ describe("the weekly briefing on a real database", () => {
 
   it("is only for Pulsar, about a business it knows", async () => {
     expect((await ask("hub", "b1", {}, "someone-else")).status).toBe(401);
-    expect((await read("hub", {}, "someone-else")).status).toBe(401);
+    expect((await when("hub", RAY, "someone-else")).status).toBe(401);
     expect((await ask("nobody", "b1")).status).toBe(404);
     expect((await ask("hub", "")).status).toBe(400);
-    expect((await read("hub", { task: "" })).status).toBe(400);
+    expect((await when("hub", " ")).status).toBe(400);
   }, 60_000);
 
   it("asks each business's own chief of staff once, never the senior one, and nobody in a business of somebody else", async () => {
@@ -168,20 +201,64 @@ describe("the weekly briefing on a real database", () => {
   it("a chief hands its lists in with its tool; no other Stick does", async () => {
     const r = await tool("globexchief", { do: "hand_in", briefing: "b2", attention: ["Two lessons have no teacher yet"] });
     expect(r, JSON.stringify(r.body)).toMatchObject({ status: 200, body: { result: { handed_in: true } } });
-    expect(asked.at(-1)).toEqual({ site: site("globex"), stick: sticks.globexchief, cmd: "api.briefings.hand_in", payload: { briefing: "b2", on_track: [], attention: ["Two lessons have no teacher yet"], needs_owner: [] } });
+    expect(asked.at(-1)).toMatchObject({ site: site("globex"), stick: sticks.globexchief, cmd: "api.briefings.hand_in", payload: { briefing: "b2", on_track: [], attention: ["Two lessons have no teacher yet"], needs_owner: [] } });
     for (const name of ["bookkeeper", "senior"]) expect((await tool(name, { do: "hand_in", briefing: "b2", attention: ["x"] })).status).toBe(403);
     // Nobody asked for it in this run, so the senior chief changes nothing either.
     expect((await tool("senior", { do: "leave_out", business: "Globex" })).status).toBe(403);
-    expect(asked).toHaveLength(1);
+    expect(asked.filter((a) => !/joined|today/.test(a.cmd))).toHaveLength(1);
   }, 60_000);
 
-  it("the senior chief of staff makes the read once a week, for its own owner", async () => {
-    expect(await read("hub", { user: "gia@initech.co" })).toEqual({ status: 200, body: { status: "nobody" } });
-    expect(await read("globex")).toEqual({ status: 200, body: { status: "nobody" } });
-    expect(await Promise.all([read("hub"), read("hub")])).toEqual(Array(2).fill({ status: 200, body: { status: "woken" } }));
-    expect(await runs("senior")).toBe(1);
-    await read("hub", { week: "2027-01-04" });
-    expect(await runs("senior")).toBe(2);
-    expect([await runs("hubchief"), await runs("globexchief")]).toEqual([1, 1]);
+  it("says when the senior chief of staff's own brief is near, to nobody about somebody else", async () => {
+    const at = (minutes: number) => handles.sql(`UPDATE routines SET "nextRunAt" = now() + $2 * interval '1 minute' WHERE "botId" = $1 AND name = $3`, [sticks.senior, minutes, BRIEF_NAME]);
+    await at(30);
+    expect(await when("hub")).toEqual({ status: 200, body: { status: "due" } });
+    expect([(await when("hub", "gia@initech.co")).body, (await when("globex")).body]).toEqual([{ status: "nobody" }, { status: "nobody" }]);
+    await at(90);
+    expect((await when("hub")).body).toEqual({ status: "later" });
+    await handles.sql(`UPDATE routines SET active = false WHERE "botId" = $1`, [sticks.senior]);
+    expect((await when("hub")).body).toEqual({ status: "nobody" });
+    await handles.sql(`UPDATE routines SET active = true WHERE "botId" = $1`, [sticks.senior]);
+  }, 60_000);
+
+  it("a chief gives no brief of its own only while Pulsar says that it reports to the senior one", async () => {
+    joined = { joined: true };
+    expect([await comes("globexchief"), await comes("senior")]).toEqual([false, true]);
+    expect(asked.at(-1)).toMatchObject({ who: RAY, site: site("globex"), stick: sticks.globexchief, cmd: "api.briefings.joined" });
+    joined = { joined: false };
+    expect(await comes("theirchief")).toBe(true); // an owner without a senior chief of staff
+    expect(asked.at(-1)).toMatchObject({ who: "gia@initech.co", site: site("initech"), stick: sticks.theirchief });
+    joined = {}; // a Pulsar that doesn't know the call, or didn't answer
+    expect(await comes("hubchief")).toBe(true);
+    joined = { joined: true };
+    expect(await comes("hubchief")).toBe(false);
+  }, 60_000);
+
+  it("the phone waits for the senior chief's brief alone", async () => {
+    const brief = async (tenant: string) => {
+      const res = await handles.app.request("/internal/phone-notes", { headers: { authorization: `Bearer ${bearers[tenant]}` } });
+      return ((await res.json()) as { brief: { stick: string } | null }).brief?.stick ?? null;
+    };
+    expect([await brief("hub"), await brief("globex"), await brief("initech")]).toEqual([sticks.senior, null, sticks.theirchief]);
+  }, 60_000);
+
+  it("the senior chief's own brief holds the reports, and nobody else's does", async () => {
+    today = { day: "2026-12-28", monday: false, businesses: 2, task: TASK };
+    const note = await notes("senior");
+    expect(note).toContain(TASK);
+    expect(asked.at(-1)).toMatchObject({ who: RAY, site: site("hub"), stick: sticks.senior, cmd: "api.briefings.today" });
+    expect([await notes("theirchief"), await notes("globexchief")]).toEqual(["", ""]);
+    today = { day: "2026-12-28", monday: false, businesses: 0, task: "" };
+    expect(await notes("senior")).toBe("");
+    today = {};
+    expect(await notes("senior")).toContain("could not be read just now");
+  }, 60_000);
+
+  it("a chief that reports leaves the note to its owner out of the weekly review", async () => {
+    for (const name of ["globexchief", "theirchief"]) {
+      const [lead] = (await handles.sql(`SELECT id, "spaceId", "userId" FROM bots WHERE id = $1`, [sticks[name]])) as Array<{ id: string; spaceId: string; userId: string }>;
+      await giveRoutine(handles.sql, lead!, { name: REVIEW_NAME, prompt: REVIEW_PROMPT, cron: REVIEW_CRON, timezone: "Africa/Johannesburg", notify: true, leads: false }, async () => undefined, new Date());
+    }
+    expect(await notes("globexchief", REVIEW_NAME)).toContain("leave step 4 of this review out");
+    expect(await notes("theirchief", REVIEW_NAME)).toBe("");
   }, 60_000);
 });
