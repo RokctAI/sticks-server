@@ -227,6 +227,12 @@ describe("a Stick's plan reaches the project of a tender its owner accepted", ()
     expect(await store.say(acme.tenant.orgId, { csd_number: "MAAA0123456", cellphone: "082 1" })).toEqual({ csd_number: "MAAA0123456", cellphone: "082 1" });
     expect(await store.say(acme.tenant.orgId, { cellphone: "" })).toEqual({ csd_number: "MAAA0123456" });
     expect(await store.facts(globex.tenant.orgId)).toEqual({});
+    // References and people stand beside those facts; what is said again takes the place of the old list.
+    await store.sayWork(acme.tenant.orgId, { references: [{ client: "Vhembe District" }], people: [{ name: "Sipho" }] });
+    expect(await store.sayWork(acme.tenant.orgId, { people: [{ name: "Naledi" }] })).toEqual({ references: [{ client: "Vhembe District" }], people: [{ name: "Naledi" }] });
+    expect((await store.say(acme.tenant.orgId, { cellphone: "082 1" }))).toMatchObject({ csd_number: "MAAA0123456", cellphone: "082 1" });
+    expect(await store.work(acme.tenant.orgId)).toMatchObject({ people: [{ name: "Naledi" }] });
+    expect(await store.work(globex.tenant.orgId)).toEqual({});
   });
 
   it("what the owner wrote counts for the forms; what anybody else, the Stick or another business wrote doesn't (tender-said.ts)", async () => {

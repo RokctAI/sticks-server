@@ -100,6 +100,12 @@ export function world(files: Record<string, Uint8Array | Error> = { [URL_BID]: b
       kept.set(`facts/${o}`, all);
       return all;
     },
+    work: async (o) => ((kept.get(`facts/${o}`) as { work?: object }) ?? {}).work ?? {},
+    sayWork: async (o, work) => {
+      const all = { ...(await store.work(o)), ...work };
+      await store.say(o, { work: all } as object);
+      return all;
+    },
   };
   const tools = tenderTools({
     reader: tenderReader({

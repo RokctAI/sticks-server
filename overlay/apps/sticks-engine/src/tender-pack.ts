@@ -11,11 +11,12 @@ import { FormPdf, jpegSize, MARGIN, printable, WIDTH } from "./form-pdf.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { pageOf, type Job, type Reader, type TenderDoc } from "./tender-files.js";
 import { boxTexts, FACT_FIELDS, labelOf, FIELD_WORDS, fillPage, handWork, plain, type FactField, type Facts, type FormAt, type Written } from "./tender-forms.js";
+import { asksFor, pointsIn, provenBy, scoreOf, type PaperText, type Work } from "./tender-marks.js";
 import { BID_FACTS_TABLE_SQL, TENDER_PACKS_TABLE_SQL } from "./tender-pack-table.js";
 
-export const CHECK_KINDS = ["paper", "form", "price", "briefing", "grading", "closing", "hand_in", "rule"] as const;
+export const CHECK_KINDS = ["paper", "form", "price", "briefing", "grading", "closing", "hand_in", "rule", "score", "minimum"] as const;
 export type CheckKind = (typeof CHECK_KINDS)[number];
-export type CheckItem = { need: string; must: boolean; kind: CheckKind; file: string; page?: number; words: string; seen?: true };
+export type CheckItem = { need: string; must: boolean; kind: CheckKind; file: string; page?: number; words: string; seen?: true; points?: number; expect?: number; why?: string };
 export const MOST_ITEMS = 80;
 
 export class PackError extends Error {}
@@ -49,6 +50,13 @@ export function checkedItems(raw: unknown, docs: TenderDoc[]): { kept: CheckItem
         const code = kind === "form" ? /\b[SM]BD ?0?(\d{1,2}(\.\d)?)/i.exec(need)?.[1] : undefined;
         if (at.found === "no" && code && docs.some((d) => d.forms.some((f) => f.form.endsWith(` ${code}`)))) forms.push(need);
         else if (at.found === "no") no("Those words don't stand in that file. Copy one sentence exactly as tenders_read gave it. If the documents don't ask for it, leave it out.");
+        else if (kind === "score" || kind === "minimum") {
+          const points = pointsIn(one.points, words);
+          const expect = one.expect === undefined || one.expect === null || one.expect === "" ? undefined : Number(one.expect);
+          if (points === undefined) no("points is the number of points as it stands in those words. Copy the words with the number in them.");
+          else if (expect !== undefined && !(expect >= 0 && expect <= points)) no(`expect is your guess of what this bid gets, from 0 to ${points}`);
+          else kept.push({ need, must: true, kind, file: doc.id, ...(at.page ? { page: at.page } : {}), words, ...(at.found === "seen" ? { seen: true as const } : {}), points, ...(kind === "score" && expect !== undefined ? { expect, why: line(one.why, 200) } : {}) });
+        }
         else kept.push({ need, must: one.must !== false && one.must !== "false", kind, file: doc.id, ...(at.page ? { page: at.page } : {}), words, ...(at.found === "seen" ? { seen: true as const } : {}) });
       }
     }
@@ -92,6 +100,15 @@ export function packStore(query: SqlQuery) {
       const all = { ...(await this.facts(org)), ...facts };
       for (const key of FACT_FIELDS) if (!all[key]) delete all[key];
       await query(`INSERT INTO sticks_bid_facts (org_id, facts) VALUES ($1, $2::jsonb) ON CONFLICT (org_id) DO UPDATE SET facts = EXCLUDED.facts, updated_at = now()`, [org, JSON.stringify(all)]);
+      return all;
+    },
+    /** The business's references and people, kept with those facts. */
+    async work(org: string): Promise<Work> {
+      return ((await this.facts(org)) as { work?: Work }).work ?? {};
+    },
+    async sayWork(org: string, work: Work): Promise<Work> {
+      const all = { ...(await this.work(org)), ...work };
+      await this.say(org, { work: all } as Facts);
       return all;
     },
   };
@@ -207,6 +224,8 @@ export type PackInput = {
   paper: (key: string) => Promise<{ name: string; data: Uint8Array } | undefined>;
   /** The owner said that typed forms are fine, though the tender speaks of ink. */
   typed: boolean;
+  /** References and people, as the owner told them. */
+  work?: Work;
   today: string;
 };
 export type PackFile = { name: string; bytes: Uint8Array };
@@ -256,6 +275,8 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
   // The papers: what the business keeps goes in, and what is missing or out of date is said.
   const have = new Map(input.papers.map((p) => [p.key, p]));
   const asked = new Set(checklist.map(paperFor).filter((k): k is string => Boolean(k)));
+  // Text of each paper that could be read, to see which of the facts it shows. A scan has none.
+  const texts: PaperText[] = [];
   const inside: { label: string; name: string; pages: { width: number; height: number; picture: Uint8Array }[] }[] = [];
   const beside = new Map<string, string>();
   let paperPages = MOST_PAPER_PAGES;
@@ -279,9 +300,27 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
       continue;
     }
     paperPages -= read.sheets.length;
+    texts.push({ paper: p, text: read.sheets.map((s) => boxTexts(s.sheet)).join("\n") });
     inside.push({ label: p.label, name: got.name, pages: read.sheets.map((s) => ({ width: s.sheet.width, height: s.sheet.height, picture: s.picture })) });
     if (read.pages > read.sheets.length) beside.set(key, `only its first ${read.sheets.length} of ${read.pages} pages fit in here; add the rest`);
   }
+  // A paper this tender doesn't ask for can still show that a fact is right.
+  for (const p of input.papers) {
+    if (!p.held || !p.file || asked.has(p.key)) continue;
+    const got = await input.paper(p.key).catch(() => undefined);
+    const read = got && !jpegSize(got.data) ? await reader.own(who.stick, who.job, got.data, 4).catch(() => undefined) : undefined;
+    if (read?.sheets.length) texts.push({ paper: p, text: read.sheets.map((s) => boxTexts(s.sheet)).join("\n") });
+  }
+  const readable = texts.filter((t) => plain(t.text).length > 20);
+  const proven = provenBy(facts.facts, readable);
+  const proof = (field: string): string => {
+    const by = proven[field as FactField];
+    return by === undefined ? "" : by ? `. Proven by: ${by}` : ". Not proven by a paper you keep here";
+  };
+  const score = scoreOf(checklist);
+  const wants = asksFor(checklist);
+  const references = input.work?.references ?? [];
+  const people = input.work?.people ?? [];
   const state = (item: CheckItem): string => {
     const key = paperFor(item);
     const p = key ? have.get(key) : undefined;
@@ -298,6 +337,8 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
   };
   const papers = checklist.filter((i) => paperFor(i) || i.kind === "paper").map((i) => ({ need: i.need, must: i.must, where: cite(i), state: onForms(i) ?? state(i) }));
 
+  const ready = (p: { state: string }) => p.state.startsWith("in this pack") || p.state.startsWith("written on");
+
   // What only the person does, form by form, read from the form's own words.
   const yours = [...forms.map((f) => ({ ...f, words: [...f.form.pages.map((p) => f.doc.texts.get(p) ?? ""), ...pages.filter((p) => p.form === f.form).map((p) => p.words)].join("\n"), at: cite({ file: f.doc.id }) + `, page ${f.form.pages.join(", ")}` })), ...wordOnly.map((w) => ({ ...w, words: "", at: `${cite({ file: w.doc.id })}, a Word file: open it and fill it in` }))].map((f) => ({
     form: `${f.form.form} ${f.form.what}`,
@@ -305,10 +346,10 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     does: f.words ? handWork(f.words) : ["fill it in", "sign it, with the date"],
   }));
   const writtenDown = pages.flatMap((p) => p.written.map((w) => ({ where: `${p.form.form}, ${cite({ file: p.doc.id, page: p.page })}`, field: w.field, value: w.value })));
-  const shown = new Map<string, { where: string; what: string; value: string; from: string }>();
+  const shown = new Map<string, { where: string; what: string; value: string; from: string; field: string }>();
   for (const w of writtenDown) {
     const value = w.field === "telephone" ? (facts.facts.telephone ?? w.value) : w.field === "csd_number" ? (facts.facts.csd_number ?? w.value) : w.value;
-    shown.set(`${w.where}\0${w.field}`, { where: w.where, what: FIELD_WORDS[w.field], value, from: w.field === "bid_number" ? "the tender" : facts.from[w.field] === "owner" ? "you said so in the chat" : "your business's record" });
+    shown.set(`${w.where}\0${w.field}`, { where: w.where, what: FIELD_WORDS[w.field], value, from: w.field === "bid_number" ? "the tender" : facts.from[w.field] === "owner" ? "you said so in the chat" : "your business's record", field: w.field });
   }
 
   const cover = (part?: string): FormPdf => {
@@ -339,7 +380,7 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     for (const i of checklist.filter((c) => ["price", "briefing", "hand_in", "form"].includes(c.kind) && !yours.some((y) => formNamed(c) && plain(y.form).startsWith(plain(formNamed(c)))))) pdf.para([{ text: `${print(i.need)} `, bold: true }, `(${cite(i)}): "${print(i.words).slice(0, 220)}"`], 20, `${++n}.`, 4);
     for (const w of whole) pdf.para([{ text: `${w.what} `, bold: true }, `(${cite(w)}): "${print(w.words).slice(0, 220)}"`], 20, `${++n}.`, 4);
     if (!yours.length) pdf.para(["The tender's standard forms were not found in its files. Look in the documents yourself."]);
-    head("Papers it asks for");
+    head(papers.length ? `Papers it asks for: ${papers.filter(ready).length} of ${papers.length} ready` : "Papers it asks for");
     if (papers.length) pdf.table([WIDTH * 0.46, WIDTH * 0.2, WIDTH * 0.34], [["Paper", "Asked for in", "Where it is"], ...papers.map((p) => [print(p.need) + (p.must ? "" : " (if it applies)"), p.where, print(p.state)])]);
     else pdf.para(["No papers are on the checklist."]);
     pdf.y += 8;
@@ -348,10 +389,25 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
       head("Dates and rules");
       for (const i of rules) pdf.para([{ text: `${print(i.need)} `, bold: true }, `(${cite(i)}): "${print(i.words).slice(0, 260)}"`], 14, "\u2022", 4);
     }
+    if (score) {
+      head("What the buyer gives points for");
+      pdf.para(["The points are the buyer's. What this bid may get is a guess by your Stick, not the buyer's score: change it where you know better."], 0, "", 6);
+      pdf.table([WIDTH * 0.32, WIDTH * 0.17, WIDTH * 0.1, WIDTH * 0.1, WIDTH * 0.31], [["What", "Stands in", "Points", "Guess", "Why"], ...score.lines.map((l) => [print(l.need), cite(l.where), String(l.points), l.expect === undefined ? "?" : String(l.expect), print(l.why)]), ["Together", "", String(score.points), score.guessed ? String(score.expect) : "?", score.minimum ? `The buyer wants at least ${score.minimum}.` : ""]]);
+      pdf.y += 6;
+      if (score.below) pdf.para([{ text: `By this guess the bid stays below the ${score.minimum} it needs, and then its price isn't looked at. `, bold: true }, "Look at the lines with the most points first."], 0, "", 8);
+    }
+    if (references.length || people.length) {
+      head("References and people");
+      pdf.para(["As you told them. Where the buyer has a page of its own for this, copy them onto it, and check that each person agreed to be named."], 0, "", 6);
+      if (references.length) pdf.table([WIDTH * 0.24, WIDTH * 0.3, WIDTH * 0.1, WIDTH * 0.14, WIDTH * 0.22], [["Client", "Work", "Year", "Worth", "Who to call"], ...references.map((r) => [r.client, r.work, r.year, r.worth, r.contact].map((v) => print(v ?? "")))]);
+      if (references.length && people.length) pdf.y += 8;
+      if (people.length) pdf.table([WIDTH * 0.3, WIDTH * 0.3, WIDTH * 0.4], [["Name", "Does", "Experience"], ...people.map((r) => [r.name, r.role, r.experience].map((v) => print(v ?? "")))]);
+      pdf.y += 8;
+    }
     const values = [...shown.values()];
     if (values.length) {
       head(write ? "What was filled in for you: check each one" : "What to write where");
-      pdf.table([WIDTH * 0.3, WIDTH * 0.24, WIDTH * 0.28, WIDTH * 0.18], [["Form", "Line", "Words", "From"], ...values.map((v) => [v.where, v.what, print(v.value), v.from])]);
+      pdf.table([WIDTH * 0.24, WIDTH * 0.22, WIDTH * 0.27, WIDTH * 0.27], [["Form", "Line", "Words", "From"], ...values.map((v) => [v.where, v.what, print(v.value), print(v.from + proof(v.field))])]);
       pdf.y += 8;
     }
     if (open.size) {
@@ -409,8 +465,12 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
       person_does: yours.map((y) => ({ form: y.form, does: y.does })),
       ...(whole.length ? { whole_document: whole.map((w) => `${w.what} (${cite(w)})`) } : {}),
       ...(checklist.some(isDate) ? { tell_the_owner: checklist.filter(isDate).slice(0, 6).map((c) => `${c.need} (${cite(c)}): "${c.words.slice(0, 200)}"`) } : {}),
-      missing: papers.filter((p) => !p.state.startsWith("in this pack") && !p.state.startsWith("written on")).map((p) => ({ paper: p.need, state: p.state, must: p.must })),
+      missing: papers.filter((p) => !ready(p)).map((p) => ({ paper: p.need, state: p.state, must: p.must })),
       left_open: [...open.keys()].map((f) => FIELD_WORDS[f]),
+      ...(wants.references && !references.length ? { ask_references: "The buyer looks at earlier jobs, and none are known. Ask the owner for them once: the client, the work, the year, what it was worth and who to call. Give them back as references." } : {}),
+      ...(wants.people && !people.length ? { ask_people: "The buyer looks at who does the work, and nobody is known. Ask the owner once for each person's name, role and experience. Give them back as people." } : {}),
+      ...(Object.values(proven).includes("") ? { no_paper_shows: Object.entries(proven).filter(([, by]) => !by).map(([f]) => FIELD_WORDS[f as FactField]) } : {}),
+      ...(score ? { points: { buyer: score.points, ...(score.minimum ? { at_least: score.minimum } : {}), ...(score.guessed ? { your_guess: score.expect } : {}), ...(score.guessed < score.lines.length ? { no_guess_for: score.lines.filter((l) => l.expect === undefined).map((l) => l.need) } : {}), ...(score.below ? { below: "By your guess it stays below what the buyer wants. Tell the owner, and which lines have the most points to win." } : {}) } } : {}),
       ...(docs.some((d) => d.problem) ? { not_read: docs.filter((d) => d.problem).map((d) => `${d.id} ${d.title}`) } : {}),
     },
   };

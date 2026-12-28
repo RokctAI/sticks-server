@@ -3,6 +3,7 @@
 // whether the person who asks runs the business; the engine opens the files and makes the pack.
 import { ANSWER_WITHIN_MS, readTender, type Job, type ListedFile, type Reader } from "./tender-files.js";
 import { FACT_FIELDS, FIELD_WORDS, plain, type FactField } from "./tender-forms.js";
+import { PERSON_FIELDS, REFERENCE_FIELDS, toldRows } from "./tender-marks.js";
 import { CHECK_KINDS, checkedItems, joinFacts, makePack, PackError, saidFacts, toldIn, type HeldPaper, type PackAnswer, type PackStore } from "./tender-pack.js";
 
 export type TenderCall = { stick: string; org: string; job: Job; requestedBy?: string };
@@ -76,6 +77,7 @@ export function tenderTools(deps: TenderToolDeps) {
             ...(byItself.length ? { no_line_needed: byItself } : {}),
             ...(forms.length ? { forms_in_the_files: forms.slice(0, 30), forms_note: "The pack takes these in by itself." } : {}),
             ...(known ? { already_known: FACT_FIELDS.filter((f) => known[f]).map((f) => FIELD_WORDS[f]), already_known_note: "These are in the business's record, and the pack writes them on the forms. Never ask the owner for them." } : {}),
+            ...(about("score") ? {} : { points: "If the documents give points for things like experience, staff or method, add each as kind score with its points, and the lowest score they accept as kind minimum. If they don't, go on." }),
             ...(not.length ? { look_once_more: `Nothing on the list says anything about: ${not.join(", ").replace("hand_in", "how to hand in")}. If the documents do, add it; if they don't, tell the owner so.` } : {}),
             ...(opening.length ? { still_opening: opening } : {}),
             next: "When the list holds what the documents ask for: call tenders_plan once if you haven't, then tenders_pack, before you write to the owner. The pack takes the business's facts from its records and says what is left to ask.",
@@ -96,7 +98,8 @@ export function tenderTools(deps: TenderToolDeps) {
         if (!business.facts) return no(typeof business.message === "string" && business.message ? business.message : "The business's own details could not be read. Try again in a minute. Nothing was made.");
         // A fact that nobody wrote is left out before anything else is done with it: a model can make one up.
         const given = obj(args.facts);
-        const told = Object.keys(given).some((k) => given[k]) ? await deps.heard(call) : [];
+        const rows = args.references !== undefined || args.people !== undefined;
+        const told = rows || Object.keys(given).some((k) => given[k]) ? await deps.heard(call) : [];
         const record = obj(business.facts);
         const notTold: string[] = [];
         for (const key of Object.keys(given)) {
@@ -107,6 +110,11 @@ export function tenderTools(deps: TenderToolDeps) {
         }
         const said = saidFacts(given);
         const owner = Object.keys(said).length ? await deps.store.say(call.org, said) : await deps.store.facts(call.org);
+        // Earlier jobs and people count under the same rule: only what the owner wrote.
+        const jobs = toldRows(args.references, REFERENCE_FIELDS, told);
+        const team = toldRows(args.people, PERSON_FIELDS, told);
+        notTold.push(...(jobs?.dropped ?? []), ...(team?.dropped ?? []));
+        const work = jobs?.rows.length || team?.rows.length ? await deps.store.sayWork(call.org, { ...(jobs?.rows.length ? { references: jobs.rows } : {}), ...(team?.rows.length ? { people: team.rows } : {}) }) : await deps.store.work(call.org);
         const checklist = await deps.store.checklist(call.org, t.kind, t.slug);
         if (!checklist.length) return no("There is no checklist yet: read the documents with tenders_read and hand it in with tenders_checklist first. Nothing was made.");
         const { docs, opening } = await deps.reader.open(call.stick, call.job, t.files, ANSWER_WITHIN_MS / 2);
@@ -124,16 +132,16 @@ export function tenderTools(deps: TenderToolDeps) {
         const tender = `${call.org}/${t.kind}/${t.slug}`;
         const typed = yes(args.typed) && toldInk.has(tender);
         const today = deps.today();
-        const key = JSON.stringify([call.org, call.stick, call.requestedBy ?? "", t.kind, t.slug, typed, today, facts.facts, checklist, held, docs.map((d) => [d.id, d.problem ?? ""])]);
-        let work = making.get(key);
-        if (!work) {
-          work = makePack(deps.reader, call, { tender: t.facts, docs, checklist, facts, papers: held, paper, typed, today });
-          making.set(key, work);
+        const key = JSON.stringify([call.org, call.stick, call.requestedBy ?? "", t.kind, t.slug, typed, today, facts.facts, work, checklist, held, docs.map((d) => [d.id, d.problem ?? ""])]);
+        let pack = making.get(key);
+        if (!pack) {
+          pack = makePack(deps.reader, call, { tender: t.facts, docs, checklist, facts, papers: held, paper, typed, work, today });
+          making.set(key, pack);
           const forget = () => setTimeout(() => making.delete(key), 5 * 60_000).unref();
-          work.then(forget, () => making.delete(key));
+          pack.then(forget, () => making.delete(key));
         }
         let timer: NodeJS.Timeout | undefined;
-        const made = await Promise.race([work, new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ANSWER_WITHIN_MS / 2)))]);
+        const made = await Promise.race([pack, new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), ANSWER_WITHIN_MS / 2)))]);
         clearTimeout(timer);
         if (!made) return { status: 200, body: { making: true, note: "The pack is being made. Call tenders_pack again in a moment, with the same words." } };
         if (made.said.by_hand) toldInk.add(tender);

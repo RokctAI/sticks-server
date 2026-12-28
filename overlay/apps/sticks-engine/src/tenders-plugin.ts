@@ -60,7 +60,7 @@ export function tendersPluginDocument(engineUrl: string): unknown {
         post: {
           operationId: "tenders_checklist",
           summary:
-            "Hand in the checklist of what an accepted tender asks for, from its documents: papers, forms, prices, briefing, gradings, closing time, how to hand in, rules that put a bid out. Give for each the file and page it stands on and its exact words there; a line whose words don't stand there is given back. Call again to add or change lines.",
+            "Hand in the checklist of what an accepted tender asks for, from its documents: papers, forms, prices, briefing, gradings, closing time, how to hand in, rules that put a bid out, and what the buyer gives points for. Give for each the file and page it stands on and its exact words there; a line whose words don't stand there is given back. Call again to add or change lines.",
           requestBody: {
             required: true,
             content: {
@@ -84,6 +84,9 @@ export function tendersPluginDocument(engineUrl: string): unknown {
                           file: { type: "string", description: "The file's number from tenders_read" },
                           page: { type: "integer", description: "The page it stands on; leave out for a Word or Excel file" },
                           words: { type: "string", description: "The document's own words, copied exactly, one sentence at most" },
+                          points: { type: "number", description: "For kind score: the most points the buyer gives for it. For kind minimum: the lowest score it accepts. The number must stand in words" },
+                          expect: { type: "number", description: "For kind score: your honest guess of the points this business gets, from what you know of it. Leave out when you can't tell" },
+                          why: { type: "string", description: "For expect: what that guess rests on, in a few words" },
                         },
                       },
                     },
@@ -115,6 +118,16 @@ export function tendersPluginDocument(engineUrl: string): unknown {
                       type: "object",
                       description: "Only what the owner told you in the chat for the forms, never a guess. It is kept for the next bid.",
                       properties: Object.fromEntries(FACT_FIELDS.map((f) => [f, { type: "string", description: FIELD_WORDS[f] }])),
+                    },
+                    references: {
+                      type: "array",
+                      description: "Earlier jobs, only as the owner wrote them in the chat, never a guess. The whole list each time; it is kept for the next bid.",
+                      items: { type: "object", properties: { client: { type: "string" }, work: { type: "string" }, year: { type: "string" }, worth: { type: "string" }, contact: { type: "string", description: "Who to call, with the number" } } },
+                    },
+                    people: {
+                      type: "array",
+                      description: "Who does the work, only as the owner wrote it in the chat, never a guess. The whole list each time; it is kept for the next bid.",
+                      items: { type: "object", properties: { name: { type: "string" }, role: { type: "string" }, experience: { type: "string" } } },
                     },
                     typed: { type: "boolean", description: "true only when the owner said that typed forms are fine, though the tender asks for ink or handwriting" },
                   },
