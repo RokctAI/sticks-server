@@ -94,6 +94,7 @@ import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { lentGithub, type Lent as LentGithub } from "./github-lent.js";
 import { connectLink, disconnectOwner, githubOwners, ownersLink } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
@@ -325,6 +326,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       : owner.prisma.$queryRawUnsafe<T>(text, ...values);
   // Set once Pulsar is linked (the plugin tools block below); the hidden-tools route uses it.
   let appGateway: ((stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>) | undefined;
+  /** The GitHub repositories this person's other businesses lend the Stick's business, by the name Pulsar knows them by. */
+  const lentFor = async (stick: string, name: string | undefined): Promise<LentGithub[]> =>
+    name ? lentGithub(sql, stick, await appGateway?.(stick, name).catch(() => undefined)) : [];
   const sandbox = helperSandboxFromEnv(env);
   // Local tool servers would run outside every Stick's allowed websites: kept off while the lists are on (queue item 84).
   limitToolServers(env);
@@ -3527,7 +3531,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (githubConfig && approved.has(GITHUB_PLUGIN_NAME) && has(GITHUB_PLUGIN_NAME)) {
             const [at] = (await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as Array<{ org: string }>;
             // `ready`: whether this person may connect it, as /internal/github/install-link checks again.
-            if (at) out.github = { connected: (await githubStatus(sql, at.org, true)).connected, ready: await runsBusiness(at.org, stick, name!) };
+            if (at) out.github = { connected: (await githubStatus(sql, at.org, true)).connected || (await lentFor(stick, name)).length > 0, ready: await runsBusiness(at.org, stick, name!) };
           }
           return out;
         };
@@ -4349,14 +4353,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // A hung GitHub connection must not hold a Stick's run forever.
   const githubFetch: GithubFetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
   const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
-  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: githubConfig ? "Call connect_app with \"github\": its card has the button that connects it." : "" };
+  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: githubConfig ? "Call connect_app with \"github\": its card has the button that connects it." : "",
+    lent: async (stick, userId) => lentFor(stick, await pulsarNameFor(sql, stick, userId)) };
   // A Stick asks before it works on a business's code (code-jobs.ts, patch 0126).
   {
     const jobSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks code jobs", fn);
     const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
     const jobs = (codeJobs = new CodeJobs({
       query: sql,
-      repos: async (stick) => (githubTokens && (await installationsForStick(sql, stick)).length ? ((await runGithubTool(githubDeps, stick, "list_repos", {})) as Repo[]) : undefined),
+      repos: async (stick, userId) => {
+        if (!githubTokens || (!(await installationsForStick(sql, stick)).length && !(await githubDeps.lent!(stick, userId)).length)) return undefined;
+        return (await runGithubTool(githubDeps, stick, "list_repos", {}, undefined, userId)) as Repo[];
+      },
       isAdmin: async (stick, userId) => {
         const [at] = (await sql(`SELECT m.role FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN member m ON m."organizationId" = s."organizationId" WHERE b.id = $1 AND m."userId" = $2`, [stick, userId])) as Array<{ role: string | null }>;
         return holdsOrgAdminRole(at?.role);
@@ -4391,7 +4399,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     handles.app.get("/internal/code-jobs/:id/repos", async (c) => {
       const at = await jobFor(c);
       if (!at?.by.admin) return c.json(gone, 404);
-      const repos = ((await runGithubTool(githubDeps, at.job.bot_id, "list_repos", {}).catch(() => [])) as Repo[]).map((r) => ({ name: r.full_name, about: r.description ?? "" }));
+      const repos = ((await runGithubTool(githubDeps, at.job.bot_id, "list_repos", {}, undefined, at.by.userId).catch(() => [])) as Repo[]).map((r) => ({ name: r.full_name, about: r.description ?? "" }));
       return c.json({ repos });
     });
     handles.app.post("/internal/code-jobs/:id/start", async (c) => {
@@ -4569,8 +4577,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     try {
       const op = c.req.param("op");
-      const pass = await codeJobs?.pass(stick, op, body, c.req.header("x-sticks-run") ?? "");
-      const answer = await runGithubTool(githubDeps, stick, op, body, pass);
+      const run = c.req.header("x-sticks-run") ?? "";
+      const pass = await codeJobs?.pass(stick, op, body, run);
+      // Another business's repositories open only for the person whose ask this is: their own message, or the job they
+      // started themselves. Anybody else who writes to this Stick works with this business's own.
+      const who = run ? await askerOfRun(askerDeps, stick, run, false) : undefined;
+      const lentTo = who && (pass ? pass.user === who.userId : !who.unasked && !who.routineId) ? who.userId : undefined;
+      const answer = await runGithubTool(githubDeps, stick, op, body, pass, lentTo);
       await codeJobs?.did(stick, op, body, answer);
       return c.json(answer);
     } catch (error) {

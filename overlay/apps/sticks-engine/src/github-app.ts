@@ -14,6 +14,8 @@
 // has it. Secrets also needed: github_app_client_id, github_app_client_secret.
 import { createHmac, createSign, timingSafeEqual } from "node:crypto";
 
+import type { Lent } from "./github-lent.js";
+
 export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_github_installs (
   org_id text PRIMARY KEY,
   installation_id bigint NOT NULL,
@@ -49,18 +51,22 @@ export class InstallationTokens {
   private cache = new Map<string, { token: string; expires: number }>();
   constructor(private config: GithubAppConfig, private fetcher: Fetch, private now = () => Date.now()) {}
 
-  async token(installationId: string): Promise<string> {
-    const hit = this.cache.get(installationId);
+  /** `only`: a token that GitHub itself keeps to this one repository of the installation. */
+  async token(installationId: string, only?: string): Promise<string> {
+    const key = only ? `${installationId} ${only.toLowerCase()}` : installationId;
+    const hit = this.cache.get(key);
     if (hit && hit.expires - 5 * 60_000 > this.now()) return hit.token;
     const res = await this.fetcher(`${API}/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
       method: "POST",
-      headers: { ...ghHeaders(), authorization: `Bearer ${appJwt(this.config, this.now())}` },
+      headers: { ...ghHeaders(), authorization: `Bearer ${appJwt(this.config, this.now())}`, ...(only ? { "content-type": "application/json" } : {}) },
+      ...(only ? { body: JSON.stringify({ repositories: [only] }) } : {}),
     });
+    if (only && res.status === 422) throw new GithubError(NOT_GIVEN, 404);
     if (res.status === 404) throw new GithubError("The Sticks GitHub App is no longer installed for this company. An admin installs it again.", 403);
     if (!res.ok) throw new GithubError(`GitHub refused the App (HTTP ${res.status})`, 502);
     const body = (await res.json()) as { token?: string; expires_at?: string };
     if (!body.token) throw new GithubError("GitHub sent no token", 502);
-    this.cache.set(installationId, { token: body.token, expires: body.expires_at ? Date.parse(body.expires_at) : this.now() + 50 * 60_000 });
+    this.cache.set(key, { token: body.token, expires: body.expires_at ? Date.parse(body.expires_at) : this.now() + 50 * 60_000 });
     return body.token;
   }
 }
@@ -295,7 +301,7 @@ const KEYS_CLOSED = "That file usually holds passwords or keys, so a Stick does 
  * What a person's Start on a code job lets its Stick do (code-jobs.ts). `done`: it handed the draft in, so only its own
  * pull request is still open to it.
  */
-export type JobPass = { repo: string; change: "look" | "draft"; branch: string | null; pr: number | null; done: boolean };
+export type JobPass = { repo: string; change: "look" | "draft"; branch: string | null; pr: number | null; done: boolean; user?: string };
 
 const WRITES: readonly string[] = ["write_file", "create_branch", "create_pull_request", "create_issue", "comment_on_issue", "merge_pull_request"];
 /** What a Stick may still do with its own pull request after it handed the job in. */
@@ -431,21 +437,32 @@ export function shapeReply(op: string, body: unknown): unknown {
   return body;
 }
 
-export type GithubDeps = { query: SqlQuery; fetcher: Fetch; tokens: InstallationTokens | undefined; installHint: string };
+export type GithubDeps = {
+  query: SqlQuery;
+  fetcher: Fetch;
+  tokens: InstallationTokens | undefined;
+  installHint: string;
+  /** What this person's other businesses lend the Stick's business now (github-lent.ts). Asked at every call. */
+  lent?: (stick: string, userId: string) => Promise<Lent[]>;
+};
 
 const NOT_GIVEN = "the repo may not be one the company gave the Sticks App";
 
-/** One GitHub tool call for a Stick, with its company's installation token and within the code job a person started. */
-export async function runGithubTool(deps: GithubDeps, stickId: string, op: string, asked: Record<string, unknown>, job?: JobPass): Promise<unknown> {
+/**
+ * One GitHub tool call for a Stick, with its company's installation token and within the code job a person started.
+ * `userId`: the person whose ask this is. Only their other businesses' repositories come in beside the company's own.
+ */
+export async function runGithubTool(deps: GithubDeps, stickId: string, op: string, asked: Record<string, unknown>, job?: JobPass, userId?: string): Promise<unknown> {
   if (!deps.tokens) throw new GithubError("GitHub is not set up on this server (the Sticks GitHub App's secrets are missing). Nothing was done.", 503);
   const args = withinJob(op, asked, job);
   const call = githubCall(op, args);
   const installations = await installationsForStick(deps.query, stickId);
-  if (!installations.length) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
-  const send = async (installation: string, c: Call): Promise<{ status: number; ok: boolean; body: unknown }> => {
+  const lent = userId && deps.lent ? await deps.lent(stickId, userId) : [];
+  if (!installations.length && !lent.length) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
+  const send = async (installation: string, c: Call, only?: string): Promise<{ status: number; ok: boolean; body: unknown }> => {
     const res = await deps.fetcher(`${API}${c.path}`, {
       method: c.method,
-      headers: { ...ghHeaders(), authorization: `Bearer ${await deps.tokens!.token(installation)}`, ...(c.body ? { "content-type": "application/json" } : {}) },
+      headers: { ...ghHeaders(), authorization: `Bearer ${await deps.tokens!.token(installation, only)}`, ...(c.body ? { "content-type": "application/json" } : {}) },
       ...(c.body ? { body: JSON.stringify(c.body) } : {}),
     });
     const text = await res.text();
@@ -465,12 +482,20 @@ export async function runGithubTool(deps: GithubDeps, stickId: string, op: strin
   if (op === "list_repos") {
     // Every connected account's repos, in one list.
     const all: unknown[] = [];
-    for (const i of installations) {
+    const seen = new Set<string>();
+    const places = [...installations.map((i) => ({ i, picked: undefined as Set<string> | undefined })), ...lent.flatMap((l) => l.installations.map((i) => ({ i, picked: new Set(l.repos.map((r) => r.toLowerCase())) })))];
+    for (const { i, picked } of places) {
       for (let page = 1; page <= 10; page++) {
         const r = await send(i.id, { ...call, path: `${call.path}&page=${page}` });
         if (!r.ok) break;
         const some = shapeReply(op, r.body) as unknown[];
-        all.push(...some);
+        // Of another business only what its owner picked, and nothing twice.
+        for (const repo of some) {
+          const name = String((repo as { full_name?: unknown })?.full_name ?? "").toLowerCase();
+          if ((picked && !picked.has(name)) || seen.has(name)) continue;
+          seen.add(name);
+          all.push(repo);
+        }
         if (some.length < 100) break;
       }
     }
@@ -478,12 +503,17 @@ export async function runGithubTool(deps: GithubDeps, stickId: string, op: strin
   }
   // The installation on the repo's owner; the first one when none matches by name.
   const owner = String(args.owner ?? "").trim().toLowerCase();
-  const installation = (installations.find((i) => i.account.toLowerCase() === owner) ?? installations[0]!).id;
-  if (op === "merge_pull_request") return merge(args, job!, (c) => send(installation, c).then(must));
-  let res = await send(installation, call);
+  const repo = String(args.repo ?? "").trim();
+  const own = installations.find((i) => i.account.toLowerCase() === owner);
+  const from = own ? undefined : lent.find((l) => l.repos.some((r) => r.toLowerCase() === `${owner}/${repo}`.toLowerCase()))?.installations.find((i) => i.account.toLowerCase() === owner);
+  const installation = (own ?? from ?? installations[0])?.id;
+  if (!installation) throw new GithubError(`Not Found: ${NOT_GIVEN}`, 404);
+  const only = from ? repo : undefined;
+  if (op === "merge_pull_request") return merge(args, job!, (c) => send(installation, c, only).then(must));
+  let res = await send(installation, call, only);
   // A private repository on GitHub's free plan has no drafts: then it is an ordinary pull request, which goes live as little.
   if (op === "create_pull_request" && res.status === 422 && /draft/i.test(JSON.stringify(res.body))) {
-    res = await send(installation, { ...call, body: { ...call.body, draft: false } });
+    res = await send(installation, { ...call, body: { ...call.body, draft: false } }, only);
   }
   const body = must(res);
   // A link in the repo can lead to such a file under another name: GitHub's answer names the file it read.
