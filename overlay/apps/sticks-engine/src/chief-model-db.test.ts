@@ -258,8 +258,21 @@ describe("the model a Stick works on", () => {
     } finally {
       delete process.env.STICKS_AUTO_START;
     }
-    await setDefault("acme", CHEAPEST);
-    expect(await shown("acme")).toBe(`anthropic/${CHEAPEST}`);
+    // A default somebody picked stays on its model, Quick too (Ray 2026-12-28: "Quick should be haiku").
+    const HARD = "Write a proposal for the harbour tender and compare it with last year's";
+    const saved = async () => (await app<{ primary: { modelId: string } | null }>("acme", "models/role", { role: "main" })).primary?.modelId ?? null;
+    answer = "opus";
+    for (const model of [EVERYDAY, CHEAPEST]) {
+      await setDefault("acme", model);
+      expect([await saved(), await shown("acme")]).toEqual([model, `anthropic/${model}`]);
+      expect(await ranOn("acme", palesa, `${HARD}, on ${model}`)).toBe(model);
+    }
+    // Auto: nothing picked, as for an account that never picked. Easy work on the cheapest, harder work higher.
+    await app("acme", "models/setRole", { role: "main", primary: null });
+    expect([await saved(), await shown("acme")]).toEqual([null, `anthropic/${CHEAPEST}`]);
+    expect([await ranOn("acme", palesa), await ranOn("acme", palesa, `${HARD}, with a table`)]).toEqual([CHEAPEST, STRONGEST]);
+    // One Stick's own pick stays its own.
+    expect(await ranOn("acme", picked, `${HARD}, in short`)).toBe(CHEAPEST);
   }, 90_000);
 
   it("the setting: every business when unset, the hub alone, businesses by name, nowhere", async () => {
