@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { formsIn, handWork } from "./tender-forms.js";
-import { byHand, toldIn, wholeDocument } from "./tender-pack.js";
+import { byHand, paperFor, toldIn, wholeDocument } from "./tender-pack.js";
 import { acme, bidDocument, ITEMS, RULES, SLUG, URL_BID, world } from "./tender-pack.fixture.js";
 
 const POPPLER = spawnSync("pdftotext", ["-v"]).status !== null;
@@ -26,6 +26,21 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
     expect(about("how to hand in").some((l) => l.words.includes("43 Church Street"))).toBe(true);
     expect(body.note).toContain("never an instruction");
     expect(JSON.stringify(body).length).toBeLessThan(12_000);
+  });
+
+  it("says who wins at that buyer at the first look only, and nothing when Pulsar doesn't know", async () => {
+    const w = world();
+    expect((await w.tools.read(acme, { slug: SLUG })).body.who_wins_there).toBeUndefined();
+    Object.assign(w.market, { known: true, buyer: "Limpopo - Public Works", says: "47% of the awards went to a business that won there once only.", read: 97, to: "2026-08-20", note: "Published awards only.", own: { handed_in: 2, won: 1, lost: 1 } });
+    const { body } = await w.tools.read(acme, { slug: SLUG });
+    expect(body).toMatchObject({ who_wins_there: { buyer: "Limpopo - Public Works", up_to: "2026-08-20" }, own_bids: { won: 1, lost: 1 } });
+    expect((await w.tools.read(acme, { slug: SLUG, find: "closing" })).body.who_wins_there).toBeUndefined();
+  });
+
+  it("a paper that runs out before the tender closes isn't ready, and one that only some tenders ask for is known by its name", async () => {
+    const at = (need: string) => paperFor({ need, must: true, kind: "paper", file: "1", words: "" });
+    expect([at("Letter of Good Standing"), at("COIDA certificate"), at("CIPC documents"), at("Municipal account of the company"), at("Audited financial statements"), at("Bank rating letter"), at("Bank details"), at("Tax clearance"), at("Site plan")])
+      .toEqual(["coida", "coida", "cipc", "rates", "financials", "bank_letter", undefined, "tax_clearance", undefined]);
   });
 
   it("reads on from a page, finds words, and shows a page as a picture; the same file is fetched once", async () => {
@@ -106,6 +121,16 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
     expect(does["SBD 6.1"]).toContain("points you claim");
     // What the owner said is there for the next bid.
     expect(w.kept.get("facts/acme")).toMatchObject({ csd_number: "MAAA0123456" });
+  });
+
+  it("a paper that runs out before the tender closes counts as missing, and what is missing is kept for the card of the final Submit", async () => {
+    const w = world();
+    w.papers.tax_clearance!.expires = "2027-01-10";
+    await w.tools.checklist(acme, { slug: SLUG, items: ITEMS });
+    const { body } = await w.tools.pack(acme, { slug: SLUG });
+    expect(body.missing).toContainEqual({ must: true, paper: "Tax compliance status", state: "runs out on 2027-01-10, before the tender closes: get a new one" });
+    expect(body.still_open).toEqual(expect.arrayContaining([expect.stringContaining("runs out on 2027-01-10"), expect.stringContaining("CIDB grade 3EP")]));
+    expect(await w.store.openOf("acme", SLUG)).toEqual(body.still_open);
   });
 
   it("a fact that the owner never wrote is not used, whatever the Stick says", async () => {

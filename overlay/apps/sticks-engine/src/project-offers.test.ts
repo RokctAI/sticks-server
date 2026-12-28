@@ -9,7 +9,7 @@ const JO: BusinessChief = { id: "jo", spaceId: "sp2", userId: "thabo", org: "acm
 
 const project = (p: Partial<DueProject> = {}): DueProject => ({
   name: "PROJ-1", title: "Supply of school furniture, Polokwane", company: "Sticks Platforms", due: "2026-12-18", from: "tender", slug: "polokwane",
-  bid: null, tasks: 8, tasks_done: 2, tasks_total: 8, files: 2, in_books: 0, ...p,
+  bid: null, result: null, tasks: 8, tasks_done: 2, tasks_total: 8, files: 2, in_books: 0, ...p,
 });
 const ids = (c: { actions: Array<{ id: string }> } | undefined) => c?.actions.map((a) => a.id);
 
@@ -102,6 +102,7 @@ function world(projects: Record<string, DueProject[]>, chiefs = [MANDY, JO]) {
   const withdrawn: string[] = [];
   const cleared: Array<[string, Record<string, unknown>]> = [];
   const bids: string[] = [];
+  const results: string[] = [];
   const said: Record<string, unknown> = {};
   let away = false;
   const mine = (v: unknown[]) => rows.filter((r) => r.run_id === v[0] && r.message_id === v[1]);
@@ -144,6 +145,7 @@ function world(projects: Record<string, DueProject[]>, chiefs = [MANDY, JO]) {
       return { ok: true };
     },
     bidSent: async (bot, kind, slug) => void bids.push(`${bot}:${kind}:${slug}`),
+    bidResult: async (bot, kind, slug, result, userId) => void results.push(`${bot}:${kind}:${slug}:${result}:${userId}`),
     ownerName: async (_org, userId) => (userId === "staff" ? undefined : `${userId}@example.com`),
     postCard: async (lead, blocks) => {
       n++;
@@ -156,7 +158,7 @@ function world(projects: Record<string, DueProject[]>, chiefs = [MANDY, JO]) {
   };
   const tap = (answer: string, by = "ray", today = TODAY, run = `run${n}`) =>
     answerProjectOffer(deps, { spaceId: by === "thabo" ? "sp2" : "sp1", runId: run, messageId: run.replace("run", "msg"), answeredByUserId: by, answer }, today);
-  return { deps, cards, notes, closed, withdrawn, cleared, bids, said, tap, projects, rows: () => rows, setAway: (v: boolean) => (away = v) };
+  return { deps, cards, notes, closed, withdrawn, cleared, bids, results, said, tap, projects, rows: () => rows, setAway: (v: boolean) => (away = v) };
 }
 
 describe("when an offer comes", () => {
@@ -258,6 +260,7 @@ describe("what a tap does", () => {
     expect(await raiseProjectOffers(w.deps, at("2027-01-15"))).toBe(1);
     await w.tap("lost", "ray", "2027-01-15");
     expect(w.cleared.map(([, b]) => b.action)).toEqual(["delete"]);
+    expect(w.results).toEqual(["mandy:tender:polokwane:lost:ray"]);
   });
 
   it("won: the project stays and nobody asks again", async () => {
@@ -265,6 +268,18 @@ describe("what a tap does", () => {
     await w.tap("won");
     expect(await raiseProjectOffers(w.deps, at("2027-06-01"))).toBe(0);
     expect(w.cleared).toEqual([]);
+    expect(w.results).toEqual(["mandy:tender:polokwane:won:ray"]);
+  });
+
+  it("a result that a person marked on the project's page is not asked for again", () => {
+    const sent = { due: "2026-12-01", bid: { reference: "R", at: "2026-11-30" } };
+    expect(offerFor(project({ ...sent, result: "won" }), "2027-06-01")).toBeUndefined();
+    const lost = offerFor(project({ ...sent, result: "lost" }), "2026-12-02")!; // no two weeks to wait
+    expect(lost.offer).toBe("delete");
+    expect(lost.text).toContain("You marked your bid as lost, and the tender closed on 1 December.");
+    expect(lost.actions.map((a) => a.id)).toEqual(["delete", "later", "keep"]);
+    expect(offerFor(project({ ...sent, result: "withdrawn", in_books: 1 }), "2026-12-02")!.offer).toBe("archive");
+    expect(readDue({ ok: true, projects: [{ name: "A", due: "2026-12-01", result: "maybe" }] })[0]!.result).toBeNull();
   });
 
   it("an invoice that came in meanwhile: it is archived instead, and the Stick says so", async () => {

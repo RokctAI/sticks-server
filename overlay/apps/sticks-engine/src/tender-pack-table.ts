@@ -10,6 +10,9 @@ export const TENDER_PACKS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender_
   PRIMARY KEY (org_id, kind, slug)
 )`;
 
+/** What the last pack of a bid still missed. Beside the table, which stands on servers from before it. */
+export const TENDER_PACKS_OPEN_SQL = `ALTER TABLE sticks_tender_packs ADD COLUMN IF NOT EXISTS open jsonb`;
+
 /** One row for a business: what its owner said in a chat for the forms of a bid, where its records have nothing. */
 export const BID_FACTS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_bid_facts (
   org_id text PRIMARY KEY,

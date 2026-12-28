@@ -455,6 +455,9 @@ async function markRound(deps: TenderAskDeps, botId: string, day: string, column
   );
 }
 
+/** The know-how for a bid, as a Stick finds it (skills/tenders/skill.json); tender-asks.test.ts holds the two together. */
+export const TENDERS_SKILL_NAME = "South African tenders";
+
 /** A page that turns the Stick away is left alone, and doesn't stop the plan (Ray 2026-12-26). */
 const PAGE_REFUSES =
   "If the page doesn't open or refuses you, leave it at that: don't look for a copy of it somewhere else, and plan from the " +
@@ -484,7 +487,7 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
         `papers (tax clearance, CSD, B-BBEE, CIDB) unless the grant's own page asks for them. Then`,
       ]
     : [
-        `First read the ${kind}'s own documents with tenders_read${readSlug}: it lists the buyer's files, their forms and`,
+        `First read the ${TENDERS_SKILL_NAME} skill (skill_read). Then read the ${kind}'s own documents with tenders_read${readSlug}: it lists the buyer's files, their forms and`,
         `the lines that matter, with pages; read on where a rule, a paper, the briefing, the closing time or the way to`,
         `hand in needs it. If a file isn't given or can't be read, don't look for a copy of it somewhere else: plan from`,
         `the brief all the same, and ask the owner in one line to open it and send it to you. Then hand in what the`,
