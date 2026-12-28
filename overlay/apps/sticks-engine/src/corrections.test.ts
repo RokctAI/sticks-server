@@ -49,7 +49,7 @@ describe("each time a Stick puts itself right (Ray 2026-12-26)", () => {
     expect(standsOutLine(r)).toContain(" By model: small-1 6% of its 50 answers, big-2 1% of its 400 answers, quiet-3 0% of its 30 answers. The numbers");
   });
 
-  it("has a line for the weekly read only when one kind stands out", () => {
+  it("has a line for Monday's brief only when one kind stands out", () => {
     const many = (n: number, kind: string, days = 1) => Array.from({ length: n }, () => row("draft_check", "Sales User", days, { kinds: [kind], right: true }));
     const line = (rows: CorrectionRow[]) => standsOutLine(countCorrections(rows, 100, 7, NOW));
     expect(line(many(4, "figure"))).toBeUndefined();
