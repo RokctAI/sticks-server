@@ -355,4 +355,43 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     await pass();
     expect(await archived()).not.toBeNull();
   });
+  // Ray 2026-12-28: from the one Asks list he answers the tender asks of each business he owns. The app moves to that
+  // business first (the tender's own page), so the answer comes from his sign-in there. A made-up person owns two
+  // businesses: each chief's ask is his to answer from that business, and nobody else's, also not his own sign-in at
+  // the other business, which is another person to the engine.
+  it("an owner of two businesses answers each one's tender ask there; nobody else can", async () => {
+    await registerTenant(handles.sql, { tenant: "two-a", site: "two-a.usesticks.com", company: "Two A", publicKey: publicRaw });
+    await registerTenant(handles.sql, { tenant: "two-b", site: "two-b.usesticks.com", company: "Two B", publicKey: publicRaw });
+    const ownerAtA = await signIn("two-a", "two-a.usesticks.com", "owner@two.test");
+    const ownerAtB = await signIn("two-b", "two-b.usesticks.com", "owner@two.test");
+    const staffAtB = await signIn("two-b", "two-b.usesticks.com", "staff@two.test");
+    expect(ownerAtA).not.toBe(ownerAtB);
+    const now = new Date();
+    for (const [key, tenant, userId] of [["twoA", "two-a", ownerAtA], ["twoB", "two-b", ownerAtB]] as const) {
+      const [space] = (await handles.sql(`SELECT space_id AS "spaceId" FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ spaceId: string }>;
+      sticks[key] = { id: randomUUID(), spaceId: space!.spaceId, userId };
+      await handles.sql(
+        `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "createdAt", "updatedAt") VALUES ($1,$2,$3,'Chief','Chief of Staff','You are Chief.','#3E63DD',$4,$4)`,
+        [sticks[key]!.id, sticks[key]!.spaceId, userId, now],
+      );
+      await ensureStickSetup(handles.sql, sticks[key]!, now, { SANDBOX_PROVIDER: "fake" });
+    }
+    const atA = await oldCard("twoA", "two-road");
+    const atB = await oldCard("twoB", "two-road");
+    const answer = (where: string, ask: { runId: string; messageId: string }, by: string, a = "decline") =>
+      answerTenderAsk(deps(), { spaceId: sticks[where]!.spaceId, runId: ask.runId, messageId: ask.messageId, answeredByUserId: by, answer: a });
+    const state = async () =>
+      ((await handles.sql(`SELECT bot_id, answer FROM sticks_tender_asks WHERE slug = 'two-road' ORDER BY bot_id`, [])) as Array<{ bot_id: string; answer: string | null }>)
+        .map((r) => `${r.bot_id === sticks.twoA!.id ? "A" : "B"}:${r.answer}`).sort();
+
+    // Somebody of B who isn't its owner, and the owner's sign-in at A: the card stays open.
+    await answer("twoB", atB, staffAtB);
+    await answer("twoB", atB, ownerAtA);
+    expect(await state()).toEqual(["A:null", "B:null"]);
+    // The owner, signed in at B, answers B's; A's stays his to answer at A.
+    await answer("twoB", atB, ownerAtB);
+    expect(await state()).toEqual(["A:null", "B:decline"]);
+    await answer("twoA", atA, ownerAtA, "decline");
+    expect(await state()).toEqual(["A:decline", "B:decline"]);
+  });
 });
