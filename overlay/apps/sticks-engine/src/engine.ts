@@ -119,6 +119,7 @@ import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
 import { figuresOf } from "./figure-sources.js";
 import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
+import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
@@ -3351,6 +3352,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
       };
       appGateway = stickGateway;
+      const bringOverAsk = askLook((s) => isChiefOfStaff(sql, s), stickGateway); // bring-over.ts
       // Regular work offered when an app is connected (routine-offers.ts, queue item 298). Which apps are connected is
       // read every few minutes with the lead's account for each owner; an app the plan leaves out, or one paused
       // because the company uses another for its job, is left alone.
@@ -3472,6 +3474,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         sticksRunNotes.push(async (r) => {
           const who = await ownAsk(r.botId, r.runId, false);
           return who ? firstNumberNote(await numbersLeft(r.botId, who.name)) : undefined;
+        });
+        // Whether the business ran on another system before, until somebody answered (bring-over.ts, patch 0145). Not in a routine.
+        sticksRunNotes.push(async (r) => {
+          const who = await ownAsk(r.botId, r.runId, false);
+          return who && !who.routine && (await bringOverAsk.look(r.botId, who.name)) ? BRING_OVER_NOTE : undefined;
         });
         // connect_app (patch 0105). The Stick, the chat and the run come from the run itself.
         handles.app.post("/internal/connect-card", async (c) => {
@@ -3809,6 +3816,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             handles.prisma.message.findMany({ where: { threadId, thread: { botId }, role: "user", authorUserId: { not: null } }, orderBy: { seq: "desc" }, take: 30, select: { blocks: true } }),
           )).map((m) => blocksText(m.blocks));
         const r = await setFirstNumber({ typed, gateway: stickGateway }, stick, c.req.header("x-sticks-thread") ?? "", c.req.header("x-sticks-requested-by"), body);
+        return c.json(r.body, r.status);
+      });
+      // The lists of another system that the business brings along (bring-over.ts, patch 0145).
+      handles.app.post(BRING_OVER_PATH, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const r = await bringOver({ gateway: stickGateway, readFile: (s, path) => readOnComputer(s)(path) }, stick, c.req.header("x-sticks-requested-by"), body);
+        if (r.status === 200) bringOverAsk.done(stick);
         return c.json(r.body, r.status);
       });
       // The onboarding questions in the chief of staff's own chat (plan-answers.ts): only for the owner who asked.
