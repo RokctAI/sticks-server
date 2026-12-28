@@ -127,19 +127,33 @@ const PAPER_FOR: readonly [string, RegExp][] = [
 export const paperFor = (item: CheckItem): string | undefined => (item.kind === "paper" || item.kind === "grading" ? PAPER_FOR.find(([, is]) => is.test(plain(item.need)))?.[0] : undefined);
 
 /** Words in a tender that ask for its forms to be filled in with a pen, or forbid it on a computer. */
-const BY_HAND = /\b(COMPLETED?|FILLED|FILL) (IN )?(\w+ ){0,6}(IN )?(BLACK INK|INK|HANDWRITING|BY HAND)\b|\b(IN|USING|WITH) (BLACK )?INK\b|\bHAND ?WRITTEN\b|\b(DIGITALLY|ELECTRONICALLY) COMPLET\w* (\w+ ){0,25}(DISQUALIF|REJECT|NOT BE ACCEPTED|INVALID)|\bNOT (\w+ ){0,4}(TYPED|TYPE)\b/;
-export function byHand(docs: TenderDoc[]): { file: string; page?: number; words: string } | undefined {
+const BY_HAND = /\b(COMPLETED?|FILLED|FILL) (IN )?(\w+ ){0,6}(IN )?(BLACK INK|BLACK PEN|INK|HANDWRITING|BY HAND)\b|\b(IN|USING|WITH) (BLACK )?INK\b|\bHAND ?WRITTEN\b|\b(DIGITALLY|ELECTRONICALLY) COMPLET\w* (\w+ ){0,25}(DISQUALIF|REJECT|NOT BE ACCEPTED|INVALID)|\bNOT (\w+ ){0,4}(TYPED|TYPE)\b/;
+type Cited = { file: string; page?: number; words: string };
+/** The first line of the documents that says it, read together with the line after it. */
+function firstLine(docs: TenderDoc[], is: (words: string) => boolean): Cited | undefined {
   for (const doc of docs) for (const [page, text] of doc.texts) {
     const lines = text.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
     for (let i = 0; i < lines.length; i++) {
       const two = `${lines[i]} ${lines[i + 1] ?? ""}`.trim();
-      const words = plain(two);
-      // "NOT TO BE RE-TYPED" is on every SBD 1: it means the buyer's own form, which this is.
-      if (BY_HAND.test(words.replace(/\bNOT TO BE RE ?TYPED\b/g, ""))) return { file: doc.id, ...(doc.pages ? { page } : {}), words: two.slice(0, 260) };
+      if (is(plain(two))) return { file: doc.id, ...(doc.pages ? { page } : {}), words: two.slice(0, 260) };
     }
   }
   return undefined;
 }
+// "NOT TO BE RE-TYPED" is on every SBD 1: it means the buyer's own form, which this is.
+export const byHand = (docs: TenderDoc[]) => firstLine(docs, (words) => BY_HAND.test(words.replace(/\bNOT TO BE RE ?TYPED\b/g, "")));
+
+/** What a buyer asks of the document as a whole. The pack holds its forms alone, so the person has to know this. */
+const WHOLE_DOCUMENT: readonly [string, RegExp][] = [
+  ["Put your initials on every page", /\bINITIAL(L?ED|S)? (ON )?(EVERY|EACH|ALL) (\w+ )?PAGES?\b|\b(EVERY|EACH|ALL) PAGES? (\w+ ){0,10}INITIAL(L?ED|S)?\b/],
+  ["Sign or stamp every page", /\b(SIGN|STAMP)\w* (ON )?(EVERY|EACH) PAGE\b|\b(EVERY|EACH) PAGE (\w+ ){0,8}(SIGNED|STAMPED)\b/],
+  ["Hand the whole document back, with no page taken out", /\bNO PAGES?( S)? (\w+ ){0,3}REMOVED\b|\bNOT REMOVE (ANY |THE )?PAGES?\b|\bSUBMITTED AS A WHOLE\b/],
+];
+export const wholeDocument = (docs: TenderDoc[]): (Cited & { what: string })[] =>
+  WHOLE_DOCUMENT.flatMap(([what, asks]) => {
+    const at = firstLine(docs, (words) => asks.test(words));
+    return at ? [{ what, ...at }] : [];
+  });
 
 export type PackFacts = { facts: Facts; from: Partial<Record<FactField, "record" | "owner">> };
 /** What the owner said wins over the record: it was said for this. */
@@ -189,6 +203,7 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
   const { docs, checklist, facts } = input;
   const hand = byHand(docs);
   const write = !hand || input.typed;
+  const whole = wholeDocument(docs);
   const bidNumber = line(input.tender.number, 80);
 
   // Each standard form once: the first file that has it. A second copy is named, not printed again.
@@ -294,7 +309,8 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     let n = 0;
     for (const y of yours) pdf.para([{ text: `${print(y.form)} (${y.where}): `, bold: true }, `${y.does.join("; ") || "check it"}.`], 20, `${++n}.`, 4);
     for (const i of checklist.filter((c) => ["price", "briefing", "hand_in", "form"].includes(c.kind) && !yours.some((y) => formNamed(c) && plain(y.form).startsWith(plain(formNamed(c)))))) pdf.para([{ text: `${print(i.need)} `, bold: true }, `(${cite(i)}): "${print(i.words).slice(0, 220)}"`], 20, `${++n}.`, 4);
-    if (!n) pdf.para(["The tender's standard forms were not found in its files. Look in the documents yourself."]);
+    for (const w of whole) pdf.para([{ text: `${w.what} `, bold: true }, `(${cite(w)}): "${print(w.words).slice(0, 220)}"`], 20, `${++n}.`, 4);
+    if (!yours.length) pdf.para(["The tender's standard forms were not found in its files. Look in the documents yourself."]);
     head("Papers it asks for");
     if (papers.length) pdf.table([WIDTH * 0.46, WIDTH * 0.2, WIDTH * 0.34], [["Paper", "Asked for in", "Where it is"], ...papers.map((p) => [print(p.need) + (p.must ? "" : " (if it applies)"), p.where, print(p.state)])]);
     else pdf.para(["No papers are on the checklist."]);
@@ -319,7 +335,7 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
     if (list.length) for (const l of list) pdf.para([l], 14, "\u2022", 2);
     else pdf.para(["Only these pages: no form or paper could be put in."]);
     if (again.length) pdf.para([`The same form also stands in ${again.join(", ")}.`]);
-    pdf.para(["The buyer's other pages, like the terms and the specification, are not in here. Many tenders want every page back: then put these pages in their place in the full document."], 0, "", 4);
+    pdf.para(["The buyer's other pages, like the terms and the specification, are not in here. " + (whole.length ? "This buyer asks for the whole document back: " : "Many tenders want every page back: then ") + "put these pages in their place in the full document."], 0, "", 4);
     const files = docs.filter((d) => !d.id.includes(".") || d.forms.length || checklist.some((c) => c.file === d.id));
     pdf.para([{ text: "The files: ", bold: true }, files.map((d) => `${d.id} ${print(d.title)}`).join("; ") + "."], 0, "", 4);
     const shut = docs.filter((d) => d.problem);
@@ -363,6 +379,7 @@ export async function makePack(reader: Reader, who: { stick: string; job: Job },
       typed_on_forms: write && shown.size > 0,
       ...(hand ? { by_hand: { ...hand, note: write ? "The owner said typed is fine." : "The tender wants its forms filled in by hand, so nothing was typed on them; the pack says what to write where. Only if the owner says that typed is fine, make it again with typed." } } : {}),
       person_does: yours.map((y) => ({ form: y.form, does: y.does })),
+      ...(whole.length ? { whole_document: whole.map((w) => `${w.what} (${cite(w)})`) } : {}),
       missing: papers.filter((p) => !p.state.startsWith("in this pack")).map((p) => ({ paper: p.need, state: p.state, must: p.must })),
       left_open: [...open.keys()].map((f) => FIELD_WORDS[f]),
       ...(docs.some((d) => d.problem) ? { not_read: docs.filter((d) => d.problem).map((d) => `${d.id} ${d.title}`) } : {}),

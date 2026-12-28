@@ -18,9 +18,15 @@ Rules that hold in code, not only in words:
   signatures, dates, the tax PIN, ID numbers, yes or no, points and declarations have no field, so nothing can fill them.
 - On SBD 1 only the part about the bidder is filled in; the buyer's contact boxes above it have the same labels.
 - Where the tender asks for ink or handwriting, nothing is typed unless the owner says that typed is fine.
+- What a buyer asks of the document as a whole (initials on every page, no page taken out) stands on the cover with its page. The wording comes from the ~1,200 real packs described in `corporate` `tender/research/`.
 - The business's facts and papers come from Pulsar only for who runs the business, or their Stick.
 
 Kept: the checklist of each bid (`sticks_tender_packs`) and what the owner said for the forms (`sticks_bid_facts`), by
 business; both leave with it. The buyer's files are kept in memory for half an hour.
 
 Not done: a form in a Word file is named, not filled in; an old `.doc` or `.xls` isn't opened.
+
+## Trying it with a real model
+
+`tests/test_tender_pack_talks.py` lets a model work from the owner's Accept to the pack on a made-up tender, with this engine's own tools and
+prompt. Free test models: run "Live tool-use (Groq)" by hand with `tender_pack` filled in. The run prints every step and keeps the pack.

@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { formsIn, handWork } from "./tender-forms.js";
-import { byHand } from "./tender-pack.js";
+import { byHand, wholeDocument } from "./tender-pack.js";
 import { acme, bidDocument, ITEMS, RULES, SLUG, URL_BID, world } from "./tender-pack.fixture.js";
 
 const POPPLER = spawnSync("pdftotext", ["-v"]).status !== null;
@@ -91,11 +91,13 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
   });
 
   it("where the tender wants ink, nothing is typed on its forms unless the owner says so", async () => {
-    const w = world({ [URL_BID]: bidDocument([...RULES, "All returnable forms must be completed in black ink, by hand."]) });
+    const w = world({ [URL_BID]: bidDocument([...RULES, "All returnable forms must be completed in black ink, by hand.", "INITIAL EVERY PAGE OF THE TENDER DOCUMENT AT THE BOTTOM"]) });
     await w.tools.checklist(acme, { slug: SLUG, items: ITEMS });
     const { body } = await w.tools.pack(acme, { slug: SLUG });
     expect(body).toMatchObject({ typed_on_forms: false, by_hand: { page: 1 } });
+    expect(body.whole_document).toEqual(["Put your initials on every page (file 1, page 1)"]);
     const pages = typed(w.put["s1/bid-pack-ldpw-12-2026.pdf"]!);
+    expect(pages.join(" ")).toContain("Put your initials on every page (file 1, page 1)");
     expect(pages.slice(-6, -1).join("")).toBe("");
     expect(pages.join(" ")).toContain("What to write where");
     expect(pages.join(" ")).toContain("2019/123456/07");
@@ -143,5 +145,17 @@ describe("the standard forms by their words", () => {
     expect(byHand(doc("The document must be completed in black ink"))).toMatchObject({ file: "1", page: 1 });
     expect(byHand(doc("SUBMITTED ON THE OFFICIAL FORMS PROVIDED-(NOT TO BE RE-TYPED)"))).toBeUndefined();
     expect(byHand(doc("Bids are handed in at the tender box"))).toBeUndefined();
+    // As two municipalities word it.
+    expect(byHand(doc("Bid documents must be completed using a black pen (not re-typed or scanned)"))).toBeDefined();
+    expect(byHand(doc("All bids must be submitted on the official and original forms and must not be retyped or typed or scanned."))).toBeDefined();
+  });
+
+  it("knows what a buyer asks of the whole document, which the pack doesn't hold", () => {
+    const what = (text: string) => wholeDocument([{ id: "1", title: "a", source: { url: "" }, pages: 1, texts: new Map([[1, text]]), scanned: [], forms: [] }]).map((w) => w.what);
+    expect(what("NB: INITIAL EVERY PAGE OF THE TENDER DOCUMENT AT THE BOTTOM")).toEqual(["Put your initials on every page"]);
+    expect(what("ALL PAGES OF THE BID DOCUMENT MUST BE\nINITIALED AND SIGNED WHERE REQUIRED")).toEqual(["Put your initials on every page"]);
+    expect(what("The bottom of each page of the bid documents must be signed or stamped with the bidder's stamp")).toEqual(["Sign or stamp every page"]);
+    expect(what("No page(s) must be removed from the original tender document")).toEqual(["Hand the whole document back, with no page taken out"]);
+    expect(what("The page number stands on each page. Prices are initially firm.")).toEqual([]);
   });
 });
