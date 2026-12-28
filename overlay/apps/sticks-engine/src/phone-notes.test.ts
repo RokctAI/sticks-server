@@ -79,7 +79,7 @@ describe("what a notification may do with a question", () => {
       expect(phoneAsk(row(await real(tool, args, "This came from an email."))).draft!.body).toBe(`${mail.body}\n\nWhy I ask: This came from an email.`);
     }
     // From a Stick's own address, and everything that is no email.
-    for (const [tool, given] of [["send_email", { to: mail.to, subject: mail.subject, text: mail.body }], ["pulsar_submit", { area: "accounts", doctype: "Payment Entry", name: "PE-1" }], ["slack_post_message", { channel: "sales", text: "Hi" }], ["gmail_sort", { message_ids: ["1"], archive: true }]] as const) {
+    for (const [tool, given] of [["send_email", { to: mail.to, subject: mail.subject, text: mail.body }], ["pulsar_submit", { area: "accounts", doctype: "Payment Entry", name: "PE-1" }], ["slack_post_message", { channel: "sales", text: "Hi" }], ["gmail_sort", { message_ids: ["1"], archive: true }], ["linkedin_post", { profile: "p1", text: "Hi" }]] as const) {
       expect(may(await real(tool, given)), tool).toEqual([false, false]);
     }
   });
