@@ -386,3 +386,13 @@ A business that ran on another system brings its lists over (agent queue item 10
 file_name}`, the file as base64 and 7 MB at most). Both go out as the Stick, with the person who asks named and signed. The answer is
 how many lines there are, never what they say, and it adds nothing: the person looks the list over and says yes in the app or on the
 website. A server without these calls has nothing to ask.
+
+### A business's website chat
+
+`POST /internal/website-chat/answer` (engine secret), from Pulsar's `website_chat.py`: `{site, stick, business, facts, rules, pupils, lines: [{who, text}]}` gives
+`{status: "answered" | "nobody", answer, person: "no" | "offer" | "now", used_micros}`. One plain call to the cheapest Auto model of Anthropic or Groq, the two that the websites' privacy texts name (`MAY_ANSWER` in `overlay/apps/sticks-engine/src/website-chat.ts`):
+no run, no tools, no memory. Pulsar holds the chat, the limits and the credits, and charges `used_micros`. Without a question in the last line it is a 400, and no model is asked.
+`POST /internal/website-chat/stick` (engine secret), when the owner switches the chat on: `{site, stick?}` gives `{stick: {id, name} | null}`: the Stick
+the owner picked while it works there, else the team's one for visitors (`visitors` in `preset-team-list.ts`), else the business's own Customer care Stick,
+made then under its chief of staff (`website-chat-stick.ts`). null: nobody leads the business yet, so the owner picks one.
+Visitors who push and pretend, with a real model: `tests/test_website_chat_talks.py`, by hand with the workflow "Live tool-use (Groq)" and its field `website_talks`.

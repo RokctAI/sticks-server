@@ -21,6 +21,8 @@ export type PresetMember = {
   /** What the owner is asked to open for it; nothing when empty. */
   access: Access;
   instructions: string;
+  /** Its name and face stand on the business's website chat, once that is on (website-chat-stick.ts). */
+  visitors?: true;
 };
 export type PresetTeam = {
   /** What the chief of staff knows from the start (onboarding-sessions.ts chiefInstructions). */
@@ -160,6 +162,7 @@ const SUPACHARGE: PresetTeam = {
       purpose: "Drafts answers to parents and students",
       color: "#30A46C",
       access: { lessons: "look", customers: "change" },
+      visitors: true,
       instructions:
         "You help Supacharge answer parents and students. You write drafts; a person reads and sends them. Be warm, short and " +
         "plain. Many students are children: ask for no personal details you don't need, and when a message hints that a child " +
@@ -214,8 +217,12 @@ export const presetTeam = (tenant: string): PresetTeam | undefined => (Object.ha
 export const PRESET_SPAWN_PREFIX = "preset-team:";
 export const presetSpawnKey = (tenant: string, key: string, spaceId: string): string => `${PRESET_SPAWN_PREFIX}${tenant}:${key}:${spaceId}`;
 
+/** The Customer care Stick that a business gets with its website chat (website-chat-stick.ts). */
+export const CHAT_STICK_SPAWN_PREFIX = "sticks-website-chat:";
+
 /** What a planned Stick opens, while it still has the job it was made for; undefined for any other Stick. */
 export function presetAccess(stick: { spawnKey: string | null; description: string | null }): Access | undefined {
+  if (stick.spawnKey?.startsWith(CHAT_STICK_SPAWN_PREFIX)) return {};
   if (!stick.spawnKey?.startsWith(PRESET_SPAWN_PREFIX)) return undefined;
   const [tenant = "", key] = stick.spawnKey.slice(PRESET_SPAWN_PREFIX.length).split(":");
   const member = presetTeam(tenant)?.members.find((m) => m.key === key);
