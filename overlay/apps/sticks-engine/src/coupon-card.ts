@@ -1,13 +1,14 @@
 // A coupon that a Stick fills in and a person saves (Ray 2026-12-28: "Yes it should set and give me a preset form", then
 // "But only if I told it to do a coupon"). A coupon gives a paid plan away, so:
 //   - A Stick has no tool for coupons and hears nothing about them, but for this one note. It is put in front of a run only
-//     when a platform administrator talks to a Stick of Sticks Platforms itself and their own typed words name a coupon. What
+//     when a platform administrator talks to Sticks Platforms' senior chief of staff and their own typed words name a coupon. What
 //     they quote or share from somebody else doesn't count, nor does a mail, a page, a file, a routine or another Stick.
 //   - The Stick's answer carries the values in a block. The Sticks app draws it as the coupon form, and only there
 //     (agent_sdk domain/coupon_card.dart, which checks the same things again).
 //   - The coupon is made by that person's press on Save, with their own sign-in, by the hub (control:coupon_save), which
 //     refuses a Stick's account. The code comes back to the app and never to the Stick.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { PLATFORM_CALLERS_TABLE_SQL } from "./platform-callers.js";
 
 /** How many of their newest messages may have named the coupon: "make it two people" comes after the ask. */
@@ -44,15 +45,18 @@ export type CouponNoteDeps = {
   typed: (threadId: string, stick: string, userId: string) => Promise<string[]>;
 };
 
-/** Whether this Stick is one of Sticks Platforms' own and this person a platform administrator. */
+/**
+ * Whether this Stick is Sticks Platforms' senior chief of staff and this person a platform administrator (Ray 2026-12-28:
+ * "I think only senior chief of staff should have that").
+ */
 export async function mayFillCoupons(query: SqlQuery, stick: string, userId: string): Promise<boolean> {
   await query(PLATFORM_CALLERS_TABLE_SQL, []);
   const rows = (await query(
     `SELECT 1 FROM bots b JOIN spaces s ON s.id = b."spaceId"
        JOIN sticks_tenants t ON t.org_id = s."organizationId" AND t.platform
        JOIN sticks_platform_caller p ON p.user_id = $2
-      WHERE b.id = $1`,
-    [stick, userId],
+      WHERE b.id = $1 AND b."spawnKey" = $3 AND b."archivedAt" IS NULL`,
+    [stick, userId, SENIOR_CHIEF_SPAWN_KEY],
   )) as unknown[];
   return rows.length > 0;
 }

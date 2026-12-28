@@ -11,6 +11,7 @@ import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { ensureHubTeamSpace, ensureSeniorChiefOfStaff } from "./hub-team.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { openPulsarSession } from "./pulsar-session.js";
@@ -21,7 +22,7 @@ import { saveStickToken } from "./stick-pulsar-accounts.js";
 import { engineUserId, registerTenant, type Tenant } from "./tenants.js";
 
 // The coupon form (coupon-card.ts) on a real Postgres with the engine's own tables: only a platform administrator, only in a chat
-// with a Stick of Sticks Platforms, and only after their own words named a coupon. All people are made up.
+// with Sticks Platforms' senior chief of staff, and only after their own words named a coupon. All people are made up.
 const ORIGIN = "http://127.0.0.1:5173";
 // Fixtures, not credentials.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "coupon";
@@ -32,7 +33,7 @@ const STAFF = "naledi@platforms.test";
 describe("who a Stick fills the coupon form in for", () => {
   let pg: DisposablePostgres, handles: EngineHandles, prisma: PrismaClient, pulsar: Server;
   let secrets = "", dataDir = "";
-  const at: Record<string, { tenant: Tenant; stick: string; thread: string }> = {};
+  const at: Record<string, { tenant: Tenant; stick: string; thread: string; space: string }> = {};
 
   beforeAll(async () => {
     pulsar = createServer((req, res) => {
@@ -71,8 +72,12 @@ describe("who a Stick fills the coupon form in for", () => {
         });
         if (user === ADMIN) await notePlatformCaller(handles.sql, id, "platform.usesticks.com");
       }
-      at[name] = { tenant, stick: stickId, thread: (await prisma.bot.findUniqueOrThrow({ where: { id: stickId }, include: { thread: true } })).thread!.id };
+      at[name] = { tenant, stick: stickId, thread: (await prisma.bot.findUniqueOrThrow({ where: { id: stickId }, include: { thread: true } })).thread!.id, space: tenant.spaceId };
     }
+    const { tenant } = at["sticks-platforms"]!;
+    const space = await ensureHubTeamSpace(handles.sql, tenant.orgId, engineUserId(tenant, ADMIN));
+    const { id } = await ensureSeniorChiefOfStaff(handles.sql, space, engineUserId(tenant, ADMIN));
+    at.senior = { tenant, stick: id, space, thread: (await prisma.bot.findUniqueOrThrow({ where: { id }, include: { thread: true } })).thread!.id };
   }, 600_000);
 
   afterAll(async () => {
@@ -91,27 +96,29 @@ describe("who a Stick fills the coupon form in for", () => {
     await prisma.message.create({ data: { threadId: thread, seq: seq + 1000, role: "user", blocks: [{ kind: "text", text }] as never, ...(who ? { authorUserId: engineUserId(tenant, who) } : {}) } });
   };
   const told = async (where: string, who: string, trigger = "user") => {
-    const { tenant, stick, thread } = at[where]!;
-    const ids = { spaceId: tenant.spaceId, botId: stick, threadId: thread, userId: engineUserId(tenant, who), status: "completed" };
+    const { tenant, stick, thread, space } = at[where]!;
+    const ids = { spaceId: space, botId: stick, threadId: thread, userId: engineUserId(tenant, who), status: "completed" };
     const task = await prisma.task.create({ data: { ...ids, prompt: "test" } });
     const run = await prisma.run.create({ data: { ...ids, trigger, taskId: task.id } });
-    const r = { runId: run.id, botId: stick, threadId: thread, spaceId: tenant.spaceId, userId: ids.userId, trigger, prompt: "test", model: { provider: "scripted", id: "scripted" } };
+    const r = { runId: run.id, botId: stick, threadId: thread, spaceId: space, userId: ids.userId, trigger, prompt: "test", model: { provider: "scripted", id: "scripted" } };
     return (await Promise.all(sticksRunNotes.map((note) => note(r).catch(() => undefined)))).includes(COUPON_NOTE);
   };
 
-  it("only the platform's administrator, in Sticks Platforms, after their own word", async () => {
-    expect(at["sticks-platforms"]!.tenant.platform).toBe(true);
-    expect(await told("sticks-platforms", ADMIN)).toBe(false); // nobody named a coupon
-    await says("sticks-platforms", undefined, "Make me a coupon for a year"); // no person wrote that
-    await says("sticks-platforms", STAFF, "Make me a coupon for a year"); // somebody who works there
-    expect(await told("sticks-platforms", ADMIN)).toBe(false);
-    expect(await told("sticks-platforms", STAFF)).toBe(false);
-    await says("sticks-platforms", ADMIN, "Make a coupon for Mandla, free until 18 January");
-    expect(await told("sticks-platforms", ADMIN)).toBe(true);
-    expect(await told("sticks-platforms", ADMIN, "routine")).toBe(false);
-    expect(await told("sticks-platforms", STAFF)).toBe(false);
-    // The same person in another business of theirs: no Stick there hears of coupons.
-    await says("bakery", ADMIN, "Make a coupon for Mandla");
-    expect(await told("bakery", ADMIN)).toBe(false);
+  it("only the platform's administrator, with the senior chief of staff, after their own word", async () => {
+    expect(at.senior!.tenant.platform).toBe(true);
+    expect(await told("senior", ADMIN)).toBe(false); // nobody named a coupon
+    await says("senior", undefined, "Make me a coupon for a year"); // no person wrote that
+    await says("senior", STAFF, "Make me a coupon for a year"); // somebody who works there
+    expect(await told("senior", ADMIN)).toBe(false);
+    expect(await told("senior", STAFF)).toBe(false);
+    await says("senior", ADMIN, "Make a coupon for Mandla, free until 18 January");
+    expect(await told("senior", ADMIN)).toBe(true);
+    expect(await told("senior", ADMIN, "routine")).toBe(false);
+    expect(await told("senior", STAFF)).toBe(false);
+    // Another Stick of Sticks Platforms, its chief of staff too, and a Stick of another business of theirs: nothing of coupons.
+    for (const where of ["sticks-platforms", "bakery"]) {
+      await says(where, ADMIN, "Make a coupon for Mandla");
+      expect(await told(where, ADMIN)).toBe(false);
+    }
   });
 });
