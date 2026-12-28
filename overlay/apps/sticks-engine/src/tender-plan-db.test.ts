@@ -30,7 +30,7 @@ const ORIGIN = "http://127.0.0.1:5173";
 const ENGINE_SECRET = "engine-secret-for-tests-" + "tender-plan";
 const AUTH_SECRET = "auth-secret-for-tests-" + "tender-plan-0000-0000";
 const PUBLIC_KEY = Buffer.alloc(32, 7).toString("base64");
-const TOOLS = ["tenders_prefs", "tenders_read", "tenders_checklist", "tenders_pack", "tenders_plan", "tenders_submit", "tenders_submitted", "tenders_equity"];
+const TOOLS = ["tenders_prefs", "tenders_read", "tenders_checklist", "tenders_pack", "tenders_plan", "tenders_keep", "tenders_kept", "tenders_submit", "tenders_submitted", "tenders_equity"];
 
 type Task = { subject: string; due?: string; waits: string[] };
 type Business = { tenant: Tenant; stick: string; owner: string; accepted: Set<string>; projects: Record<string, Task[]> };
