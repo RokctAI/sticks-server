@@ -9,7 +9,7 @@
 // - The pack never says that it was handed in, and nothing here sends it.
 import { FormPdf, jpegSize, MARGIN, printable, WIDTH } from "./form-pdf.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { says, type Job, type Reader, type TenderDoc } from "./tender-files.js";
+import { pageOf, type Job, type Reader, type TenderDoc } from "./tender-files.js";
 import { boxTexts, FACT_FIELDS, FIELD_WORDS, fillPage, handWork, plain, type FactField, type Facts, type FormAt, type Written } from "./tender-forms.js";
 import { BID_FACTS_TABLE_SQL, TENDER_PACKS_TABLE_SQL } from "./tender-pack-table.js";
 
@@ -22,12 +22,17 @@ export class PackError extends Error {}
 
 const line = (v: unknown, most: number): string => (typeof v === "string" ? v.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, most) : "");
 
-/** Holds each line against the document it names. What doesn't stand there comes back with the reason. */
-export function checkedItems(raw: unknown, docs: TenderDoc[]): { kept: CheckItem[]; refused: { need: string; why: string }[] } {
+/**
+ * Holds each line against the document it names. What doesn't stand there comes back with the reason. A line without its
+ * page, or with the wrong one, gets the page where its words are found. `forms`: lines for a standard form that the pack
+ * takes in by itself.
+ */
+export function checkedItems(raw: unknown, docs: TenderDoc[]): { kept: CheckItem[]; refused: { need: string; why: string }[]; forms: string[] } {
   if (!Array.isArray(raw) || !raw.length) throw new PackError("items is a list of what the tender asks for");
   if (raw.length > MOST_ITEMS) throw new PackError(`at most ${MOST_ITEMS} items a call`);
   const kept: CheckItem[] = [];
   const refused: { need: string; why: string }[] = [];
+  const forms: string[] = [];
   for (const one of raw as Record<string, unknown>[]) {
     const need = line(one?.need, 200);
     const words = line(one?.words, 600);
@@ -39,15 +44,16 @@ export function checkedItems(raw: unknown, docs: TenderDoc[]): { kept: CheckItem
       const doc = docs.find((d) => d.id === String(one.file ?? ""));
       const page = Number(one.page) || undefined;
       if (!doc || doc.problem || doc.kind === "zip") no("file is the number of a file that was read, from tenders_read");
-      else if (doc.pages && !page) no("page is the page those words stand on");
       else {
-        const found = says(doc, page, words);
-        if (found === "no") no("Those words don't stand there. Copy them exactly as tenders_read gave them, with their page.");
-        else kept.push({ need, must: one.must !== false && one.must !== "false", kind, file: doc.id, ...(doc.pages ? { page } : {}), words, ...(found === "seen" ? { seen: true as const } : {}) });
+        const at = pageOf(doc, page, words);
+        const code = kind === "form" ? /\b[SM]BD ?0?(\d{1,2}(\.\d)?)/i.exec(need)?.[1] : undefined;
+        if (at.found === "no" && code && docs.some((d) => d.forms.some((f) => f.form.endsWith(` ${code}`)))) forms.push(need);
+        else if (at.found === "no") no("Those words don't stand in that file. Copy one sentence exactly as tenders_read gave it. If the documents don't ask for it, leave it out.");
+        else kept.push({ need, must: one.must !== false && one.must !== "false", kind, file: doc.id, ...(at.page ? { page: at.page } : {}), words, ...(at.found === "seen" ? { seen: true as const } : {}) });
       }
     }
   }
-  return { kept, refused };
+  return { kept, refused, forms };
 }
 
 const sameNeed = (a: CheckItem, b: CheckItem) => a.kind === b.kind && plain(a.need) === plain(b.need);

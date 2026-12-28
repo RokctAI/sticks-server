@@ -53,7 +53,7 @@ export function tenderTools(deps: TenderToolDeps) {
       if (t.refusal) return t.refusal;
       const { docs, opening } = await deps.reader.open(call.stick, call.job, t.files);
       try {
-        const { kept, refused } = checkedItems(args.items, docs);
+        const { kept, refused, forms: byItself } = checkedItems(args.items, docs);
         const all = await deps.store.keep(call.org, t.kind, t.slug, kept, yes(args.start_again));
         const forms = docs.flatMap((d) => d.forms.map((f) => ({ form: f.form, what: f.what, file: d.id, ...(d.pages ? { page: f.pages[0] } : {}) })));
         const about = (kind: string) => all.some((i) => i.kind === kind);
@@ -62,8 +62,10 @@ export function tenderTools(deps: TenderToolDeps) {
           status: 200,
           body: {
             kept: kept.length,
+            ...(all.length ? {} : { empty: "Nothing was kept, so there is no checklist and no pack can be made yet. Put the lines right as not_kept says and call tenders_checklist again now." }),
             on_the_list: all.map((i) => ({ need: i.need, kind: i.kind, must: i.must, file: i.file, ...(i.page ? { page: i.page } : {}) })),
             ...(refused.length ? { not_kept: refused } : {}),
+            ...(byItself.length ? { no_line_needed: byItself } : {}),
             ...(forms.length ? { forms_in_the_files: forms.slice(0, 30), forms_note: "The pack takes these in by itself." } : {}),
             ...(not.length ? { look_once_more: `Nothing on the list says anything about: ${not.join(", ").replace("hand_in", "how to hand in")}. If the documents do, add it; if they don't, tell the owner so.` } : {}),
             ...(opening.length ? { still_opening: opening } : {}),

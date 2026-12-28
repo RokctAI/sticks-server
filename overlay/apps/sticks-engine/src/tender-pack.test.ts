@@ -57,10 +57,25 @@ describe.skipIf(!POPPLER)("a tender, from its documents to the pack", () => {
     const inTable = { need: "CSD number", kind: "form", file: "1", page: 2, words: "CENTRAL SUPPLIER DATABASE No:" };
     const wrongPage = { ...ITEMS[0]!, need: "Closing, wrong page", page: 4 };
     const { body } = await w.tools.checklist(acme, { slug: SLUG, items: [...ITEMS, made, inTable, wrongPage, { ...ITEMS[0], file: "9" }] });
-    expect(body.kept).toBe(6);
-    expect((body.not_kept as { need: string }[]).map((r) => r.need)).toEqual(["Turnover", "Closing, wrong page", "Closing time"]);
+    expect(body.kept).toBe(7);
+    expect((body.not_kept as { need: string }[]).map((r) => r.need)).toEqual(["Turnover", "Closing time"]);
+    // The page is where the words are found, whatever was said.
+    expect((body.on_the_list as { need: string; page: number }[]).find((i) => i.need === "Closing, wrong page")!.page).toBe(1);
     expect(body.look_once_more).toBeUndefined();
     expect(((await w.tools.checklist(acme, { slug: SLUG, items: [ITEMS[0]], start_again: true })).body.look_once_more as string)).toContain("how to hand in");
+  });
+
+  it("a line without its page gets it, a standard form needs none, and an empty checklist says so", async () => {
+    const w = world();
+    const bare = ITEMS.map(({ page: _, ...i }) => i);
+    const form = { need: "SBD 4 Bidder's disclosure (page 4)", kind: "form", file: "1", words: "SBD 4 Bidder's disclosure, page 4 of 5" };
+    const nowhere = { need: "CSD number", kind: "paper", file: "1", words: "Bidders must quote their CSD number." };
+    const none = (await w.tools.checklist(acme, { slug: SLUG, items: [nowhere] })).body;
+    expect(none).toMatchObject({ kept: 0, empty: expect.stringContaining("no pack can be made") });
+    const { body } = await w.tools.checklist(acme, { slug: SLUG, items: [...bare, form, nowhere, { need: "Points", kind: "form", file: "1", words: "Name of company/firm" }] });
+    expect((body.on_the_list as { page: number }[]).map((i) => i.page)).toEqual([1, 1, 1, 1, 1, 5]);
+    expect(body).toMatchObject({ no_line_needed: [form.need], not_kept: [{ need: "CSD number" }] });
+    expect(body.empty).toBeUndefined();
   });
 
   it("makes the pack: the facts on the buyer's own pages, and nothing where only a person may write", async () => {

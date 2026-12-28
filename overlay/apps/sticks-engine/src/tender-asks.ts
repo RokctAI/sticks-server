@@ -488,9 +488,9 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
         `the lines that matter, with pages; read on where a rule, a paper, the briefing, the closing time or the way to`,
         `hand in needs it. If a file isn't given or can't be read, don't look for a copy of it somewhere else: plan from`,
         `the brief all the same, and ask the owner in one line to open it and send it to you. Then hand in what the`,
-        `${kind} asks for with tenders_checklist. Then ${planCall} with the rest of the tasks: forms, pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
+        `${kind} asks for with tenders_checklist, and put right what it gives back: without a checklist there is no pack. Then ${planCall} with the rest of the tasks: forms, pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
         `counting back from the closing date and the tasks it waits for. The project already has the briefing (it is in`,
-        `the owner's own tasks, because a person must be there) and a "Get ... ready" task for each document still`,
+        `the owner's own tasks, because a person must be there; that doesn't mean that it was held) and a "Get ... ready" task for each document still`,
         `missing, so don't add those again. Then`,
       ];
   const project =
@@ -514,8 +514,9 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
     : [
         `work the bid in this order: 1) bid or no-bid, with your reason from the documents; 2) what is on the checklist`,
         `(tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
-        `must still get; 3) the pack with tenders_pack: it writes the business's own facts on the buyer's forms (SBD/MBD)`,
-        `and says what is missing; ask the owner for the facts it left open, in one message, and make it again; 4) the`,
+        `must still get; 3) the pack with tenders_pack, before you ask the owner for anything: it takes the business's name, numbers and`,
+        `addresses from its records and writes them on the buyer's forms (SBD/MBD)`,
+        `and says what is missing; then ask the owner for only the facts it left open, in one message, and make it again; 4) the`,
         `pricing schedule, which the owner decides; 5) the final pack, attached in the chat, with what the owner still`,
         `does: check it, sign it, date it, fill in the prices, answer the declarations. You never sign, declare or price`,
         `for them, and never say a bid is handed in when it is not. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
