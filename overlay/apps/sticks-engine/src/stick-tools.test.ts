@@ -94,6 +94,11 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     expect(seen).toBeGreaterThan(20); // it does find them
   });
 
+  it("work for Claude Code asks no approval of its own: connecting it was the yes, and it only drafts (claude-team.ts)", () => {
+    expect(toolRequiresApproval("claude_code_job", false)).toBe(false);
+    expect(toolResultTaintsRun("claude_code_job")).toBe(false);
+  });
+
   it("another mailbox sends, unsubscribes and moves only with a person's yes, whatever the approval mode; reading asks nothing", () => {
     for (const name of ["email_send", "email_unsubscribe", "email_move"]) {
       expect(toolAsksInEveryMode(name), name).toBe(true);
