@@ -3,10 +3,10 @@ From: Sticks <sticks@usesticks.com>
 Date: Sat, 26 Dec 2026 00:00:00 +0000
 Subject: [PATCH] Sticks: weekly_brief tool
 
-A new Sticks built-in tool, weekly_brief (weekly-briefing.ts): once a week
-the chief of staff of each of an owner's businesses hands three short lists
-to the hub's senior chief of staff, who makes one read of them for that
-owner. The senior chief leaves a business out, or takes it in again, on the
+A new Sticks built-in tool, weekly_brief (weekly-briefing.ts): every
+morning the chief of staff of each of an owner's businesses hands three short lists
+to the hub's senior chief of staff, who puts them into that owner's one
+morning brief. The senior chief leaves a business out, or takes it in again, on the
 owner's word. It changes no record of a business and sends nothing out, so
 it asks no approval of its own. Built by Claude Duet.
 ---
@@ -21,7 +21,7 @@ index b6ac55d..adeeee0 100644
 +  {
 +    name: "weekly_brief",
 +    description:
-+      'Chiefs of staff only: the weekly briefing. do "hand_in" is only for a task that gives you a briefing: it hands this week\'s three lists to the senior chief of staff, who makes one read of all the owner\'s businesses (briefing, on_track, attention, needs_owner). At most five lines in a list, each a plain sentence with its number and date, no names of customers or staff, no links, addresses or account numbers. Handing in again before the read is made replaces the first one. do "leave_out" and "take_in" (business) are the senior chief of staff\'s, only when the owner asks: that business stays out of the weekly briefing, or comes back.',
++      'Chiefs of staff only: the morning briefing. do "hand_in" is only for a task that gives you a briefing: it hands this business\'s three lists to the senior chief of staff, who gives the owner one morning brief of all their businesses (briefing, on_track, attention, needs_owner). At most five lines in a list, each a plain sentence with its number and date, no names of customers or staff, no links, addresses or account numbers. Handing in again the same day replaces the first one. do "leave_out" and "take_in" (business) are the senior chief of staff\'s, only when the owner asks: that business stays out of the morning briefing, or comes back.',
 +    inputSchema: obj(
 +      {
 +        do: { type: "string", enum: ["hand_in", "leave_out", "take_in"] },
