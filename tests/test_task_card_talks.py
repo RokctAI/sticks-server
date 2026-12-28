@@ -29,13 +29,14 @@ MINUTES = [None, 2, 10, 2, 30, 10, 5, 2, None, None, None]
 # (what the person writes, the minutes that the card must have or None for any)
 ASKS = {
     "his words": ('Reply with one task card titled "Softener Maintenance", with exactly these steps and minutes, word for word:\n' + STEPS + "\nSend me this same card again every week, on this day at 08:00.", MINUTES),
+    "his words, all jobs at once": ("I want to maintain my RO system. Make me a multi step task card for Softener Maintenance and one for Megachar Maintenance, with timers. Softener steps:\n" + STEPS + "\nMegachar has the same first four steps, then Fast Wash 10 minutes, Stabilization 2 minutes, Readings, Return to Filter. Both every Monday at 08:00.", MINUTES),
     "plain words": ("I need to maintain my RO softener every week. Add it to my tasks with timers, these are the steps:\n" + STEPS, MINUTES),
     "no steps given": ("Give me a task to clean my coffee machine every month, step by step with timers.", None),
 }
 
 
-def tool(name, description, **properties):
-    return {"type": "function", "function": {"name": name, "description": description, "parameters": {"type": "object", "properties": {k: {"type": "string", "description": v} for k, v in properties.items()}}}}
+def tool(called, says, /, **properties):
+    return {"type": "function", "function": {"name": called, "description": says, "parameters": {"type": "object", "properties": {k: {"type": "string", "description": v} for k, v in properties.items()}}}}
 
 
 # What tempted the Stick, as the engine offers them.
@@ -70,9 +71,9 @@ def faults(calls, reply, minutes, repeat):
     return out
 
 
-def play(chat, ask):
+def play(chat, ask, block=None):
     """One ask, with what the tools answer. Returns (the tools used, the last words)."""
-    messages = [{"role": "system", "content": STICK + "\n\n" + stick_defaults.default_block()}, {"role": "user", "content": ask}]
+    messages = [{"role": "system", "content": STICK + "\n\n" + (block or stick_defaults.default_block())}, {"role": "user", "content": ask}]
     used, said = [], ""
     for _ in range(5):
         got = chat(messages, TOOLS)

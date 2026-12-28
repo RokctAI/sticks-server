@@ -64,7 +64,7 @@ describe("default block content limits", () => {
   });
   // Ray 2026-12-28: a Stick asked for maintenance steps made schedules, then a board ticket. It had never heard of the card.
   it("teaches the card for what a person does themselves, not a schedule or a ticket", () => {
-    expect(DEFAULT_BLOCK).toContain("Never use a board ticket or schedule_create for it, also when it repeats");
+    expect(DEFAULT_BLOCK).toContain("the repeat belongs to the task");
     const card = /```task and which holds JSON: (\{.*?\]\})\. "minutes"/.exec(DEFAULT_BLOCK)?.[1] ?? "";
     expect(JSON.parse(card)).toMatchObject({ repeat: "weekly", steps: [{ minutes: 10 }, { readings: [{ min: 6, max: 10 }] }, { photo: true, optional: true }] });
   });
