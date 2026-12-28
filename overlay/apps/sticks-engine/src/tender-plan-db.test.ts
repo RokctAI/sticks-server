@@ -266,18 +266,12 @@ describe("a Stick's plan reaches the project of a tender its owner accepted", ()
   it("what the owner wrote counts for the forms; what anybody else, the Stick or another business wrote doesn't (tender-said.ts)", async () => {
     const acme = at.acme!;
     const heard = (b: Business, by?: string) => wordsOfPerson({ query: handles.sql, prisma, asSystem: (fn) => runAsSystem("test", fn) }, b.stick, by);
-    // The engine writes in this chat too (the work after the yes above), so a number somebody else just took is asked again.
-    const say = async (b: Business, text: string, author: string | null, role = "user"): Promise<void> => {
-      for (let left = 5; ; left--) {
-        const taken = await sayOnce(b, text, author, role).then(() => false, (e: { code?: string }) => { if (e.code === "P2002" && left) return true; throw e; });
-        if (!taken) return;
-      }
-    };
-    const sayOnce = (b: Business, text: string, author: string | null, role: string) =>
+    // Far above the engine's own numbers: it may write to the same chat at that very moment, and a number goes to one message.
+    let seq = 10_000;
+    const say = (b: Business, text: string, author: string | null, role = "user") =>
       runAsSystem("test", async () => {
         const thread = (await prisma.thread.findFirst({ where: { botId: b.stick } }))!;
-        const last = await prisma.message.findFirst({ where: { threadId: thread.id }, orderBy: { seq: "desc" }, select: { seq: true } });
-        await prisma.message.create({ data: { threadId: thread.id, seq: (last?.seq ?? 0) + 1, role, blocks: [{ kind: "text", text }], ...(author ? { authorUserId: author } : {}) } });
+        await prisma.message.create({ data: { threadId: thread.id, seq: (seq += 1), role, blocks: [{ kind: "text", text }], ...(author ? { authorUserId: author } : {}) } });
       });
     await say(acme, "Our cell is 082 555 0101", acme.owner);
     await say(acme, "Our cell is 082 555 0199", null, "bot");
