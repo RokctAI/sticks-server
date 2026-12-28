@@ -94,15 +94,15 @@ import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
 import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
-import { lentGithub, type Lent as LentGithub } from "./github-lent.js";
-import { connectLink, disconnectOwner, githubOwners, ownersLink } from "./github-owners.js";
+import { lentGithub, platformIsAbove, type Lent as LentGithub } from "./github-lent.js";
+import { connectLink, disconnectOwner, ownRepos, githubOwners, ownersLink } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
 import { CodeJobs, type Repo } from "./code-jobs.js";
-import { answerConnectCard, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
+import { answerConnectCard, askedHigher, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -185,7 +185,7 @@ import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
   maySee, ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
-import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass } from "./new-business-news.js";
+import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass, seniorChiefOfOwner } from "./new-business-news.js";
 import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
@@ -3535,6 +3535,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           }
           return out;
         };
+        const companyOfStick = async (stick: string): Promise<string> => {
+          const [at] = (await sql(`SELECT s."organizationId" AS org, s.name FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as Array<{ org: string; name: string }>;
+          return ((at && (await companyName(sql, at.org, secret))) || at?.name || "One of your businesses").replace(/\s+/g, " ").trim().slice(0, 80);
+        };
         const connectDeps: ConnectDeps = {
           query: sql,
           states: async (stick, userId) => statesOf(stick, await nameFor(stick, userId), true),
@@ -3543,6 +3547,24 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           closeAsk: (a) => connectSys(() => store.closeAsk(a)),
           startStick: (stick, prompt) => connectSys(() => store.startStick(stick, prompt, true)),
           forget: forgetConnectedApps,
+          // The person who asked owns Sticks Platforms too, by Pulsar's word at this moment, and its senior chief is there.
+          senior: async (stick, userId) => {
+            const name = await nameFor(stick, userId);
+            if (!name || !(await platformIsAbove(await stickGateway(stick, name)))) return undefined;
+            const chief = await seniorChiefOfOwner(sql, env);
+            if (!chief || (await nameFor(chief.id, chief.userId))?.toLowerCase() !== name.toLowerCase()) return undefined;
+            return { chief, business: await companyOfStick(stick) };
+          },
+          waiting: async (chief, need) => {
+            const senior = await seniorChiefOfOwner(sql, env);
+            if (senior?.id !== chief.id) return [];
+            const names: string[] = [];
+            for (const { stick, userId } of await askedHigher(sql, need)) {
+              const name = await nameFor(stick, userId);
+              if (name && (await platformIsAbove(await stickGateway(stick, name)))) names.push(await companyOfStick(stick));
+            }
+            return [...new Set(names)];
+          },
         };
         askAnswerHooks.push((input) => answerConnectCard(connectDeps, input));
         const connectLook = once(() => connectPass(connectDeps).then(() => undefined, (error) => logger.error("connect card pass failed", error)));
@@ -4539,6 +4561,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const org = await orgAdminOf(c.req.raw.headers);
     if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
     return c.json({ url: await connectLink(sql, githubConfig, org, secret), owners: ownersLink(githubConfig, org, secret) });
+  });
+  // The business's own repositories, for the owner who picks which of them another of their businesses may use.
+  handles.app.get("/internal/github/repos", async (c) => {
+    const org = await orgAdminOf(c.req.raw.headers);
+    if (!org) return c.json({ error: "only the business's owner or an admin sees the repositories" }, 401);
+    if (!githubTokens) return c.json({ repos: [] });
+    try {
+      return c.json({ repos: await ownRepos(sql, githubFetch, githubTokens, org) });
+    } catch (error) {
+      if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
+      throw error;
+    }
   });
   // One GitHub owner off, the others stay. Before the Sticks' own /internal/github/:op, which takes the engine's secret.
   handles.app.post("/internal/github/disconnect", async (c) => {

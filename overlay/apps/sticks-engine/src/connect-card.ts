@@ -132,6 +132,37 @@ export type ConnectDeps = {
   startStick: (stick: Lead, prompt: string) => Promise<void>;
   /** After somebody connected an app: the next run looks again. */
   forget: () => void;
+  /**
+   * For an app that belongs higher up (HIGHER): the senior chief of staff of this same person, when they own both this
+   * business and Sticks Platforms now, with this business's name. Undefined: the business's own card.
+   */
+  senior?: (stick: string, userId: string) => Promise<{ chief: Lead; business: string } | undefined>;
+  /** For the senior chief itself: the names of the businesses whose Sticks asked it for this app and still wait. */
+  waiting?: (chief: Lead, need: string) => Promise<string[]>;
+};
+
+/**
+ * Apps that belong with the platform's own business when one person owns both (Ray 2026-12-28: "Maybe for some plugins if
+ * senior is there it should ask for senior to ask me. This way if they are for higher level they get connected there").
+ * The business's Stick then shows no card. Its request stands as a row with no message, the senior chief asks once in its own
+ * chat however many businesses wait, and the Stick carries on when its business may use the app.
+ */
+export const HIGHER: readonly string[] = ["github"];
+export const ASKED_HIGHER = {
+  card_shown: false,
+  asked_senior: true,
+  note: "Your senior chief of staff asks the person to connect it, in its own chat, because it belongs to Sticks Platforms and not to this business. Say in one short sentence that you asked your senior chief of staff for it, then stop. You carry on by yourself once this business may use it. No card was shown here.",
+} as const;
+
+/** The senior chief's card says who needs it, and what comes after. Pure; tested. */
+export function seniorCard(need: string, business: string, apps: readonly string[]): ReturnType<typeof connectCard> {
+  const card = connectCard(need, apps);
+  return { ...card, text: `${business} needs ${nameOf(need)}, and it isn't connected yet. It belongs here, so one connection can serve all your businesses.\nYou sign in yourself and I never see your password. After that, you pick which business may use it.` };
+}
+/** What the senior chief says once the app is connected and businesses wait for it. Pure; tested. */
+export const shareNote = (need: string, businesses: readonly string[]): string => {
+  const who = businesses.length < 2 ? businesses.join("") : `${businesses.slice(0, -1).join(", ")} and ${businesses.at(-1)}`;
+  return `${nameOf(need)} is connected here, and ${who} would like to use it. Nothing is shared until you say so: in the Sticks app, tap your photo, then Plugins, then ${nameOf(need)}, and choose the business under Share with my businesses.`;
 };
 
 type Row = { id: string; bot_id: string; user_id: string; need: string; run_id: string; message_id: string; answer: string | null; answered_at: Date | string | null };
@@ -145,6 +176,12 @@ const rowsOf = async (query: SqlQuery, where: string, values: unknown[]): Promis
 export async function goneWithout(query: SqlQuery, stick: string, userId: string, now: Date = new Date()): Promise<string[]> {
   const rows = await rowsOf(query, `bot_id = $1 AND user_id = $2 AND answer IN ('go_on', 'not_now') AND answered_at > $3`, [stick, userId, new Date(now.getTime() - DAY_MS)]);
   return [...new Set(rows.map((r) => r.need))];
+}
+
+/** The Sticks that asked their senior chief for an app this week and wait for it. */
+export async function askedHigher(query: SqlQuery, need: string, now: Date = new Date()): Promise<Array<{ stick: string; userId: string }>> {
+  const rows = await rowsOf(query, "need = $1 AND message_id = '' AND answer IS NULL AND created_at > $2", [need, new Date(now.getTime() - WEEK_MS)]);
+  return rows.map((r) => ({ stick: r.bot_id, userId: r.user_id })).reverse();
 }
 
 const stickOf = async (query: SqlQuery, id: string, userId: string): Promise<Lead | undefined> => {
@@ -171,7 +208,9 @@ export async function showConnectCard(deps: ConnectDeps, stickId: string, userId
   const apps = canConnect(states, need);
   if (need === "github" && found === "missing" && !apps.length) return { error: NOT_THEIRS };
   if (found === "unknown" || !apps.length) return { error: `${name} cannot be connected right now. Say so in one line. No card was shown.` };
-  const [last] = await rowsOf(deps.query, "bot_id = $1 AND user_id = $2 AND need = $3", [stickId, userId, need]);
+  const above = HIGHER.includes(need) ? await deps.senior?.(stickId, userId) : undefined;
+  if (above) return askHigher(deps, above, stickId, userId, need, now);
+  const [last] = await rowsOf(deps.query, "bot_id = $1 AND user_id = $2 AND need = $3 AND message_id <> ''", [stickId, userId, need]);
   const shown = { card_shown: true, note: "The card is in the chat and says it all. End your reply now with one short sentence, and draft nothing: you carry on by yourself once it is connected, or when they choose to go on without it." };
   if (last && !last.answer) return shown;
   if (routine && last?.answered_at && now.getTime() - new Date(last.answered_at).getTime() < WEEK_MS) {
@@ -185,11 +224,36 @@ export async function showConnectCard(deps: ConnectDeps, stickId: string, userId
   return shown;
 }
 
+const kept = (deps: ConnectDeps, stick: string, userId: string, need: string, at: { runId: string; messageId: string }, now: Date) =>
+  deps.query(`INSERT INTO sticks_connect_card (id, bot_id, user_id, need, run_id, message_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [randomUUID(), stick, userId, need, at.runId, at.messageId, now]);
+
+/** Asks the senior chief instead of showing a card: one card up there at a time, and one note a week for each business. */
+async function askHigher(deps: ConnectDeps, above: { chief: Lead; business: string }, stickId: string, userId: string, need: string, now: Date): Promise<Record<string, unknown>> {
+  const { chief, business } = above;
+  const today = now.getTime() - DAY_MS;
+  const [last] = await rowsOf(deps.query, "bot_id = $1 AND user_id = $2 AND need = $3", [chief.id, chief.userId, need]);
+  if (last?.answer && last.answer !== "connected" && last.answered_at && new Date(last.answered_at).getTime() > today) {
+    return { card_shown: false, note: `Your senior chief of staff asked for ${nameOf(need)} and the person said not now. Do what you can without it and say in one line what is left out.` };
+  }
+  const [mine] = await rowsOf(deps.query, "bot_id = $1 AND user_id = $2 AND need = $3 AND message_id = '' AND answer IS NULL AND created_at > $4", [stickId, userId, need, new Date(now.getTime() - WEEK_MS)]);
+  if (!mine) await kept(deps, stickId, userId, need, { runId: "", messageId: "" }, now);
+  const states = await deps.states(chief.id, chief.userId);
+  if (standing(states, need) === "connected") {
+    if (!mine) await deps.postNote(chief, shareNote(need, [business]));
+  } else if (!last || last.answer) {
+    const card = seniorCard(need, business, canConnect(states, need));
+    const posted = canConnect(states, need).length ? await deps.postAsk(chief, card.text, card.detail, card.actions) : undefined;
+    if (!posted) return { error: `${nameOf(need)} could not be asked for right now. Say so in one line. No card was shown.` };
+    await kept(deps, chief.id, chief.userId, need, posted, now);
+  }
+  return { ...ASKED_HIGHER };
+}
+
 /** Ends a card once: true for the one caller that did. */
 async function end(deps: ConnectDeps, row: Row, answer: string, now: Date): Promise<boolean> {
   const done = (await deps.query(`UPDATE sticks_connect_card SET answer = $2, answered_at = $3 WHERE id = $1 AND answer IS NULL RETURNING id`, [row.id, answer, now])) as unknown[];
   if (!done.length) return false;
-  await deps.closeAsk({ runId: row.run_id, messageId: row.message_id, answer });
+  if (row.message_id) await deps.closeAsk({ runId: row.run_id, messageId: row.message_id, answer });
   return true;
 }
 
@@ -201,6 +265,11 @@ async function lookAt(deps: ConnectDeps, row: Row, now: Date): Promise<boolean> 
   if (standing(states, row.need) !== "connected") return false;
   deps.forget();
   if (!(await end(deps, row, "connected", now))) return true;
+  const waiting = await deps.waiting?.(stick, row.need);
+  if (waiting?.length) {
+    await deps.postNote(stick, shareNote(row.need, waiting));
+    return true;
+  }
   const app = appsFor(row.need).find((id) => states[id]?.connected === true)!;
   await deps.startStick(stick, carryOn(app === "email" ? "A mailbox" : nameOf(app)));
   return true;

@@ -1,7 +1,7 @@
 // The GitHub owners (a person's account or an organization) of a business, one by one, for GitHub's page in the app
 // (Ray 2026-12-27: "It shows sticksplatforms need rokct too and in it's page should have disconnect per repo owner").
 // Which owner may be connected, and by whom, is github-app.ts' own check (saveInstallation); nothing here loosens it.
-import { appJwt, ensureInstallsTable, type Fetch, type GithubAppConfig, GithubError, installLink, signState, type SqlQuery } from "./github-app.js";
+import { appJwt, ensureInstallsTable, type Fetch, type GithubAppConfig, GithubError, installLink, type InstallationTokens, signState, type SqlQuery } from "./github-app.js";
 
 /** What the app needs to show a Disconnect beside each owner: the installation's id with its name. */
 export async function githubOwners(query: SqlQuery, org: string): Promise<{ id: string; account: string }[]> {
@@ -54,4 +54,21 @@ export async function disconnectOwner(query: SqlQuery, fetcher: Fetch, config: G
   if (!res || !(res.ok || res.status === 404)) throw new GithubError("GitHub did not take Sticks off. Nothing was changed. Try again in a minute.", 502);
   await query(`DELETE FROM sticks_github_installs WHERE org_id = $1 AND installation_id = $2`, [org, installationId]);
   return row.account ?? "";
+}
+
+/** The repositories that the business itself gave Sticks, for its owner to pick from (github-lent.ts). Never a lent one. */
+export async function ownRepos(query: SqlQuery, fetcher: Fetch, tokens: InstallationTokens, org: string): Promise<string[]> {
+  const names: string[] = [];
+  for (const { id } of await githubOwners(query, org)) {
+    for (let page = 1; page <= 10; page++) {
+      const res = await fetcher(`https://api.github.com/installation/repositories?per_page=100&page=${page}`, {
+        headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "sticks-engine", authorization: `Bearer ${await tokens.token(id)}` },
+      });
+      if (!res.ok) throw new GithubError("GitHub did not list the repositories. Try again in a minute.", 502);
+      const some = (((await res.json()) as { repositories?: Array<{ full_name?: unknown }> }).repositories ?? []).map((r) => r.full_name).filter((n): n is string => typeof n === "string");
+      names.push(...some);
+      if (some.length < 100) break;
+    }
+  }
+  return [...new Set(names)].sort((a, b) => a.localeCompare(b));
 }

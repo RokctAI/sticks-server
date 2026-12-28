@@ -13,10 +13,15 @@ export type Lent = { installations: { id: string; account: string }[]; repos: st
 
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 
+type Answer = { lent?: unknown; above?: unknown } | null | undefined;
+const ask = async (call: GatewayCall | undefined): Promise<Answer> => (call ? ((await call("api.shared_apps.lent", { app: "github" }).catch(() => undefined)) as Answer) : undefined);
+
+/** Whether the person who asked owns both this business and Sticks Platforms, so that GitHub belongs up there. */
+export const platformIsAbove = async (call: GatewayCall | undefined): Promise<boolean> => (await ask(call))?.above === true;
+
 /** What the person who asked this Stick may use here from their other businesses. Any doubt, and it is nothing. */
 export async function lentGithub(query: SqlQuery, stick: string, call: GatewayCall | undefined): Promise<Lent[]> {
-  if (!call) return [];
-  const answer = (await call("api.shared_apps.lent", { app: "github" }).catch(() => undefined)) as { lent?: unknown } | null | undefined;
+  const answer = await ask(call);
   if (!Array.isArray(answer?.lent)) return []; // also a Pulsar from before this call
   await ensureTenantsTable(query);
   await ensureInstallsTable(query);
