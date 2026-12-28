@@ -1,0 +1,38 @@
+From b07b20e6cd528a2593abce5a4167aa48bf7157b2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 05:44:38 +0000
+Subject: [PATCH] Sticks: a default model somebody picked stays on that model
+
+Quick picked under Account, Models is the cheapest model, on which the Auto router starts, so the router moved such runs up
+to a stronger one for a harder task. Only an account that picked nothing is on Auto now (Ray 2026-12-28: "Quick should be
+haiku"). Built by Claude Duet.
+---
+ .../adapters/src/runs/assembly/run-assembly-capabilities.ts  | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+index f8548e2..0e22e86 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-capabilities.ts
+@@ -56,6 +56,7 @@ import {
+   memberHoldsUnspentCreditGrant,
+   ORGANIZATION_MODEL_CONNECTION_PREFIX,
+   selectConfiguredModel,
++  sticksRunsSavedDefault,
+ } from "../../models/model-roles.js";
+ import {
+   findConnectedModelCredential,
+@@ -201,7 +202,9 @@ export async function startTurnModel(
+   toCurrentVersion();
+   // Sticks (patch 0031): a Stick on Auto (no model of its own) may move to another model for this task. Never for a pinned run
+   // or a computer's restored models; a chooser failure keeps the model selected above.
+-  if (!pinnedTurnModels && !run.modelPinned && !modelChoice.modelId && selectedProvider && selectedModelId && sticksModelChoosers[0]) {
++  // Sticks (patch 0148): nor where the member saved a default: Quick picked for the account stays on that model, and only
++  // an account that picked nothing (Auto) moves up.
++  if (!pinnedTurnModels && !run.modelPinned && !modelChoice.modelId && selectedProvider && selectedModelId && !(main && sticksRunsSavedDefault(main)) && sticksModelChoosers[0]) {
+     const chosen = await sticksModelChoosers[0]({
+       runId,
+       threadId: run.threadId,
+-- 
+2.43.0
+
