@@ -1,6 +1,11 @@
 // Sticks side for LinkedIn: one person's own profile. Posting only: nothing here reads a feed, a comment, a message or
 // another person, and nothing likes, comments or sends. The person sees every post whole and says yes to it before
-// linkedin_post runs (the engine asks each time and offers no "always allow").
+// linkedin_post runs (the engine asks each time and offers no "always allow"), and can change its words on the question.
+//
+// LinkedIn's API Terms of Use set these limits (read 2026-12-28):
+// - 3.1 (26) forbids to "automate posting": no post without that person's own yes to it, and none kept for a later time.
+// - 3.1 (4): words written for a person can be changed by them before they go up.
+// - 4.1 and 4.2: nothing that LinkedIn answers is kept but the key and the person's number. So no post id and no link.
 type Picture = { bytes: Uint8Array; mimeType: string };
 type Ctx = {
   connection: Record<string, unknown>;
@@ -12,7 +17,9 @@ const API = "https://api.linkedin.com/v2";
 export const POST_CHARS = 3000;
 export const PICTURE_BYTES = 8 * 1024 * 1024;
 const PICTURES = ["image/jpeg", "image/png", "image/gif"];
-const TIMEOUT_MS = 30_000;
+/** A Stick waits a minute for a tool. The picture and the post get less together, so it never hears "not done" of a post
+ *  that goes up a moment later. */
+export const TIMES = { readMs: 15_000, pictureMs: 30_000, postMs: 15_000 };
 const MAYBE_UP =
   "LinkedIn did not answer, so the post may be up already. Do NOT post it again. Ask the person to look at their LinkedIn profile first.";
 
@@ -35,11 +42,11 @@ function refused(status: number): Error {
   return new Error(`LinkedIn refused this (${status}). Nothing was posted.`);
 }
 
-async function call(url: string, token: string, init: RequestInit = {}): Promise<Response> {
+async function call(url: string, token: string, init: RequestInit = {}, signal = AbortSignal.timeout(TIMES.readMs)): Promise<Response> {
   return fetch(url, {
     ...init,
     redirect: "error",
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal,
     headers: { Authorization: `Bearer ${token}`, "X-Restli-Protocol-Version": "2.0.0", ...(init.headers as Record<string, string>) },
   });
 }
@@ -52,13 +59,17 @@ const json = (body: unknown): RequestInit => ({
 
 /** Puts the picture at LinkedIn and gives its id there. Nobody sees it until a post names it. */
 async function upload(picture: Picture, owner: string, token: string): Promise<string> {
+  const signal = AbortSignal.timeout(TIMES.pictureMs);
+  const none = () => {
+    throw new Error("LinkedIn did not answer for the picture. Nothing was posted.");
+  };
   const res = await call(`${API}/assets?action=registerUpload`, token, json({
     registerUploadRequest: {
       recipes: ["urn:li:digitalmediaRecipe:feedshare-image"],
       owner,
       serviceRelationships: [{ relationshipType: "OWNER", identifier: "urn:li:userGeneratedContent" }],
     },
-  }));
+  }), signal).catch(none);
   if (!res.ok) throw refused(res.status);
   const value = ((await res.json()) as {
     value?: { asset?: string; uploadMechanism?: Record<string, { uploadUrl?: string }> };
@@ -72,7 +83,7 @@ async function upload(picture: Picture, owner: string, token: string): Promise<s
     method: "PUT",
     headers: { "Content-Type": picture.mimeType },
     body: picture.bytes as unknown as BodyInit,
-  });
+  }, signal).catch(none);
   if (!put.ok) throw refused(put.status);
   return value.asset;
 }
@@ -103,7 +114,7 @@ export const tools = [
   {
     name: "linkedin_post",
     description:
-      "Put one post on the person's OWN LinkedIn profile. They see the whole text and the picture and say yes first, every time; changed words are asked again. Call linkedin_profile first for the profile id. Never use it for a company page, a comment or a message, and never on a schedule without the person there. Post once; when the answer is unclear, do not post again.",
+      "Put one post on the person's OWN LinkedIn profile. They see the whole text and the picture and say yes first, every time; changed words are asked again. Call linkedin_profile first for the profile id. Never use it for a company page, a comment or a message, and never from a routine or for a later time: LinkedIn does not allow that, and the person can schedule a post in LinkedIn itself. They can change the words on the question. Post once; when the answer is unclear, do not post again.",
     input_schema: {
       type: "object",
       properties: {
@@ -151,17 +162,13 @@ export const tools = [
             },
           },
           visibility: { "com.linkedin.ugc.MemberNetworkVisibility": input.visibility === "connections" ? "CONNECTIONS" : "PUBLIC" },
-        }));
+        }), AbortSignal.timeout(TIMES.postMs));
       } catch {
         throw new Error(MAYBE_UP);
       }
       if (res.status >= 500) throw new Error(MAYBE_UP);
       if (!res.ok) throw refused(res.status);
-      const id = res.headers.get("x-restli-id") ?? ((await res.json().catch(() => ({}))) as { id?: string }).id ?? "";
-      return {
-        posted: true,
-        ...(/^urn:li:[a-zA-Z]+:\d+$/.test(id) ? { link: `https://www.linkedin.com/feed/update/${id}/` } : {}),
-      };
+      return { posted: true, note: "It is on their LinkedIn profile now, as they saw it on the question, with any words they changed there." };
     },
   },
 ];

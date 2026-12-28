@@ -152,9 +152,9 @@ describe("a Stick posts on LinkedIn", () => {
 
   const POST = { profile: "p-ann", text: "We opened the new shop.\n\nCome and see it." };
 
-  it("the question says whose profile it is, who sees it, every word and the picture; asking posts nothing", async () => {
+  it("the question says whose profile it is, who sees it and the picture, and leaves the words to change; asking posts nothing", async () => {
     const plain = await question("lebo", "ann", POST);
-    expect(plain).toMatchObject({ yes: true, text: `Post this on Ann Example's LinkedIn profile?\n\nEveryone can see it.\n\n${POST.text}` });
+    expect(plain).toMatchObject({ yes: true, text: "Post this on Ann Example's LinkedIn profile, for everyone to see?", post: "text" });
     const pic = await question("lebo", "ann", { ...POST, picture: pictures.lebo });
     expect(pic).toMatchObject({ yes: true, picture: { artifactId: pictures.lebo, name: "lebo.png" } });
     expect(wrote()).toEqual([]);
@@ -170,7 +170,9 @@ describe("a Stick posts on LinkedIn", () => {
   it("after the yes exactly that goes up, with the picture's own bytes", async () => {
     const { result, error } = await call("lebo", "ann", "linkedin_post", { ...POST, picture: pictures.lebo });
     expect(error).toBeUndefined();
-    expect(result).toEqual({ posted: true, link: "https://www.linkedin.com/feed/update/urn:li:share:77/" });
+    expect(result).toMatchObject({ posted: true });
+    // LinkedIn lets us keep nothing of its answer, so its number of the post stays out.
+    expect(JSON.stringify(result)).not.toContain("77");
     const [place, put, post, ...more] = wrote();
     expect(more).toEqual([]);
     expect(place!.url).toBe("/v2/assets?action=registerUpload");

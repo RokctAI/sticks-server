@@ -1,4 +1,4 @@
-From d3e4dd6eb7c2b397c528dedcb1fa76933f4e92ce Mon Sep 17 00:00:00 2001
+From 03831f34ddf3c17c6c25f57dd925a024ee303b88 Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Mon, 28 Dec 2026 10:31:05 +0000
 Subject: [PATCH] Sticks: a post on LinkedIn asks a person each time, with its
@@ -6,15 +6,16 @@ Subject: [PATCH] Sticks: a post on LinkedIn asks a person each time, with its
 
 A Stick can post on a person's own LinkedIn profile (Ray 2026-12-28). It goes up in their name for everybody to read, and
 LinkedIn forbids automatic posts, so a person says yes to each one, in every approval mode, and the card never offers
-"Always allow". The question can carry the picture that goes along, so an app draws it. The engine gets the stored files,
-to hand that picture over. Built by Claude Duet.
+"Always allow". The words stand on the card as a draft that the person can change, which LinkedIn's API terms ask for. The
+question can carry the picture that goes along, so an app draws it. The engine gets the stored files, to hand that picture
+over. Built by Claude Duet.
 ---
  apps/api/src/app.ts                           |  4 +++
- .../adapters/src/approvals/approval-ask.ts    | 11 +++++++-
+ .../adapters/src/approvals/approval-ask.ts    | 23 ++++++++++++++--
  .../contracts/src/threads/message-blocks.ts   |  2 ++
  packages/core/src/runs/action-approval.ts     |  2 ++
  .../src/runs/linkedin-post-approval.test.ts   | 26 +++++++++++++++++++
- 5 files changed, 44 insertions(+), 1 deletion(-)
+ 5 files changed, 55 insertions(+), 2 deletions(-)
  create mode 100644 packages/core/src/runs/linkedin-post-approval.test.ts
 
 diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
@@ -47,7 +48,7 @@ index cdbc8c4..8951457 100644
        runAsSystem("sticks: a business left", () =>
          deleteOrganization(organizationDeletionDeps, userId, organizationId),
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index 1545a1c..1c88316 100644
+index 1545a1c..63d6f44 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
 @@ -80,11 +80,13 @@ export type ApprovalCardOptions = {
@@ -65,17 +66,34 @@ index 1545a1c..1c88316 100644
    return undefined;
  }
  
-@@ -124,6 +126,9 @@ export const sticksAskWords: {
+@@ -124,6 +126,11 @@ export const sticksAskWords: {
          yes: boolean;
          rule?: { change: string; kind: string; value: string };
          labels?: { allow: string; deny: string };
 +        picture?: { artifactId: string; name: string };
 +        /** False: no answer is marked, and no phone's widget offers a yes beside the first lines alone. */
 +        recommend?: false;
++        /** The argument that holds the words of a public post, where the person may change them on the card. */
++        post?: string;
        }
      | undefined
    >;
-@@ -160,6 +165,10 @@ export async function sticksPlainAsk(
+@@ -153,13 +160,25 @@ export async function sticksPlainAsk(
+     .catch(() => undefined);
+   const { detail: _detail, detailFormat: _format, ...rest } = block;
+   const actions = block.actions ?? [];
++  // A post's words stand in the draft, for the person to change. Words that hold a secret are only shown, with it left out.
++  const words = plain?.post ? String(asked.args[plain.post] ?? "") : "";
++  const draft =
++    words && redactSecrets(words, secrets) === words
++      ? OutgoingDraft.safeParse({ source: block.app ?? asked.tool, values: { kind: "post", body: words }, keys: { body: plain!.post! } }).data
++      : undefined;
++  const under = words && !draft ? `\n\n${redactSecrets(words, secrets)}` : "";
+   return {
+     block: {
+       ...rest,
+-      text: plain ? redactSecrets(plain.text, secrets) : [block.text, detail].filter(Boolean).join("\n\n"),
++      text: plain ? `${redactSecrets(plain.text, secrets)}${under}` : [block.text, detail].filter(Boolean).join("\n\n"),
        ...(plain?.about ? { about: redactSecrets(plain.about, secrets) } : {}),
        ...(plain?.rule ? { rule: plain.rule } : {}),
        ...(plain?.yes === false ? { noYes: true as const } : {}),
@@ -83,6 +101,7 @@ index 1545a1c..1c88316 100644
 +      ...(plain?.picture
 +        ? { picture: { ...plain.picture, name: redactSecrets(plain.picture.name, secrets) } }
 +        : {}),
++      ...(draft ? { outgoingDraft: draft } : {}),
        actions:
          plain?.yes === false
            ? actions.filter((a) => a.id === "deny").map((a) => ({ ...a, label: "OK, leave it" }))

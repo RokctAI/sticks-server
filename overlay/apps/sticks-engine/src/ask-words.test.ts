@@ -4,7 +4,9 @@ import { buildApprovalAskBlock, sticksAskWords, sticksPlainAsk } from "../../../
 import { sticksTools } from "../../../packages/adapters/src/tools/builtin-sticks.tool-definition.ts";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { STICKS_PLUGIN_WRITE_TOOLS } from "../../../packages/contracts/src/bots/sticks-plugin-tools.generated.ts";
+import { MessageBlock } from "../../../packages/contracts/src/threads/message-blocks.ts";
 import { isApprovalAskBlock, toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
+import { editOutgoingDraft } from "../../../packages/db/src/threads/outgoing-draft.ts";
 import { type Args, askWords, type Look, MAX_ASK, money, named, riskyName, ruleWords, SAY, when } from "./ask-words.js";
 
 const INVOICE = {
@@ -144,14 +146,15 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     const me = reads({ linkedin_profile: { profile: "p1", name: "Ann Example" }, chat_picture: { id: "art1", name: "shop.png", mimeType: "image/png" } });
     const post = { profile: "p1", text: "We did it.\n\nThank you all. #work" };
     const w = await ask("linkedin_post", post, me);
-    expect(w).toEqual({ text: "Post this on Ann Example's LinkedIn profile?\n\nEveryone can see it.\n\nWe did it.\n\nThank you all. #work", about: "Post this on Ann Example's LinkedIn profile: We did it.", action: "Post on LinkedIn", yes: true, recommend: false });
-    expect((await ask("linkedin_post", { ...post, visibility: "connections" }, me)).text).toContain("Only your connections can see it.");
+    // The words themselves stand on the card as a draft to change, not in the question.
+    expect(w).toEqual({ text: "Post this on Ann Example's LinkedIn profile, for everyone to see?", about: "Post this on Ann Example's LinkedIn profile, for everyone to see: We did it.", action: "Post on LinkedIn", yes: true, recommend: false, post: "text" });
+    expect((await ask("linkedin_post", { ...post, visibility: "connections" }, me)).text).toContain("for your connections only to see?");
     const pic = await ask("linkedin_post", { ...post, picture: "art1" }, me);
-    expect(pic.text).toContain("Everyone can see it.\nThe picture “shop.png” from this chat goes with it.\n\nWe did it.");
+    expect(pic.text).toBe("Post this on Ann Example's LinkedIn profile, for everyone to see?\n\nThe picture “shop.png” from this chat goes with it.");
     expect(pic).toMatchObject({ yes: true, picture: { artifactId: "art1", name: "shop.png" } });
   });
 
-  it("gives no yes to a LinkedIn post when the profile, the picture or who sees it isn't known, or not all of it shows", async () => {
+  it("gives no yes to a LinkedIn post when the profile, the picture or who sees it isn't known", async () => {
     const profile = { profile: "p1", name: "Ann Example" };
     const post = { profile: "p1", text: "Hello" };
     for (const [args, answers] of [
@@ -163,7 +166,6 @@ describe("a Stick's question says in plain words what the yes is for", () => {
       [{ ...post, picture: "" }, { linkedin_profile: profile }],
       [{ ...post, visibility: "PUBLIC" }, { linkedin_profile: profile }],
       [{ profile: "p1" }, { linkedin_profile: profile }],
-      [{ ...post, text: "a".repeat(MAX_ASK) }, { linkedin_profile: profile }],
     ] as [Args, Record<string, unknown>][]) {
       const w = await ask("linkedin_post", args, reads(answers));
       expect(w.yes, JSON.stringify([args, answers]).slice(0, 200)).toBe(false);
@@ -272,10 +274,26 @@ describe("the card (patch 0094)", () => {
     expect(action).toBe("Make a Pulsar record final");
   });
 
-  it("a LinkedIn post carries its picture, and never offers Always allow", async () => {
-    const { block } = await card("linkedin_post", { profile: "p1", text: "Hello", picture: "art1" }, reads({ linkedin_profile: { profile: "p1", name: "Ann Example" }, chat_picture: { id: "art1", name: "shop.png", mimeType: "image/png" } }));
-    expect(block).toMatchObject({ picture: { artifactId: "art1", name: "shop.png" }, app: "LinkedIn", recommend: false, about: "Post this on Ann Example's LinkedIn profile: Hello" });
+  it("a LinkedIn post stands as a draft to change, with its picture, and never offers Always allow", async () => {
+    const live = reads({ linkedin_profile: { profile: "p1", name: "Ann Example" }, chat_picture: { id: "art1", name: "shop.png", mimeType: "image/png" } });
+    const text = " Hello\n\nto all ";
+    const { block } = await card("linkedin_post", { profile: "p1", text, picture: "art1" }, live);
+    expect(block).toMatchObject({ picture: { artifactId: "art1", name: "shop.png" }, app: "LinkedIn", recommend: false, about: "Post this on Ann Example's LinkedIn profile, for everyone to see: Hello" });
     expect(block.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
+    // The very words of the step, or the server would not take the person's own over them.
+    expect(block.outgoingDraft).toEqual({ source: "LinkedIn", values: { kind: "post", body: text }, keys: { body: "text" } });
+    expect(MessageBlock.safeParse(block).success).toBe(true);
+    // The person's own words take their place, and nothing else of the step changes with them.
+    const theirs = JSON.stringify({ outgoingDraft: { kind: "post", body: "Hello all" } });
+    const request = { profile: "p1", text, picture: "art1" };
+    expect(editOutgoingDraft({ id: "e1", request }, block.outgoingDraft as never, theirs)?.request).toEqual({ ...request, text: "Hello all" });
+    // Words with a secret of the run are shown without it, and can't be changed there.
+    const kept = await card("linkedin_post", { profile: "p1", text: "It is hunter2secret." }, live, ["hunter2secret"]);
+    expect(kept.block).not.toHaveProperty("outgoingDraft");
+    expect(kept.block.text).toContain("to see?\n\nIt is ");
+    expect(JSON.stringify(kept.block)).not.toContain("hunter2secret");
+    // No yes, no draft: a press on it would count as one.
+    expect((await card("linkedin_post", { profile: "p1", text })).block).not.toHaveProperty("outgoingDraft");
   });
 
   it("carries a rule a Stick offers, with its own buttons", async () => {

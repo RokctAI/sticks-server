@@ -31,7 +31,7 @@ export type Asked = {
  * 2026-12-23: as an answered opportunity shows). `action`: the step alone, for a phone's notification, which names
  * nobody. `yes`: whether the card may offer one.
  */
-export type AskWords = { text: string; about: string; action: string; yes: boolean; rule?: RuleOffer; labels?: { allow: string; deny: string }; picture?: AskPicture; recommend?: false };
+export type AskWords = { text: string; about: string; action: string; yes: boolean; rule?: RuleOffer; labels?: { allow: string; deny: string }; picture?: AskPicture; recommend?: false; post?: string };
 /** A picture that goes out with the step (patch 0150): the app draws it under the question. */
 export type AskPicture = { artifactId: string; name: string };
 /** A rule a Stick offers: `change` is ask, allow, block or remove; `kind` and `value` are the approval rule's own. */
@@ -117,6 +117,8 @@ type Said = {
   picture?: AskPicture;
   /** False: neither answer is marked, so no app or widget offers a yes where only the first lines show. */
   recommend?: false;
+  /** The argument that holds a public post's words. They stand on the card as a draft the person can change (patch 0150). */
+  post?: string;
 };
 type Say = (args: Args, look: Look) => Promise<Said> | Said;
 
@@ -352,6 +354,7 @@ export const SAY: Record<string, Say> = {
     return c ? { ask: `Send this reply in #${c.replace(/^#/, "")} on Slack?`, more: [`\n${String(a.text).trim()}`], risky: true } : { ask: "", unknown: "which Slack channel it goes to", risky: true };
   }),
   // The profile is read live, so the question names the person LinkedIn will show, and a picture has to stand in this chat.
+  // LinkedIn wants people to be able to change words that were written for them, so those stand on the card as a draft.
   linkedin_post: with_(["profile", "text"], "Post on LinkedIn", async (a, look) => {
     const me = holding(await look("linkedin_profile", {}), ["name"]);
     const name = me && one(me.profile) === one(a.profile) ? one(me.name).slice(0, 100) : "";
@@ -360,11 +363,11 @@ export const SAY: Record<string, Say> = {
     if (seen && seen !== "everyone" && seen !== "connections") return { ask: "", unknown: "who could see it", risky: true };
     const found = a.picture === undefined ? undefined : holding(await look("chat_picture", { id: a.picture }), ["mimeType"]);
     if (a.picture !== undefined && !found) return { ask: "", unknown: "which picture goes with it: I couldn't find it in this chat", risky: true };
-    const text = String(a.text).trim();
     return {
-      ask: `Post this on ${name}'s LinkedIn profile?`,
-      more: [seen === "connections" ? "Only your connections can see it." : "Everyone can see it.", ...(found ? [`The picture ${quoted(found.name)} from this chat goes with it.`] : []), `\n${text}`],
-      brings: one(text.split("\n")[0]),
+      ask: `Post this on ${name}'s LinkedIn profile, for ${seen === "connections" ? "your connections only" : "everyone"} to see?`,
+      more: found ? [`The picture ${quoted(found.name)} from this chat goes with it.`] : [],
+      brings: one(String(a.text).trim().split("\n")[0]),
+      post: "text",
       ...(found ? { picture: { artifactId: one(found.id), name: one(found.name).slice(0, 200) } } : {}),
       recommend: false,
       risky: true,
@@ -565,7 +568,7 @@ export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
   const under = [...(said.more ?? []), ...why].join("\n").replace(/^\n+/, "").trimEnd();
   const whole = under ? `${said.ask}\n\n${under}` : said.ask;
   const max = said.max ?? MAX_ASK;
-  if (whole.length <= max) return { text: whole, about: aboutOf(said, a.args), action: said.action, yes: true, ...(said.picture ? { picture: said.picture } : {}), ...(said.recommend === false ? { recommend: false } : {}) };
+  if (whole.length <= max) return { text: whole, about: aboutOf(said, a.args), action: said.action, yes: true, ...(said.picture ? { picture: said.picture } : {}), ...(said.recommend === false ? { recommend: false } : {}), ...(said.post ? { post: said.post } : {}) };
   const cut = whole.length - max;
   return {
     text: `${whole.slice(0, max).trimEnd()}…\n\n${said.risky ? `This is too long to show here: ${cut} more characters. So there is no yes here. Ask me to make it shorter.` : `There are ${cut} more characters that I can't show here.`}`,
