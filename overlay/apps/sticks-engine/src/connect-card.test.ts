@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canConnect, connectCard, missingNeeds, missingNote, needOf, standing, type States } from "./connect-card.js";
+import { canConnect, connectCard, missingInBrief, missingNeeds, missingNote, needOf, standing, type States } from "./connect-card.js";
 import { answerCard } from "./waiting.js";
 
 const off = { connected: false };
@@ -45,7 +45,14 @@ describe("the line a Stick starts its work with", () => {
     expect(note).toMatch(/call connect_app .* FIRST, before you write, draft/);
     expect(note).not.toContain("go on without");
   });
-  it("is not there when nothing is missing", () => expect(missingNote([])).toBeUndefined());
+  it("is not there when nothing is missing", () => {
+    expect(missingNote([])).toBeUndefined();
+    expect(missingInBrief([])).toBeUndefined();
+  });
+  it("offers to connect with the card alone, never as a choice of a question", () => {
+    expect(missingNote(["github"])).toContain("never make that a choice in ask_user");
+    expect(missingInBrief(["mailbox", "github"])).toMatch(/a mailbox, GitHub\. Do not offer to connect any of these/);
+  });
   it("shows no card again today to somebody who chose to go on without it", () => {
     expect(missingNote(["mailbox", "sage"], ["mailbox"])).toContain("go on without a mailbox");
     expect(missingNote(["sage"], ["mailbox"])).not.toContain("go on without");

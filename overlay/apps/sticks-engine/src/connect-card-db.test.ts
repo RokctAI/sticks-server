@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -10,8 +10,10 @@ import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
+import { NOBODY_THERE, NOT_THEIRS } from "./connect-card.js";
 import { forgetConnectedApps } from "./connected-apps.js";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { BRIEF_NAME } from "./lead-stick.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { openPulsarSession } from "./pulsar-session.js";
@@ -50,10 +52,10 @@ describe("a Stick says that an app isn't connected, with a button that connects 
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     return (server.address() as AddressInfo).port;
   };
-  const signIn = async (tenant: string, user: string) => {
+  const signIn = async (tenant: string, user: string, role: "owner" | "member" = "owner") => {
     const t = tenants[tenant]!;
     const id = engineUserId(t, user);
-    const s = await openPulsarSession(handles.sql, { user, role: "owner", tenant, guest: false }, AUTH_SECRET, new Date(), {
+    const s = await openPulsarSession(handles.sql, { user, role, tenant, guest: false }, AUTH_SECRET, new Date(), {
       orgId: t.orgId, spaceId: t.spaceId, userId: id, userPrefix: t.userPrefix, platform: t.platform,
     });
     people[user] = { id, bearer: s.bearer };
@@ -135,6 +137,9 @@ describe("a Stick says that an app isn't connected, with a button that connects 
     await writeFile(join(secrets, "db_password"), password);
     await writeFile(join(secrets, "content_key"), randomBytes(32).toString("base64"));
     await writeFile(join(secrets, "engine_secret"), ENGINE_SECRET);
+    // The Sticks GitHub App, made up: this server can connect GitHub.
+    const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+    for (const [name, value] of [["id", "1"], ["private_key", key], ["slug", "sticks-test"], ["client_id", "c"], ["client_secret", "s"]]) await writeFile(join(secrets, `github_app_${name}`), value!);
     dataDir = await mkdtemp(join(tmpdir(), "sticks-connect-data-"));
     handles = await startEngine({
       env: { STICKS_DATABASE_URL: uri.toString(), STICKS_ENGINE_URL: "https://engine.example.com", STICKS_PULSAR_URL: pulsarUrl },
@@ -162,6 +167,7 @@ describe("a Stick says that an app isn't connected, with a button that connects 
     await signUp("globex");
     await signIn("acme", "ann@acme.co");
     await signIn("acme", "cy@acme.co");
+    await signIn("acme", "mo@acme.co", "member");
     await signIn("globex", "gugu@globex.co");
   }, 600_000);
 
@@ -264,15 +270,64 @@ describe("a Stick says that an app isn't connected, with a button that connects 
     connected.delete("acme.usesticks.com gmail ann@acme.co");
   });
 
-  it("work the engine scheduled itself, such as the morning brief, shows no card and has no such line", async () => {
-    const [brief] = (await handles.sql(`SELECT id FROM routines WHERE "botId" = $1 LIMIT 1`, [chief.acme])) as Array<{ id: string }>;
-    if (brief) expect(await noteFor("acme", "ann@acme.co", { trigger: "routine", routineId: brief.id })).not.toContain("connect_app");
-    const before = (await handles.sql(`SELECT count(*)::int AS n FROM sticks_connect_card`, [])) as Array<{ n: number }>;
-    const run = await makeRun(chief.acme!, people["ann@acme.co"]!.id, { trigger: "routine", ...(brief ? { routineId: brief.id } : {}) });
-    if (brief) {
-      const res = await post("/internal/connect-card", { stick_id: chief.acme, thread_id: run.threadId, run_id: run.id, someone_else: false, app: "gmail" }, `Bearer ${ENGINE_SECRET}`);
-      expect((await res.json()) as unknown).toHaveProperty("result.error");
+  /** A brief the engine gave this business's chief of staff, for this person. */
+  const briefOf = async (tenant: string, who: string): Promise<string> => {
+    const [had] = (await handles.sql(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [chief[tenant], BRIEF_NAME])) as Array<{ id: string }>;
+    if (had) return had.id;
+    const id = randomUUID();
+    await prisma.routine.create({ data: { id, spaceId: tenants[tenant]!.spaceId, botId: chief[tenant]!, userId: people[who]!.id, name: BRIEF_NAME, prompt: "brief", crons: ["30 7 * * *"], timezone: "Africa/Johannesburg", active: false } as never });
+    return id;
+  };
+  const tryIn = async (tenant: string, run: { id: string; threadId: string }, app: string) => {
+    const res = await post("/internal/connect-card", { stick_id: chief[tenant], thread_id: run.threadId, run_id: run.id, someone_else: false, app }, `Bearer ${ENGINE_SECRET}`);
+    return ((await res.json()) as { result: Record<string, unknown> }).result;
+  };
+  const cardCount = async () => ((await handles.sql(`SELECT count(*)::int AS n FROM sticks_connect_card`, [])) as Array<{ n: number }>)[0]!.n;
+
+  it("a morning brief shows no card by itself, and is told not to offer one", async () => {
+    const routineId = await briefOf("acme", "ann@acme.co");
+    const note = await noteFor("acme", "ann@acme.co", { trigger: "routine", routineId });
+    expect(note).toContain("GitHub");
+    expect(note).toContain("Do not offer to connect any of these in this message");
+    expect(note).not.toContain("call connect_app with");
+    const before = await cardCount();
+    const run = await makeRun(chief.acme!, people["ann@acme.co"]!.id, { trigger: "routine", routineId });
+    expect(await tryIn("acme", run, "github")).toEqual({ error: NOBODY_THERE });
+    expect(await cardCount()).toBe(before);
+  });
+
+  // Ray 2026-12-28: "Cortex still offered me to connect to GitHub first I tap and it tried to connect and failed."
+  it("once its person answered a question of that brief, the card comes, for GitHub too", async () => {
+    const who = "ann@acme.co";
+    const routineId = await briefOf("acme", who);
+    const run = await makeRun(chief.acme!, people[who]!.id, { trigger: "routine", routineId });
+    const thread = await prisma.thread.findUniqueOrThrow({ where: { id: run.threadId } });
+    const ask = { kind: "ask", text: "What first?", actions: [{ id: "github", label: "Connect GitHub" }, { id: "work", label: "Name a project" }] };
+    const at = { threadId: run.threadId, botId: run.botId, runId: run.id, role: "bot" as const };
+    const message = await prisma.message.create({ data: { ...at, seq: thread.nextMessageSeq, blocks: [{ ...ask, status: "pending" }] } as never });
+    await prisma.thread.update({ where: { id: thread.id }, data: { nextMessageSeq: { increment: 1 } } });
+    const set = (more: object) => prisma.message.update({ where: { id: message.id }, data: { blocks: [{ ...ask, ...more }] } as never });
+    // Not answered yet; answered by nobody in time; put away.
+    for (const more of [{ status: "pending" }, { status: "answered", answer: "work", expired: true }, { status: "answered", answer: "", dismissed: true }]) {
+      await set(more);
+      expect(await tryIn("acme", run, "github"), JSON.stringify(more)).toEqual({ error: NOBODY_THERE });
     }
-    expect(await handles.sql(`SELECT count(*)::int AS n FROM sticks_connect_card`, [])).toEqual(before);
+    await set({ status: "answered", answer: "github" });
+    expect(await tryIn("acme", run, "github")).toMatchObject({ card_shown: true });
+    const card = (await cards(who)).at(-1)!;
+    expect(card).toMatchObject({ need: "github", answer: null });
+    // Connected for this business, and only this one: the card closes and the Stick carries on.
+    await handles.sql(`INSERT INTO sticks_github_installs (org_id, installation_id, account) VALUES ($1, 71, 'globex')`, [tenants.globex!.orgId]);
+    expect((await look(who)).body).toEqual({ carried_on: 0 });
+    await handles.sql(`INSERT INTO sticks_github_installs (org_id, installation_id, account) VALUES ($1, 72, 'acme')`, [tenants.acme!.orgId]);
+    expect((await look(who)).body).toEqual({ carried_on: 1 });
+    expect((await startedAgain("acme", who)).at(-1)).toMatch(/^GitHub is connected now/);
+    await handles.sql(`DELETE FROM sticks_github_installs`, []);
+  });
+
+  it("somebody who doesn't run the business gets no GitHub card, whose button would refuse them", async () => {
+    expect(await connectApp("acme", "mo@acme.co", "github")).toEqual({ error: NOT_THEIRS });
+    expect(await noteFor("acme", "mo@acme.co")).not.toContain("GitHub");
+    expect(await noteFor("acme", "ann@acme.co")).toContain('GitHub ("github")');
   });
 });

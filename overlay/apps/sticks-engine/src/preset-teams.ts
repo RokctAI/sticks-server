@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { DutyStore } from "./duty.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { presetSpawnKey, presetTeam } from "./preset-team-list.js";
+import { CHIEF_WORDS_NOW, presetSpawnKey, presetTeam } from "./preset-team-list.js";
 import { ensureTable } from "./pulsar-link.js";
 import { businessCountry, namedStick } from "./stick-names.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -40,6 +40,9 @@ export async function ensurePresetTeam(
 ): Promise<number> {
   const team = presetTeam(business.tenant);
   if (!team) return 0;
+  // Ours alone is changed: what the owner wrote there since stays.
+  for (const [was, words] of CHIEF_WORDS_NOW)
+    await query(`UPDATE bots SET instructions = replace(instructions, $2, $3), "updatedAt" = $4 WHERE id = $1 AND position($2 in instructions) > 0`, [chief.id, was, words, now]);
   await ensureTable(query, PRESET_MADE_TABLE_SQL);
   const had = new Set(((await query(`SELECT key FROM sticks_preset_made WHERE space_id = $1`, [business.spaceId])) as Array<{ key: string }>).map((r) => r.key));
   const duty = new DutyStore(query);

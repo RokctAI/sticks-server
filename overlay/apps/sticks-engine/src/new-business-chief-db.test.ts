@@ -171,6 +171,17 @@ describe("the chief of staff of a business made without the onboarding chat", ()
     expect((await sticks("cortex")).map((b) => b.id)).toContain(presetMemberId(chief.spaceId, "developer"));
   });
 
+  it("a chief of staff that was told to offer GitHub at once stops at the next sign-in, and what the owner wrote stays (Ray 2026-12-28)", async () => {
+    const chief = (await sticks("cortex")).find((b) => b.description.startsWith("Chief of staff\n"))!;
+    const now = "Say nothing of GitHub until a project's code is needed";
+    expect(chief.instructions).toContain(now);
+    await handles.sql(`UPDATE bots SET instructions = $2 WHERE id = $1`, [chief.id, "Mine first. In your first chat ask which client project comes first and offer to connect GitHub. Mine last."]);
+    await signIn("cortex", RAY, "Sticks Admin", PLATFORM);
+    const said = (await sticks("cortex")).find((b) => b.id === chief.id)!.instructions;
+    expect(said).toMatch(/^Mine first\. .*comes first\. Say nothing of GitHub until .* Mine last\.$/);
+    expect(said).not.toContain("offer to connect GitHub");
+  });
+
   it("gives Supacharge and Polaris the teams he said yes to, on the business's own hours", async () => {
     for (const [tenant, roles] of [
       ["supacharge", ["Bookkeeper", "Chief of staff", "Lesson keeper", "Parent and student support"]],

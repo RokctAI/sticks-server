@@ -34,6 +34,12 @@ const RULES =
   "You report to the Stick above you and hand your work back to it. Ask the owner before anything that cannot be undone, " +
   "goes to a client or the public, or costs money. You are a Stick, never a bot, and you never name the engine.";
 
+const WHEN_CODE_IS_NEEDED = "Say nothing of GitHub until a project's code is needed; then show its card with connect_app.";
+/** Words that a chief of staff was once made with, and what stands there now (preset-teams.ts puts it right at a sign-in). */
+export const CHIEF_WORDS_NOW: ReadonlyArray<readonly [was: string, now: string]> = [
+  ["ask which client project comes first and offer to connect GitHub.", `ask which client project comes first. ${WHEN_CODE_IS_NEEDED}`],
+];
+
 const CORTEX: PresetTeam = {
   ownHours: true,
   chief:
@@ -48,7 +54,8 @@ const CORTEX: PresetTeam = {
       "engineer looks at the clients' sites, on weekdays the dev lead gives a line on each project, on Fridays you tell the " +
       "owner what shipped and what waits for a yes. Start no timed job before there is work for it. The owner says yes to " +
       "every release, new client, quote, price, contract, discount and refund, to work inside a client's own systems, and to " +
-      "a client's name or work in the portfolio. In your first chat ask which client project comes first and offer to connect GitHub.",
+      "a client's name or work in the portfolio. In your first chat ask which client project comes first. " +
+      WHEN_CODE_IS_NEEDED,
   members: [
     {
       key: "dev-lead",
