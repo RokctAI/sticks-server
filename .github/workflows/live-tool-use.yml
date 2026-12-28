@@ -5,6 +5,10 @@ name: Live tool-use (Groq)
 
 on:
   workflow_dispatch:
+    inputs:
+      website_talks:
+        description: "Instead: visitors talk to the websites' chat (tests/test_website_chat_talks.py). all, or a comma list such as cortex,polaris:borrow"
+        required: false
 
 permissions:
   contents: read
@@ -13,17 +17,30 @@ jobs:
   groq-tool-use:
     name: Groq tool call (manual)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # The talks run the engine's own website-chat.ts.
+      - uses: actions/setup-node@v5
+        if: inputs.website_talks != ''
+        with:
+          node-version: "24.24"
       - name: Run the live check
         env:
+          WEBSITE_TALKS: ${{ inputs.website_talks }}
+          PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
           if [ -z "$GROQ_API_KEY" ]; then
             echo "GROQ_API_KEY is not set; the live check is skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -n "$WEBSITE_TALKS" ]; then
+            set -o pipefail
+            code=0; python -m unittest tests.test_website_chat_talks.LiveTalks -v 2>&1 | tee talks.txt || code=$?
+            { echo '```'; grep -E '^(RESULT|FAIL|     WRONG|NEXT)' talks.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit "$code"
           fi
           python -m unittest tests.test_live_groq_tool_use -v
