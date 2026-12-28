@@ -68,7 +68,7 @@ export function validBlock(answer: unknown): WeatherBlock | undefined {
 }
 
 /** The note the morning run gets: the block to copy as it is. Pure; tested. */
-export function weatherNote(block: WeatherBlock): string {
+export function weatherNote(block: WeatherBlock, credit = ""): string {
   const fence = ["```weather", JSON.stringify(block), "```"].join("\n");
   return [
     "Today's weather for the brief, from the weather service (not from you). Put this block in your brief exactly as it",
@@ -76,11 +76,13 @@ export function weatherNote(block: WeatherBlock): string {
     "repeat it in words, and say nothing else about the weather unless it changes today's work (an outdoor booking, a",
     "delivery). If the brief is not for the owner, leave it out.",
     fence,
+    // The weather service asks for its name wherever its weather is shown (Pulsar's answer carries the words).
+    ...(credit ? [`Straight under the block, on a line of its own, put these words as they are: ${credit}`] : []),
   ].join("\n");
 }
 
 /** A name from somebody's address as it may stand in a note: one short line of plain text. */
-const plain = (name: unknown): string => (typeof name === "string" ? name.replace(/[^\p{L}\p{M}\p{N} .,'()-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 60) : "");
+const plain = (name: unknown, most = 60): string => (typeof name === "string" ? name.replace(/[^\p{L}\p{M}\p{N} .,'()-]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, most) : "");
 
 const NO_FORECAST = "the weather service gave no forecast";
 const NO_ANSWER = "our own server gave no answer";
@@ -173,7 +175,7 @@ export async function briefWeatherForRun(deps: BriefWeatherDeps, run: { runId: s
     answer = undefined;
   }
   const block = validBlock(answer);
-  if (block) return showWeatherLine(choice, block) ? weatherNote(block) : undefined;
+  if (block) return showWeatherLine(choice, block) ? weatherNote(block, plain((answer as { credit?: unknown }).credit, 120)) : undefined;
   const { reason, town } = (answer && typeof answer === "object" ? answer : {}) as { reason?: unknown; town?: unknown };
   if (reason === "no_town" || reason === "town_not_found") {
     // Asked once: the next mornings go without the line until a town is named, unless the brief that asked never came out.

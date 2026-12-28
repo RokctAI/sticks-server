@@ -9,6 +9,7 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import { type BriefWeatherDeps, briefWeatherForRun, sayWeatherTown, setWeatherChoice } from "./brief-weather.js";
 import { exportEngineRows } from "./engine-rows.js";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { BRIEF_NAME, ensureMorningBrief } from "./lead-stick.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { registerTenant, type Tenant } from "./tenants.js";
@@ -29,13 +30,14 @@ describe("the town of the morning brief's weather", () => {
   let prisma: PrismaClient;
   let acme: Tenant;
   let chief: string;
+  const chiefs: string[] = [];
   let address: string | undefined; // the town in the company address, as Pulsar reads it
   let down = false;
   const asked: Array<Record<string, unknown>> = [];
 
   const deps = (): BriefWeatherDeps => ({
     query: handles.sql,
-    isChief: async (id) => id === chief,
+    isChief: async (id) => chiefs.includes(id),
     pulsar: async (_bot, _cmd, payload) => {
       asked.push(payload);
       const name = (payload.place as string | undefined) ?? address;
@@ -47,13 +49,13 @@ describe("the town of the morning brief's weather", () => {
     },
   });
   /** One morning: a run of the brief that ends as given, and the note it got. */
-  const morning = async (status: "completed" | "failed" = "completed") => {
-    const r = await prisma.routine.findFirstOrThrow({ where: { botId: chief, name: BRIEF_NAME } });
-    const thread = await prisma.thread.findFirstOrThrow({ where: { botId: chief } });
+  const morning = async (status: "completed" | "failed" = "completed", stick = chief) => {
+    const r = await prisma.routine.findFirstOrThrow({ where: { botId: stick, name: BRIEF_NAME } });
+    const thread = await prisma.thread.findFirstOrThrow({ where: { botId: stick } });
     const at = { spaceId: r.spaceId, userId: r.userId, botId: r.botId, threadId: thread.id };
     const task = await prisma.task.create({ data: { ...at, status: "completed", prompt: r.prompt } });
     const run = await prisma.run.create({ data: { ...at, taskId: task.id, routineId: r.id, status: "running", trigger: "routine", startedAt: new Date() } });
-    const note = await briefWeatherForRun(deps(), { runId: run.id, botId: chief, trigger: "routine" });
+    const note = await briefWeatherForRun(deps(), { runId: run.id, botId: stick, trigger: "routine" });
     await prisma.run.update({ where: { id: run.id }, data: { status, completedAt: new Date() } });
     return note;
   };
@@ -79,6 +81,7 @@ describe("the town of the morning brief's weather", () => {
     acme = await registerTenant(handles.sql, { tenant: "acme", site: "acme.usesticks.com", company: "acme", publicKey: PUBLIC_KEY });
     await keepAsChiefOfStaff(handles.sql, stickId, true);
     chief = stickId;
+    chiefs.push(chief);
     await ensureMorningBrief(handles.sql, "Africa/Johannesburg", async () => undefined);
   }, 240_000);
   afterAll(async () => {
@@ -137,5 +140,24 @@ describe("the town of the morning brief's weather", () => {
     expect((await set({ stick_id: chief, weather_town: "Musina" })).status).toBe(503); // this engine has no Pulsar to look it up at
     await handles.sql(`UPDATE bots SET "spawnKey" = NULL, description = 'Bookkeeper' WHERE id = $1`, [chief]);
     expect((await set({ stick_id: chief, weather_town: "Musina" })).status).toBe(403);
+  });
+
+  it("with a senior chief of staff and two more businesses, one Stick asks and the others say nothing", async () => {
+    for (const name of ["globex", "initech"]) {
+      const { stickId } = await startOnboardingSession(handles.sql, `onboarding-token-weather-${name}`, AUTH_SECRET, new Date(), { tenant: name, site: `${name}.usesticks.com`, company: name, aiEnabled: true });
+      await registerTenant(handles.sql, { tenant: name, site: `${name}.usesticks.com`, company: name, publicKey: PUBLIC_KEY });
+      await keepAsChiefOfStaff(handles.sql, stickId, true);
+      chiefs.push(stickId);
+    }
+    await ensureMorningBrief(handles.sql, "Africa/Johannesburg", async () => undefined);
+    await handles.sql(`UPDATE bots SET "spawnKey" = $2 WHERE id = $1`, [chief, SENIOR_CHIEF_SPAWN_KEY]);
+    for (const table of ["sticks_weather_town", "sticks_brief_weather"]) await handles.sql(`DELETE FROM ${table}`);
+    address = undefined;
+    down = false;
+    const notes = [];
+    for (const stick of chiefs) notes.push(await morning("completed", stick));
+    expect(notes).toHaveLength(3);
+    expect(notes[0]).toContain(QUESTION);
+    expect(notes.slice(1)).toEqual([undefined, undefined]);
   });
 });
