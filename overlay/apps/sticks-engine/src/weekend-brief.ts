@@ -59,6 +59,8 @@ export type WeekendBriefDeps = {
   closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
   /** Whether this person runs the Stick's business. */
   owns: (stick: Lead, userId: string) => Promise<boolean>;
+  /** Whether this Stick reports to the senior chief of staff instead, so there is no brief of its own to ask about. */
+  reports: (stick: string) => Promise<boolean>;
 };
 
 /** The words of the card: which days it comes and when. Pure; tested. */
@@ -143,7 +145,7 @@ export class WeekendBrief {
       if (report?.next && localDay(brief.timezone, new Date(report.next)).date === today.date) return false;
     }
     const words = weekendWords(brief.crons, brief.timezone, now);
-    if (!words) return false;
+    if (!words || (await this.d.reports(ran.bot))) return false;
     const weekend = weekendOf(today);
     // The row is the claim: once for a weekend, and never after the owner already said what they want.
     const won = (await this.d.query(`INSERT INTO sticks_weekend_brief (bot_id, weekend, until) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING 1`, [ran.bot, weekend, words.until])) as unknown[];

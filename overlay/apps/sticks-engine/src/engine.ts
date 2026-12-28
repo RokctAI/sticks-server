@@ -186,7 +186,8 @@ import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
 } from "./rooms.js";
 import {
-  askForBriefing, BRIEFING_ASK_PATH, BRIEFING_READ_PATH, isSeniorChief, makeRead, readBriefingAsk, readBriefingRead, WEEKLY_BRIEF_PATH, weeklyBrief,
+  askForBriefing, BRIEFING_ASK_PATH, BRIEFING_WHEN_PATH, type BriefingDeps, ChiefReports, isSeniorChief, readBriefingAsk, readBriefingWhen,
+  whenBriefed, WEEKLY_BRIEF_PATH, weeklyBrief,
 } from "./weekly-briefing.js";
 import { answerRefundAsk, raiseRefundAsks, refundApprovalProof, REFUND_ACTIONS, REFUND_ASK_EVERY_MS, REFUND_TASK, type HubRefund, type RefundAskDeps } from "./refund-asks.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
@@ -1088,6 +1089,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // Stick is at work, come from the blocks that keep those.
   let tracking: TrackingDeps | undefined;
   let startInChat: TrackingDeps["start"] | undefined;
+  // The chiefs that report to the senior one, and whether a routine comes on a weekend day (weekly-briefing.ts, weekend-brief.ts).
+  let chiefReports: ChiefReports | undefined;
+  let briefComes: (routineId: string, at: Date) => Promise<boolean> = async () => true;
   let atWork: TrackingDeps["onDuty"] = async () => true;
   let wakePaused: ((botId: string, where: PausedRun, reason?: string) => Promise<void>) | undefined;
 
@@ -1745,8 +1749,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const [at] = (await sql(`SELECT "organizationId" AS org FROM spaces WHERE id = $1`, [stick.spaceId])) as Array<{ org: string }>;
         return stick.userId === userId || (at !== undefined && (await ownerName(sql, at.org, userId)) !== undefined);
       },
+      reports: async (stick) => (await chiefReports?.joined(stick)) ?? false,
     });
     await weekendBrief.ensure();
+    briefComes = (id, at) => weekendBrief.gate({ id }, at);
+    // A chief of staff that reports to the senior one gives no morning brief of its own (weekly-briefing.ts).
+    const reports = new ChiefReports({
+      query: sql,
+      personName: nameFor,
+      gateway: async (stick, asked) => appGateway?.(stick, asked),
+      isBrief: weekendBrief.isBrief,
+      aboutSticks: async (user) => (isPlatformOwner(user, env) ? standsOutLine(await correctionsReport(sql, 7)) : undefined),
+    });
+    chiefReports = reports;
+    routineGates.push(reports.gate);
+    sticksRunNotes.push(reports.note);
     askAnswerHooks.push((input) => weekendBrief.answer(input));
     sticksRunNotes.push((r) => weekendBrief.note(r));
     runFinishedHooks.push((e) => weekendBrief.afterRun(e));
@@ -2541,7 +2558,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
       const dayAgo = Date.now() - 24 * 3_600_000;
       const since = new Date(Math.max(Date.parse(c.req.query("since") ?? "") || dayAgo, dayAgo));
-      return c.json(await phoneNotes({ prisma: handles.prisma, query: sql, asSystem: (fn) => runAsSystem("sticks phone notes", fn) }, user, since));
+      return c.json(await phoneNotes({ prisma: handles.prisma, query: sql, asSystem: (fn) => runAsSystem("sticks phone notes", fn), reports: async (stick) => (await chiefReports?.joined(stick)) ?? false }, user, since));
     });
     handles.app.post("/internal/phone-notes", async (c) => {
       const user = await sessionUser(c);
@@ -3540,15 +3557,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const note = readNote(body);
           return note && tellOwner(roomDeps, org, note);
         });
-        // The weekly briefing of the chiefs of staff to the senior one (weekly-briefing.ts).
+        // The morning briefing of the chiefs of staff to the senior one (weekly-briefing.ts).
+        const briefingDeps: BriefingDeps = { ...roomDeps, comes: briefComes, startReport: (stick, prompt, briefId) => roomSys(() => store.startStick(stick, prompt, false, briefId)) };
+        fromPulsar(BRIEFING_WHEN_PATH, (org, body) => {
+          const user = readBriefingWhen(body);
+          return user ? whenBriefed(briefingDeps, org, user) : undefined;
+        });
         fromPulsar(BRIEFING_ASK_PATH, (org, body) => {
           const asked = readBriefingAsk(body);
-          return asked && askForBriefing(roomDeps, org, asked);
-        });
-        fromPulsar(BRIEFING_READ_PATH, (org, body) => {
-          const read = readBriefingRead(body);
-          // The platform's owner also hears where Sticks go wrong most, when one kind stands out (corrections.ts).
-          return read && makeRead(roomDeps, org, read, () => (isPlatformOwner(read.user, env) ? correctionsReport(sql, 7).then(standsOutLine) : undefined));
+          return asked && askForBriefing(briefingDeps, org, asked);
         });
         const fromStick = (path: string, answer: (stick: string, asked: string | undefined, body: Record<string, unknown>) => Promise<HandInReply>) =>
           handles.app.post(path, async (c) => {
