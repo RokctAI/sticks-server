@@ -174,7 +174,7 @@ import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarR
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
-import { answerTenderAsk, giveBriefings, lookForPerson, openEarlierProjects, planAccepted, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps } from "./tender-asks.js";
+import { answerTenderAsk, giveBriefings, lookForPerson, openEarlierProjects, planAccepted, raiseTenderAsks, readBriefings, settleTenderAsks, TENDER_ASK_EVERY_MS, type Lead, type TenderAskDeps, withdrawUnfitAsks } from "./tender-asks.js";
 import { answerJobSiteAsk, JOB_SITE_TASK, jobSitesFor, jobSitesRefused, type JobSiteDeps } from "./job-sites.js";
 import {
   ACCESS_ACTIONS, ACCESS_EVERY_MS, ACCESS_TASK, accessApprovalOn, accessPass, allowAtHire, answerAccessCard, inPlan, itemsOf, jobAccess, mayOpen,
@@ -3196,6 +3196,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           return settleTenderAsks(tenderDeps)
             .then((n) => n && logger.info("tender finds: took back cards that were not at their business's chief", { cards: n }))
             .catch((error) => logger.error("settling tender finds failed", error))
+            .then(() => withdrawUnfitAsks(tenderDeps))
+            .then((n) => (n.taken || n.back) && logger.info("tender finds: cards that the picks no longer fit went, or came back", n))
+            .catch((error) => logger.error("taking back tender finds that no longer fit failed", error))
             .then(() => withdrawClosedEquity(tenderDeps))
             .catch((error) => logger.error("taking back investor cards failed", error))
             .then(() => raiseTenderAsks(tenderDeps, { day: local.toISOString().slice(0, 10), hour: local.getUTCHours() }))
