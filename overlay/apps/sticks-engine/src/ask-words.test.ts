@@ -144,7 +144,7 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     const me = reads({ linkedin_profile: { profile: "p1", name: "Ann Example" }, chat_picture: { id: "art1", name: "shop.png", mimeType: "image/png" } });
     const post = { profile: "p1", text: "We did it.\n\nThank you all. #work" };
     const w = await ask("linkedin_post", post, me);
-    expect(w).toEqual({ text: "Post this on Ann Example's LinkedIn profile?\n\nEveryone can see it.\n\nWe did it.\n\nThank you all. #work", about: "Post this on Ann Example's LinkedIn profile: We did it.", action: "Post on LinkedIn", yes: true });
+    expect(w).toEqual({ text: "Post this on Ann Example's LinkedIn profile?\n\nEveryone can see it.\n\nWe did it.\n\nThank you all. #work", about: "Post this on Ann Example's LinkedIn profile: We did it.", action: "Post on LinkedIn", yes: true, recommend: false });
     expect((await ask("linkedin_post", { ...post, visibility: "connections" }, me)).text).toContain("Only your connections can see it.");
     const pic = await ask("linkedin_post", { ...post, picture: "art1" }, me);
     expect(pic.text).toContain("Everyone can see it.\nThe picture “shop.png” from this chat goes with it.\n\nWe did it.");
@@ -274,7 +274,7 @@ describe("the card (patch 0094)", () => {
 
   it("a LinkedIn post carries its picture, and never offers Always allow", async () => {
     const { block } = await card("linkedin_post", { profile: "p1", text: "Hello", picture: "art1" }, reads({ linkedin_profile: { profile: "p1", name: "Ann Example" }, chat_picture: { id: "art1", name: "shop.png", mimeType: "image/png" } }));
-    expect(block).toMatchObject({ picture: { artifactId: "art1", name: "shop.png" }, about: "Post this on Ann Example's LinkedIn profile: Hello" });
+    expect(block).toMatchObject({ picture: { artifactId: "art1", name: "shop.png" }, app: "LinkedIn", recommend: false, about: "Post this on Ann Example's LinkedIn profile: Hello" });
     expect(block.actions.map((a) => a.id)).toEqual(["allow", "deny"]);
   });
 

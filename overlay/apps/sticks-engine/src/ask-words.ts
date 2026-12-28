@@ -31,7 +31,7 @@ export type Asked = {
  * 2026-12-23: as an answered opportunity shows). `action`: the step alone, for a phone's notification, which names
  * nobody. `yes`: whether the card may offer one.
  */
-export type AskWords = { text: string; about: string; action: string; yes: boolean; rule?: RuleOffer; labels?: { allow: string; deny: string }; picture?: AskPicture };
+export type AskWords = { text: string; about: string; action: string; yes: boolean; rule?: RuleOffer; labels?: { allow: string; deny: string }; picture?: AskPicture; recommend?: false };
 /** A picture that goes out with the step (patch 0150): the app draws it under the question. */
 export type AskPicture = { artifactId: string; name: string };
 /** A rule a Stick offers: `change` is ask, allow, block or remove; `kind` and `value` are the approval rule's own. */
@@ -115,6 +115,8 @@ type Said = {
   /** Its own words for the card that stays in the chat, where the first line under the question says too little. */
   brings?: string;
   picture?: AskPicture;
+  /** False: neither answer is marked, so no app or widget offers a yes where only the first lines show. */
+  recommend?: false;
 };
 type Say = (args: Args, look: Look) => Promise<Said> | Said;
 
@@ -364,6 +366,7 @@ export const SAY: Record<string, Say> = {
       more: [seen === "connections" ? "Only your connections can see it." : "Everyone can see it.", ...(found ? [`The picture ${quoted(found.name)} from this chat goes with it.`] : []), `\n${text}`],
       brings: one(text.split("\n")[0]),
       ...(found ? { picture: { artifactId: one(found.id), name: one(found.name).slice(0, 200) } } : {}),
+      recommend: false,
       risky: true,
     };
   }),
@@ -562,7 +565,7 @@ export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
   const under = [...(said.more ?? []), ...why].join("\n").replace(/^\n+/, "").trimEnd();
   const whole = under ? `${said.ask}\n\n${under}` : said.ask;
   const max = said.max ?? MAX_ASK;
-  if (whole.length <= max) return { text: whole, about: aboutOf(said, a.args), action: said.action, yes: true, ...(said.picture ? { picture: said.picture } : {}) };
+  if (whole.length <= max) return { text: whole, about: aboutOf(said, a.args), action: said.action, yes: true, ...(said.picture ? { picture: said.picture } : {}), ...(said.recommend === false ? { recommend: false } : {}) };
   const cut = whole.length - max;
   return {
     text: `${whole.slice(0, max).trimEnd()}…\n\n${said.risky ? `This is too long to show here: ${cut} more characters. So there is no yes here. Ask me to make it shorter.` : `There are ${cut} more characters that I can't show here.`}`,

@@ -1,4 +1,4 @@
-From 2f3ce7019f6cccc0c896edf73b973c9ec65f25f0 Mon Sep 17 00:00:00 2001
+From d3e4dd6eb7c2b397c528dedcb1fa76933f4e92ce Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Mon, 28 Dec 2026 10:31:05 +0000
 Subject: [PATCH] Sticks: a post on LinkedIn asks a person each time, with its
@@ -10,11 +10,11 @@ LinkedIn forbids automatic posts, so a person says yes to each one, in every app
 to hand that picture over. Built by Claude Duet.
 ---
  apps/api/src/app.ts                           |  4 +++
- .../adapters/src/approvals/approval-ask.ts    |  4 +++
+ .../adapters/src/approvals/approval-ask.ts    | 11 +++++++-
  .../contracts/src/threads/message-blocks.ts   |  2 ++
  packages/core/src/runs/action-approval.ts     |  2 ++
  .../src/runs/linkedin-post-approval.test.ts   | 26 +++++++++++++++++++
- 5 files changed, 38 insertions(+)
+ 5 files changed, 44 insertions(+), 1 deletion(-)
  create mode 100644 packages/core/src/runs/linkedin-post-approval.test.ts
 
 diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
@@ -47,21 +47,39 @@ index cdbc8c4..8951457 100644
        runAsSystem("sticks: a business left", () =>
          deleteOrganization(organizationDeletionDeps, userId, organizationId),
 diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
-index 1545a1c..f4ec07d 100644
+index 1545a1c..1c88316 100644
 --- a/packages/adapters/src/approvals/approval-ask.ts
 +++ b/packages/adapters/src/approvals/approval-ask.ts
-@@ -124,6 +124,7 @@ export const sticksAskWords: {
+@@ -80,11 +80,13 @@ export type ApprovalCardOptions = {
+ /**
+  * Sticks: the mailbox an email send goes from, named on the ask (Ray 2026-12-07), so the Sticks app's Email card
+  * says "Sent from your Gmail" or "Sent from your Email". Gmail = the Gmail plugin's gmail_send; Email = the core
+- * email connector (api.connectors.email, our email_send plugin tool). Other tools get no app.
++ * email connector (api.connectors.email, our email_send plugin tool). A post on LinkedIn names LinkedIn (patch 0150).
++ * Other tools get no app.
+  */
+ export function sticksMailboxApp(toolName: string): string | undefined {
+   if (toolName === "email_send") return "Email";
+   if (toolName === "gmail_send") return "Gmail";
++  if (toolName === "linkedin_post") return "LinkedIn";
+   return undefined;
+ }
+ 
+@@ -124,6 +126,9 @@ export const sticksAskWords: {
          yes: boolean;
          rule?: { change: string; kind: string; value: string };
          labels?: { allow: string; deny: string };
 +        picture?: { artifactId: string; name: string };
++        /** False: no answer is marked, and no phone's widget offers a yes beside the first lines alone. */
++        recommend?: false;
        }
      | undefined
    >;
-@@ -160,6 +161,9 @@ export async function sticksPlainAsk(
+@@ -160,6 +165,10 @@ export async function sticksPlainAsk(
        ...(plain?.about ? { about: redactSecrets(plain.about, secrets) } : {}),
        ...(plain?.rule ? { rule: plain.rule } : {}),
        ...(plain?.yes === false ? { noYes: true as const } : {}),
++      ...(plain?.recommend === false ? { recommend: false as const } : {}),
 +      ...(plain?.picture
 +        ? { picture: { ...plain.picture, name: redactSecrets(plain.picture.name, secrets) } }
 +        : {}),
