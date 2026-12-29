@@ -125,6 +125,8 @@ import { figuresOf } from "./figure-sources.js";
 import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
 import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
+import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
+import { chatStyleNote } from "./chat-style.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
@@ -924,6 +926,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     somebodyAsked: async (botId, runId) => (await askerFor(botId, runId, false))?.covers(CREDITS_LOOK_TOOL) === true,
   });
   sticksRunNotes.push(creditsLook.note);
+  // Every Stick writes as people do on WhatsApp (chat-style.ts, Ray 2026-12-29), on each turn that a person waits on.
+  sticksRunNotes.push((r) =>
+    chatStyleNote(
+      {
+        instructions: async (stick) => ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [stick])) as Array<{ instructions: string | null }>)[0]?.instructions,
+        conversational: isConversationalRun,
+      },
+      r,
+    ),
+  );
   handles.app.get(CREDITS_LOOK_PATH, async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);

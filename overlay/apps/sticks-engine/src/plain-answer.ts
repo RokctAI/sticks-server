@@ -78,7 +78,7 @@ export function draftNote(bad: { figures: string[]; talk: string[] }): string {
       ? [`It has figures that did not come from the calculate tool, the person, a record or your instructions: ${bad.figures.join(", ")}. Work each of them out with the calculate tool first, or leave it out.`]
       : []),
     ...(bad.talk.length
-      ? [`It shows how you work inside: ${bad.talk.map((t) => `"${t}"`).join(", ")}. Leave out the names of tools, your rules and checks, and sums as you typed them. If there is something you could not do, still say so plainly, with what it means for the person and what happens next.`]
+      ? [`It shows how you work inside: ${bad.talk.map((t) => `"${t}"`).join(", ")}. Leave out the names of tools, your rules and checks, and sums as you typed them. If there is something you could not do, still say so plainly, in one sentence.`]
       : []),
     "Now write the whole reply again, as the one finished answer: the person has not seen the first one, so say nothing about a check, a mistake or a correction.",
   ].join(" ");

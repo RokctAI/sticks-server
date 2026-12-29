@@ -4,9 +4,11 @@ Ray 2026-12-29, on answers of several paragraphs with bold headings and numbered
 In chat it's a conversation so human expect a WhatsApp chat style. 140 or 155 characters is enough unless it needs to explain
 longer". chat-style.ts holds the style. A short answer must keep its facts, and what is meant to be long must stay whole.
 
-LiveChats plays them on a free model, by hand: live-tool-use.yml with chat_style (GROQ_API_KEY)."""
+LiveChats plays them on a free model, by hand: live-tool-use.yml with chat_style (GROQ_API_KEY): "all", or a comma list of words
+that pick questions by name. "without" beside them leaves the style and the app's own line out, to compare."""
 
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -95,15 +97,20 @@ def faults(reply, facts, kind):
 
 
 def style_note():
-    """The engine's own words at the end of a chat turn's instructions (chat-style.ts); empty where the engine has none."""
-    if not (ROOT / "overlay/apps/sticks-engine/src/chat-style.ts").exists():
-        return ""
+    """The engine's own words at the end of a chat turn's instructions (chat-style.ts)."""
     return json.loads(subprocess.run(["node", str(ROOT / "tests/skill_tool.mjs")], input='{"chat_style": true}', capture_output=True, text=True, check=True).stdout)
+
+
+def picked(words):
+    """The questions to play, and whether with the style."""
+    named = [w.strip() for w in words.split(",") if w.strip()]
+    only = [w for w in named if w not in ("all", "without")]
+    return [n for n in CASES if not only or any(w in n for w in only)], "without" not in named
 
 
 def talk(name, note):
     ask, before, _, _ = CASES[name]
-    system = "\n\n".join(filter(None, [STICK, APP_RULE, stick_defaults.default_block(), ENGINE_RULE, note]))
+    system = "\n\n".join(filter(None, [STICK, note and APP_RULE, stick_defaults.default_block(), ENGINE_RULE, note]))
     return [{"role": "system", "content": system}, *EARLIER, {"role": "user", "content": ask}, *before]
 
 
@@ -116,6 +123,14 @@ class Offline(unittest.TestCase):
         self.assertEqual(faults("No, sellers list it up to 320mm, so 340 is too wide. I couldn't open the manual itself to confirm.", facts, "short"), [])
         self.assertEqual(faults("No, it takes up to 320mm.", facts, "short"), ["manual|pdf is missing"])
 
+    def test_which_questions_are_played_and_with_what(self):
+        self.assertEqual(picked("all"), (list(CASES), True))
+        self.assertEqual(picked("without, warning"), ([n for n in CASES if "warning" in n], False))
+        note = style_note()
+        self.assertIn("about 150 characters", note)
+        self.assertTrue(talk("small talk", note)[0]["content"].endswith(note))
+        self.assertNotIn(APP_RULE, talk("small talk", "")[0]["content"])
+
     def test_what_is_meant_to_be_long_must_not_be_cut(self):
         self.assertEqual(faults("VAT is 15%, and you claim back what you paid.", CASES["needs explaining"][2], "long"), ["only 45 characters"])
 
@@ -123,8 +138,10 @@ class Offline(unittest.TestCase):
 class LiveChats(unittest.TestCase):
     @unittest.skipUnless(groq.KEY, "GROQ_API_KEY is not set: the live checks are skipped")
     def test_a_chat_reads_like_a_chat(self):
-        models, note, wrong, short = groq.pick_models(), style_note(), {}, []
-        for name, (ask, _, facts, kind) in CASES.items():
+        names, styled = picked(os.environ.get("CHAT_STYLE", "all"))
+        models, note, wrong, short, played = groq.pick_models(), style_note() if styled else "", {}, [], 0
+        for name in names:
+            ask, _, facts, kind = CASES[name]
             reply, model = None, ""
             for model in models:
                 try:
@@ -133,13 +150,19 @@ class LiveChats(unittest.TestCase):
                 except (groq.QuotaError, RuntimeError):
                     continue
             if reply is None:
-                self.skipTest("no free model has room today")
+                print(f"NEXT {name}: no free model has room now", flush=True)
+                continue
+            played += 1
             bad = faults(reply, facts, kind)
             if kind == "short":
                 short.append(length(reply))
             if bad:
                 wrong[name] = bad
             print(f"RESULT {name} [{kind}] ({model}): {length(reply)} characters: {'FAIL ' + '; '.join(bad) if bad else 'PASS'}\n> {ask}\n{reply}\n", flush=True)
-        print(f"TOTAL {'with' if note else 'without'} the chat style: {len(CASES) - len(wrong)} of {len(CASES)} right; the {len(short)} short ones average "
-              f"{sum(short) // len(short)} characters, {sum(n <= SHORT for n in short)} at most {SHORT}, the longest {max(short)}", flush=True)
-        self.assertEqual(wrong, {})
+        if short:
+            print(f"TOTAL {'with' if note else 'without'} the chat style: {played - len(wrong)} of {played} right; the {len(short)} short ones average "
+                  f"{sum(short) // len(short)} characters, {sum(n <= SHORT for n in short)} at most {SHORT}, the longest {max(short)}", flush=True)
+        if note:
+            self.assertEqual(wrong, {})
+        if not played:
+            self.skipTest("no free model has room today")

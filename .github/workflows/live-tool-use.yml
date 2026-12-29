@@ -19,7 +19,7 @@ on:
         description: "Instead: a Stick gives its owner a task card, never a schedule or a ticket (tests/test_task_card_talks.py). Any word"
         required: false
       chat_style:
-        description: "Instead: how long a Stick's chat answers are, and that they keep their facts (tests/test_chat_style_talks.py). Any word"
+        description: "Instead: how long a Stick's chat answers are, and that they keep their facts (tests/test_chat_style_talks.py). all, or a comma list such as warning,list; without: leaves the style out"
         required: false
 
 permissions:
