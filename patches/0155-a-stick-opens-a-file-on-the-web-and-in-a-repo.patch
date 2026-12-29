@@ -1,0 +1,438 @@
+From cb934897365e43a5f80d56e02f87cc8fcf7fdfa3 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Tue, 29 Dec 2026 14:15:19 +0000
+Subject: [PATCH] Sticks: a Stick opens a file on the web and in a repo
+
+web_fetch hands a PDF, Word or Excel file to the Sticks engine, which opens it in the sandbox as it opens a file from
+an email (open-file.ts): its words in pieces, a scan as pictures of its pages. A page that does not open comes back with
+what to do next. github_read_file opens the same kinds, reads a long file on, and github_list_files goes folder by
+folder. A GitHub tool that is not offered before a person's Start says how to ask for it (github-app.ts outsideJob).
+Built by Claude Duet.
+---
+ packages/adapter-kit/src/web.ts               |  2 +
+ .../adapters/src/media/tool-result-image.ts   |  2 +
+ .../web/keyless-http/keyless-http-web.ts      | 19 +++--
+ .../runs/tools/run-tool-selection.prompt.ts   |  3 +
+ .../src/runs/tools/run-tools-file-pictures.ts |  8 +-
+ .../src/runs/tools/run-tools-integrations.ts  | 18 +++-
+ .../tools/builtin-services.tool-definition.ts |  8 +-
+ .../tools/builtin-sticks.tool-definition.ts   |  6 +-
+ .../adapters/src/web/sticks-web-file.test.ts  | 84 +++++++++++++++++++
+ packages/adapters/src/web/sticks-web-file.ts  | 43 ++++++++++
+ packages/adapters/src/web/web-tools.ts        | 17 ++++
+ 11 files changed, 194 insertions(+), 16 deletions(-)
+ create mode 100644 packages/adapters/src/web/sticks-web-file.test.ts
+ create mode 100644 packages/adapters/src/web/sticks-web-file.ts
+
+diff --git a/packages/adapter-kit/src/web.ts b/packages/adapter-kit/src/web.ts
+index 29c76a0..dc4c6f4 100644
+--- a/packages/adapter-kit/src/web.ts
++++ b/packages/adapter-kit/src/web.ts
+@@ -43,6 +43,8 @@ export interface WebFetchResult {
+   truncated: boolean;
+   /** The URL served a picture rather than a page: its raw bytes, with `text` left empty. */
+   image?: Uint8Array;
++  /** Sticks (patch 0155): the URL served a PDF, Word or Excel file: its raw bytes, with `text` left empty. */
++  file?: Uint8Array;
+ }
+ 
+ /** Page-level browser on the bot computer (DOM refs), not a hosted browser vendor. */
+diff --git a/packages/adapters/src/media/tool-result-image.ts b/packages/adapters/src/media/tool-result-image.ts
+index 0d423d3..b756e4e 100644
+--- a/packages/adapters/src/media/tool-result-image.ts
++++ b/packages/adapters/src/media/tool-result-image.ts
+@@ -32,6 +32,8 @@ export const PICTURE_READING_TOOLS = new Set([
+   "email_open_file",
+   // Sticks (patch 0150)
+   "tenders_read",
++  // Sticks (patch 0155)
++  "github_read_file",
+ ]);
+ 
+ type ToolResultImage = Extract<AgentToolResultContent, { type: "image" }>;
+diff --git a/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts b/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
+index 571093c..32ec854 100644
+--- a/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
++++ b/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
+@@ -8,6 +8,7 @@ import type {
+   WebSearchRequest,
+ } from "@rakazo/adapter-kit";
+ import { WebProviderBusyError } from "@rakazo/adapter-kit";
++import { ResponseTooLargeError } from "@rakazo/core";
+ import { isToolImage } from "../../../media/tool-result-image.js";
+ import {
+   clampMaxChars,
+@@ -17,6 +18,7 @@ import {
+ } from "../../../web/web-limits.js";
+ import type { ResolveHostname } from "../../../web/web-ssrf.js";
+ import { decodeWebText, fetchSafeWebBytes, fetchSafeWebText } from "../../../web/web-ssrf.js";
++import { WEB_FILE_BYTES, webFileKind } from "../../../web/sticks-web-file.js";
+ 
+ export {
+   clampMaxChars,
+@@ -60,11 +62,6 @@ export const duckDuckGoHtmlSearchBackend: KeylessHtmlSearchBackend = {
+   parse: parseDuckDuckGoResults,
+ };
+ 
+-/** Every PDF starts with `%PDF-`, whatever type the server labels it. */
+-function isPdf(body: Uint8Array): boolean {
+-  return new TextDecoder().decode(body.subarray(0, 5)) === "%PDF-";
+-}
+-
+ /** No API key, no sandbox, no JS execution. */
+ export class KeylessHttpWebProvider implements WebProvider {
+   private readonly fetchImpl?: typeof globalThis.fetch;
+@@ -73,6 +70,7 @@ export class KeylessHttpWebProvider implements WebProvider {
+   private readonly searchTimeoutMs: number;
+   private readonly fetchTimeoutMs: number;
+   private readonly maxBufferBytes: number;
++  private readonly maxFileBytes: number;
+   private readonly userAgent: string;
+ 
+   constructor(options: KeylessHttpWebOptions = {}) {
+@@ -80,8 +78,10 @@ export class KeylessHttpWebProvider implements WebProvider {
+     this.resolveHostname = options.resolveHostname;
+     this.searchBackend = options.searchBackend ?? duckDuckGoHtmlSearchBackend;
+     this.searchTimeoutMs = options.searchTimeoutMs ?? 15_000;
+-    this.fetchTimeoutMs = options.fetchTimeoutMs ?? 15_000;
++    this.fetchTimeoutMs = options.fetchTimeoutMs ?? 30_000;
+     this.maxBufferBytes = options.maxBufferBytes ?? 5 * 1024 * 1024;
++    // Sticks (patch 0155): a manual or a catalogue is larger than a page.
++    this.maxFileBytes = options.maxBufferBytes ?? WEB_FILE_BYTES;
+     this.userAgent =
+       options.userAgent ?? "Rakazo/0.1 (+https://github.com/elie222/rakazo; web tools)";
+   }
+@@ -127,18 +127,21 @@ export class KeylessHttpWebProvider implements WebProvider {
+       fetch: this.fetchImpl,
+       resolveHostname: this.resolveHostname,
+       timeoutMs: this.fetchTimeoutMs,
+-      maxBytes: this.maxBufferBytes,
++      maxBytes: this.maxFileBytes,
+       userAgent: this.userAgent,
+       signal: request.signal ?? context.signal,
+     });
+     const { url, contentType } = response;
++    // Sticks (patch 0155): a PDF, Word or Excel file is handed on as it is, to be opened in the sandbox.
++    if (webFileKind(response.body))
++      return { url, title: "", text: "", truncated: false, file: response.body };
++    if (response.body.byteLength > this.maxBufferBytes) throw new ResponseTooLargeError();
+     // The bytes decide, not the label: servers often send pictures as octet-stream.
+     if (isToolImage(response.body))
+       return { url, title: "", text: "", truncated: false, image: response.body };
+     const mediaType = contentType?.split(";", 1)[0]?.trim().toLowerCase();
+     if (mediaType?.startsWith("image/") && mediaType !== "image/svg+xml")
+       throw new Error(`${url} is an image in a format that cannot be read (${mediaType}).`);
+-    if (isPdf(response.body)) throw new Error(`${url} is a PDF, which cannot be read as text.`);
+     const body = decodeWebText(response.body, contentType);
+     if (!body.trim()) throw new Error(`Failed to fetch content from ${url}`);
+     const extracted =
+diff --git a/packages/adapters/src/runs/tools/run-tool-selection.prompt.ts b/packages/adapters/src/runs/tools/run-tool-selection.prompt.ts
+index 7f079e2..9671883 100644
+--- a/packages/adapters/src/runs/tools/run-tool-selection.prompt.ts
++++ b/packages/adapters/src/runs/tools/run-tool-selection.prompt.ts
+@@ -21,6 +21,9 @@ export function backgroundRunToolUnavailableReason(
+ }
+ 
+ export function disabledBuiltinToolUnavailableReason(name: string): string {
++  // Sticks (patch 0155): offered once a person pressed Start on a code job.
++  if (name.startsWith("github_") && name !== "github_list_repos" && name !== "github_start_code_job")
++    return `${name} works only in a code job that the person started. Call github_start_code_job now: its card asks them, and you start by yourself when they press Start.`;
+   return `${name} is turned off for this bot.`;
+ }
+ 
+diff --git a/packages/adapters/src/runs/tools/run-tools-file-pictures.ts b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
+index d66ad1a..541f2bd 100644
+--- a/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
++++ b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
+@@ -8,8 +8,12 @@ import { IMAGE_MODEL_CANNOT_SEE, IMAGE_UNREADABLE } from "../../media/tool-resul
+ 
+ /** The Sticks tools that open a file attached to an email. */
+ export const EMAIL_FILE_TOOLS: readonly string[] = ["gmail_open_file", "email_open_file"];
+-/** And the one that shows a page of a tender's documents (Sticks patch 0150). */
+-export const PAGE_READING_TOOLS: readonly string[] = [...EMAIL_FILE_TOOLS, "tenders_read"];
++/** And the ones that show a page of a tender's documents (Sticks patch 0150) or of a file in a repo (patch 0155). */
++export const PAGE_READING_TOOLS: readonly string[] = [
++  ...EMAIL_FILE_TOOLS,
++  "tenders_read",
++  "github_read_file",
++];
+ const MOST_PICTURES = 3;
+ 
+ export async function filePicturesResult(
+diff --git a/packages/adapters/src/runs/tools/run-tools-integrations.ts b/packages/adapters/src/runs/tools/run-tools-integrations.ts
+index 8bdc9e7..d3aeb43 100644
+--- a/packages/adapters/src/runs/tools/run-tools-integrations.ts
++++ b/packages/adapters/src/runs/tools/run-tools-integrations.ts
+@@ -14,6 +14,7 @@ import { addMcpServerFromTool, removeMcpServerFromTool } from "../../mcp/mcp-ser
+ import { serviceCallFromTool } from "../../payments/paid-service-tools.js";
+ import { collectLogIds } from "../../providers/integration/composio/composio-connector.js";
+ import { storeMcpAppHtml } from "../../storage/thread-artifacts.js";
++import { sticksWebFiles, withNextStep } from "../../web/sticks-web-file.js";
+ import { webFetchFromTool, webSearchFromTool } from "../../web/web-tools.js";
+ import type { RunContext } from "../assembly/run-context.js";
+ import { conversationGroupId } from "../assembly/run-context.js";
+@@ -28,6 +29,7 @@ import { modelCreditBillingEnabled } from "../turn/run-model.js";
+ import type { ToolCall, ToolHandlers } from "./run-tool-gate.js";
+ import { toolAskFor } from "./run-tool-questions.js";
+ import { connectorExecutionName } from "./run-tool-selection.js";
++import { filePicturesResult } from "./run-tools-file-pictures.js";
+ import { connectorFileReader } from "./run-tools-files.js";
+ import { sticksConnectCard } from "./run-tools-sticks.js";
+ 
+@@ -197,8 +199,22 @@ export const integrationTools: ToolHandlers = {
+   async web_fetch(ctx, call) {
+     const { context } = ctx;
+     const { args } = call;
++    const seesImages = ctx.computer.modelSeesImages;
++    // Sticks (patch 0155): a file on the web is opened like one from an email, a scan as pictures of its pages.
++    const open = sticksWebFiles.open;
++    const got: unknown = await webFetchFromTool(
++      ctx.providers.web,
++      context,
++      args,
++      seesImages,
++      open && ((file) => open(ctx.bot.id, file)),
++    );
+     return call.finish(
+-      await webFetchFromTool(ctx.providers.web, context, args, ctx.computer.modelSeesImages),
++      (got as { pictures?: unknown }).pictures
++        ? await filePicturesResult(got as Record<string, unknown>, seesImages)
++        : open
++          ? withNextStep(got)
++          : got,
+     );
+   },
+   async service_call(ctx, call) {
+diff --git a/packages/adapters/src/tools/builtin-services.tool-definition.ts b/packages/adapters/src/tools/builtin-services.tool-definition.ts
+index 64f051c..25f0eb5 100644
+--- a/packages/adapters/src/tools/builtin-services.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-services.tool-definition.ts
+@@ -24,7 +24,7 @@ export const serviceTools: ConnectorTool[] = [
+   {
+     name: "web_fetch",
+     description:
+-      "Fetch a public http(s) page as readable text (title + content), or an image to look at. Read-only; no JavaScript. Use after web_search when you need the page itself.",
++      "Fetch a public http(s) page as readable text (title + content), an image to look at, or a file such as a PDF manual, a Word document or an Excel price list. Read-only; no JavaScript. Use after web_search when you need the page itself.",
+     inputSchema: {
+       type: "object",
+       properties: {
+@@ -37,7 +37,11 @@ export const serviceTools: ConnectorTool[] = [
+           type: "number",
+           minimum: 0,
+           maximum: MAX_WEB_FETCH_OFFSET,
+-          description: `Characters to skip, to read on after a truncated fetch (default 0, at most ${MAX_WEB_FETCH_OFFSET}).`,
++          description: `Characters to skip, to read on after a truncated fetch (default 0, at most ${MAX_WEB_FETCH_OFFSET}). For a file: its read_on_from.`,
++        },
++        page: {
++          type: "integer",
++          description: "Show this page of a PDF as a picture: for a scan or a drawing.",
+         },
+       },
+       required: ["url"],
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 687c688..f795a9b 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -710,8 +710,8 @@ export const sticksTools: ConnectorTool[] = [
+   { name: "github_get_repo", description: "GitHub: one repo's details (default branch, description).", inputSchema: obj({ owner: str(), repo: str() }, ["owner", "repo"]), readOnly: true },
+   {
+     name: "github_read_file",
+-    description: "GitHub: read a file as text, or list a folder (leave path empty for the top). Use for research, docs and code alike.",
+-    inputSchema: obj({ owner: str(), repo: str(), path: str("File or folder path"), ref: str("Branch, tag or commit; default branch if left out") }, ["owner", "repo"]),
++    description: "GitHub: read a file, or list a folder (leave path empty for the top). Text and code, and also a PDF, Word or Excel file or a picture. Use for research, docs and code alike.",
++    inputSchema: obj({ owner: str(), repo: str(), path: str("File or folder path"), ref: str("Branch, tag or commit; default branch if left out"), start: { type: "integer", description: "For a long file: the character to read on from, as the last answer said" }, page: { type: "integer", description: "Show this page of a PDF as a picture: for a scan or a drawing" } }, ["owner", "repo"]),
+     readOnly: true,
+   },
+   {
+@@ -729,7 +729,7 @@ export const sticksTools: ConnectorTool[] = [
+   // Sticks (patch 0052): coding jobs. A Stick codes with these only: no builds on its computer; GitHub CI runs them.
+   { name: "github_get_branch", description: "GitHub: a branch and the sha of its latest commit.", inputSchema: obj({ owner: str(), repo: str(), branch: str() }, ["owner", "repo", "branch"]), readOnly: true },
+   { name: "github_create_branch", description: "GitHub: make your code job's one branch (from develop for hub builders). Code only with github_ tools, never build or test on your computer: write files on it, open the pull request, fix what github_get_checks shows failing.", inputSchema: obj({ owner: str(), repo: str(), branch: str("New branch name"), sha: str("Commit to branch from (github_get_branch)") }, ["owner", "repo", "branch", "sha"]) },
+-  { name: "github_list_files", description: "GitHub: every file path at a branch or sha (paths only), to find what to read.", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha") }, ["owner", "repo", "ref"]), readOnly: true },
++  { name: "github_list_files", description: "GitHub: every file path at a branch or sha (paths only), to find what to read. In a big repo it names the folders first: call it again with path.", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha"), path: str("Only what is in this folder") }, ["owner", "repo", "ref"]), readOnly: true },
+   { name: "github_get_checks", description: "GitHub: CI checks on a branch or sha (name, status, conclusion, summary).", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha") }, ["owner", "repo", "ref"]), readOnly: true },
+   { name: "github_merge_pull_request", description: "GitHub: put the pull request of your own code job live, only when the person says so (asks them once more).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
+ ];
+diff --git a/packages/adapters/src/web/sticks-web-file.test.ts b/packages/adapters/src/web/sticks-web-file.test.ts
+new file mode 100644
+index 0000000..984314b
+--- /dev/null
++++ b/packages/adapters/src/web/sticks-web-file.test.ts
+@@ -0,0 +1,84 @@
++import type { AdapterContext } from "@rakazo/adapter-kit";
++import { describe, expect, it } from "vitest";
++import { KeylessHttpWebProvider } from "../providers/web/keyless-http/keyless-http-web.js";
++import { WEB_FILE_BYTES, webFileKind, webFileName, withNextStep } from "./sticks-web-file.js";
++import { webFetchFromTool } from "./web-tools.js";
++
++const ctx = { signal: new AbortController().signal } as AdapterContext;
++const bytes = (text: string) => new Uint8Array(Buffer.from(text, "latin1"));
++const MANUAL = "https://maker.test/files/SJ-1000%20manual.pdf?v=2";
++const serving = (body: Uint8Array, contentType: string) =>
++  new KeylessHttpWebProvider({
++    fetch: async () =>
++      new Response(new Uint8Array(body), { headers: { "content-type": contentType } }),
++    resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
++  });
++
++describe("Sticks: a file on the web", () => {
++  it.each(["application/pdf", "application/octet-stream", "text/html"])(
++    "a manual served as %s is handed to the engine whole, with where to read on",
++    async (contentType) => {
++      const seen: unknown[] = [];
++      const open = async (file: unknown) => {
++        seen.push(file);
++        return { file: "SJ-1000 manual.pdf", kind: "PDF", text: "Film width 320 mm" };
++      };
++      const got = await webFetchFromTool(
++        serving(bytes("%PDF-1.7 made-up"), contentType),
++        ctx,
++        { url: MANUAL, offset: 9000, page: 3 },
++        true,
++        open,
++      );
++      expect(got).toMatchObject({ url: MANUAL, kind: "PDF", text: "Film width 320 mm" });
++      expect(seen).toEqual([
++        { name: "SJ-1000 manual.pdf", data: bytes("%PDF-1.7 made-up"), start: 9000, page: 3 },
++      ]);
++    },
++  );
++
++  it("a file may be larger than a page, and a page of that size is still refused", async () => {
++    const large = (head: string) => {
++      const body = new Uint8Array(6 * 1024 * 1024).fill(32);
++      body.set(bytes(head));
++      return body;
++    };
++    const open = async (file: { data: Uint8Array }) => ({ size: file.data.byteLength });
++    const at = { url: MANUAL };
++    expect(
++      await webFetchFromTool(serving(large("%PDF-1.7"), "application/pdf"), ctx, at, true, open),
++    ).toMatchObject({ size: 6 * 1024 * 1024 });
++    expect(
++      await webFetchFromTool(serving(large("<html>"), "text/html"), ctx, at, true, open),
++    ).toEqual({ error: "Response is too large" });
++    expect(WEB_FILE_BYTES).toBe(20 * 1024 * 1024);
++  });
++
++  it("without the engine it is said, never shown as letters", async () => {
++    const got = await webFetchFromTool(
++      serving(bytes("PK\x03\x04made-up"), "application/zip"),
++      ctx,
++      { url: "https://maker.test/list.xlsx" },
++    );
++    expect(got).toEqual({
++      error:
++        "https://maker.test/list.xlsx is a Word, Excel or zip file, which cannot be read as text.",
++    });
++  });
++
++  it("goes by the first bytes and takes its name from the address", () => {
++    for (const page of ["<html>", "", "PK", "%PDF"]) expect(webFileKind(bytes(page))).toBeUndefined();
++    expect(webFileKind(bytes("\xd0\xcf\x11\xe0"))).toBe("Word, Excel or zip file");
++    expect(webFileName(MANUAL)).toBe("SJ-1000 manual.pdf");
++    expect(webFileName("https://maker.test/")).toBe("file");
++    expect(webFileName("https://maker.test/%E0%A4%A")).toBe("%E0%A4%A");
++  });
++
++  it("a page that does not open comes with what to do next; an answer stays as it is", () => {
++    const failed = withNextStep({ error: "Request failed: HTTP 403" }) as Record<string, string>;
++    expect(failed.error).toBe("Request failed: HTTP 403");
++    expect(failed.next).toContain("another result");
++    for (const answer of [{ url: "u", text: "x" }, { error: "x", mimeType: "image/png" }])
++      expect(withNextStep(answer)).toBe(answer);
++  });
++});
+diff --git a/packages/adapters/src/web/sticks-web-file.ts b/packages/adapters/src/web/sticks-web-file.ts
+new file mode 100644
+index 0000000..ffc564e
+--- /dev/null
++++ b/packages/adapters/src/web/sticks-web-file.ts
+@@ -0,0 +1,43 @@
++// Sticks (patch 0155): a web address that holds a file instead of a page: a machine's manual, a price list, a form. The
++// page reader hands its bytes on, and the Sticks engine opens them as it opens a file from an email (open-file.ts): in the
++// sandbox, with no network and with caps on time and memory. Nothing of the file is kept. This file is ours; upstream's
++// readers only ask it what a body is.
++
++/** The largest file the Sticks engine opens. */
++export const WEB_FILE_BYTES = 20 * 1024 * 1024;
++
++export type WebFile = { name: string; data: Uint8Array; start?: unknown; page?: unknown };
++export type OpenWebFile = (file: WebFile) => Promise<Record<string, unknown>>;
++
++/** Set by the Sticks engine when it starts. `stick`: whose turn in the sandbox it is. */
++export const sticksWebFiles: { open?: (stick: string, file: WebFile) => Promise<Record<string, unknown>> } = {};
++
++const startsWith = (body: Uint8Array, ...bytes: number[]) => bytes.every((b, i) => body[i] === b);
++
++/** What a body is by its first bytes, whatever the server calls it. Undefined: a page, a text or a picture. */
++export function webFileKind(body: Uint8Array): "PDF" | "Word, Excel or zip file" | undefined {
++  if (startsWith(body, 0x25, 0x50, 0x44, 0x46, 0x2d)) return "PDF";
++  if (startsWith(body, 0x50, 0x4b, 0x03, 0x04) || startsWith(body, 0xd0, 0xcf, 0x11, 0xe0)) return "Word, Excel or zip file";
++  return undefined;
++}
++
++/** The last part of the address, as a person would name the file. */
++export function webFileName(url: string): string {
++  const last = new URL(url).pathname.split("/").filter(Boolean).at(-1) ?? "";
++  try {
++    return decodeURIComponent(last) || "file";
++  } catch {
++    return last || "file";
++  }
++}
++
++const NEXT =
++  "One page that does not open is not the end: open another result that has the same, or search again in other words. Only if that fails too, say in one line which page you could not open.";
++
++/** A page that could not be read: what to do instead goes with the reason. */
++export function withNextStep(result: unknown): unknown {
++  const answer = result as { error?: unknown; mimeType?: unknown } | null;
++  // A picture that this model can't see was found: another page won't help.
++  if (!answer || typeof answer !== "object" || typeof answer.error !== "string" || answer.mimeType) return result;
++  return { ...answer, next: NEXT };
++}
+diff --git a/packages/adapters/src/web/web-tools.ts b/packages/adapters/src/web/web-tools.ts
+index b1c084c..db88144 100644
+--- a/packages/adapters/src/web/web-tools.ts
++++ b/packages/adapters/src/web/web-tools.ts
+@@ -1,5 +1,7 @@
+ import type { AdapterContext, WebFetchProvider, WebSearchProvider } from "@rakazo/adapter-kit";
+ import { imageToolResult } from "../media/tool-result-image.js";
++import type { OpenWebFile } from "./sticks-web-file.js";
++import { webFileKind, webFileName } from "./sticks-web-file.js";
+ import { clampMaxChars, clampMaxResults, clampOffset } from "./web-limits.js";
+ 
+ export async function webSearchFromTool(
+@@ -30,6 +32,7 @@ export async function webFetchFromTool(
+   context: AdapterContext,
+   args: Record<string, unknown>,
+   modelSeesImages = false,
++  openFile?: OpenWebFile,
+ ) {
+   const url = String(args.url ?? "").trim();
+   if (!url) return { error: "url is required" };
+@@ -45,6 +48,20 @@ export async function webFetchFromTool(
+     );
+     if (result.image)
+       return await imageToolResult(result.image, { url: result.url }, modelSeesImages);
++    // Sticks (patch 0155): the engine opens it as it opens a file from an email.
++    if (result.file) {
++      if (!openFile)
++        return {
++          error: `${result.url} is a ${webFileKind(result.file)}, which cannot be read as text.`,
++        };
++      const opened = await openFile({
++        name: webFileName(result.url),
++        data: result.file,
++        start: clampOffset(args.offset),
++        page: args.page,
++      });
++      return { url: result.url, ...opened };
++    }
+     return result;
+   } catch (error) {
+     return { error: error instanceof Error ? error.message : String(error) };
+-- 
+2.43.0
+
