@@ -1,4 +1,4 @@
-From cb934897365e43a5f80d56e02f87cc8fcf7fdfa3 Mon Sep 17 00:00:00 2001
+From 9fca3bc29086fcaaa7cbc930f302624a44e088d6 Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Tue, 29 Dec 2026 14:15:19 +0000
 Subject: [PATCH] Sticks: a Stick opens a file on the web and in a repo
@@ -10,22 +10,22 @@ folder. A GitHub tool that is not offered before a person's Start says how to as
 Built by Claude Duet.
 ---
  packages/adapter-kit/src/web.ts               |  2 +
- .../adapters/src/media/tool-result-image.ts   |  2 +
+ .../adapters/src/media/tool-result-image.ts   |  3 +
  .../web/keyless-http/keyless-http-web.ts      | 19 +++--
  .../runs/tools/run-tool-selection.prompt.ts   |  3 +
- .../src/runs/tools/run-tools-file-pictures.ts |  8 +-
+ .../src/runs/tools/run-tools-file-pictures.ts |  9 +-
  .../src/runs/tools/run-tools-integrations.ts  | 18 +++-
  .../tools/builtin-services.tool-definition.ts |  8 +-
  .../tools/builtin-sticks.tool-definition.ts   |  6 +-
  .../adapters/src/web/sticks-web-file.test.ts  | 84 +++++++++++++++++++
  packages/adapters/src/web/sticks-web-file.ts  | 43 ++++++++++
  packages/adapters/src/web/web-tools.ts        | 17 ++++
- 11 files changed, 194 insertions(+), 16 deletions(-)
+ 11 files changed, 196 insertions(+), 16 deletions(-)
  create mode 100644 packages/adapters/src/web/sticks-web-file.test.ts
  create mode 100644 packages/adapters/src/web/sticks-web-file.ts
 
 diff --git a/packages/adapter-kit/src/web.ts b/packages/adapter-kit/src/web.ts
-index 29c76a0..dc4c6f4 100644
+index 29c76a0..2a7bf11 100644
 --- a/packages/adapter-kit/src/web.ts
 +++ b/packages/adapter-kit/src/web.ts
 @@ -43,6 +43,8 @@ export interface WebFetchResult {
@@ -38,20 +38,21 @@ index 29c76a0..dc4c6f4 100644
  
  /** Page-level browser on the bot computer (DOM refs), not a hosted browser vendor. */
 diff --git a/packages/adapters/src/media/tool-result-image.ts b/packages/adapters/src/media/tool-result-image.ts
-index 0d423d3..b756e4e 100644
+index 0d423d3..b669f3b 100644
 --- a/packages/adapters/src/media/tool-result-image.ts
 +++ b/packages/adapters/src/media/tool-result-image.ts
-@@ -32,6 +32,8 @@ export const PICTURE_READING_TOOLS = new Set([
+@@ -32,6 +32,9 @@ export const PICTURE_READING_TOOLS = new Set([
    "email_open_file",
    // Sticks (patch 0150)
    "tenders_read",
 +  // Sticks (patch 0155)
 +  "github_read_file",
++  "gdrive_read_file",
  ]);
  
  type ToolResultImage = Extract<AgentToolResultContent, { type: "image" }>;
 diff --git a/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts b/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
-index 571093c..32ec854 100644
+index 571093c..fe9216a 100644
 --- a/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
 +++ b/packages/adapters/src/providers/web/keyless-http/keyless-http-web.ts
 @@ -8,6 +8,7 @@ import type {
@@ -127,7 +128,7 @@ index 571093c..32ec854 100644
      if (!body.trim()) throw new Error(`Failed to fetch content from ${url}`);
      const extracted =
 diff --git a/packages/adapters/src/runs/tools/run-tool-selection.prompt.ts b/packages/adapters/src/runs/tools/run-tool-selection.prompt.ts
-index 7f079e2..9671883 100644
+index 7f079e2..393d5dd 100644
 --- a/packages/adapters/src/runs/tools/run-tool-selection.prompt.ts
 +++ b/packages/adapters/src/runs/tools/run-tool-selection.prompt.ts
 @@ -21,6 +21,9 @@ export function backgroundRunToolUnavailableReason(
@@ -141,26 +142,27 @@ index 7f079e2..9671883 100644
  }
  
 diff --git a/packages/adapters/src/runs/tools/run-tools-file-pictures.ts b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
-index d66ad1a..541f2bd 100644
+index d66ad1a..bdaed0a 100644
 --- a/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-file-pictures.ts
-@@ -8,8 +8,12 @@ import { IMAGE_MODEL_CANNOT_SEE, IMAGE_UNREADABLE } from "../../media/tool-resul
+@@ -8,8 +8,13 @@ import { IMAGE_MODEL_CANNOT_SEE, IMAGE_UNREADABLE } from "../../media/tool-resul
  
  /** The Sticks tools that open a file attached to an email. */
  export const EMAIL_FILE_TOOLS: readonly string[] = ["gmail_open_file", "email_open_file"];
 -/** And the one that shows a page of a tender's documents (Sticks patch 0150). */
 -export const PAGE_READING_TOOLS: readonly string[] = [...EMAIL_FILE_TOOLS, "tenders_read"];
-+/** And the ones that show a page of a tender's documents (Sticks patch 0150) or of a file in a repo (patch 0155). */
++/** And the ones that show a page of a tender's documents (Sticks patch 0150) or of a file in a repo or in Google Drive (patch 0155). */
 +export const PAGE_READING_TOOLS: readonly string[] = [
 +  ...EMAIL_FILE_TOOLS,
 +  "tenders_read",
 +  "github_read_file",
++  "gdrive_read_file",
 +];
  const MOST_PICTURES = 3;
  
  export async function filePicturesResult(
 diff --git a/packages/adapters/src/runs/tools/run-tools-integrations.ts b/packages/adapters/src/runs/tools/run-tools-integrations.ts
-index 8bdc9e7..d3aeb43 100644
+index 8bdc9e7..e846a95 100644
 --- a/packages/adapters/src/runs/tools/run-tools-integrations.ts
 +++ b/packages/adapters/src/runs/tools/run-tools-integrations.ts
 @@ -14,6 +14,7 @@ import { addMcpServerFromTool, removeMcpServerFromTool } from "../../mcp/mcp-ser
@@ -345,7 +347,7 @@ index 0000000..984314b
 +});
 diff --git a/packages/adapters/src/web/sticks-web-file.ts b/packages/adapters/src/web/sticks-web-file.ts
 new file mode 100644
-index 0000000..ffc564e
+index 0000000..3281334
 --- /dev/null
 +++ b/packages/adapters/src/web/sticks-web-file.ts
 @@ -0,0 +1,43 @@
@@ -393,7 +395,7 @@ index 0000000..ffc564e
 +  return { ...answer, next: NEXT };
 +}
 diff --git a/packages/adapters/src/web/web-tools.ts b/packages/adapters/src/web/web-tools.ts
-index b1c084c..db88144 100644
+index b1c084c..6bd6c4a 100644
 --- a/packages/adapters/src/web/web-tools.ts
 +++ b/packages/adapters/src/web/web-tools.ts
 @@ -1,5 +1,7 @@
