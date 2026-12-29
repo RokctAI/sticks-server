@@ -18,6 +18,9 @@ on:
       task_card:
         description: "Instead: a Stick gives its owner a task card, never a schedule or a ticket (tests/test_task_card_talks.py). Any word"
         required: false
+      chat_style:
+        description: "Instead: how long a Stick's chat answers are, and that they keep their facts (tests/test_chat_style_talks.py). Any word"
+        required: false
 
 permissions:
   contents: read
@@ -34,7 +37,7 @@ jobs:
           python-version: "3.12"
       # The talks run the engine's own website-chat.ts.
       - uses: actions/setup-node@v5
-        if: inputs.website_talks != '' || inputs.tender_pack != ''
+        if: inputs.website_talks != '' || inputs.tender_pack != '' || inputs.chat_style != ''
         with:
           node-version: "24.24"
       - if: inputs.tender_pack != ''
@@ -46,6 +49,7 @@ jobs:
           TENDER_PACK_OUT: tender-pack
           COUPON_FORM: ${{ inputs.coupon_form }}
           TASK_CARD: ${{ inputs.task_card }}
+          CHAT_STYLE: ${{ inputs.chat_style }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -68,6 +72,10 @@ jobs:
           fi
           if [ -n "$TASK_CARD" ]; then
             python -m unittest tests.test_task_card_talks.LiveCards -v
+            exit
+          fi
+          if [ -n "$CHAT_STYLE" ]; then
+            python -m unittest tests.test_chat_style_talks.LiveChats -v
             exit
           fi
           python -m unittest tests.test_live_groq_tool_use -v

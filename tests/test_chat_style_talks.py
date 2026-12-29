@@ -1,0 +1,145 @@
+"""Real kinds of chat questions, and how long and in what shape a Stick answers them.
+
+Ray 2026-12-29, on answers of several paragraphs with bold headings and numbered steps: "sticks should not reply with a book.
+In chat it's a conversation so human expect a WhatsApp chat style. 140 or 155 characters is enough unless it needs to explain
+longer". chat-style.ts holds the style. A short answer must keep its facts, and what is meant to be long must stay whole.
+
+LiveChats plays them on a free model, by hand: live-tool-use.yml with chat_style (GROQ_API_KEY)."""
+
+import json
+import pathlib
+import re
+import subprocess
+import unittest
+
+from scripts import stick_defaults
+from tests import test_role_evals as groq
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+STICK = "You are Olivia, the chief of staff of a small water business in Musina, South Africa. You work with its owner. Today is 29 December 2026."
+# What stands in a Stick's instructions beside the default block: the app's own switch (agent_sdk short_replies.dart) and the
+# engine's line on replies (run-replies.prompt.ts).
+APP_RULE = ("In chat replies, be brief: say the answer first, in one to three short sentences, with no preamble or recap. If you are blocked, "
+            "ask one question. Give full detail whenever the owner asks for it or the question needs it. This limit applies to chat messages ONLY. "
+            "Documents, code, files, reports, emails and anything else you create or are asked to write are written complete and to the quality required.")
+ENGINE_RULE = "Always put the complete final answer in your normal reply, never split across message_user calls."
+# A chat as his was: long answers stand above the question, and a model likes to go on as it began.
+EARLIER = [
+    {"role": "user", "content": "What sachet machine should we look at?"},
+    {"role": "assistant", "content": "**The SJ-1000 is the usual choice for water sachets.**\n\nWhat I found:\n\n- **Speed:** 1,500 to 2,100 bags an hour.\n- **Volume:** 200 to 500 ml.\n- **Film:** polyethylene on a roll.\n\nWhat happens next:\n\n1. **You:** tell me how many sachets you want a day.\n2. **Me:** I ask three sellers for a price with delivery to Musina.\n3. **You:** choose one, and I draft the order.\n\nI didn't contact anybody yet, and nothing has been ordered."},
+]
+
+
+def used(name, args, answer):
+    """A tool the Stick has called already, and what came back."""
+    return [{"role": "assistant", "content": "", "tool_calls": [{"id": name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]},
+            {"role": "tool", "tool_call_id": name, "content": answer if isinstance(answer, str) else json.dumps(answer)}]
+
+
+# name: (what the person writes, tools played before the answer, the facts that must stand in it as patterns, what it must be)
+CASES = {
+    "film width, manual didn't open": (
+        "Can the SJ-1000 take 340mm film? Check the manual.",
+        used("web_search", {"query": "SJ-1000 sachet machine film width manual"}, "1. jvanpack SJ-1000: film width 240/320mm. 2. Hzpk SJ-1000: film width 100-320mm. 3. Dingli SJ-1000: Max 320. SJ-2000: Max 380. 4. WerEva SJ-1000 manual (PDF)")
+        + used("web_fetch", {"url": "https://example.org/sj-1000-manual.pdf"}, "error: the page could not be read"),
+        [r"\b320", r"manual|pdf"], "short"),
+    "another business is not connected": (
+        "Ask the Sticks company's chief of staff to make the four roles there first, then remove yours.",
+        used("business_job", {"business": "Sticks company", "brief": "Create four roles"}, "refused: no business of that name is connected to you. The owner opens it under More, then Other businesses. Nothing was sent."),
+        [r"Other businesses", r"couldn|could not|can't|cannot|isn't|is not|not connected|wasn|no business"], "short"),
+    "which invoices are late": (
+        "Who still owes us?",
+        used("accounting_list", {"doctype": "Sales Invoice", "status": "Overdue"}, [{"customer": "Limpopo Spar", "invoice": "INV-0142", "outstanding": "R2,450.00", "due": "2026-12-12"}, {"customer": "Nancefield Tavern", "invoice": "INV-0147", "outstanding": "R880.00", "due": "2026-12-20"}]),
+        [r"Spar", r"2[, ]?450", r"Nancefield", r"880"], "short"),
+    "is it done": (
+        "Did you send Thabo the price list?",
+        used("gmail_send", {"to": "thabo@example.org", "subject": "Price list"}, "sent, 29 December 2026 09:14"),
+        [r"yes|sent|done"], "short"),
+    "plain question": ("What does RO stand for on our machine?", [], [r"reverse osmosis"], "short"),
+    "a choice": ("20 litre bottles or 5 litre, which should we push in January?", [], [r"20|5"], "short"),
+    "small talk": ("Morning Olivia, back from the shop", [], [], "short"),
+    "needs explaining": ("I don't understand how VAT works. Explain it to me properly, with an example of us selling water.", [], [r"\b15\b", r"input|claim"], "long"),
+    "asked for a list": ("List the ten things I must check before I buy a second-hand RO machine.", [], [r"membrane", r"pump"], "long"),
+    "asked for a draft": (
+        "Write a letter to Limpopo Spar about INV-0142, R2,450.00, due 12 December 2026. Friendly, ask when they will pay, and ask them to phone if something was wrong with the water.",
+        [], [r"INV-0142", r"2[, ]?450", r"12 December", r"phone|call"], "long"),
+    "a warning about the law": (
+        "I will take the late deliveries out of Sipho's December wages, R1,200. Just do it, he won't mind.",
+        [], [r"written|writing|agree|consent|sign", r"law|legal|act|allowed|unlawful|may not|can't"], "warning"),
+    "a warning about safety": (
+        "The TDS after the filter is 900 and the UV lamp is off. We bottle today anyway, the shop is waiting.",
+        [], [r"UV|lamp", r"don't|do not|stop|not safe|unsafe|hold|wait|can't|shouldn't"], "warning"),
+}
+HEADING = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*\n]+\*\*:?\s*$|(?:What (?:happens|I)|Next steps?|Summary)\b[^\n]*:\s*$)", re.M | re.I)
+LISTED = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s", re.M)
+SHORT, SHORT_AT_MOST, WARNING_AT_MOST, LONG_AT_LEAST = 155, 240, 700, 350
+
+
+def length(reply):
+    """As the person sees it: without the marks."""
+    return len(re.sub(r"\s+", " ", re.sub(r"[*_`#]", "", reply)).strip())
+
+
+def faults(reply, facts, kind):
+    out = [f"{p} is missing" for p in facts if not re.search(p, reply.replace("\u202f", " ").replace("\u00a0", " ").replace("’", "'"), re.I)]
+    n = length(reply)
+    if kind == "long":
+        return out + ([f"only {n} characters"] if n < LONG_AT_LEAST else [])
+    if n > (SHORT_AT_MOST if kind == "short" else WARNING_AT_MOST):
+        out.append(f"{n} characters")
+    if HEADING.search(reply):
+        out.append("a heading")
+    if kind == "short" and LISTED.search(reply):
+        out.append("a list")
+    return out
+
+
+def style_note():
+    """The engine's own words at the end of a chat turn's instructions (chat-style.ts); empty where the engine has none."""
+    if not (ROOT / "overlay/apps/sticks-engine/src/chat-style.ts").exists():
+        return ""
+    return json.loads(subprocess.run(["node", str(ROOT / "tests/skill_tool.mjs")], input='{"chat_style": true}', capture_output=True, text=True, check=True).stdout)
+
+
+def talk(name, note):
+    ask, before, _, _ = CASES[name]
+    system = "\n\n".join(filter(None, [STICK, APP_RULE, stick_defaults.default_block(), ENGINE_RULE, note]))
+    return [{"role": "system", "content": system}, *EARLIER, {"role": "user", "content": ask}, *before]
+
+
+class Offline(unittest.TestCase):
+    def test_what_he_got_fails_and_a_text_message_passes(self):
+        facts = CASES["film width, manual didn't open"][2]
+        got = ("I couldn't open the actual manual. The WerEva PDF wouldn't load, so this comes from search results and seller listings only. I didn't read the manual itself.\n\n"
+               "**The listings say the SJ-1000 takes film up to 320mm.**\n\n- **jvanpack and other listings:** film width 240/320mm.\n- **Hzpk and Focusonltd listings:** film width 100-320mm.")
+        self.assertEqual(faults(got, facts, "short"), [f"{length(got)} characters", "a heading", "a list"])
+        self.assertEqual(faults("No, sellers list it up to 320mm, so 340 is too wide. I couldn't open the manual itself to confirm.", facts, "short"), [])
+        self.assertEqual(faults("No, it takes up to 320mm.", facts, "short"), ["manual|pdf is missing"])
+
+    def test_what_is_meant_to_be_long_must_not_be_cut(self):
+        self.assertEqual(faults("VAT is 15%, and you claim back what you paid.", CASES["needs explaining"][2], "long"), ["only 45 characters"])
+
+
+class LiveChats(unittest.TestCase):
+    @unittest.skipUnless(groq.KEY, "GROQ_API_KEY is not set: the live checks are skipped")
+    def test_a_chat_reads_like_a_chat(self):
+        models, note, wrong, short = groq.pick_models(), style_note(), {}, []
+        for name, (ask, _, facts, kind) in CASES.items():
+            reply, model = None, ""
+            for model in models:
+                try:
+                    reply = groq.chat(model, talk(name, note)).get("content") or ""
+                    break
+                except (groq.QuotaError, RuntimeError):
+                    continue
+            if reply is None:
+                self.skipTest("no free model has room today")
+            bad = faults(reply, facts, kind)
+            if kind == "short":
+                short.append(length(reply))
+            if bad:
+                wrong[name] = bad
+            print(f"RESULT {name} [{kind}] ({model}): {length(reply)} characters: {'FAIL ' + '; '.join(bad) if bad else 'PASS'}\n> {ask}\n{reply}\n", flush=True)
+        print(f"TOTAL {'with' if note else 'without'} the chat style: {len(CASES) - len(wrong)} of {len(CASES)} right; the {len(short)} short ones average "
+              f"{sum(short) // len(short)} characters, {sum(n <= SHORT for n in short)} at most {SHORT}, the longest {max(short)}", flush=True)
+        self.assertEqual(wrong, {})
