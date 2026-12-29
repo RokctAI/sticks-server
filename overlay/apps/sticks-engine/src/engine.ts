@@ -145,6 +145,7 @@ import {
   voteOnExample,
   type ExampleDeps,
 } from "./run-examples.js";
+import { COUPON_LOOK_BACK, couponNoteForRun } from "./coupon-card.js";
 import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
 import { storedMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
 import { sticksStepLooks } from "../../../packages/adapters/src/runs/tools/run-tools.ts";
@@ -3636,6 +3637,23 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const who = await ownAsk(r.botId, r.runId, false);
           return who && !who.routine && (await bringOverAsk.look(r.botId, who.name)) ? BRING_OVER_NOTE : undefined;
         });
+        // The coupon form that a Stick of Sticks Platforms fills in when the platform's administrator asks for one (coupon-card.ts).
+        sticksRunNotes.push((r) =>
+          couponNoteForRun(
+            {
+              query: sql,
+              asker: async (stick, runId) => {
+                const who = await ownAsk(stick, runId, false);
+                return who && !who.routine ? who.userId : undefined;
+              },
+              typed: async (threadId, stick, userId) =>
+                (await connectSys(() =>
+                  handles.prisma.message.findMany({ where: { threadId, thread: { botId: stick }, role: "user", authorUserId: userId }, orderBy: { seq: "desc" }, take: COUPON_LOOK_BACK, select: { blocks: true } }),
+                )).map((m) => blocksText(m.blocks)),
+            },
+            r,
+          ),
+        );
         // connect_app (patch 0105). The Stick, the chat and the run come from the run itself.
         handles.app.post("/internal/connect-card", async (c) => {
           if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
