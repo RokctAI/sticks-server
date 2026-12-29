@@ -1,4 +1,4 @@
-From 9fca3bc29086fcaaa7cbc930f302624a44e088d6 Mon Sep 17 00:00:00 2001
+From c7d9c6074d1fd04b8ed5201976b716cd9977c81f Mon Sep 17 00:00:00 2001
 From: Sticks <sticks@usesticks.com>
 Date: Tue, 29 Dec 2026 14:15:19 +0000
 Subject: [PATCH] Sticks: a Stick opens a file on the web and in a repo
@@ -19,8 +19,8 @@ Built by Claude Duet.
  .../tools/builtin-sticks.tool-definition.ts   |  6 +-
  .../adapters/src/web/sticks-web-file.test.ts  | 84 +++++++++++++++++++
  packages/adapters/src/web/sticks-web-file.ts  | 43 ++++++++++
- packages/adapters/src/web/web-tools.ts        | 17 ++++
- 11 files changed, 196 insertions(+), 16 deletions(-)
+ packages/adapters/src/web/web-tools.ts        | 25 +++++-
+ 11 files changed, 203 insertions(+), 17 deletions(-)
  create mode 100644 packages/adapters/src/web/sticks-web-file.test.ts
  create mode 100644 packages/adapters/src/web/sticks-web-file.ts
 
@@ -395,18 +395,24 @@ index 0000000..3281334
 +  return { ...answer, next: NEXT };
 +}
 diff --git a/packages/adapters/src/web/web-tools.ts b/packages/adapters/src/web/web-tools.ts
-index b1c084c..6bd6c4a 100644
+index b1c084c..325ee3b 100644
 --- a/packages/adapters/src/web/web-tools.ts
 +++ b/packages/adapters/src/web/web-tools.ts
-@@ -1,5 +1,7 @@
- import type { AdapterContext, WebFetchProvider, WebSearchProvider } from "@rakazo/adapter-kit";
+@@ -1,5 +1,12 @@
+-import type { AdapterContext, WebFetchProvider, WebSearchProvider } from "@rakazo/adapter-kit";
++import type {
++  AdapterContext,
++  WebFetchProvider,
++  WebFetchResult,
++  WebSearchProvider,
++} from "@rakazo/adapter-kit";
  import { imageToolResult } from "../media/tool-result-image.js";
 +import type { OpenWebFile } from "./sticks-web-file.js";
 +import { webFileKind, webFileName } from "./sticks-web-file.js";
  import { clampMaxChars, clampMaxResults, clampOffset } from "./web-limits.js";
  
  export async function webSearchFromTool(
-@@ -30,6 +32,7 @@ export async function webFetchFromTool(
+@@ -30,6 +37,7 @@ export async function webFetchFromTool(
    context: AdapterContext,
    args: Record<string, unknown>,
    modelSeesImages = false,
@@ -414,7 +420,7 @@ index b1c084c..6bd6c4a 100644
  ) {
    const url = String(args.url ?? "").trim();
    if (!url) return { error: "url is required" };
-@@ -45,6 +48,20 @@ export async function webFetchFromTool(
+@@ -45,6 +53,21 @@ export async function webFetchFromTool(
      );
      if (result.image)
        return await imageToolResult(result.image, { url: result.url }, modelSeesImages);
@@ -430,7 +436,8 @@ index b1c084c..6bd6c4a 100644
 +        start: clampOffset(args.offset),
 +        page: args.page,
 +      });
-+      return { url: result.url, ...opened };
++      // Typed as a page, which is all that upstream's callers know; the model reads it as it is.
++      return { url: result.url, ...opened } as unknown as WebFetchResult;
 +    }
      return result;
    } catch (error) {
