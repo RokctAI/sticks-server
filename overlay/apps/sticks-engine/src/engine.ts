@@ -170,7 +170,7 @@ import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
 import { LESSON_RUNS_TABLE_SQL, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
-import { isGuestSession, isHubAdminSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
+import { askedName, isGuestSession, isHubAdminSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { tzOffsetFromEnv } from "./tz-offset.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
@@ -3704,6 +3704,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
             if (!tenant) return c.json({ error: "unknown site" }, 404);
             await duties.ensure();
+            if (typeof body.user === "string") body.user = askedName(body.user, tenant.platform);
             const said = await answer(tenant.orgId, body);
             return said ? c.json(said) : c.json({ error: "not a call this can read" }, 400);
           });
