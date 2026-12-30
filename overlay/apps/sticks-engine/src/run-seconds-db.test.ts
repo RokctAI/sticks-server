@@ -19,7 +19,7 @@ import { engineUserId, registerTenant, type Tenant } from "./tenants.js";
 
 // How long OUR part of an answer takes (Ray 2026-12-28: "Measure it"): a message goes in by the app's own route, the real
 // engine works on a real Postgres, and the AI is a stand-in that answers at once. So every second here is ours. Pulsar is a
-// stand-in too, and answers at once. All people and words are made up. It prints the seconds, and fails only when an answer
+// stand-in too: it answers at once, and in the last part 200 ms late, which shows how often an answer waits for it in a row. All people and words are made up. It prints the seconds, and fails only when an answer
 // takes so long that something is wrong.
 const ORIGIN = "http://127.0.0.1:5173";
 const ENGINE_SECRET = "engine-secret-for-tests-" + "1228";
@@ -49,6 +49,9 @@ describe("our own seconds of an answer", () => {
   let frontUrl = "";
   let calls: Call[] = [];
   let pulsarCalls = 0;
+  let hubWait = 0;
+  let hub: Array<{ what: string; at: number }> = [];
+  const inARow: string[] = [];
   const database = { n: 0, ms: 0 };
   const rows: Row[] = [];
 
@@ -76,6 +79,7 @@ describe("our own seconds of an answer", () => {
   /** One message, from the press on send to the saved answer. */
   const ask = async (kind: string, text: string) => {
     calls = [];
+    hub = [];
     const [n, ms, cpu, start] = [database.n, database.ms, process.cpuUsage(), performance.now()];
     const sent = await fetch(`${frontUrl}/rpc/threads/send`, {
       method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, authorization: `Bearer ${bearer}` },
@@ -101,8 +105,26 @@ describe("our own seconds of an answer", () => {
       finish: run.completedAt!.getTime() - (performance.timeOrigin + turns.at(-1)!.end),
       cpu: (used.user + used.system) / 1000, queries: database.n - n, database: database.ms - ms, calls: calls.length,
     });
+    if (kind.startsWith("hub")) {
+      const before = hub.filter((h) => h.at < turns[0]!.at).map((h) => `${Math.round(h.at - start)} ms ${h.what}`);
+      inARow.push(`- ${kind}: ${before.length} calls to Pulsar before the AI (${before.join("; ")}), ${hub.length - before.length} after`);
+    }
     // What the engine does after an answer is not the next one's.
     await new Promise((done) => setTimeout(done, 400));
+  };
+
+  /** A Stick that nobody has talked to yet, so nothing about it is kept from before. */
+  const newStick = async () => {
+    const userId = engineUserId(tenant, "ann@acme.co");
+    stick = randomUUID();
+    await handles.sql(
+      `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "modelProvider", "modelId", "createdAt", "updatedAt")
+       VALUES ($1, $2, $3, 'Lebo', 'Works', '', '#A97EFE', 'anthropic', 'claude-sonnet-5-5', now(), now())`,
+      [stick, tenant.spaceId, userId],
+    );
+    await ensureStickSetup(handles.sql, { id: stick, spaceId: tenant.spaceId, userId });
+    await saveStickToken(handles.sql, stick, stickUserName(stick), `stk_${stick}`, ENGINE_SECRET);
+    thread = (await prisma.thread.findFirstOrThrow({ where: { botId: stick } })).id;
   };
 
   beforeAll(async () => {
@@ -132,10 +154,16 @@ describe("our own seconds of an answer", () => {
     });
     pulsar = createServer((req, res) => {
       pulsarCalls++;
-      req.resume();
+      const at = performance.now();
+      let raw = "";
+      req.on("data", (c) => (raw += c));
       req.on("end", () => {
-        res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify(req.url === "/sticks/directors" ? { ok: true } : { message: {} }));
+        const cmd = /"(?:cmd|method)":\s*"([\w./-]+)"/.exec(raw)?.[1];
+        hub.push({ what: `${(req.url ?? "").split("?")[0]}${cmd ? ` ${cmd}` : ""}`, at });
+        setTimeout(() => {
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify(req.url === "/sticks/directors" ? { ok: true } : { message: {} }));
+        }, hubWait);
       });
     });
     const gatewayUrl = await listen(gateway);
@@ -165,7 +193,7 @@ describe("our own seconds of an answer", () => {
     const auto = "anthropic/claude-haiku-5-5,anthropic/claude-sonnet-5-5,anthropic/claude-opus-5-5";
     for (const [name, value] of [["STICKS_GATEWAY_URL", gatewayUrl], ["STICKS_SECRETS_DIR", secrets], ["STICKS_AUTO_MODELS", auto], ["LOG_LEVEL", "warn"]]) vi.stubEnv(name!, value!);
     handles = await startEngine({
-      env: { STICKS_DATABASE_URL: uri.toString(), STICKS_ENGINE_URL: "https://engine.example.com", STICKS_PULSAR_URL: pulsarUrl, STICKS_GATEWAY_URL: gatewayUrl, STICKS_AUTO_MODELS: auto, STICKS_MODEL_LOOK: "off" },
+      env: { STICKS_DATABASE_URL: uri.toString(), STICKS_ENGINE_URL: "https://engine.example.com", STICKS_PULSAR_URL: pulsarUrl, STICKS_GATEWAY_URL: gatewayUrl, STICKS_AUTO_MODELS: auto, STICKS_MODEL_LOOK: "off", STICKS_SHARED_ENGINE: "1", STICKS_PULSAR_WEB_PORT: new URL(pulsarUrl).port },
       secretsDir: secrets,
       overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "pi", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN, authSecret: AUTH_SECRET },
     });
@@ -191,15 +219,7 @@ describe("our own seconds of an answer", () => {
     bearer = (await openPulsarSession(handles.sql, { user: "ann@acme.co", role: "owner", tenant: "acme", guest: false } as never, AUTH_SECRET, new Date(), {
       orgId: tenant.orgId, spaceId: tenant.spaceId, userId, userPrefix: tenant.userPrefix, platform: tenant.platform,
     })).bearer;
-    stick = randomUUID();
-    await handles.sql(
-      `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "modelProvider", "modelId", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, 'Lebo', 'Works', '', '#A97EFE', 'anthropic', 'claude-sonnet-5-5', now(), now())`,
-      [stick, tenant.spaceId, userId],
-    );
-    await ensureStickSetup(handles.sql, { id: stick, spaceId: tenant.spaceId, userId });
-    await saveStickToken(handles.sql, stick, stickUserName(stick), `stk_${stick}`, ENGINE_SECRET);
-    thread = (await prisma.thread.findFirstOrThrow({ where: { botId: stick } })).id;
+    await newStick();
   }, 600_000);
 
   afterAll(async () => {
@@ -210,6 +230,7 @@ describe("our own seconds of an answer", () => {
       lines.push(`| ${kind} | ${of.length} | ${ms("total")} | ${ms("accepted")} | ${ms("prepare")} | ${ms("between")} | ${ms("finish")} | ${ms("cpu")} | ${Math.round(middle(of.map((r) => r.queries)))} | ${ms("database")} | ${middle(of.map((r) => r.calls))} |`);
     }
     lines.push("", `What goes to the AI: ${Math.round(Math.max(0, ...calls.map((c) => c.bytes)) / 1024)} KB with ${Math.max(0, ...calls.map((c) => c.tools.length))} tools. Calls to Pulsar in all: ${pulsarCalls}. The middle one, and in brackets the slow 1 in 10.`);
+    lines.push("", ...inARow);
     process.stdout.write(`${lines.join("\n")}\n`);
     if (process.env.STICKS_SECONDS_FILE) await appendFile(process.env.STICKS_SECONDS_FILE, `${lines.join("\n")}\n`);
     vi.unstubAllEnvs();
@@ -233,6 +254,15 @@ describe("our own seconds of an answer", () => {
     await prisma.thread.update({ where: { id: thread }, data: { nextMessageSeq: seq + 301 } as never });
     for (let n = 0; n < 6; n++) await ask("short, in a long chat", `Add bread ${n} to my list`);
     for (let n = 0; n < 6; n++) await ask("with tools, in a long chat", `USE TOOLS again ${n}`);
+    // The first message to a Stick after a quiet time against the next one, with Pulsar at once and 200 ms late.
+    for (const wait of [0, 200]) {
+      hubWait = wait;
+      for (let n = 0; n < 4; n++) {
+        await newStick();
+        await ask(`hub ${wait} ms late, first message`, "Good morning");
+        await ask(`hub ${wait} ms late, the next one`, "Add milk to my list");
+      }
+    }
     expect(middle(rows.filter((r) => r.kind === "short chat").map((r) => r.total))).toBeLessThan(10_000);
   }, 600_000);
 });
