@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Wed, 30 Dec 2026 14:00:00 +0000
+Subject: [PATCH] Sticks: ask_chief and answer_senior_chief tools
+
+Two new Sticks built-in tools (chief-talk.ts). The hub's senior chief of
+staff writes to the chief of staff of one of its owner's companies, only on
+that owner's word, and that chief answers. Pulsar says whose companies these
+are and keeps every message in the company too. Neither changes a record or
+sends anything outside, so neither asks an approval of its own; what the
+company's chief then does asks as always. Built by Claude Duet.
+---
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -121,8 +121,33 @@
+         notes: str("verdict: what must be mended, in plain sentences with the file's name"),
+       },
+       ["do"],
+     ),
+   },
++  {
++    name: "ask_chief",
++    description:
++      'Senior chief of staff only: write to the chief of staff of one of your owner\'s companies, Sticks Platforms too. do "list" names the companies you reach; there are no others. do "ask" (to, text) sends one message on your owner\'s word: a question, or work to do there. Write the whole of it, because that chief sees nothing else, and never pass on what another company told you. It works under its own company\'s rules, and the answer comes into this chat by itself. do "read" (to) shows what was said with that company.',
++    inputSchema: obj(
++      {
++        do: { type: "string", enum: ["list", "ask", "read"] },
++        to: str("ask and read: the company's name"),
++        text: str("ask: the whole message, because that chief sees nothing else"),
++      },
++      ["do"],
++    ),
++  },
++  {
++    name: "answer_senior_chief",
++    description:
++      'A business\'s chief of staff only: answer a message of the senior chief of staff, who works for the same owner (message, text), or bring it news your owner should hear at once (text alone; anything else waits for the morning briefing). Two or three short lines in plain words. No names of customers or staff, no links, email addresses, phone or account numbers.',
++    inputSchema: obj(
++      {
++        message: str("The message's name, exactly as your task gives it; left out for news"),
++        text: str("Your answer in two or three short lines"),
++      },
++      ["text"],
++    ),
++  },
+   {
+     name: "set_vat_number",
+     description:
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -69,6 +69,8 @@
+   "business_job",
+   "weekly_brief",
+   "claude_code_job",
++  "ask_chief",
++  "answer_senior_chief",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+@@ -269,6 +271,8 @@
+   "business_job",
+   "weekly_brief",
+   "claude_code_job",
++  "ask_chief",
++  "answer_senior_chief",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -420,6 +420,8 @@
+   "weekly_brief",
+   // Sticks (patch 0146): takes an item's number or a verdict; the engine answers in its own words.
+   "claude_code_job",
++  // Sticks (patch 0154): hands an answer to the owner's own senior chief of staff; nothing from outside comes back.
++  "answer_senior_chief",
+   // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
+   "bbbee_affidavit",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+-- 
+2.43.0
+

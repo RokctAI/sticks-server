@@ -4,6 +4,7 @@ import {
   SENIOR_CHIEF_INSTRUCTIONS,
   SENIOR_CHIEF_ROLE,
   SENIOR_CHIEF_SPAWN_KEY,
+  SENIOR_CHIEF_WORDS_NOW,
   ensureHubTeamSpace,
   ensureSeniorChiefOfStaff,
   hubTeamSpace,
@@ -11,7 +12,7 @@ import {
   hubTeamSpaceOn,
 } from "./hub-team.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
-import { RELIABILITY_ENGINEER_SPAWN_KEY, ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
+import { RELIABILITY_ENGINEER_INSTRUCTIONS, RELIABILITY_ENGINEER_SPAWN_KEY, RELIABILITY_ENGINEER_WORDS_NOW, ensureReliabilityEngineer } from "./reliability-engineer-stick.js";
 import { hiringKind } from "./hiring.js";
 
 type Bot = { id: string; spaceId: string; userId: string; spawnKey: string; name?: string; description?: string; archivedAt?: Date | null };
@@ -85,6 +86,14 @@ describe("hub team space and senior chief of staff (agent #1413)", () => {
     expect(SENIOR_CHIEF_INSTRUCTIONS).toContain("reliability engineer");
     expect(SENIOR_CHIEF_INSTRUCTIONS.toLowerCase()).not.toMatch(/rakazo|rokct/);
     expect(SENIOR_CHIEF_INSTRUCTIONS.replace("never a bot", "")).not.toMatch(/\bbots?\b/i);
+  });
+
+  it("knows what the hub is, and that part of its team isn't there yet (Ray 2026-12-28)", () => {
+    for (const part of ["It is not the company Sticks Platforms", "ask_chief", "never a customer's", "Until then they don't exist", "hire no stand-ins"]) expect(SENIOR_CHIEF_INSTRUCTIONS).toContain(part);
+    expect(RELIABILITY_ENGINEER_INSTRUCTIONS).not.toMatch(/its own Stick/);
+    // What stands in for the words of before is exactly what a new one is made with.
+    for (const [, now] of SENIOR_CHIEF_WORDS_NOW) expect(SENIOR_CHIEF_INSTRUCTIONS.split(now)).toHaveLength(2);
+    for (const [, now] of RELIABILITY_ENGINEER_WORDS_NOW) expect(RELIABILITY_ENGINEER_INSTRUCTIONS.split(now)).toHaveLength(2);
   });
 
   it("moves the reliability engineer to the hub's space and archives the one left beside the lead", async () => {
