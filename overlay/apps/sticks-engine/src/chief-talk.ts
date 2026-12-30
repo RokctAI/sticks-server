@@ -18,6 +18,7 @@
 // they are done, so a restart loses nothing; the same message or note does one thing however often it comes.
 import { HUB_TEAM_SPACE_TABLE_SQL } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 import type { BusinessJobDeps } from "./room-jobs.js";
 import { ensureCalls, lead, NAME, once, teamOf, type HandInReply, type NoteAnswer, type QuestionAnswer, type RoomDeps, type TeamStick } from "./rooms.js";
 import { cleanOutgoing } from "./swear-filter.js";
@@ -129,7 +130,7 @@ export async function hasSenior(query: SqlQuery, stick: string, ownersOwn: (stic
   const [at] = (await query(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as Array<{ org: string }>;
   const [it] = at ? await teamOf(query, at.org, stick) : [];
   if (!at || !it || !isBusinessChief(it)) return false;
-  await query(HUB_TEAM_SPACE_TABLE_SQL, []);
+  await ensureTable(query, HUB_TEAM_SPACE_TABLE_SQL);
   const hub = (await query(`SELECT 1 FROM sticks_hub_team_space WHERE org_id = $1`, [at.org])) as unknown[];
   return hub.length > 0 || ownersOwn(it.id, it.userId);
 }
