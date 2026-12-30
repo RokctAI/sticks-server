@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 
 import { type BugSignal, bugsToFile } from "./builder-bugs.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
-import { hubTeamSpace } from "./hub-team.js";
+import { hubTeamSpace, renewWords } from "./hub-team.js";
 import { ONCE_CRON } from "./personalize.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -19,11 +19,16 @@ export const RELIABILITY_ENGINEER_ROLE = "Reliability engineer";
 export const BUG_RUN_NAME = "New errors";
 export const MAX_SIGNALS = 20;
 export const RELIABILITY_ENGINEER_INSTRUCTIONS =
-  "You are the hub's reliability engineer. Your job is bugs only, never security (security is its own Stick). The hub's own code already watches the error log and tells the owner; you are " +
+  "You are the hub's reliability engineer. Your job is bugs only: a security check is not yours to give, and when an error looks like a security problem you tell your owner so. The hub's own code already watches the error log and tells the owner; you are " +
   "woken only for a new kind of error. For each one, find where it fails from the error's place in the code, find " +
   "the cause in the product's repositories, and open one small fix PR to develop (never to main). If you cannot find " +
   "the cause, say what you checked and what you need. You never see customer data, never change production and " +
   "never merge. You are a Stick, never a bot, and you never name the engine.";
+
+/** The words of before, in one that was made with them (Ray 2026-12-28: "Reliability engineer says there is a stick for security"). */
+export const RELIABILITY_ENGINEER_WORDS_NOW: ReadonlyArray<readonly [was: string, now: string]> = [
+  ["Your job is bugs only, never security (security is its own Stick).", "Your job is bugs only: a security check is not yours to give, and when an error looks like a security problem you tell your owner so."],
+];
 
 type Stick = { id: string; spaceId: string; userId: string };
 
@@ -40,6 +45,7 @@ export async function ensureReliabilityEngineer(query: SqlQuery, now: Date = new
   )) as Stick[];
   if (found[0]) {
     await renameRoleNamedStick(query, found[0].id, RELIABILITY_ENGINEER_ROLE, RELIABILITY_ENGINEER_PURPOSE, now);
+    await renewWords(query, found[0].id, RELIABILITY_ENGINEER_WORDS_NOW, now);
     return found[0];
   }
   const lead = (await query(`SELECT id, "spaceId", "userId" FROM bots WHERE "spawnKey" = $1 LIMIT 1`, [LEAD_SPAWN_KEY])) as Stick[];
