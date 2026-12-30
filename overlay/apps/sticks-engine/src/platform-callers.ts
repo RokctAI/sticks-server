@@ -6,6 +6,7 @@
 // checks on every call that the business is still on their list (core pulsar.space_calls).
 // Anyone else's token names no platform address, and their calls go to their business's own address as before.
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 import { NAME } from "./tenants.js";
 
 /** The header Pulsar reads the business from, at the platform address only. */
@@ -50,6 +51,6 @@ export async function platformCallerOf(query: SqlQuery, rawSession: string): Pro
 
 /** Whether this engine user came in from the platform address: a platform administrator, in a business on their own list. */
 export async function isPlatformCaller(query: SqlQuery, userId: string): Promise<boolean> {
-  await query(PLATFORM_CALLERS_TABLE_SQL, []);
+  await ensureTable(query, PLATFORM_CALLERS_TABLE_SQL);
   return ((await query(`SELECT 1 FROM sticks_platform_caller WHERE user_id = $1`, [userId])) as unknown[]).length > 0;
 }
