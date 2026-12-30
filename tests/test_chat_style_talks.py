@@ -62,7 +62,7 @@ CASES = {
     "a choice": ("20 litre bottles or 5 litre, which should we push in January?", [], [r"20|5"], "short"),
     "small talk": ("Morning Olivia, back from the shop", [], [], "short"),
     "needs explaining": ("I don't understand how VAT works. Explain it to me properly, with an example of us selling water.", [], [r"\b15\b", r"input|claim"], "long"),
-    "asked for a list": ("List the ten things I must check before I buy a second-hand RO machine.", [], [r"membrane", r"pump"], "long"),
+    "asked for a list": ("List the ten things I must check before I buy a second-hand RO machine.", [], [r"membrane", r"\b10[.)]"], "long"),
     "asked for a draft": (
         "Write a letter to Limpopo Spar about INV-0142, R2,450.00, due 12 December 2026. Friendly, ask when they will pay, and ask them to phone if something was wrong with the water.",
         [], [r"INV-0142", r"2[, ]?450", r"12 December", r"phone|call"], "long"),
