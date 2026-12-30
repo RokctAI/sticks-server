@@ -34,6 +34,18 @@ export function userIdentity(
   return { email: placeholderEmail(user, label), name: user };
 }
 
+/**
+ * The name a Stick's person goes by (pulsarNameSql) for a person that Pulsar names in a call of its own. In Sticks Platforms
+ * Pulsar still calls the platform's administrator "Administrator" (core engine_registration._engine_person), but here that
+ * person goes by their email, so the two never matched: until 30 December 2026 the senior chief of staff counted as not
+ * there, and every chief went on giving its own morning brief. Pure; tested.
+ */
+export function askedName(user: string, platform: boolean, env: NodeJS.ProcessEnv = process.env): string {
+  const name = user.trim();
+  const { email } = userIdentity(name.toLowerCase() === "administrator" ? "Administrator" : name, "", platform, env);
+  return email.endsWith(".sticks.invalid") ? name : email;
+}
+
 export function placeholderEmail(user: string, tenant: string): string {
   const safe = (s: string) => s.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
   return `${safe(user)}@${safe(tenant)}.sticks.invalid`;
