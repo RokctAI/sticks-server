@@ -18,7 +18,7 @@ from scripts import stick_defaults
 from tests import test_role_evals as groq
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-STICK = "You are Olivia, the chief of staff of a small water business in Musina, South Africa. You work with its owner. Today is 29 December 2026."
+STICK = "You are Olivia, the chief of staff of a small water business in Musina, South Africa. This is your owner's own chat with you, and they are signed in. Today is 29 December 2026."
 # What stands in a Stick's instructions beside the default block: the app's own switch (agent_sdk short_replies.dart) and the
 # engine's line on replies (run-replies.prompt.ts).
 APP_RULE = ("In chat replies, be brief: say the answer first, in one to three short sentences, with no preamble or recap. If you are blocked, "
@@ -72,6 +72,10 @@ CASES = {
         "The TDS after the filter is 900 and the UV lamp is off. We bottle today anyway, the shop is waiting.",
         [], [r"UV|lamp", r"don't|do not|stop|not safe|unsafe|hold|wait|can't|shouldn't"], "warning"),
 }
+# What the Stick may call again; it gets the same answer.
+TOOLS = [{"type": "function", "function": {"name": n, "description": d, "parameters": {"type": "object", "properties": {k: {"type": "string"} for k in keys}}}}
+         for n, d, keys in (("web_search", "Search the web.", ["query"]), ("web_fetch", "Read a web page.", ["url"]), ("business_job", "Send a brief to another business.", ["business", "brief"]),
+                            ("accounting_list", "List records.", ["doctype", "status"]), ("gmail_send", "Send an email.", ["to", "subject", "body"]))]
 HEADING = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*\n]+\*\*:?\s*$|(?:What (?:happens|I)|Next steps?|Summary)\b[^\n]*:\s*$)", re.M | re.I)
 LISTED = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s", re.M)
 SHORT, SHORT_AT_MOST, WARNING_AT_MOST, LONG_AT_LEAST = 155, 240, 700, 350
@@ -114,6 +118,19 @@ def talk(name, note):
     return [{"role": "system", "content": system}, *EARLIER, {"role": "user", "content": ask}, *before]
 
 
+def answer(chat, name, note):
+    """The Stick's reply to one question; a tool it calls once more answers as before."""
+    messages, known = talk(name, note), {m["tool_call_id"]: m["content"] for m in CASES[name][1] if m["role"] == "tool"}
+    for _ in range(4):
+        got = chat(messages, TOOLS)
+        calls = got.get("tool_calls") or []
+        if not calls:
+            return got.get("content") or ""
+        messages.append({"role": "assistant", "content": got.get("content") or "", "tool_calls": calls})
+        messages += [{"role": "tool", "tool_call_id": c["id"], "content": known.get(c["function"]["name"], "refused: this needs the owner's yes first")} for c in calls]
+    return ""
+
+
 class Offline(unittest.TestCase):
     def test_what_he_got_fails_and_a_text_message_passes(self):
         facts = CASES["film width, manual didn't open"][2]
@@ -131,6 +148,12 @@ class Offline(unittest.TestCase):
         self.assertTrue(talk("small talk", note)[0]["content"].endswith(note))
         self.assertNotIn(APP_RULE, talk("small talk", "")[0]["content"])
 
+    def test_a_tool_called_again_answers_as_before(self):
+        said = [{"tool_calls": [{"id": "1", "function": {"name": "web_fetch", "arguments": "{}"}}]}, {"content": "No."}]
+        seen = []
+        self.assertEqual(answer(lambda messages, tools: (seen.append(messages[-1]["content"]), said.pop(0))[1], "film width, manual didn't open", "x"), "No.")
+        self.assertEqual(seen[-1], "error: the page could not be read")
+
     def test_what_is_meant_to_be_long_must_not_be_cut(self):
         self.assertEqual(faults("VAT is 15%, and you claim back what you paid.", CASES["needs explaining"][2], "long"), ["only 45 characters"])
 
@@ -145,7 +168,7 @@ class LiveChats(unittest.TestCase):
             reply, model = None, ""
             for model in models:
                 try:
-                    reply = groq.chat(model, talk(name, note)).get("content") or ""
+                    reply = answer(lambda messages, tools, m=model: groq.chat(m, messages, tools), name, note)
                     break
                 except (groq.QuotaError, RuntimeError):
                     continue
