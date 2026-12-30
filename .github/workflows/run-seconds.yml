@@ -1,0 +1,51 @@
+# Our own part of an answer's seconds, with a stand-in for the AI (run-seconds-db.test.ts). By hand, or when that test changes.
+name: Run seconds
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["overlay/apps/sticks-engine/src/run-seconds-db.test.ts", ".github/workflows/run-seconds.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: run-seconds-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  seconds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io/
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.MONOREPO_PAT }}@github.com/RokctAI/users.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/RokctAI/users
+      MONOREPO_PAT: ${{ secrets.MONOREPO_PAT }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: App repo name from Occultation production.env
+        env:
+          GH_TOKEN: ${{ secrets.MONOREPO_PAT }}
+        run: |
+          # Only STICKS_APP_REPO is read from that file, and no log shows it (as ci.yml).
+          name=$(gh api "repos/${GITHUB_REPOSITORY%%/*}/Occultation/contents/.env/production.env" -H "Accept: application/vnd.github.raw" | sed -n 's/\r$//; s/^STICKS_APP_REPO=//p' | head -1)
+          test -n "$name" || { echo "::error::STICKS_APP_REPO is not set in Occultation production.env"; exit 1; }
+          printf '%s' "$name" >"$RUNNER_TEMP/sticks-app-repo"
+          echo "STICKS_APP_REPO_FILE=$RUNNER_TEMP/sticks-app-repo" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.24"
+      - run: corepack enable
+      - name: Measure
+        run: |
+          rc=0
+          STICKS_SECONDS_FILE="$RUNNER_TEMP/seconds.md" python scripts/build_engine.py --workdir "$RUNNER_TEMP/engine" --only run-seconds || rc=$?
+          [ ! -f "$RUNNER_TEMP/seconds.md" ] || tee -a "$GITHUB_STEP_SUMMARY" <"$RUNNER_TEMP/seconds.md"
+          exit "$rc"
