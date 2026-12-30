@@ -8,6 +8,8 @@ import {
   GithubError,
   githubStatus,
   holdsKeys,
+  KEY_TAKEN_OUT,
+  outsideJob,
   InstallationTokens,
   installLink,
   runGithubTool,
@@ -226,11 +228,11 @@ describe("GitHub through the Sticks GitHub App", () => {
   });
 
   it("does not open a file that holds passwords or keys, by its own name or through a link", async () => {
-    for (const path of [".env", "/.env", "app/.env.production", ".ENV", "./.env", ".env/production.env", "deploy/live.env", ".envrc", ".npmrc", "certs/site.pem", "id_rsa", "android/upload.jks", "aws/credentials"]) {
+    for (const path of [".env", "/.env", "app/.env.production", ".ENV", "./.env", ".env/production.env", "deploy/live.env", ".envrc", ".npmrc", "certs/site.pem", "id_rsa", "android/upload.jks", "aws/credentials", ".env/APPLE_SETUP.md", ".aws/config", ".ssh/known_hosts", "config/secrets.yaml", "play_store_service_account.json", "service-account.json", "app-firebase-adminsdk-1a2b.json", "android/key.properties", "infra/prod.tfvars", "AuthKey_AB12.p8"]) {
       expect(holdsKeys(path), path).toBe(true);
       expect(() => githubCall("read_file", { owner: "o", repo: "r", path }), path).toThrow(/passwords or keys/);
     }
-    for (const path of ["", "README.md", ".env.example", "app/.env.sample", "src/env.ts", "docs/environment.md", "src/credentials/index.ts", "keys.md"]) expect(holdsKeys(path), path).toBe(false);
+    for (const path of ["", "README.md", ".env.example", "app/.env.sample", "src/env.ts", "docs/environment.md", "src/credentials/index.ts", "keys.md", ".github/workflows/sync-secrets.yml", "docs/secrets.md", "src/service-account.ts", "package.json"]) expect(holdsKeys(path), path).toBe(false);
     const db = installsQuery("77");
     const gh = fakeGithub({
       "POST /app/installations/77/access_tokens": { body: { token: "ghs_1", expires_at: "2099-01-01T00:00:00Z" } },
@@ -240,6 +242,80 @@ describe("GitHub through the Sticks GitHub App", () => {
     await expect(read(".env")).rejects.toMatchObject({ status: 403 });
     expect(gh.seen).toHaveLength(0);
     await expect(read("notes.md")).rejects.toThrow(/passwords or keys/);
+  });
+
+  /** One file of a repo as GitHub gives it, read by a Stick. */
+  const readOne = async (file: Record<string, unknown>, args: Record<string, unknown> = {}, opened?: (f: unknown) => Record<string, unknown>, more: Parameters<typeof fakeGithub>[0] = {}) => {
+    const gh = fakeGithub({ ...TOKEN, "GET /repos/o/site/contents/a": { body: { type: "file", encoding: "base64", path: "a", sha: "a".repeat(40), size: 5, ...file } }, ...more });
+    const deps = { query: installsQuery("77").query, fetcher: gh.fetcher, tokens: new InstallationTokens(config, gh.fetcher), installHint: "", ...(opened ? { openFile: async (_stick: string, f: unknown) => opened(f) } : {}) };
+    return (await runGithubTool(deps, "s", "read_file", { owner: "o", repo: "site", path: "a", ...args }, jobIn("o/site"))) as Record<string, unknown>;
+  };
+  const b64 = (text: string) => Buffer.from(text, "latin1").toString("base64");
+
+  it("a key that stands in an ordinary file never reaches a Stick, and is not written over", async () => {
+    // Made up, and put together here so that no scanner takes them for real ones.
+    const made = ["sk_" + "live_" + "a1B2".repeat(6), "gh" + "p_" + "a1B2".repeat(9), "AK" + "IA" + "ABCD1234".repeat(2)];
+    for (const key of made) {
+      const out = await readOne({ content: b64(`const k = "${key}";\nrun();`) });
+      expect(out.text, key.slice(0, 4)).toBe(`const k = "${KEY_TAKEN_OUT}";\nrun();`);
+      expect(JSON.stringify(out)).not.toContain(key);
+      expect(out.left_out).toMatch(/A key stands in this file/);
+    }
+    await expect(readOne({ content: b64("notes\n-----BEGIN " + "RSA PRIVATE KEY-----\nabc") })).rejects.toThrow(/passwords or keys/);
+    expect(() => githubCall("write_file", { owner: "o", repo: "r", path: "a", message: "m", content: `k = "${KEY_TAKEN_OUT}"` })).toThrow(/Nothing was written/);
+    // Ordinary code is left alone.
+    const code = "key_performance_indicators = task-list-with-a-long-name + sk-learn-pipeline-for-forecasts";
+    expect((await readOne({ content: b64(code) })).text).toBe(code);
+  });
+
+  it("a long file is read in pieces, and none of it is lost", async () => {
+    const text = Array.from({ length: 3000 }, (_, i) => `line ${i} "x"`).join("\n");
+    let got = "";
+    for (let start: number | undefined = 0, times = 0; start !== undefined; times++) {
+      const out = await readOne({ content: b64(text), size: text.length }, { start });
+      expect(JSON.stringify(out).length).toBeLessThan(12_000);
+      got += out.text;
+      start = out.read_on_from as number | undefined;
+      expect(times).toBeLessThan(20);
+    }
+    expect(got).toBe(text);
+  });
+
+  it("a PDF in a repo is opened, not read as letters; above 1 MB its content is fetched by itself", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const open = (f: unknown) => (seen.push(f as Record<string, unknown>), { file: "a", kind: "PDF", text: "Film width 320 mm" });
+    expect(await readOne({ content: b64("%PDF-1.7 x") }, { page: 2 }, open)).toMatchObject({ path: "a", kind: "PDF", text: "Film width 320 mm" });
+    expect(seen[0]).toMatchObject({ name: "a", from: "repo", page: 2 });
+    const big = { encoding: "none", content: "", size: 2_000_000 };
+    const blob = { [`GET /repos/o/site/git/blobs/${"a".repeat(40)}`]: { body: { encoding: "base64", content: b64("%PDF-1.7 big") } } };
+    expect(await readOne(big, {}, open, blob)).toMatchObject({ kind: "PDF" });
+    expect(Buffer.from(seen[1]!.data as Uint8Array).toString()).toBe("%PDF-1.7 big");
+    expect(await readOne({ encoding: "none", content: "", size: 21 * 1024 * 1024 }, {}, open)).toMatchObject({ opened: false });
+    expect(await readOne({ content: b64("RIFF\0\0\0CDR") }, {}, open)).toMatchObject({ opened: false, why: expect.stringContaining("not a text") });
+    expect(seen).toHaveLength(2);
+  });
+
+  it("when GitHub finds nothing, the Stick hears what to look at next", async () => {
+    const no = { body: { message: "Not Found" }, status: 404 };
+    await expect(readOne({}, {}, undefined, { "GET /repos/o/site/contents/a": no })).rejects.toThrow(/no a there.*github_list_files/);
+    const ask = async (op: string, args: Record<string, unknown>, path: string, answer: { body: unknown; status?: number }) => {
+      const gh = fakeGithub({ ...TOKEN, [`GET ${path}`]: answer });
+      return runGithubTool({ query: installsQuery("77").query, fetcher: gh.fetcher, tokens: new InstallationTokens(config, gh.fetcher), installHint: "" }, "s", op, { owner: "o", repo: "site", ...args }, jobIn("o/site"));
+    };
+    await expect(ask("list_files", { ref: "master" }, "/repos/o/site/git/trees/master?recursive=1", no)).rejects.toThrow(/no branch or commit master.*github_get_repo/);
+    await expect(ask("get_repo", {}, "/repos/o/site", no)).rejects.toThrow(/github_list_repos/);
+    await expect(ask("get_repo", {}, "/repos/o/site", { body: { message: "API rate limit exceeded" }, status: 403 })).rejects.toThrow(/ask so often/);
+  });
+
+  it("a run is offered only the GitHub tools it can use", () => {
+    const closed = (now: Parameters<typeof outsideJob>[0]) => GITHUB_TOOL_NAMES.filter((name) => !outsideJob(now).includes(name));
+    expect(closed("none")).toEqual(["github_start_code_job", "github_list_repos"]);
+    expect(closed("draft")).toEqual(GITHUB_TOOL_NAMES);
+    expect(closed("after").sort()).toEqual(["github_get_checks", "github_get_pull_request", "github_list_repos", "github_merge_pull_request", "github_start_code_job"]);
+    expect(closed("look")).toEqual(expect.arrayContaining(["github_list_files", "github_read_file", "github_finish_code_job"]));
+    expect(closed("look")).not.toContain("github_write_file");
+    // What is offered is what the job lets through, so an offered tool is never refused for the want of a Start.
+    for (const op of GITHUB_OPS.filter((o) => closed("look").includes(`github_${o}`) && o !== "list_repos")) expect(() => withinJob(op, { owner: "o", repo: "site", pull_number: "4" }, jobIn("o/site", { change: "look" })), op).not.toThrow();
   });
 
   it("does nothing in a repo without a started job, but lists the repos", async () => {

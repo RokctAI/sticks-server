@@ -219,6 +219,14 @@ export class CodeJobs {
     return { repo: r.repo, change: r.change, branch: r.branch, pr: r.pr, done: r.state === "done" };
   }
 
+  /** What a new run of this Stick may do on GitHub, for the tools it is offered (outsideJob in github-app.ts). */
+  async now(stickId: string): Promise<"none" | "look" | "draft" | "after"> {
+    const all = await this.rows("bot_id = $1 AND state IN ('working', 'limit', 'done')", [stickId]);
+    const open = all.find((r) => r.state !== "done");
+    if (open?.state === "working") return open.change;
+    return all.some((r) => r.state === "done" && r.pr) ? "after" : "none";
+  }
+
   /** Keeps what the call did: the job's branch, its files, its pull request, and what the card says it is doing. */
   async did(stickId: string, op: string, args: Record<string, unknown>, answer: unknown): Promise<void> {
     if (op === "list_repos") return;
