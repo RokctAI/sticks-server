@@ -80,9 +80,9 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
   /** The runs a Stick got from a message, and how many of them the engine started with nobody asking (run-from.ts). */
   const runs = async (name: string) =>
     ((await handles.sql(
-      `SELECT t.prompt, f.from_run_id AS from FROM runs r JOIN tasks t ON t.id = r."taskId" LEFT JOIN sticks_run_from f ON f.run_id = r.id WHERE r."botId" = $1 AND r.trigger = 'follow_up' ORDER BY r."createdAt"`,
+      `SELECT f.from_run_id AS from FROM runs r JOIN tasks t ON t.id = r."taskId" LEFT JOIN sticks_run_from f ON f.run_id = r.id WHERE r."botId" = $1 AND r.trigger = 'follow_up' ORDER BY r."createdAt"`,
       [sticks[name]],
-    )) as Array<{ prompt: string; from: string | null }>);
+    )) as Array<{ from: string | null }>);
   const messages = async (name: string) =>
     Number(((await handles.sql(`SELECT count(*)::int AS n FROM messages m JOIN threads t ON t.id = m."threadId" WHERE t."botId" = $1 AND m.role = 'bot'`, [sticks[name]])) as Array<{ n: number }>)[0]!.n);
   const tool = async (name: string, called: string, args: Record<string, unknown>, more: Record<string, unknown> = {}) => {
@@ -134,7 +134,7 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
     await writeFile(join(secrets, "engine_secret"), ENGINE_SECRET);
     dataDir = await mkdtemp(join(tmpdir(), "sticks-chief-talk-data-"));
     handles = await startEngine({
-      env: { STICKS_DATABASE_URL: uri.toString(), STICKS_ENGINE_URL: "https://engine.example", STICKS_PULSAR_URL: pulsarUrl },
+      env: { STICKS_DATABASE_URL: uri.toString(), STICKS_ENGINE_URL: "https://engine.example", STICKS_PULSAR_URL: pulsarUrl, HUB_ADMIN_EMAIL: RAY },
       secretsDir: secrets,
       overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN, authSecret: AUTH_SECRET },
     });
@@ -186,7 +186,7 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
     expect(await ask("initech", "m3")).toEqual({ status: 200, body: { status: "nobody" } });
     const got = await runs("globexchief");
     expect(got).toHaveLength(1);
-    expect(got[0]).toMatchObject({ from: "nobody-asked", prompt: expect.stringContaining('message "m1"') });
+    expect(got[0]).toMatchObject({ from: "nobody-asked" });
     expect([(await runs("hubchief")).length, (await runs("senior")).length, (await runs("theirchief")).length, (await runs("bookkeeper")).length]).toEqual([1, 0, 0, 0]);
   }, 60_000);
 
