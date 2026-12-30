@@ -189,7 +189,7 @@ import {
 } from "./record-access.js";
 import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass } from "./new-business-news.js";
 import {
-  ANSWER_SENIOR_PATH, ANSWER_SENIOR_TOOL, answerSenior, ASK_CHIEF_PATH, ASK_CHIEF_TOOL, askChiefOf, CHIEF_ASK_PATH, CHIEF_HEARD_PATH, type ChiefTalkDeps,
+  ANSWER_CHIEF_PATH, ANSWER_CHIEF_TOOL, ANSWER_SENIOR_PATH, ANSWER_SENIOR_TOOL, answerChief, answerSenior, ASK_CHIEF_PATH, ASK_CHIEF_TOOL, askChiefOf, CHIEF_ASK_PATH, CHIEF_HEARD_PATH, type ChiefTalkDeps,
   hasSenior, readChiefAsk, readChiefHeard, tellSenior, wakeChief,
 } from "./chief-talk.js";
 import { TeamNotes } from "./team-note.js";
@@ -3767,11 +3767,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
             if (!tenant) return undefined;
             await duties.ensure();
-            return (await chiefCalls[path](tenant.orgId, body))?.status;
+            const user = typeof body.user === "string" ? askedName(body.user, tenant.platform) : body.user; // as fromPulsar does
+            return (await chiefCalls[path](tenant.orgId, { ...body, user }))?.status;
           },
         };
         fromStick(ASK_CHIEF_PATH, (stick, asked, body) => askChiefOf(chiefDeps, stick, asked, body));
         fromStick(ANSWER_SENIOR_PATH, (stick, asked, body) => answerSenior(chiefDeps, stick, asked, body));
+        fromStick(ANSWER_CHIEF_PATH, (stick, asked, body) => answerChief(chiefDeps, stick, asked, body));
         // Who is on a Stick's team, at every turn, and for the senior chief of staff which companies it reaches (team-note.ts).
         const teamNotes = new TeamNotes({
           query: sql,
@@ -4752,7 +4754,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const job = valid && codeJobs ? await codeJobs.now(stick).catch(() => undefined) : undefined;
     if (job) extra.push(...outsideJob(job));
     // Only the senior chief of staff writes to the owner's companies, and only their chiefs of staff answer it (chief-talk.ts).
-    if (!valid || !(await isSeniorChief(sql, stick).catch(() => false))) extra.push(ASK_CHIEF_TOOL);
+    if (!valid || !(await isSeniorChief(sql, stick).catch(() => false))) extra.push(ASK_CHIEF_TOOL, ANSWER_CHIEF_TOOL);
     const platformOwners = async (s: string, userId: string) => isPlatformOwner((await nameFor(s, userId)) ?? "", env) || (await isPlatformCaller(sql, userId));
     if (!valid || !(await hasSenior(sql, stick, platformOwners).catch(() => false))) extra.push(ANSWER_SENIOR_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.

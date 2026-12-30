@@ -31,6 +31,8 @@ const pair = generateKeyPairSync("ed25519");
 const privateRaw = (pair.privateKey.export({ format: "der", type: "pkcs8" }) as Buffer).subarray(-32).toString("base64");
 const publicRaw = (pair.publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("base64");
 const RAY = "ray@hub.example";
+/** What Pulsar calls Ray there: "Administrator" in Sticks Platforms (core test_chief_talk.py holds the same). */
+const named = (tenant: string) => (tenant === "hub" ? "Administrator" : RAY);
 const site = (tenant: string) => `${tenant}.usesticks.com`;
 
 describe("the senior chief of staff and the chiefs of staff on a real database", () => {
@@ -74,9 +76,9 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const ask = (tenant: string, message: string, more: Record<string, unknown> = {}, secret?: string) =>
-    post("/internal/chiefs/ask", { site: site(tenant), message, user: RAY, text: "How many lessons have no teacher?", ...more }, secret);
+    post("/internal/chiefs/ask", { site: site(tenant), message, user: named(tenant), text: "How many lessons have no teacher?", ...more }, secret);
   const heard = (tenant: string, note: string, more: Record<string, unknown> = {}, secret?: string) =>
-    post("/internal/chiefs/heard", { site: site(tenant), note, user: RAY, text: "Naledi of Globex answers:\nTwo", ...more }, secret);
+    post("/internal/chiefs/heard", { site: site(tenant), note, user: named(tenant), text: "Naledi of Globex answers:\nTwo", ...more }, secret);
   /** The runs a Stick got from a message, and how many of them the engine started with nobody asking (run-from.ts). */
   const runs = async (name: string) =>
     ((await handles.sql(
@@ -114,7 +116,8 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
           asked.push({ who: String(req.headers["x-requested-by"] ?? ""), site: String(req.headers["x-sticks-site"] ?? req.headers.host), stick: String(req.headers.authorization).replace("token stk_", ""), cmd: body.cmd, payload: body.payload ?? {} });
           const said: Record<string, unknown> = {
             "api.chiefs.companies": { companies: [{ company: "Hub", waiting: 0 }, { company: "Globex", waiting: 0 }] },
-            "api.chiefs.answer": { told: 1, heard: { site: site("hub"), note: "n-tool", user: RAY, text: "Naledi of Globex answers:\nTwo" } },
+            "api.chiefs.answer": { told: 1, heard: { site: site("hub"), note: "n-tool", user: "Administrator", text: "Naledi of Globex answers:\nTwo", ...(body.payload?.message ? {} : { note: "n-news", news: 1 }) } },
+            "api.chiefs.reply": { company: "Hub", wake: { site: site("hub"), message: "m-reply", user: "Administrator", text: "Yes", reply: 1 } },
           };
           out = { message: said[body.cmd] ?? {} };
         }
@@ -201,13 +204,30 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
     expect((await heard("hub", "n2", { user: "gia@initech.co" })).body).toEqual({ status: "nobody" });
   }, 60_000);
 
+  it("what a chief brings by itself stands in the senior chief's chat and wakes it once, and its reply wakes that chief", async () => {
+    const [said, was] = [await messages("senior"), (await runs("hubchief")).length];
+    const r = await tool("globexchief", "answer_senior_chief", { text: "May I move the open day?" });
+    expect(r, JSON.stringify(r.body)).toMatchObject({ status: 200, body: { result: { told: true } } });
+    expect(await heard("hub", "n-news", { news: 1 })).toEqual({ status: 200, body: { status: "told" } }); // Pulsar says it again later
+    expect([(await runs("senior")).length, (await runs("senior"))[0]]).toEqual([1, { from: "nobody-asked" }]);
+    expect((await messages("senior")) - said).toBeGreaterThanOrEqual(1); // the words themselves, and what its run says
+    const back = await tool("senior", "answer_chief", { message: "n-news", text: "Yes" });
+    expect(back, JSON.stringify(back.body)).toMatchObject({ status: 200, body: { result: { sent: true } } });
+    expect(asked.at(-1)).toMatchObject({ stick: sticks.senior, cmd: "api.chiefs.reply", payload: { message: "n-news", text: "Yes" } });
+    expect((await runs("hubchief")).length - was).toBe(1); // the hub's own name for Ray finds his chief there too
+    // In another business "Administrator" is nobody.
+    expect([(await ask("globex", "m8", { user: "Administrator" })).body, (await heard("globex", "n8", { user: "Administrator" })).body]).toEqual([{ status: "nobody" }, { status: "nobody" }]);
+  }, 60_000);
+
   it("nobody else has either tool, and without its owner's word the senior chief sends nothing", async () => {
     const before = asked.length;
     for (const name of ["bookkeeper", "senior"]) expect((await tool(name, "answer_senior_chief", { text: "x" })).status).toBe(403);
     for (const name of ["globexchief", "senior"]) expect((await tool(name, "ask_chief", { do: "ask", to: "Globex", text: "Hi" })).status).toBe(403);
+    for (const name of ["globexchief", "hubchief", "bookkeeper"]) expect((await tool(name, "answer_chief", { message: "n-news", text: "x" })).status).toBe(403);
     expect(asked).toHaveLength(before);
     const seen = await Promise.all(["senior", "hubchief", "globexchief", "bookkeeper", "theirchief"].map(async (n) => {
       const h = await hidden(n);
+      expect(h.includes("answer_chief"), n).toBe(h.includes("ask_chief"));
       return [n, !h.includes("ask_chief"), !h.includes("answer_senior_chief")];
     }));
     expect(seen).toEqual([["senior", true, false], ["hubchief", false, true], ["globexchief", false, true], ["bookkeeper", false, false], ["theirchief", false, false]]);

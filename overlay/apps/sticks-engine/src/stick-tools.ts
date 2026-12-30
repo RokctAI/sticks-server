@@ -19,7 +19,7 @@ import { AUTOMATIONS_PLUGIN, automationsPluginDocument } from "./automations.js"
 import { BBBEE_PLUGIN, bbbeePluginDocument } from "./bbbee.js";
 import { BRING_OVER_PLUGIN, BRING_OVER_TOOL, bringOverPluginDocument } from "./bring-over.js";
 import { calculatorPluginDocument } from "./calculator.js";
-import { ANSWER_SENIOR_TOOL, ASK_CHIEF_TOOL, CHIEF_TALK_PLUGIN, chiefTalkPluginDocument } from "./chief-talk.js";
+import { ANSWER_CHIEF_TOOL, ANSWER_SENIOR_TOOL, ASK_CHIEF_TOOL, CHIEF_TALK_PLUGIN, chiefTalkPluginDocument } from "./chief-talk.js";
 import { CLAUDE_CODE_PLUGIN, CLAUDE_CODE_TOOL, claudeCodePluginDocument } from "./claude-team.js";
 import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
 import { CREDITS_LOOK_PLUGIN, CREDITS_LOOK_TOOL, creditsLookPluginDocument } from "./credits-look.js";
@@ -81,7 +81,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(WEEKLY_BRIEFING_PLUGIN, weeklyBriefingPluginDocument, ["weekly_brief"]),
   ...fixed(OWNER_TIME_PLUGIN, ownerTimePluginDocument, [OWNER_TIME_TOOL]),
   ...fixed(CLAUDE_CODE_PLUGIN, claudeCodePluginDocument, [CLAUDE_CODE_TOOL]),
-  ...fixed(CHIEF_TALK_PLUGIN, chiefTalkPluginDocument, [ASK_CHIEF_TOOL, ANSWER_SENIOR_TOOL]),
+  ...fixed(CHIEF_TALK_PLUGIN, chiefTalkPluginDocument, [ASK_CHIEF_TOOL, ANSWER_SENIOR_TOOL, ANSWER_CHIEF_TOOL]),
   ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
   ...fixed(DRAFTS_PLUGIN, draftsPluginDocument, ["hand_in_draft"]),
