@@ -1,5 +1,15 @@
 // Sticks side for Google Drive. Uses the shared connection stored by Pulsar.
-type Ctx = { connection: Record<string, unknown> };
+type Ctx = {
+  connection: Record<string, unknown>;
+  /** The engine opens a PDF, a Word or Excel file or a picture (Sticks open-file.ts). Its bytes never go to the Stick. */
+  openFile?: (file: { name: string; data: Uint8Array; start?: unknown; page?: unknown; from?: "web" }) => Promise<unknown>;
+};
+
+const MOST_FILE_BYTES = 20 * 1024 * 1024;
+/** Of one answer: a longer one is cut off before the Stick sees it. */
+const PIECE = 9_000;
+/** PDF, the new and the old kind of Word and Excel, PNG, JPEG, GIF, WebP: by the first bytes, never by the name. */
+const NOT_TEXT = /^(%PDF-|PK\x03\x04|\xd0\xcf\x11\xe0|\x89PNG|\xff\xd8\xff|GIF8|RIFF[\s\S]{4}WEBP)/;
 
 const DRIVE = "https://www.googleapis.com/drive/v3";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3";
@@ -45,24 +55,41 @@ export const tools = [
   },
   {
     name: "gdrive_read_file",
-    description: "Read a Drive file as text. Google Docs and Slides are exported as plain text; Sheets as CSV.",
+    description:
+      "Read a Drive file: a Google Doc, Sheet or Slides, a PDF, a Word or Excel file, a text file or a picture. " +
+      "Google Docs and Slides come as plain text; Sheets as CSV.",
     input_schema: {
       type: "object",
-      properties: { file_id: { type: "string" } },
+      properties: {
+        file_id: { type: "string" },
+        start: { type: "number", description: "For a long file: the character to read on from, as the last answer said." },
+        page: { type: "number", description: "Show this page of a PDF as a picture: for a scan, a drawing or a stamp." },
+      },
       required: ["file_id"],
     },
     write: false,
-    run: async (input: { file_id: string }, ctx: Ctx) => {
+    run: async (input: { file_id: string; start?: number; page?: number }, ctx: Ctx) => {
       const id = encodeURIComponent(input.file_id);
-      const meta = (await (await drive(`/files/${id}?fields=mimeType,name`, ctx)).json()) as {
+      const meta = (await (await drive(`/files/${id}?fields=mimeType,name,size`, ctx)).json()) as {
         mimeType: string;
         name: string;
+        size?: string;
       };
+      if (Number(meta.size ?? 0) > MOST_FILE_BYTES) return { name: meta.name, opened: false, why: "It is over 20 MB, which is too large to open here." };
       const isGoogle = meta.mimeType.startsWith("application/vnd.google-apps.");
       const path = isGoogle
         ? `/files/${id}/export?mimeType=${meta.mimeType.includes("spreadsheet") ? "text/csv" : "text/plain"}`
         : `/files/${id}?alt=media`;
-      return { name: meta.name, text: await (await drive(path, ctx)).text() };
+      const data = new Uint8Array(await (await drive(path, ctx)).arrayBuffer());
+      if (NOT_TEXT.test(Buffer.from(data.subarray(0, 16)).toString("latin1"))) {
+        if (!ctx.openFile) return { name: meta.name, opened: false, why: "Files of this kind can't be opened here." };
+        return ctx.openFile({ name: meta.name, data, start: input.start, page: input.page, from: "web" });
+      }
+      if (data.subarray(0, 8000).includes(0)) return { name: meta.name, opened: false, why: "It is not a text, a PDF, a Word or Excel file or a picture, so there is nothing to read in it." };
+      const text = new TextDecoder().decode(data);
+      const from = Math.min(Math.max(0, Math.floor(input.start ?? 0)), text.length);
+      const part = text.slice(from, from + PIECE);
+      return { name: meta.name, text: part, ...(from + part.length < text.length ? { read_on_from: from + part.length } : {}) };
     },
   },
   {

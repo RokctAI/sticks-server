@@ -160,6 +160,28 @@ describe("a Stick asks before it works on code", () => {
     expect(written).toEqual([]);
   });
 
+  it("a run is offered GitHub's tools only once somebody pressed Start, and then all it may use", async () => {
+    const offered = async (run: RunRow) => {
+      const { body } = await request("GET", `/internal/stick-tools/hidden?${new URLSearchParams({ stick: run.botId, run: run.id, someone_else: "0" })}`, `Bearer ${ENGINE_SECRET}`);
+      // The App's plugin waits as a draft on a fresh engine; what is looked at here is only what the job closes.
+      return ["github_get_repo", "github_list_files", "github_write_file", "github_merge_pull_request"].filter((name) => !(body.hidden as string[]).includes(name));
+    };
+    expect(await offered(await makeRun("lebo"))).toEqual([]);
+    const { run } = await started({ change: "look" });
+    expect(await offered(run)).toEqual(["github_get_repo", "github_list_files"]);
+    // What it lists is really there for it.
+    expect((await tool(run, "github_get_repo", JOB)).status).toBe(200);
+    await tool(run, "github_finish_code_job", { summary: "It adds up." });
+    expect(await offered(run)).toEqual([]);
+    const second = await started();
+    expect(await offered(second.run)).toHaveLength(4);
+    await draft(second.run);
+    await tool(second.run, "github_finish_code_job", { summary: "The draft is ready." });
+    expect(await offered(second.run)).toEqual(["github_merge_pull_request"]);
+    // Another business's Stick gets nothing of it.
+    expect(await offered(await makeRun("ann", "juvo"))).toEqual([]);
+  });
+
   it("shows no card for somebody outside the business, or where GitHub isn't connected", async () => {
     expect((await tool(await makeRun("lebo"), "github_start_code_job", JOB, true)).status).toBe(403);
     expect((await tool(await makeRun("ann", "juvo"), "github_start_code_job", JOB)).result?.error).toMatch(/connect_app/);
