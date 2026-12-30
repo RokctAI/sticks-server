@@ -113,7 +113,8 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
         let out: unknown = { ok: false, reason: "not_found" };
         if (req.url === "/sticks/account") out = { ok: true, user: `${body.stick}@sticks.local`, token: `stk_${body.stick}` };
         else if (body.cmd?.startsWith("api.chiefs.")) {
-          asked.push({ who: String(req.headers["x-requested-by"] ?? ""), site: String(req.headers["x-sticks-site"] ?? req.headers.host), stick: String(req.headers.authorization).replace("token stk_", ""), cmd: body.cmd, payload: body.payload ?? {} });
+          // The senior chief's own runs read the companies for their note (team-note.ts), whenever they come round.
+          if (body.cmd !== "api.chiefs.companies") asked.push({ who: String(req.headers["x-requested-by"] ?? ""), site: String(req.headers["x-sticks-site"] ?? req.headers.host), stick: String(req.headers.authorization).replace("token stk_", ""), cmd: body.cmd, payload: body.payload ?? {} });
           const said: Record<string, unknown> = {
             "api.chiefs.companies": { companies: [{ company: "Hub", waiting: 0 }, { company: "Globex", waiting: 0 }] },
             "api.chiefs.answer": { told: 1, heard: { site: site("hub"), note: "n-tool", user: "Administrator", text: "Naledi of Globex answers:\nTwo", ...(body.payload?.message ? {} : { note: "n-news", news: 1 }) } },
