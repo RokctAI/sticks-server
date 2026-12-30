@@ -3,6 +3,7 @@
 // {"skill": "bbbee", "today": "2026-12-25", "args": {...}} answers what the engine would, without making a file.
 // {"draft": "...", "asked": "...", "told": [...], "tools": [...]} answers what the engine's look at a reply finds before a
 // person has it (plain-answer.ts): the kinds of fault, and the note that has it written again.
+// {"chat_style": true} answers how a Stick is told to write in a chat (chat-style.ts).
 // {"seat": "directors.finance"} answers what that board member knows (board-knowledge.ts) in a South African company.
 import { register } from "node:module";
 import { readFileSync } from "node:fs";
@@ -26,6 +27,10 @@ if (request.draft !== undefined) {
   const bad = { figures: uncalculatedNumbers(request.draft, request.told), talk: shopTalk(request.draft, request.asked, tools) };
   const kinds = faultsOf(bad, tools);
   process.stdout.write(JSON.stringify({ kinds, bad: kinds.length ? [...bad.figures, ...bad.talk] : undefined, note: kinds.length ? draftNote(bad) : "" }));
+  process.exit(0);
+}
+if (request.chat_style) {
+  process.stdout.write(JSON.stringify((await import(`${src}/chat-style.ts`)).CHAT_STYLE));
   process.exit(0);
 }
 const { PLATFORM_SKILLS } = await import(`${src}/skills.generated.ts`);

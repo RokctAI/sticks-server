@@ -126,6 +126,8 @@ import { figuresOf } from "./figure-sources.js";
 import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
 import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
+import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
+import { chatStyleNote } from "./chat-style.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
@@ -170,7 +172,7 @@ import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
 import { LESSON_RUNS_TABLE_SQL, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
-import { isGuestSession, isHubAdminSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
+import { askedName, isGuestSession, isHubAdminSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { tzOffsetFromEnv } from "./tz-offset.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
@@ -925,6 +927,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     somebodyAsked: async (botId, runId) => (await askerFor(botId, runId, false))?.covers(CREDITS_LOOK_TOOL) === true,
   });
   sticksRunNotes.push(creditsLook.note);
+  // Every Stick writes as people do on WhatsApp (chat-style.ts, Ray 2026-12-29), on each turn that a person waits on.
+  sticksRunNotes.push((r) =>
+    chatStyleNote(
+      {
+        instructions: async (stick) => ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [stick])) as Array<{ instructions: string | null }>)[0]?.instructions,
+        conversational: isConversationalRun,
+      },
+      r,
+    ),
+  );
   handles.app.get(CREDITS_LOOK_PATH, async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -3699,6 +3711,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
             if (!tenant) return c.json({ error: "unknown site" }, 404);
             await duties.ensure();
+            if (typeof body.user === "string") body.user = askedName(body.user, tenant.platform);
             const said = await answer(tenant.orgId, body);
             return said ? c.json(said) : c.json({ error: "not a call this can read" }, 400);
           });
