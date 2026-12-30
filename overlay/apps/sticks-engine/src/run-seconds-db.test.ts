@@ -162,7 +162,8 @@ describe("our own seconds of an answer", () => {
         hub.push({ what: `${(req.url ?? "").split("?")[0]}${cmd ? ` ${cmd}` : ""}`, at });
         setTimeout(() => {
           res.setHeader("content-type", "application/json");
-          res.end(JSON.stringify(req.url === "/sticks/directors" ? { ok: true } : { message: {} }));
+          const credits = (req.url ?? "").includes("/credits/");
+          res.end(JSON.stringify(credits ? { ok: true, block_micros: 5_000_000, balance_micros: 90_000_000, used_percent: 5 } : req.url === "/sticks/directors" ? { ok: true } : { message: {} }));
         }, hubWait);
       });
     });
