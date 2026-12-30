@@ -93,7 +93,7 @@ import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onb
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
-import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, outsideJob, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { connectLink, disconnectOwner, githubOwners, ownersLink } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
@@ -114,6 +114,7 @@ import { sticksAskWords } from "../../../packages/adapters/src/approvals/approva
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { sticksDraftChecks, sticksQuietFollowUps, sticksReplyWords } from "../../../packages/adapters/src/runtime/pi/sticks-draft.ts";
+import { sticksWebFiles } from "../../../packages/adapters/src/web/sticks-web-file.ts";
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
@@ -4297,6 +4298,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return res.ok ? await res.json() : undefined;
     };
   sticksAskWords.write = (asked) => askWords(asked, readFor(asked));
+  // A file that nobody sent, on a web page (patch 0155) or in a repository, is opened like one from an email: in the
+  // sandbox, in its business's turn, and not kept (open-file.ts).
+  const openFoundFile = async (stick: string, file: AttachedFile) => {
+    const site = await pulsarSiteForStick(sql, stick);
+    const { features } = await readSitePlan(sql, site ?? "");
+    return openAttachedFile(file, {
+      stick,
+      job: { tenant: site ?? `stick:${stick}`, plan: features.operator || features.assign_people ? "team" : "standard" },
+      helper: helperFromEnv(env),
+    });
+  };
+  sticksWebFiles.open = (stick, file) => openFoundFile(stick, { ...file, from: "web" });
   handles.app.post("/internal/stick-tools/call", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -4438,7 +4451,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // A hung GitHub connection must not hold a Stick's run forever.
   const githubFetch: GithubFetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
   const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
-  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: githubConfig ? "Call connect_app with \"github\": its card has the button that connects it." : "" };
+  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, openFile: openFoundFile, installHint: githubConfig ? "Call connect_app with \"github\": its card has the button that connects it." : "" };
   // A Stick asks before it works on a business's code (code-jobs.ts, patch 0126).
   {
     const jobSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks code jobs", fn);
@@ -4705,6 +4718,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (extra.includes("gmail_search") && extra.includes("email_search")) extra.push("track_email");
     // Only the hub's dev lead and security reviewer, and only while somebody connected Claude Code (claude-team.ts).
     if (!claudeTeam || !valid || !(await claudeTeam.offered(stick).catch(() => false))) extra.push(CLAUDE_CODE_TOOL);
+    // GitHub's tools work only in a code job that a person started: before that they would only refuse (code-jobs.ts).
+    const job = valid && codeJobs ? await codeJobs.now(stick).catch(() => undefined) : undefined;
+    if (job) extra.push(...outsideJob(job));
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).
