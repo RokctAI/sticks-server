@@ -83,8 +83,10 @@ describe("the morning briefing on a real database", () => {
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const ask = (tenant: string, briefing: string, more: Record<string, unknown> = {}, secret?: string) =>
-    post("/internal/briefings/ask", { site: site(tenant), briefing, user: RAY, ...more }, secret);
-  const when = (tenant: string, user = RAY, secret?: string) => post("/internal/briefings/when", { site: site(tenant), user }, secret);
+    post("/internal/briefings/ask", { site: site(tenant), briefing, user: named(tenant), ...more }, secret);
+  /** What Pulsar calls Ray there: "Administrator" in Sticks Platforms (core test_business_briefings.py holds the same). */
+  const named = (tenant: string) => (tenant === "hub" ? "Administrator" : RAY);
+  const when = (tenant: string, user = named(tenant), secret?: string) => post("/internal/briefings/when", { site: site(tenant), user }, secret);
   const routine = async (name: string, called = BRIEF_NAME) =>
     ((await handles.sql(`SELECT id, "botId" FROM routines WHERE "botId" = $1 AND name = $2`, [sticks[name], called])) as Array<{ id: string; botId: string }>)[0]!;
   /** Whether a Stick's own morning brief comes when it is due. */
@@ -212,7 +214,10 @@ describe("the morning briefing on a real database", () => {
     const at = (minutes: number) => handles.sql(`UPDATE routines SET "nextRunAt" = now() + $2 * interval '1 minute' WHERE "botId" = $1 AND name = $3`, [sticks.senior, minutes, BRIEF_NAME]);
     await at(30);
     expect(await when("hub")).toEqual({ status: 200, body: { status: "due" } });
+    expect(await when("hub", RAY)).toEqual({ status: 200, body: { status: "due" } });
     expect([(await when("hub", "gia@initech.co")).body, (await when("globex")).body]).toEqual([{ status: "nobody" }, { status: "nobody" }]);
+    // The name counts in Sticks Platforms alone: in another business "Administrator" is nobody's senior chief, and nobody's chief.
+    expect([(await when("globex", "Administrator")).body, (await ask("globex", "b9", { user: "Administrator" })).body]).toEqual([{ status: "nobody" }, { status: "nobody" }]);
     await at(90);
     expect((await when("hub")).body).toEqual({ status: "later" });
     await handles.sql(`UPDATE routines SET active = false WHERE "botId" = $1`, [sticks.senior]);
