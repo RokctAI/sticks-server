@@ -16,9 +16,10 @@
 //
 // The engine passes both on at once. Pulsar says them again within five minutes (POST /internal/chiefs/ask and /heard) until
 // they are done, so a restart loses nothing; the same message or note does one thing however often it comes.
-import { HUB_TEAM_SPACE_TABLE_SQL } from "./hub-team.js";
+import { HUB_TEAM_SPACE_TABLE_SQL, SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
+import { ownerName } from "./record-access.js";
 import type { BusinessJobDeps } from "./room-jobs.js";
 import { ensureCalls, lead, NAME, once, teamOf, type HandInReply, type NoteAnswer, type QuestionAnswer, type RoomDeps, type TeamStick } from "./rooms.js";
 import { cleanOutgoing } from "./swear-filter.js";
@@ -132,7 +133,15 @@ export async function hasSenior(query: SqlQuery, stick: string, ownersOwn: (stic
   if (!at || !it || !isBusinessChief(it)) return false;
   await ensureTable(query, HUB_TEAM_SPACE_TABLE_SQL);
   const hub = (await query(`SELECT 1 FROM sticks_hub_team_space WHERE org_id = $1`, [at.org])) as unknown[];
-  return hub.length > 0 || ownersOwn(it.id, it.userId);
+  // In a client's business the administrator only helps, without the owner's role there: that chief has no senior one.
+  return hub.length > 0 || ((await ownerName(query, at.org, it.userId)) !== undefined && ownersOwn(it.id, it.userId));
+}
+
+/** The senior chief of staff's name for such a chief, so that it knows whom its owner means; undefined for every other Stick. */
+export async function seniorOf(query: SqlQuery, stick: string, ownersOwn: (stick: string, userId: string) => Promise<boolean>): Promise<string | undefined> {
+  if (!(await hasSenior(query, stick, ownersOwn))) return undefined;
+  const [senior] = (await query(`SELECT name FROM bots WHERE "spawnKey" = $1 AND "archivedAt" IS NULL LIMIT 1`, [SENIOR_CHIEF_SPAWN_KEY])) as Array<{ name: string }>;
+  return senior?.name;
 }
 
 // ---- the tools ----------------------------------------------------------------------------------------

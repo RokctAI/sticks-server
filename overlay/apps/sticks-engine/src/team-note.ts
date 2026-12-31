@@ -3,7 +3,9 @@
 // have. So the last word is the team as it stands now, for every role: a Stick that was put away or never made isn't on it.
 //
 // - Only the Sticks of the person this turn is for are named. Of anybody else's, only that there are some.
-// - The hub's senior chief of staff also hears what the hub is and which companies it reaches (chief-talk.ts), by name.
+// - The hub's senior chief of staff also hears what the hub is and which companies it reaches (chief-talk.ts), by name, and a
+//   company's chief of staff that there is a senior one: when to write to each other (Ray 2026-12-31: "All chief need to learn
+//   how to use this tool"). It is a note at every turn, so the chiefs that were made before know it as well.
 // - The host of a lesson, the onboarding chat and a website's chat talk to outsiders: they hear nothing of a team.
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
@@ -49,13 +51,27 @@ export function companiesNote(companies: readonly string[] | undefined): string 
   return (
     `[Note from Sticks] The companies whose chief of staff you reach with ask_chief: ${companies.map(line).join("; ") || "none yet"}. ` +
     "That is how it stands now, whatever was said earlier in this chat: they are your owner's own, and nobody has to link or switch on anything for it. " +
-    "Never go by Other businesses in the app, which is for work between two companies. " +
+    "Any question about these companies, their chiefs of staff or what happens there goes to ask_chief first, in whatever words your owner asks. " +
+    "When your owner wants something known or done there, send it to that chief at once and say in one line that it went; don't ask whether you should. " +
+    "Never send your owner to Other businesses in the app for this: that is for jobs between two companies. " +
     "This chat is the hub, which stands above them and is none of them. Any other company you can't reach, and you say so."
+  );
+}
+
+/** What a company's chief of staff hears of the senior one. name: what the owner calls it. Pure; tested. */
+export function seniorNote(name: string): string {
+  return (
+    `[Note from Sticks] Your owner also has a senior chief of staff, ${line(name) || "above all their companies"}, whom you reach with answer_senior_chief, in whatever words your owner speaks of them. ` +
+    "Use it at once when your owner wants something told to or asked of them. Use it by yourself, before you bother your owner, when you need to know what goes first or how your owner " +
+    "wants it across their companies, or when something here touches another of their companies or can't wait for the morning briefing. " +
+    "Answer its messages the same way, with the message's name. Everyday work you settle here, and what needs your owner's yes still needs it."
   );
 }
 
 export type TeamNoteDeps = {
   query: SqlQuery;
+  /** The senior chief of staff's name, for the chief of staff of a company of its owner; undefined for everybody else. */
+  seniorOf: (stick: string) => Promise<string | undefined>;
   /** The names Pulsar gives the senior chief of staff for this person; undefined when it didn't answer. */
   companies: (stick: string, userId: string) => Promise<string[] | undefined>;
   now?: () => number;
@@ -82,7 +98,12 @@ export class TeamNotes {
     const team = await teamOfSpace(this.d.query, r.spaceId);
     const note = teamNote(team, r.botId, r.userId);
     const senior = team.find((m) => m.id === r.botId && m.spawnKey === SENIOR_CHIEF_SPAWN_KEY);
-    if (!note || !senior) return note;
+    if (!note) return note;
+    if (!senior) {
+      if (!team.some((m) => m.id === r.botId && m.userId === r.userId)) return note; // staff who write to it hear nothing of another company
+      const name = await this.d.seniorOf(r.botId).catch(() => undefined);
+      return name === undefined ? note : `${note}\n\n${seniorNote(name)}`;
+    }
     // Pulsar says whose companies these are: whoever isn't the platform's owner gets none, and hears nothing of it here.
     const companies = await this.reached(r.botId, r.userId);
     return companies || senior.userId === r.userId ? `${note}\n\n${companiesNote(companies)}` : note;

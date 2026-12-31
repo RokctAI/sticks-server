@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { toolRequiresApproval, toolResultTaintsRun } from "../../../packages/core/src/runs/action-approval.ts";
 import type { DutyState } from "./duty.js";
-import { askChief, BUSINESS_JOB_PATH, businessJob, type BusinessJobDeps, jobPrompt, NOT_THE_CHIEF, ONLY_WHEN_ASKED, readJob } from "./room-jobs.js";
+import { askChief, BUSINESS_JOB_PATH, businessJob, type BusinessJobDeps, jobPrompt, NOT_THE_CHIEF, ONLY_WHEN_ASKED, readJob, ROOMS_ONLY } from "./room-jobs.js";
 import type { RoomDeps } from "./rooms.js";
 import { hiddenStickTools, stickToolRequest } from "./stick-tools.js";
 
@@ -157,7 +157,7 @@ describe("business_job", () => {
     const before = asked.length;
     for (const body of [{ do: "list" }, { do: "read", job: "J-1" }]) expect(await businessJob(deps({ jobs: [] }), "chief", "", body)).toEqual({ status: 403, body: { error: ONLY_WHEN_ASKED } });
     expect(asked).toHaveLength(before);
-    expect((await businessJob(deps({ jobs: [], businesses: [] }), "chief", "ray@hub.test", { do: "list" })).status).toBe(200);
+    expect(await businessJob(deps({ jobs: [], businesses: [] }), "chief", "ray@hub.test", { do: "list" })).toMatchObject({ status: 200, body: { note: ROOMS_ONLY } });
     expect(last()).toMatchObject({ who: "ray@hub.test", cmd: "api.rooms.read_jobs", payload: {} });
     expect((await businessJob(deps({ job: "J-1", said: [] }), "chief", "ray@hub.test", { do: "read", job: "J-1" })).status).toBe(200);
     expect(last()).toMatchObject({ payload: { job: "J-1" } });

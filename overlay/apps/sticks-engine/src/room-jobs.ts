@@ -108,6 +108,8 @@ const no = (status: HandInReply["status"], error: string): HandInReply => ({ sta
 export const NOT_THE_CHIEF = "Only the chief of staff Stick passes work between the owner's businesses. Give it to the chief of staff. Nothing was done.";
 export const ONLY_WHEN_ASKED = "What came back is read when the owner asks you about it. Nothing was read.";
 
+export const ROOMS_ONLY = "These are only the businesses with an open room for jobs, not all that your owner has.";
+
 /** As in Pulsar (business_job_files): one file to a call, so each has to fit in one. */
 const MOST_FILES = 5;
 const FILE_BYTES = 7 * 1024 * 1024;
@@ -200,6 +202,8 @@ export async function businessJob(deps: BusinessJobDeps, stick: string, requeste
   if (what === "hand_in" && str(said.job)) {
     return { status: 200, body: { handed_in: true, note: "The owner now reads it on the other business's side. You do nothing more for it until a change comes." } };
   }
-  if ((what === "list" && Array.isArray(said.jobs)) || (what === "read" && Array.isArray(said.said))) return { status: 200, body: said };
+  // Only the businesses with an open room: it read as all that the owner has (Ray 2026-12-31).
+  if (what === "list" && Array.isArray(said.jobs)) return { status: 200, body: { ...said, note: ROOMS_ONLY } };
+  if (what === "read" && Array.isArray(said.said)) return { status: 200, body: said };
   return no(400, str(said.message) || "The business's system did not answer. Try again in a minute.");
 }

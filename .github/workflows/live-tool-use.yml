@@ -22,7 +22,7 @@ on:
         description: "Instead: how long a Stick's chat answers are, and that they keep their facts (tests/test_chat_style_talks.py). all, or a comma list such as warning,list; without: leaves the style out"
         required: false
       chief_reach:
-        description: "Instead: the senior chief of staff says which companies it reaches (tests/test_chief_reach_talks.py). now, or before for the way it was on 31 December 2026"
+        description: "Instead: the senior chief of staff and the companies' chiefs take their own tools (tests/test_chief_reach_talks.py). now, or before for the way it was on 31 December 2026"
         required: false
 
 permissions:
