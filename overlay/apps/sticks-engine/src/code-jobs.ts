@@ -46,8 +46,8 @@ export type Person = { userId: string; admin: boolean };
 
 export type CodeJobDeps = {
   query: SqlQuery;
-  /** The repositories the Stick's business gave Sticks; undefined when GitHub isn't connected. */
-  repos: (stick: string) => Promise<Repo[] | undefined>;
+  /** The repositories this person may use with this Stick (their business's, and what they lend it); undefined when GitHub isn't connected. */
+  repos: (stick: string, userId: string) => Promise<Repo[] | undefined>;
   isAdmin: (stick: string, userId: string) => Promise<boolean>;
   /** Dollars the Stick's model calls cost since a moment. */
   spent: (stick: string, since: Date) => Promise<number>;
@@ -144,7 +144,7 @@ export class CodeJobs {
     const job = words(args.job, 600);
     const change = changeOf(args.change);
     if (!title || !question || !job || !change) throw refuse("title, question, job and change (look or draft) are required. No card was shown.", 400);
-    const given = await this.d.repos(stickId);
+    const given = await this.d.repos(stickId, userId);
     if (!given) return { error: 'GitHub is not connected for this business. Call connect_app with "github". No card was shown.' };
     const wanted = `${oneLine(args.owner, 100)}/${oneLine(args.repo, 100)}`.toLowerCase();
     const repo = given.find((r) => r.full_name.toLowerCase() === wanted)?.full_name;
@@ -216,7 +216,7 @@ export class CodeJobs {
       if (seen) seen.note = LIMIT;
       throw refuse("This code job used the credits the person gave it. The card asks them whether you should go on. Nothing was done.");
     }
-    return { repo: r.repo, change: r.change, branch: r.branch, pr: r.pr, done: r.state === "done" };
+    return { repo: r.repo, change: r.change, branch: r.branch, pr: r.pr, done: r.state === "done", user: r.user_id };
   }
 
   /** What a new run of this Stick may do on GitHub, for the tools it is offered (outsideJob in github-app.ts). */
@@ -309,7 +309,7 @@ export class CodeJobs {
     const credits = changed.credits === undefined ? r.credits : changed.credits === NO_LIMIT ? NO_LIMIT : creditsOf(changed.credits);
     if (!job || !change || credits === undefined) return { status: 400, body: { error: "Say what the Stick should do." } };
     const wanted = (typeof changed.repo === "string" ? changed.repo : r.repo).toLowerCase();
-    const repo = (await this.d.repos(r.bot_id))?.find((g) => g.full_name.toLowerCase() === wanted)?.full_name;
+    const repo = (await this.d.repos(r.bot_id, by.userId))?.find((g) => g.full_name.toLowerCase() === wanted)?.full_name;
     if (!repo) return { status: 409, body: { error: "Sticks can't open that repository on GitHub any more. Pick another one." } };
     const stick = await this.lead(r.bot_id, by.userId);
     if (!stick) return { status: 404, body: { error: "This Stick is not there any more." } };

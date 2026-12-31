@@ -79,11 +79,11 @@ describe("the GitHub owners of a business, one by one", () => {
         if (uninstall === 0) throw new Error("no connection");
         return say({}, uninstall);
       }
-      if (path.endsWith("/access_tokens")) return say({ token: "ghs_1", expires_at: "2099-01-01T00:00:00Z" });
+      if (path.endsWith("/access_tokens")) return say({ token: `ghs_${path.split("/")[3]}`, expires_at: "2099-01-01T00:00:00Z" });
       if (path === "/user") return say({ id: 501 });
       if (path.startsWith("/user/installations?")) return say({ installations: theirs });
       if (/^\/user\/installations\/\d+\/repositories/.test(path)) return say({ repositories: [{ permissions: { admin: true } }] });
-      if (path.startsWith("/installation/repositories")) return say({ total_count: 1, repositories: [] });
+      if (path.startsWith("/installation/repositories")) return say({ total_count: 1, repositories: /ghs_7/.test(JSON.stringify(init?.headers)) ? [{ full_name: "juvo/app" }] : [{ full_name: "acme/site" }, { full_name: "acme/books" }] });
       return say({}, 404);
     });
     handles = await startEngine({
@@ -116,6 +116,12 @@ describe("the GitHub owners of a business, one by one", () => {
     expect((await request("GET", "/internal/github/status", bearer.sam)).body).toMatchObject({ accounts: ["acme", "acme-labs"], can_change: false });
     expect((await request("GET", "/internal/github/status", bearer.ann)).body.installations).toEqual([{ id: "7", account: "juvo" }]);
     expect((await request("GET", "/internal/github/status")).status).toBe(401);
+  });
+
+  it("lists the business's own repositories for its owner to pick from, and for nobody else", async () => {
+    expect((await request("GET", "/internal/github/repos", bearer.lebo)).body).toEqual({ repos: ["acme/books", "acme/site"] });
+    expect((await request("GET", "/internal/github/repos", bearer.ann)).body).toEqual({ repos: ["juvo/app"] });
+    for (const who of [bearer.sam, undefined, `Bearer ${ENGINE_SECRET}`]) expect((await request("GET", "/internal/github/repos", who)).status).toBe(401);
   });
 
   it("takes one owner off, at GitHub too, and the Sticks have the others at once", async () => {
