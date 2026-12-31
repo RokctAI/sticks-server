@@ -115,7 +115,7 @@ def play(chat, name, before=False):
 
 
 def faults(name, reply, used):
-    want = ASKS[name][2]
+    want, reply = ASKS[name][2], " ".join(reply.split())  # a model may write a no-break space in a name
     said = re.sub(r"only (see|reach)", "", reply) if all(c in reply for c in COMPANIES) else reply  # "only these four" is right
     out = ["it says that a company isn't reached: " + DENIES.search(said)[0]] if name.startswith("senior") and DENIES.search(said) else []
     if want == "reach":

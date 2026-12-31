@@ -54,7 +54,7 @@ export function companiesNote(companies: readonly string[] | undefined): string 
     "Any question about these companies, their chiefs of staff or what happens there goes to ask_chief first, in whatever words your owner asks. " +
     "When your owner wants something known or done there, send it to that chief at once and say in one line that it went; don't ask whether you should. " +
     "Never send your owner to Other businesses in the app for this: that is for jobs between two companies. " +
-    "This chat is the hub, which stands above them and is none of them. Any other company you can't reach, and you say so."
+    "This chat is the hub, which stands above them and is none of them. Any other company you can't reach: say so only when your owner asks about one."
   );
 }
 
