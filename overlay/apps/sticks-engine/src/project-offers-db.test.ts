@@ -43,6 +43,7 @@ describe("offers to clear an old project on a real database (queue item 822)", (
         return { ok: true };
       },
       bidSent: async () => {},
+      bidResult: async () => {},
       ownerName: (org, userId) => ownerName(handles.sql, org, userId),
       postCard: (lead, blocks, task) => sys(() => store.postBlocks(lead, blocks, task)),
       postNote: (lead, words) => sys(() => store.postNote(lead, words)),

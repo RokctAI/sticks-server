@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk) are the engine's own and always on.
 // - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
 //   Stick may do what.
 // - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
@@ -19,6 +19,7 @@ import { AUTOMATIONS_PLUGIN, automationsPluginDocument } from "./automations.js"
 import { BBBEE_PLUGIN, bbbeePluginDocument } from "./bbbee.js";
 import { BRING_OVER_PLUGIN, BRING_OVER_TOOL, bringOverPluginDocument } from "./bring-over.js";
 import { calculatorPluginDocument } from "./calculator.js";
+import { ANSWER_CHIEF_TOOL, ANSWER_SENIOR_TOOL, ASK_CHIEF_TOOL, CHIEF_TALK_PLUGIN, chiefTalkPluginDocument } from "./chief-talk.js";
 import { CLAUDE_CODE_PLUGIN, CLAUDE_CODE_TOOL, claudeCodePluginDocument } from "./claude-team.js";
 import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
 import { CREDITS_LOOK_PLUGIN, CREDITS_LOOK_TOOL, creditsLookPluginDocument } from "./credits-look.js";
@@ -56,8 +57,9 @@ const LOCAL = "https://engine.local";
 // weekly-briefing: the chiefs of staff brief the senior one once a week (weekly-briefing.ts).
 // drafts: a Stick that Pulsar woke hands in the letter it was asked for (wakes.ts).
 // claude-code: the hub's dev lead and security reviewer only, once the platform's administrator connected it (claude-team.ts).
+// chief-talk: the senior chief of staff and the chiefs of the same owner's businesses (chief-talk.ts).
 // owner-time: the chief of staff looks up when the owner who asks is free (owner-time.ts).
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN] as const;
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -79,13 +81,14 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(WEEKLY_BRIEFING_PLUGIN, weeklyBriefingPluginDocument, ["weekly_brief"]),
   ...fixed(OWNER_TIME_PLUGIN, ownerTimePluginDocument, [OWNER_TIME_TOOL]),
   ...fixed(CLAUDE_CODE_PLUGIN, claudeCodePluginDocument, [CLAUDE_CODE_TOOL]),
+  ...fixed(CHIEF_TALK_PLUGIN, chiefTalkPluginDocument, [ASK_CHIEF_TOOL, ANSWER_SENIOR_TOOL, ANSWER_CHIEF_TOOL]),
   ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
   ...fixed(DRAFTS_PLUGIN, draftsPluginDocument, ["hand_in_draft"]),
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),
   ...fixed(EMAIL_PLUGIN_NAME, emailPluginDocument, ["email_search", "email_read", "email_open_file", "email_folders", "email_senders", "email_unsubscribe", "email_unsubscribed", "email_undo_unsubscribe", "email_move", "email_send"]),
-  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_plan", "tenders_submit", "tenders_submitted", "tenders_equity"]),
+  ...fixed(TENDERS_PLUGIN_NAME, tendersPluginDocument, ["tenders_prefs", "tenders_read", "tenders_checklist", "tenders_pack", "tenders_plan", "tenders_keep", "tenders_kept", "tenders_submit", "tenders_submitted", "tenders_equity"]),
   ...fixed(pluginName(DOCUMENTS_AREA), (url) => areaPluginDocument(DOCUMENTS_AREA, url), ["documents_types", "documents_parse", "documents_result"]),
 ]);
 

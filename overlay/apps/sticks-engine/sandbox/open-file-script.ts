@@ -6,10 +6,14 @@
 // It reads ask.json {page?} and `file` from its folder, and writes answer.json there, with page-N.jpg or picture-N.* next to it:
 //   {"kind": "PDF"|"Word"|"Excel"|"text", "text": "...", "pages"?, "pictures"?: [names], "picture_pages"?: [n],
 //    "scanned_pages"?: [n], "cut"?: true, "left_out"?: "..."}   or   {"problem": "password"|"damaged"|"kind"|"too_big"|"page"}
+// A tender's own files (src/tender-files.ts) ask for three things more, which a file from an email never gets:
+//   archive (with entry?: n): what stands in a zip, or the file with that number in it. Without it a zip is not opened.
+//   first: n: the words of a long PDF from that page on; "next_page" says where the answer stopped.
+//   sheets: [n, n, n]: pages to write on: each with its size, its words and ruled lines with their places in points, and its picture.
 // Plain Python kept in a string, like fileop-child.ts, so that it ships in the helper's own bundle. tests/test_open_file.py
 // runs it with real files.
 export const OPEN_FILE_SCRIPT = String.raw`
-import datetime, io, json, os, re, subprocess, sys, zipfile
+import datetime, html, io, json, os, re, subprocess, sys, zipfile
 from xml.etree import ElementTree as ET
 
 MOST_TEXT = 400000            # characters of one file; a Stick reads them in pieces
@@ -18,6 +22,7 @@ MOST_PAGES = 500
 PAGES_AT_ONCE = 3             # pages shown as pictures in one answer
 EDGE = 1568                   # the longest side a model gets
 MOST_PICTURE = 900 * 1024     # the helper hands out files up to 1 MB
+MOST_ENTRY = 60 * 1024 * 1024 # one file in a tender's zip
 
 
 class Problem(Exception):
@@ -94,24 +99,98 @@ def pdf(ask):
         if not 1 <= ask["page"] <= pages:
             raise Problem("page")
         return {"kind": "PDF", "text": "", "pages": pages, **pictures_of([ask["page"]])}
-    got = tool("pdftotext", "-layout", "-enc", "UTF-8", "-l", str(MOST_PAGES), "file", "words.txt")
+    if ask.get("sheets"):
+        return sheets(ask["sheets"], pages)
+    first = ask.get("first") or 1
+    if first > pages:
+        raise Problem("page")
+    got = tool("pdftotext", "-layout", "-enc", "UTF-8", "-f", str(first), "-l", str(MOST_PAGES), "file", "words.txt")
     if got.returncode and not os.path.exists("words.txt"):
         raise Problem("damaged")
     with open("words.txt", encoding="utf-8", errors="replace") as f:
-        parts = f.read(MOST_TEXT * 8).split("\f")[:pages]
-    scanned = [i + 1 for i, part in enumerate(parts) if len(re.sub(r"\s", "", part)) < 15]
+        parts = f.read(MOST_TEXT * 8).split("\f")[:pages - first + 1]
+    scanned = [i for i, part in enumerate(parts, first) if len(re.sub(r"\s", "", part)) < 15]
     if len(scanned) == len(parts):
-        first = scanned[:PAGES_AT_ONCE] or [1]
-        return {"kind": "PDF", "text": "", "pages": pages, "scanned_pages": list(range(1, min(pages, 50) + 1)), **pictures_of(first)}
-    out = Text()
-    for i, part in enumerate(parts):
-        words = "(this page is a picture)" if i + 1 in scanned else tidy(part)
-        if not out.add(("[page %d]\n" % (i + 1) if pages > 1 else "") + words):
+        shown_first = scanned[:PAGES_AT_ONCE] or [1]
+        return {"kind": "PDF", "text": "", "pages": pages, "scanned_pages": list(range(first, min(pages, first + 49) + 1)), **pictures_of(shown_first)}
+    out, next_page = Text(), None
+    for i, part in enumerate(parts, first):
+        words = "(this page is a picture)" if i in scanned else tidy(part)
+        if not out.add(("[page %d]\n" % i if pages > 1 else "") + words):
+            next_page = i if i > first else None
             break
     more = {"scanned_pages": scanned[:50]} if scanned else {}
+    if next_page:
+        more["next_page"] = next_page
     if pages > MOST_PAGES:
         out.cut = True
     return out.answer("PDF", pages=pages, **more)
+
+
+def ruled(n):
+    """The straight lines drawn on a page, in points: across as [y, x1, x2] and down as [x, y1, y2]. They tell the empty box
+    beside a label from the next one. Read from the page's picture, so it doesn't matter how the lines were made."""
+    tool("pdftoppm", "-gray", "-r", "96", "-f", str(n), "-l", str(n), "-singlefile", "file", "lines-%d" % n)
+    name = "lines-%d.pgm" % n
+    with open(name, "rb") as f:
+        head = re.match(rb"P5\s+(\d+)\s+(\d+)\s+255\s", f.read(64))
+        wide, high = int(head.group(1)), int(head.group(2))
+        f.seek(head.end())
+        dark = f.read(wide * high).translate(bytes(1 if v < 190 else 0 for v in range(256)))
+    os.remove(name)
+
+    def runs(strips, least):
+        """Neighbouring strips with the same dark run are one line; a filled block gives its two edges."""
+        done, going = [], []
+        for at, strip in enumerate(strips):
+            still = []
+            for m in re.finditer(b"\x01{%d,}" % least, strip):
+                a, b = m.span()
+                for g in going:
+                    if abs(g[2] - a) < 8 and abs(g[3] - b) < 8 and g[1] == at - 1:
+                        g[1], g[2], g[3] = at, min(g[2], a), max(g[3], b)
+                        still.append(g)
+                        break
+                else:
+                    still.append([at, at, a, b])
+            done += [g for g in going if g[1] != at]
+            going = still
+        out = []
+        for start, end, a, b in done + going:
+            for at in ([(start + end + 1) / 2] if end - start < 5 else [start, end + 1]):
+                out.append([round(v * 0.75, 1) for v in (at, a, b)])
+        return sorted(out)[:600]
+
+    across = runs((dark[y * wide:(y + 1) * wide] for y in range(high)), 24)
+    down = runs((dark[x::wide] for x in range(wide)), 15)
+    return across, down
+
+
+def sheets(asked, pages):
+    out, names = [], []
+    for n in asked[:PAGES_AT_ONCE]:
+        if not 1 <= n <= pages:
+            raise Problem("page")
+        tool("pdftotext", "-bbox", "-enc", "UTF-8", "-f", str(n), "-l", str(n), "file", "boxes.html")
+        with open("boxes.html", encoding="utf-8", errors="replace") as f:
+            page = f.read(4000000)
+        size = re.search(r'<page width="([\d.]+)" height="([\d.]+)"', page)
+        if not size:
+            raise Problem("damaged")
+        found = re.findall(r'<word xMin="([-\d.]+)" yMin="([-\d.]+)" xMax="([-\d.]+)" yMax="([-\d.]+)">(.*?)</word>', page, re.S)[:3000]
+        name = None
+        for dots, quality in ((150, 72), (150, 50), (110, 50)):
+            tool("pdftoppm", "-jpeg", "-gray", "-jpegopt", "quality=%d" % quality, "-r", str(dots), "-f", str(n), "-l", str(n), "-singlefile", "file", "page-%d" % n)
+            if os.path.exists("page-%d.jpg" % n) and os.path.getsize("page-%d.jpg" % n) <= MOST_PICTURE:
+                name = "page-%d.jpg" % n
+                break
+        if not name:
+            continue
+        across, down = ruled(n)
+        names.append(name)
+        out.append({"page": n, "width": float(size.group(1)), "height": float(size.group(2)), "across": across, "down": down,
+                    "words": [[round(float(a), 1), round(float(b), 1), round(float(c), 1), round(float(d), 1), html.unescape(w)[:200]] for a, b, c, d, w in found]})
+    return {"kind": "PDF", "text": "", "pages": pages, "sheets": out, "pictures": names, "picture_pages": [s["page"] for s in out]}
 
 
 # -- Word and Excel: a zip of XML ----------------------------------------------------------------------------
@@ -306,10 +385,30 @@ def plain(data):
     return out.answer("text")
 
 
+def archive(z, ask):
+    """What stands in a zip, or the file with one number in it. A zip in a zip stays closed."""
+    inside = [i for i in z.infolist() if not i.is_dir() and not re.search(r"(^|/)(__MACOSX/|\.|Thumbs\.db$)", i.filename)]
+    if not ask.get("entry"):
+        return {"kind": "zip", "entries": [{"name": i.filename[-200:], "size": i.file_size} for i in inside[:100]]}
+    if ask["entry"] > len(inside):
+        raise Problem("page")
+    one = inside[ask["entry"] - 1]
+    if one.file_size > MOST_ENTRY:
+        raise Problem("too_big")
+    with z.open(one) as f:
+        data = f.read(MOST_ENTRY + 1)
+    if len(data) > MOST_ENTRY:
+        raise Problem("too_big")
+    with open("file", "wb") as f:
+        f.write(data)
+    return read({**ask, "archive": False, "entry": None})
+
+
 def read(ask):
     with open("file", "rb") as f:
         head = f.read(1024)
-    if b"%PDF-" in head:
+    # A small zip holds the first file's own head near its start.
+    if b"%PDF-" in head and head[:4] != b"PK\x03\x04":
         return pdf(ask)
     if head[:4] == b"PK\x03\x04":
         z = opened_zip()
@@ -318,6 +417,8 @@ def read(ask):
             return word(z, ask)
         if any(re.fullmatch(r"xl/workbook\d*\.xml", n) for n in names):
             return excel(z, ask)
+        if ask.get("archive"):
+            return archive(z, ask)
         raise Problem("kind")
     if head[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
         # The old Office box. Word and Excel put a file with a password in one too.

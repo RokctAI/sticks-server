@@ -15,6 +15,7 @@
 import { createHmac, createSign, timingSafeEqual } from "node:crypto";
 
 import type { Lent } from "./github-lent.js";
+import { type AttachedFile, isDocument, isPicture, OPEN_FILE_BYTES, type OpenedFile, piece } from "./open-file.js";
 
 export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_github_installs (
   org_id text PRIMARY KEY,
@@ -279,10 +280,10 @@ const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const NUM = /^\d{1,10}$/;
 const BRANCH = /^(?!.*\.\.)[\w./-]{1,200}$/;
 const SHA = /^[0-9a-f]{40}$/;
-export const LIST_FILES_MAX = 3000;
 
 const ENV_FILE = /^(\.env(rc|\..+)?|.+\.env)$/i;
-const KEY_FILE = /^(\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|credentials(\.json)?|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx|ppk|jks|keystore))$/i;
+const KEY_FILE = /^(\.netrc|\.npmrc|\.pypirc|\.pgpass|\.git-credentials|\.htpasswd|\.dockercfg|kubeconfig|credentials(\.json)?|secrets?\.(json|ya?ml|toml|ini|txt)|(.*[-_.])?service[-_]?account(s|[-_.].*)?\.json|.*firebase-adminsdk.*\.json|(key|local)\.properties|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p8|p12|pfx|ppk|jks|keystore|kdbx|tfvars|tfstate))$/i;
+const KEY_FOLDER = /^(\.ssh|\.aws|\.gnupg|\.secrets?)$/i;
 const SAMPLE_FILE = /\.(example|sample|template|dist)$/i;
 
 /**
@@ -292,10 +293,21 @@ const SAMPLE_FILE = /\.(example|sample|template|dist)$/i;
 export function holdsKeys(path: string): boolean {
   const parts = path.split("/").filter((part) => part && part !== ".");
   const name = parts.pop() ?? "";
-  if (parts.some((part) => ENV_FILE.test(part))) return true;
+  if ([...parts, name].some((part) => KEY_FOLDER.test(part)) || parts.some((part) => ENV_FILE.test(part))) return true;
   return !SAMPLE_FILE.test(name) && (ENV_FILE.test(name) || KEY_FILE.test(name));
 }
 const KEYS_CLOSED = "That file usually holds passwords or keys, so a Stick does not open it. Nothing was read. An example file, such as .env.example, is fine.";
+
+/** A key that stands in an ordinary file: a script, a note. Only shapes that nothing else has, since code is full of long names. */
+const PRIVATE_KEY = /-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/;
+const KEYS_IN_TEXT =
+  /\b(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|sk-(?:ant|proj|or|svcacct)-[\w-]{20,}|whsec_[A-Za-z0-9+/]{24,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{40,}|glpat-[\w-]{20,}|xox[abeprs]-[\w-]{20,}|shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}|npm_[A-Za-z0-9]{36}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|SG\.[\w-]{20,}\.[\w-]{40,})/g;
+export const KEY_TAKEN_OUT = "[key taken out]";
+
+/** One answer of github_list_files, and what it holds back: the engine cuts a tool's answer at 12,000 characters. */
+const LIST_ROOM = 10_000;
+/** How much of an issue or a pull request one answer shows. */
+const BODY_CHARS = 6_000;
 
 /**
  * What a person's Start on a code job lets its Stick do (code-jobs.ts). `done`: it handed the draft in, so only its own
@@ -307,6 +319,17 @@ const WRITES: readonly string[] = ["write_file", "create_branch", "create_pull_r
 /** What a Stick may still do with its own pull request after it handed the job in. */
 const AFTER: readonly string[] = ["get_pull_request", "get_checks", "merge_pull_request"];
 const NO_JOB = "No code job was started here. Call github_start_code_job first: its card asks the person, and you start when they press Start.";
+
+/**
+ * The tools a Stick can't use now, for a new run: they are not offered, because they would only refuse (Ray's screenshots
+ * of 2026-12-28 and 29: a red "1 failed" each time before the card). "none": no job was started. "after": its job is
+ * handed in. After a Start a new run begins (code-jobs.ts), and that one has them.
+ */
+export function outsideJob(now: "none" | "look" | "draft" | "after"): string[] {
+  const open = now === "none" ? [] : now === "after" ? AFTER : now === "look" ? GITHUB_OPS.filter((op) => !WRITES.includes(op)) : GITHUB_OPS;
+  const closed = GITHUB_OPS.filter((op) => op !== "list_repos" && !(open as readonly string[]).includes(op)).map((op) => `github_${op}`);
+  return now === "look" || now === "draft" ? closed : [...closed, "github_finish_code_job"];
+}
 const nothing = (why: string, status: 400 | 403 = 403) => new GithubError(`${why} Nothing was done.`, status);
 
 /**
@@ -372,6 +395,7 @@ export function githubCall(op: string, args: Record<string, unknown>): Call {
       return { method: "GET", path: `${repo}/contents/${filePath()}${q({ ref: opt(args, "ref") })}` };
     case "write_file": {
       const content = String(args.content ?? "");
+      if (content.includes(KEY_TAKEN_OUT)) throw new GithubError(`The file has a key in it that was taken out before you saw it, so writing it back would break it. Nothing was written. Tell the person which file it is: a key belongs in the secrets of the repository, not in a file.`, 400);
       const message = need(args, "message", /^[\s\S]{1,500}$/);
       if (!filePath()) throw new GithubError("path is required", 400);
       return {
@@ -413,13 +437,78 @@ export function githubCall(op: string, args: Record<string, unknown>): Call {
   }
 }
 
+/** Every file path that fits in one answer; in a big repo the folders with how many files each holds, to open one by one. */
+function listing(files: string[], folder: string, truncated: boolean): Record<string, unknown> {
+  const at = folder ? `${folder}/` : "";
+  const here = files.filter((f) => f.startsWith(at));
+  const cut = truncated ? { truncated: true, note: "The repo has more files than GitHub lists in one go. Open a folder with github_read_file." } : {};
+  if (folder && !here.length) return { files: [], note: `There is no folder ${folder} with files in it on this branch. Leave path out to see what there is.` };
+  if (JSON.stringify(here).length <= LIST_ROOM) return { files: here, truncated, ...cut };
+  const folders = new Map<string, number>();
+  const top: string[] = [];
+  for (const f of here) {
+    const [first, ...rest] = f.slice(at.length).split("/");
+    if (rest.length) folders.set(`${at}${first}`, (folders.get(`${at}${first}`) ?? 0) + 1);
+    else top.push(f);
+  }
+  const out = { total: here.length, folders: {} as Record<string, number>, files: [] as string[], truncated, ...cut, next: "These are the folders with the number of files in each, and the files beside them. Call this again with path set to a folder." };
+  let room = LIST_ROOM - 400;
+  for (const [name, n] of [...folders].sort((x, y) => y[1] - x[1])) if ((room -= name.length + 12) > 0) out.folders[name] = n;
+  for (const f of top) if ((room -= f.length + 4) > 0) out.files.push(f);
+  const left = folders.size + top.length - Object.keys(out.folders).length - out.files.length;
+  return left ? { ...out, left_out: left } : out;
+}
+
+type Thread = {
+  number?: number; title?: string; state?: string; draft?: boolean; merged?: boolean; mergeable?: boolean | null; body?: string | null; comments?: number; html_url?: string;
+  created_at?: string; updated_at?: string; user?: { login?: string } | null; labels?: Array<{ name?: string } | string>; head?: { ref?: string; sha?: string }; base?: { ref?: string }; pull_request?: unknown;
+};
+/** An issue or a pull request without GitHub's forty links. `chars`: how much of its text. */
+function threadOf(t: Thread, chars: number): Record<string, unknown> {
+  const text = withoutKeys(t.body ?? "");
+  const labels = (t.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).filter(Boolean);
+  return Object.fromEntries(
+    Object.entries({
+      number: t.number, title: t.title, state: t.merged ? "merged" : t.state, draft: t.draft || undefined, mergeable: t.mergeable ?? undefined, by: t.user?.login, created_at: t.created_at, updated_at: t.updated_at,
+      labels: labels.length ? labels : undefined, comments: t.comments || undefined, head: t.head?.ref, head_sha: t.head?.sha, base: t.base?.ref, html_url: t.html_url,
+      is_pull_request: t.pull_request ? true : undefined, body: text ? piece(text, 0, chars) : undefined, body_goes_on: text.length > chars || undefined,
+    }).filter(([, v]) => v !== undefined),
+  );
+}
+
+const withoutKeys = (text: string): string => text.replace(KEYS_IN_TEXT, KEY_TAKEN_OUT);
+
+/** A text file as a Stick reads it: in pieces that fit in one answer, with no key in it. */
+function textOf(f: { path: string; sha: string; size: number }, whole: string, start: unknown): Record<string, unknown> {
+  if (PRIVATE_KEY.test(whole)) throw new GithubError(KEYS_CLOSED, 403);
+  const text = withoutKeys(whole);
+  const from = Math.min(Math.max(0, Math.floor(Number(start) || 0)), text.length);
+  const part = piece(text, from);
+  return {
+    path: f.path, sha: f.sha, size: f.size, text: part,
+    ...(from + part.length < text.length ? { read_on_from: from + part.length } : {}),
+    ...(text === whole ? {} : { left_out: `A key stands in this file. It was taken out and shows as ${KEY_TAKEN_OUT}. Say so to the person, without guessing what it is.` }),
+  };
+}
+
 /** Makes the reply easy for a model: a file comes back as text, a repo list as names. */
-export function shapeReply(op: string, body: unknown): unknown {
+export function shapeReply(op: string, body: unknown, args: Record<string, unknown> = {}): unknown {
   if (op === "read_file" && body && !Array.isArray(body) && (body as { encoding?: string }).encoding === "base64") {
     const f = body as { path: string; sha: string; size: number; content: string };
-    return { path: f.path, sha: f.sha, size: f.size, text: Buffer.from(f.content, "base64").toString("utf8") };
+    return textOf(f, Buffer.from(f.content, "base64").toString("utf8"), args.start);
   }
   if (op === "read_file" && Array.isArray(body)) return body.map((e: { name: string; path: string; type: string }) => ({ name: e.name, path: e.path, type: e.type }));
+  if (op === "get_repo") {
+    const r = body as Record<string, unknown>;
+    return Object.fromEntries(["full_name", "description", "private", "default_branch", "language", "size", "archived", "open_issues_count", "pushed_at", "html_url"].filter((k) => r[k] !== undefined && r[k] !== null).map((k) => [k, r[k]]));
+  }
+  if ((op === "list_issues" || op === "list_pull_requests") && Array.isArray(body)) return body.map((t: Thread) => threadOf(t, 160));
+  if (op === "get_issue" || op === "get_pull_request") return threadOf(body as Thread, BODY_CHARS);
+  if (op === "create_issue" || op === "create_pull_request") return threadOf(body as Thread, 160);
+  if (op === "write_file") {
+    const w = body as { content?: { path?: string; sha?: string }; commit?: { sha?: string } };
+    return { written: true, path: w.content?.path, sha: w.content?.sha, commit: w.commit?.sha };
+  }
   if (op === "get_branch") {
     const b = body as { name?: string; commit?: { sha?: string } };
     return { name: b.name, sha: b.commit?.sha };
@@ -427,7 +516,7 @@ export function shapeReply(op: string, body: unknown): unknown {
   if (op === "list_files") {
     const t = body as { tree?: { path: string; type: string }[]; truncated?: boolean };
     const files = (t.tree ?? []).filter((e) => e.type === "blob").map((e) => e.path);
-    return { files: files.slice(0, LIST_FILES_MAX), truncated: Boolean(t.truncated) || files.length > LIST_FILES_MAX };
+    return listing(files, String(args.path ?? "").replace(/^(\.?\/)+|\/+$/g, "").replace(/^\.$/, ""), Boolean(t.truncated));
   }
   if (op === "get_checks") {
     const runs = (body as { check_runs?: { name: string; status: string; conclusion: string | null; details_url?: string; output?: { title?: string | null; summary?: string | null } }[] }).check_runs ?? [];
@@ -444,9 +533,18 @@ export type GithubDeps = {
   installHint: string;
   /** What this person's other businesses lend the Stick's business now (github-lent.ts). Asked at every call. */
   lent?: (stick: string, userId: string) => Promise<Lent[]>;
+  openFile?: ((stickId: string, file: AttachedFile) => Promise<OpenedFile>) | undefined;
 };
 
 const NOT_GIVEN = "the repo may not be one the company gave the Sticks App";
+
+/** Why GitHub found nothing, and what to do next: it says "Not Found" for a wrong path as for a repo it doesn't show. */
+const notFound = (op: string, args: Record<string, unknown>): string => {
+  if (op === "read_file" && args.path) return `There is no ${String(args.path)} there${args.ref ? ` on ${String(args.ref)}` : ""}. Look at the names with github_list_files or read the folder above it, and mind capital letters.`;
+  if (args.ref || op === "get_branch") return `There is no branch or commit ${String(args.ref ?? args.branch)} there. github_get_repo says what the main branch is called.`;
+  if (args.issue_number || args.pull_number) return `There is no number ${String(args.issue_number ?? args.pull_number)} there. github_list_issues and github_list_pull_requests show what there is.`;
+  return `T${NOT_GIVEN.slice(1)}. github_list_repos shows those.`;
+};
 
 /**
  * One GitHub tool call for a Stick, with its company's installation token and within the code job a person started.
@@ -477,7 +575,9 @@ export async function runGithubTool(deps: GithubDeps, stickId: string, op: strin
   const must = (r: { status: number; ok: boolean; body: unknown }): unknown => {
     if (r.ok) return r.body;
     const message = (r.body as { message?: string })?.message ?? `HTTP ${r.status}`;
-    throw new GithubError(r.status === 404 ? `${message}: ${NOT_GIVEN}` : message, r.status === 404 ? 404 : r.status === 403 ? 403 : 400);
+    if (r.status === 429 || (r.status === 403 && /rate limit/i.test(message))) throw new GithubError("GitHub lets nobody ask so often. Go on with what you have, or try again in a few minutes.", 403);
+    if (r.status >= 500) throw new GithubError("GitHub did not answer. Try once more in a minute.", 502);
+    throw new GithubError(r.status === 404 ? notFound(op, args) : message, r.status === 404 ? 404 : r.status === 403 ? 403 : 400);
   };
   if (op === "list_repos") {
     // Every connected account's repos, in one list.
@@ -519,7 +619,26 @@ export async function runGithubTool(deps: GithubDeps, stickId: string, op: strin
   // A link in the repo can lead to such a file under another name: GitHub's answer names the file it read.
   const readPath = op === "read_file" && !Array.isArray(body) ? (body as { path?: unknown })?.path : undefined;
   if (typeof readPath === "string" && holdsKeys(readPath)) throw new GithubError(KEYS_CLOSED, 403);
-  return shapeReply(op, body);
+  if (op === "read_file" && body && !Array.isArray(body)) return readFile(deps, stickId, body as RepoFile, args, (path) => send(installation, { method: "GET", path }, only).then(must));
+  return shapeReply(op, body, args);
+}
+
+type RepoFile = { type?: string; path: string; sha: string; size: number; content?: string; encoding?: string };
+
+/** A file of a repo: its text, or what a PDF, a Word or Excel file or a picture says (open-file.ts). */
+async function readFile(deps: GithubDeps, stickId: string, f: RepoFile, args: Record<string, unknown>, get: (path: string) => Promise<unknown>): Promise<unknown> {
+  if (f.type && f.type !== "file") return { path: f.path, type: f.type, note: "This is a link, not a file." };
+  if (f.size > OPEN_FILE_BYTES) return { path: f.path, size: f.size, opened: false, why: "It is too large to open here." };
+  // Above 1 MB GitHub leaves the content out of this answer.
+  const whole = f.size && !f.content ? ((await get(`/repos/${need(args, "owner", NAME)}/${need(args, "repo", NAME)}/git/blobs/${need(f, "sha", SHA)}`)) as RepoFile) : f;
+  const data = new Uint8Array(Buffer.from(whole.content ?? "", "base64"));
+  const at = { path: f.path, sha: f.sha, size: f.size };
+  if (isDocument(data) || isPicture(data)) {
+    if (!deps.openFile) return { ...at, opened: false, why: "Files of this kind can't be opened on this server." };
+    return { path: f.path, sha: f.sha, ...(await deps.openFile(stickId, { name: f.path.split("/").at(-1) ?? "", data, start: args.start, page: args.page, from: "repo" })) };
+  }
+  if (data.subarray(0, 8000).includes(0)) return { ...at, opened: false, why: "It is not a text, a PDF, a Word or Excel file or a picture, so there is nothing to read in it." };
+  return textOf(at, Buffer.from(data).toString("utf8"), args.start);
 }
 
 /** Merges the job's own pull request, as it stands now: a draft is marked ready first, which only GraphQL can do. */

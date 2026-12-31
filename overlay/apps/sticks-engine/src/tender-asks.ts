@@ -455,6 +455,9 @@ async function markRound(deps: TenderAskDeps, botId: string, day: string, column
   );
 }
 
+/** The know-how for a bid, as a Stick finds it (skills/tenders/skill.json); tender-asks.test.ts holds the two together. */
+export const TENDERS_SKILL_NAME = "South African tenders";
+
 /** A page that turns the Stick away is left alone, and doesn't stop the plan (Ray 2026-12-26). */
 const PAGE_REFUSES =
   "If the page doesn't open or refuses you, leave it at that: don't look for a copy of it somewhere else, and plan from the " +
@@ -473,6 +476,7 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
   const grant = kind === "grant";
   // Pulsar finds the project by the find's own slug and kind; a grant planned as a tender is refused.
   const slug = typeof brief === "object" && brief !== null ? str((brief as { source?: unknown }).source) : "";
+  const readSlug = /^[\w.:-]{1,200}$/.test(slug) ? ` (slug "${slug}")` : "";
   const planCall = `call tenders_plan once${/^[\w.:-]{1,200}$/.test(slug) ? `, with slug "${slug}" and kind ${kind},` : ""}`;
   const plan = grant
     ? [
@@ -483,10 +487,13 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
         `papers (tax clearance, CSD, B-BBEE, CIDB) unless the grant's own page asks for them. Then`,
       ]
     : [
-        `First read the ${kind} and its documents. ${PAGE_REFUSES} Then ${planCall} with the rest of the tasks: forms,`,
-        `pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
+        `First read the ${TENDERS_SKILL_NAME} skill (skill_read). Then read the ${kind}'s own documents with tenders_read${readSlug}: it lists the buyer's files, their forms and`,
+        `the lines that matter, with pages; read on where a rule, a paper, the briefing, the closing time or the way to`,
+        `hand in needs it. If a file isn't given or can't be read, don't look for a copy of it somewhere else: plan from`,
+        `the brief all the same, and ask the owner in one line to open it and send it to you. Then hand in what the`,
+        `${kind} asks for with tenders_checklist, and put right what it gives back: without a checklist there is no pack. Then ${planCall} with the rest of the tasks: forms, pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
         `counting back from the closing date and the tasks it waits for. The project already has the briefing (it is in`,
-        `the owner's own tasks, because a person must be there) and a "Get ... ready" task for each document still`,
+        `the owner's own tasks, because a person must be there; that doesn't mean that it was held) and a "Get ... ready" task for each document still`,
         `missing, so don't add those again. Then`,
       ];
   const project =
@@ -508,10 +515,14 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
         `Right after it went in, record it with tenders_submitted (how=email for one sent by email).`,
       ]
     : [
-        `work the bid in this order: 1) bid or no-bid, with your reason; 2) a compliance checklist from the brief`,
-        `(tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
-        `must still get; 3) the returnable forms (SBD/MBD) filled from what you know; 4) the pricing schedule; 5) the`,
-        `final pack, ready to send. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
+        `work the bid in this order: 1) bid or no-bid, with your reason from the documents; 2) what is on the checklist`,
+        `and nothing that the documents don't ask for (often tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
+        `must still get; 3) the pack with tenders_pack, before you ask the owner for anything: it takes the business's name, numbers and`,
+        `addresses from its records and writes them on the buyer's forms (SBD/MBD)`,
+        `and says what is missing; then ask the owner for only the facts it left open, in one message, and make it again; 4) the`,
+        `pricing schedule, which the owner decides; 5) the final pack, attached in the chat, with what the owner still`,
+        `does: check it, sign it, date it, fill in the prices, answer the declarations. You never sign, declare or price`,
+        `for them, and never say a bid is handed in when it is not. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
         `owner approves the Submit card. Never from your own address or any platform email.`,
         `Right after it went in, record it with tenders_submitted (how=email for one sent by email).`,
       ];

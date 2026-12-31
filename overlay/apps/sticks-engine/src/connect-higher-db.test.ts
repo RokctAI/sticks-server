@@ -118,7 +118,8 @@ describe("an app that belongs to Sticks Platforms is asked for by the senior chi
     });
     prisma = asSystem(handles.prisma);
     vi.stubEnv("STICKS_SECRETS_DIR", secrets);
-    await signUp(HUB, [RAY]);
+    await signUp(HUB, ["Administrator"]); // what the hub calls its own administrator
+    people[`${HUB} ${RAY}`] = people[`${HUB} Administrator`]!;
     await signUp("acme", [RAY, "ann@acme.co"]);
     await signUp("lebo", [RAY]);
     await signUp("customer", [RAY]);

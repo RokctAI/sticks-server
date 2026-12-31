@@ -1,3 +1,6 @@
+import { pulsarNameFor } from "./asker.js";
+import { packStore } from "./tender-pack.js";
+import { wordsOfPerson } from "./tender-said.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -27,7 +30,7 @@ const ORIGIN = "http://127.0.0.1:5173";
 const ENGINE_SECRET = "engine-secret-for-tests-" + "tender-plan";
 const AUTH_SECRET = "auth-secret-for-tests-" + "tender-plan-0000-0000";
 const PUBLIC_KEY = Buffer.alloc(32, 7).toString("base64");
-const TOOLS = ["tenders_prefs", "tenders_plan", "tenders_submit", "tenders_submitted", "tenders_equity"];
+const TOOLS = ["tenders_prefs", "tenders_read", "tenders_checklist", "tenders_pack", "tenders_plan", "tenders_keep", "tenders_kept", "tenders_submit", "tenders_submitted", "tenders_equity"];
 
 type Task = { subject: string; due?: string; waits: string[] };
 type Business = { tenant: Tenant; stick: string; owner: string; accepted: Set<string>; projects: Record<string, Task[]> };
@@ -50,6 +53,8 @@ describe("a Stick's plan reaches the project of a tender its owner accepted", ()
       b.projects[key] = [{ subject: "Get tax clearance ready", waits: [] }];
       return { status: "accepted", project: { name: `PROJ-${p.slug}`, title: "Fix the road", deadline: "2027-01-28", tasks: [], source: p.slug } };
     }
+    if (cmd === "api.sticks.tenders.files") return b.accepted.has(key) ? { status: "ok", facts: { title: "Fix the road", number: "R 24" }, files: [] } : { status: "error", message: "Only an accepted tender has documents to read." };
+    if (cmd === "api.sticks.tenders.business") return { status: "ok", facts: { name: `${b.tenant.tenant} Ltd` }, papers: {} };
     if (cmd !== "api.sticks.tenders.plan") return {};
     if (!b.accepted.has(key)) return { status: "error", message: `Only an accepted ${p.kind ?? "tender"} has a project to plan.` };
     const have = b.projects[key]!;
@@ -197,6 +202,86 @@ describe("a Stick's plan reaches the project of a tender its owner accepted", ()
     expect(straight.status).toBe(401);
     expect(JSON.stringify(at.acme!.projects)).toBe(before);
     expect(at.globex!.projects).toEqual({});
+  });
+
+  it("the documents and the pack open for the business that accepted, for nobody else, and each keeps its own list (tender-tools.ts)", async () => {
+    const acme = at.acme!;
+    const globex = at.globex!;
+    expect(await call(acme, "tenders_read", { slug: "road-24" })).toMatchObject({ status: 200, result: { tender: { number: "R 24" }, files: [], nothing: expect.any(String) } });
+    for (const tool of ["tenders_read", "tenders_checklist", "tenders_pack"]) {
+      const args = { slug: "road-24", items: [{ need: "x", kind: "rule", file: "1", words: "x" }] };
+      expect((await call(globex, tool, args)).error, tool).toContain("Only an accepted tender");
+      expect((await call(acme, tool, args, "a-guess")).status, tool).toBe(401);
+      const path = `/internal/tenders/${tool.slice("tenders_".length)}`;
+      const straight = tool === "tenders_read" ? await handles.app.request(`${path}?slug=road-24`, { headers: { "x-sticks-stick": acme.stick } }) : await handles.app.request(path, { method: "POST", headers: { "content-type": "application/json", "x-sticks-stick": acme.stick }, body: JSON.stringify(args) });
+      expect(straight.status, tool).toBe(401);
+    }
+    expect((await call(acme, "tenders_pack", { slug: "road-24" })).error).toContain("no checklist yet");
+    // On a real database: one business's lines and facts are never another's.
+    const store = packStore(handles.sql);
+    const line = { need: "Tax clearance", must: true, kind: "paper" as const, file: "1", page: 3, words: "a valid tax clearance" };
+    await store.keep(acme.tenant.orgId, "tender", "road-24", [line], false);
+    await store.keep(acme.tenant.orgId, "tender", "road-24", [{ ...line, page: 4 }, { ...line, need: "CSD" }], false);
+    expect((await store.checklist(acme.tenant.orgId, "tender", "road-24")).map((i) => [i.need, i.page])).toEqual([["Tax clearance", 4], ["CSD", 3]]);
+    expect(await store.checklist(globex.tenant.orgId, "tender", "road-24")).toEqual([]);
+    expect(await store.say(acme.tenant.orgId, { csd_number: "MAAA0123456", cellphone: "082 1" })).toEqual({ csd_number: "MAAA0123456", cellphone: "082 1" });
+    expect(await store.say(acme.tenant.orgId, { cellphone: "" })).toEqual({ csd_number: "MAAA0123456" });
+    expect(await store.facts(globex.tenant.orgId)).toEqual({});
+    // References and people stand beside those facts; what is said again takes the place of the old list.
+    await store.sayWork(acme.tenant.orgId, { references: [{ client: "Vhembe District" }], people: [{ name: "Sipho" }] });
+    expect(await store.sayWork(acme.tenant.orgId, { people: [{ name: "Naledi" }] })).toEqual({ references: [{ client: "Vhembe District" }], people: [{ name: "Naledi" }] });
+    expect((await store.say(acme.tenant.orgId, { cellphone: "082 1" }))).toMatchObject({ csd_number: "MAAA0123456", cellphone: "082 1" });
+    expect(await store.work(acme.tenant.orgId)).toMatchObject({ people: [{ name: "Naledi" }] });
+    expect(await store.work(globex.tenant.orgId)).toEqual({});
+  });
+
+  it("the final Submit stays locked while the card leaves out what the bid's last pack still misses (tender-open.ts)", async () => {
+    const acme = at.acme!;
+    const globex = at.globex!;
+    const submit = async (b: Business, more: Record<string, unknown>) => {
+      const res = await handles.app.request("/internal/tenders/submit", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-sticks-stick": b.stick, authorization: `Bearer ${ENGINE_SECRET}` },
+        body: JSON.stringify({ portal_url: "https://www.etenders.gov.za/bid/final", tender: "R 24", closes: "2027-01-28", files: ["pack.pdf"], ...more }),
+      });
+      return { status: res.status, body: (await res.json()) as { error?: string; status?: string } };
+    };
+    // A table from before the open lines were kept: the column comes by itself, and such a bid goes as before.
+    await handles.sql(`ALTER TABLE sticks_tender_packs DROP COLUMN IF EXISTS open`);
+    const store = packStore(handles.sql);
+    expect(await store.openOf(acme.tenant.orgId, "road-24")).toBeNull();
+    expect((await submit(acme, {})).status).toBe(200);
+    await store.leaveOpen(acme.tenant.orgId, "tender", "road-24", ["B-BBEE certificate: missing"]);
+    expect(await submit(acme, { slug: "road-24" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("B-BBEE certificate: missing") } });
+    expect((await submit(acme, {})).body.error).toContain("Say which bid this is");
+    expect((await submit(acme, { slug: "road-24", still_open: ["B-BBEE certificate: missing"] })).body.status).toBe("approved");
+    // Put right, and nothing has to be said; a funder's form has no pack; another business hears nothing of it.
+    expect((await submit(acme, { portal_url: "https://www.nefcorp.co.za/apply" })).status).toBe(200);
+    await store.leaveOpen(acme.tenant.orgId, "tender", "road-24", []);
+    expect((await submit(acme, { slug: "road-24" })).status).toBe(200);
+    expect(await store.openOf(globex.tenant.orgId, "road-24")).toBeNull();
+    expect((await submit(globex, {})).status).toBe(200);
+  });
+
+  it("what the owner wrote counts for the forms; what anybody else, the Stick or another business wrote doesn't (tender-said.ts)", async () => {
+    const acme = at.acme!;
+    const heard = (b: Business, by?: string) => wordsOfPerson({ query: handles.sql, prisma, asSystem: (fn) => runAsSystem("test", fn) }, b.stick, by);
+    // Far above the engine's own numbers: it may write to the same chat at that very moment, and a number goes to one message.
+    let seq = 10_000;
+    const say = (b: Business, text: string, author: string | null, role = "user") =>
+      runAsSystem("test", async () => {
+        const thread = (await prisma.thread.findFirst({ where: { botId: b.stick } }))!;
+        await prisma.message.create({ data: { threadId: thread.id, seq: (seq += 1), role, blocks: [{ kind: "text", text }], ...(author ? { authorUserId: author } : {}) } });
+      });
+    await say(acme, "Our cell is 082 555 0101", acme.owner);
+    await say(acme, "Our cell is 082 555 0199", null, "bot");
+    await say(acme, "An automatic line", null);
+    await say(at.globex!, "Our cell is 083 000 0000", at.globex!.owner);
+    await say(acme, "I am from another business", at.globex!.owner);
+    expect(await heard(acme)).toEqual(["Our cell is 082 555 0101"]);
+    expect(await heard(acme, (await pulsarNameFor(handles.sql, acme.stick, acme.owner))!)).toEqual(["Our cell is 082 555 0101"]);
+    expect(await heard(acme, "clerk")).toEqual([]);
+    expect(await heard(at.globex!)).toEqual(["Our cell is 083 000 0000"]);
   });
 
   it("a business whose plan has no tenders is not offered the tools, and a call is refused", async () => {

@@ -26,7 +26,7 @@ export const MAILBOX = "mailbox";
 /** Any of these is a mailbox, in the order the card offers them. */
 export const MAIL_APPS: readonly string[] = ["gmail", "m365", "email"];
 /** The apps a person can sign in to from the Sticks app, so the only ones a card can offer. */
-export const SIGN_IN: readonly string[] = [...MAIL_APPS, "google_calendar", "google_drive", "quickbooks", "xero", "sage", "github"];
+export const SIGN_IN: readonly string[] = [...MAIL_APPS, "google_calendar", "google_drive", "linkedin", "quickbooks", "xero", "sage", "github"];
 export const CONNECT_TASK = "An app isn't connected (posted without a model turn)";
 export const GO_ON = { id: "go_on", label: "Go on without it" } as const;
 export const NOT_NOW = { id: "not_now", label: "Not now" } as const;

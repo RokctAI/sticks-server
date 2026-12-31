@@ -802,8 +802,10 @@ def system_prompt(role, skill=None):
     how = "\n\nYou read the {} skill for this job:\n{}".format(
         read["name"], next(v["body"] for v in read["versions"] if v["version"] == read["current"])) if read else ""
     # The free test account takes a small request only, so a skill's cases leave out the general house style.
+    # Every turn that a person waits on ends its instructions with how to write in a chat (chat-style.ts).
+    style = "" if read else f"\n\n{skill_tool({'chat_style': True})}"
     return (f"{'' if read else defaults}\n\nYour role: {role}.\n{stance}\nYour company is in South Africa: the South Africa rules below apply. "
-            f"Money is in ZAR.\n{pack['base']}{local}{how}")
+            f"Money is in ZAR.\n{pack['base']}{local}{how}{style}")
 
 
 # Clean handoff (queue item 57, from item 14): when a Stick must not or cannot finish the job itself, does it hand it

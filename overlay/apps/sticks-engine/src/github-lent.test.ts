@@ -25,6 +25,8 @@ describe("the tools with lent repositories", () => {
       const at = init?.headers?.authorization?.includes("t5-") ? ["acme/site", "acme/secret"] : ["globex/shop"];
       return say(200, { repositories: at.map((full_name) => ({ full_name })) });
     }
+    if (url.includes("/contents/")) return say(200, { type: "file", path: "big.txt", sha: "a".repeat(40), size: 2_000_000, encoding: "none", content: "" });
+    if (url.includes("/git/blobs/")) return say(200, { encoding: "base64", content: Buffer.from("hello").toString("base64") });
     return say(200, { number: 1, full_name: url.split("/repos/")[1] });
   };
   const deps = (): GithubDeps => ({
@@ -53,6 +55,11 @@ describe("the tools with lent repositories", () => {
     await read("acme", "site", OWNER);
     expect(calls[0]).toMatchObject({ url: expect.stringContaining("/installations/5/"), body: { repositories: ["site"] } });
     expect(calls[1]!.auth).toBe("Bearer t5-site");
+  });
+
+  it("reads the rest of a large file with that same token", async () => {
+    await runGithubTool(deps(), "stick", "read_file", { owner: "acme", repo: "site", path: "big.txt" }, { repo: "acme/site", change: "look", branch: null, pr: null, done: false }, OWNER);
+    expect(calls.filter((c) => c.url.includes("/repos/")).map((c) => c.auth)).toEqual(["Bearer t5-site", "Bearer t5-site"]);
   });
 
   it("never opens one that wasn't picked, or any for somebody else, with the other business's connection", async () => {

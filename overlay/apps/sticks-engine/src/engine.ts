@@ -22,7 +22,7 @@ import { affidavitFileName, affidavitPdf, BBBEE_PATH, BBBEE_SKILL, BbbeeError, t
 import { PlatformSkills, SkillVersionError } from "./platform-skills.js";
 import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
-import { lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
+import { FUNDER_SITES, lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
 import { createRuntimeModels } from "../../../packages/adapters/src/runtime/pi/pi-runtime-models.ts";
 import { judgeWebCall, noteShown, ShownThings } from "./web-steps.js";
 import { sticksWebSteps } from "../../../packages/adapters/src/runs/tools/web-step-gate.ts";
@@ -87,13 +87,13 @@ import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./accoun
 import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, ownsPlatform, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { ADOPT_EVERY_MS, adoptOurPhoneLines } from "./phone-host.js";
-import { PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
+import { isPlatformCaller, PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
-import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, outsideJob, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { lentGithub, platformIsAbove, type Lent as LentGithub } from "./github-lent.js";
 import { connectLink, disconnectOwner, ownRepos, githubOwners, ownersLink } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
@@ -102,6 +102,7 @@ import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pl
 import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
 import { CodeJobs, type Repo } from "./code-jobs.js";
+import { type PictureDeps, pictureInChat, readChatPicture } from "./chat-picture.js";
 import { answerConnectCard, askedHigher, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
@@ -114,6 +115,7 @@ import { sticksAskWords } from "../../../packages/adapters/src/approvals/approva
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { sticksDraftChecks, sticksQuietFollowUps, sticksReplyWords } from "../../../packages/adapters/src/runtime/pi/sticks-draft.ts";
+import { sticksWebFiles } from "../../../packages/adapters/src/web/sticks-web-file.ts";
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
@@ -125,6 +127,8 @@ import { figuresOf } from "./figure-sources.js";
 import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
 import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
+import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
+import { chatStyleNote } from "./chat-style.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
@@ -145,6 +149,7 @@ import {
   voteOnExample,
   type ExampleDeps,
 } from "./run-examples.js";
+import { COUPON_LOOK_BACK, couponNoteForRun } from "./coupon-card.js";
 import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
 import { storedMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
 import { sticksStepLooks } from "../../../packages/adapters/src/runs/tools/run-tools.ts";
@@ -168,7 +173,7 @@ import { hostAnswer, LessonHelp, TRY_AGAIN_EVERY_MS } from "./lesson-help.js";
 import { LESSON_RUNS_TABLE_SQL, lessonRun, LessonRunError, parseScript, saveLessonRun, scriptForStick } from "./lesson-runs.js";
 import { endOnboardingSession, markSessionFinished, prismaChatReader, sessionByStick, startOnboardingSession, sweepFinishedSessions, type OnboardingSummary } from "./onboarding-sessions.js";
 import { ensureOnboardingStick, ONBOARDING_SPAWN_KEY, removeOnboardingStick } from "./onboarding-stick.js";
-import { isGuestSession, isHubAdminSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
+import { askedName, isGuestSession, isHubAdminSession, openPulsarSession, sessionTokenFrom } from "./pulsar-session.js";
 import { tzOffsetFromEnv } from "./tz-offset.js";
 import { checkBuilderKey, providerKeysInEnv } from "./gateway.js";
 import { noteAccessor } from "./access-log.js";
@@ -186,6 +191,11 @@ import {
   maySee, ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
 import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass, seniorChiefOfOwner } from "./new-business-news.js";
+import {
+  ANSWER_CHIEF_PATH, ANSWER_CHIEF_TOOL, ANSWER_SENIOR_PATH, ANSWER_SENIOR_TOOL, answerChief, answerSenior, ASK_CHIEF_PATH, ASK_CHIEF_TOOL, askChiefOf, CHIEF_ASK_PATH, CHIEF_HEARD_PATH, type ChiefTalkDeps,
+  hasSenior, readChiefAsk, readChiefHeard, tellSenior, wakeChief,
+} from "./chief-talk.js";
+import { TeamNotes } from "./team-note.js";
 import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
@@ -199,6 +209,12 @@ import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { CLAUDE_CODE_TOOL, CLAUDE_CODE_TOOL_PATH, ClaudeTeam, claudeTeamOn, PASS_EVERY_MS as CLAUDE_TEAM_EVERY_MS } from "./claude-team.js";
 import { hubTeamSpace, hubTeamSpaceFor } from "./hub-team.js";
 import { tenderAskStore } from "./tender-ask-store.js";
+import { tenderReader } from "./tender-files.js";
+import { staysLocked } from "./tender-open.js";
+import { packStore } from "./tender-pack.js";
+import { remindOfTenders } from "./tender-reminders.js";
+import { wordsOfPerson } from "./tender-said.js";
+import { tenderTools } from "./tender-tools.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
@@ -920,6 +936,16 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     somebodyAsked: async (botId, runId) => (await askerFor(botId, runId, false))?.covers(CREDITS_LOOK_TOOL) === true,
   });
   sticksRunNotes.push(creditsLook.note);
+  // Every Stick writes as people do on WhatsApp (chat-style.ts, Ray 2026-12-29), on each turn that a person waits on.
+  sticksRunNotes.push((r) =>
+    chatStyleNote(
+      {
+        instructions: async (stick) => ((await sql(`SELECT instructions FROM bots WHERE id = $1`, [stick])) as Array<{ instructions: string | null }>)[0]?.instructions,
+        conversational: isConversationalRun,
+      },
+      r,
+    ),
+  );
   handles.app.get(CREDITS_LOOK_PATH, async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -3103,6 +3129,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
         const portal = portalOf(String(body.portal_url ?? ""), portalHosts(env));
         if (!portal) return c.json({ error: "portal_url must be the tender portal's page" }, 400);
+        // What the last pack still missed has to stand on the card that the owner approved (tender-open.ts).
+        if (!FUNDER_SITES.includes(portal)) {
+          const slug = typeof body.slug === "string" ? body.slug.trim().slice(0, 200) : "";
+          const org = ((await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as { org?: string }[])[0]?.org;
+          const locked = org ? staysLocked(await packStore(sql).openOf(org, slug), body.still_open, Boolean(slug)) : undefined;
+          if (locked) return c.json({ error: locked }, 409);
+        }
         const until = tenderLock.unlock(stick, portal);
         return c.json({ status: "approved", portal, until: new Date(until).toISOString(), note: "Click Submit once now, then save the portal's reference number." });
       });
@@ -3132,6 +3165,38 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
         await sendToHelper(socket, { op: "writeBytes", stickId: stick, path, base64: Buffer.from(bytes).toString("base64") });
       };
+      // The documents, the checklist and the pack of an accepted tender (tender-tools.ts): the engine answers these itself.
+      const tenderWork = tenderTools({
+        reader: tenderReader({ helper: helperFromEnv(env) }),
+        store: packStore(sql),
+        heard: (call) => wordsOfPerson({ query: sql, prisma: handles.prisma, asSystem: (fn) => runAsSystem("tender pack: what the owner wrote", fn) }, call.stick, call.requestedBy),
+        put: putOnComputer,
+        today: () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Johannesburg" }).format(new Date()),
+        pulsar: async (call, cmd, payload) => {
+          const token = (await stickToken(sql, call.stick, secret)) ?? readSecret(`pulsar_token_${call.stick}`, dir);
+          const res = await fetchForSite(await pulsarSiteForStick(sql, call.stick))(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json", ...requesterHeaders(secret, call.stick, call.requestedBy) },
+            body: JSON.stringify({ cmd, payload }),
+          });
+          const out = (await res.json().catch(() => ({}))) as { message?: unknown };
+          return res.ok ? out.message : { status: "error", message: res.status === 403 ? "Only who runs the business may ask this." : "Pulsar did not answer. Try again in a minute." };
+        },
+      });
+      for (const op of ["read", "checklist", "pack"] as const) handles.app.on(op === "read" ? "GET" : "POST", `/internal/tenders/${op}`, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const plan = await readSitePlan(sql, site ?? "");
+        if (!pluginAllowed(plan, TENDERS_PLUGIN_NAME)) return c.json({ error: NOT_IN_PLAN }, 403);
+        const org = ((await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as { org?: string }[])[0]?.org;
+        if (!org) return c.json({ error: "unknown Stick" }, 403);
+        const args = op === "read" ? Object.fromEntries(new URL(c.req.url).searchParams) : ((await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+        const { status, body } = await tenderWork[op]({ stick, org, job: { tenant: site ?? `stick:${stick}`, plan: plan.features.operator || plan.features.assign_people ? "team" : "standard" }, requestedBy: c.req.header("x-sticks-requested-by") }, args);
+        return c.json(body, status);
+      });
       const gatewayRoutes = [
         ["/internal/email/:op", emailGatewayRequest, EMAIL_PLUGIN_NAME],
         ["/internal/tenders/:op", tendersGatewayRequest, TENDERS_PLUGIN_NAME],
@@ -3257,6 +3322,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             .catch((error) => logger.error("opening earlier tender projects failed", error))
             .then(() => giveBriefings(tenderDeps))
             .catch((error) => logger.error("giving tender briefings to their owners failed", error))
+            .then(() => remindOfTenders(tenderDeps))
+            .catch((error) => logger.error("reminding of tenders that close and papers that run out failed", error))
             .then(() => readBriefings(tenderDeps))
             .catch((error) => logger.error("reading recorded briefings failed", error))
             .then(() => planAccepted(tenderDeps))
@@ -3276,6 +3343,15 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       {
         const offerSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks project offers", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+        const tellTenders = async (botId: string, cmd: string, payload: Record<string, unknown>, owner?: string) => {
+          const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
+          const res = await fetchForSite(await pulsarSiteForStick(sql, botId))(`${pulsarUrl}${GATEWAY_PATH}`, {
+            method: "POST",
+            headers: { authorization: `token ${token}`, "content-type": "application/json", ...requesterHeaders(secret, botId, owner) },
+            body: JSON.stringify({ cmd, payload }),
+          });
+          if (!res.ok) throw new Error(`Pulsar answered ${res.status}`);
+        };
         const offerDeps: ProjectOfferDeps = {
           query: sql,
           chiefs: () => businessChiefs(sql),
@@ -3284,14 +3360,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             if (!target) return { ok: false, reason: "no_pulsar" };
             return pulsarCall(target, path, secret, body);
           },
-          bidSent: async (botId, kind, slug) => {
-            const token = (await stickToken(sql, botId, secret)) ?? readSecret(`pulsar_token_${botId}`, dir);
-            const res = await fetchForSite(await pulsarSiteForStick(sql, botId))(`${pulsarUrl}${GATEWAY_PATH}`, {
-              method: "POST",
-              headers: { authorization: `token ${token}`, "content-type": "application/json" },
-              body: JSON.stringify({ cmd: "api.sticks.tenders.submitted", payload: { kind, slug, how: "owner" } }),
-            });
-            if (!res.ok) throw new Error(`Pulsar answered ${res.status}`);
+          bidSent: (botId, kind, slug) => tellTenders(botId, "api.sticks.tenders.submitted", { kind, slug, how: "owner" }),
+          bidResult: async (botId, kind, slug, result, userId) => {
+            const who = await pulsarNameFor(sql, botId, userId);
+            if (who) await tellTenders(botId, "api.sticks.tenders.result", { kind, slug, result, tapped: 1 }, who);
           },
           ownerName: (org, userId) => ownerName(sql, org, userId),
           postCard: (lead, blocks, task) => offerSys(() => store.postBlocks(lead, blocks, task)),
@@ -3609,6 +3681,23 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const who = await ownAsk(r.botId, r.runId, false);
           return who && !who.routine && (await bringOverAsk.look(r.botId, who.name)) ? BRING_OVER_NOTE : undefined;
         });
+        // The coupon form that a Stick of Sticks Platforms fills in when the platform's administrator asks for one (coupon-card.ts).
+        sticksRunNotes.push((r) =>
+          couponNoteForRun(
+            {
+              query: sql,
+              asker: async (stick, runId) => {
+                const who = await ownAsk(stick, runId, false);
+                return who && !who.routine ? who.userId : undefined;
+              },
+              typed: async (threadId, stick, userId) =>
+                (await connectSys(() =>
+                  handles.prisma.message.findMany({ where: { threadId, thread: { botId: stick }, role: "user", authorUserId: userId }, orderBy: { seq: "desc" }, take: COUPON_LOOK_BACK, select: { blocks: true } }),
+                )).map((m) => blocksText(m.blocks)),
+            },
+            r,
+          ),
+        );
         // connect_app (patch 0105). The Stick, the chat and the run come from the run itself.
         handles.app.post("/internal/connect-card", async (c) => {
           if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -3653,6 +3742,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
             if (!tenant) return c.json({ error: "unknown site" }, 404);
             await duties.ensure();
+            if (typeof body.user === "string") body.user = askedName(body.user, tenant.platform);
             const said = await answer(tenant.orgId, body);
             return said ? c.json(said) : c.json({ error: "not a call this can read" }, 400);
           });
@@ -3695,6 +3785,44 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
+        // The senior chief of staff and the chiefs of the same owner's businesses (chief-talk.ts, patch 0154).
+        const chiefCalls = {
+          [CHIEF_ASK_PATH]: (org: string, body: Record<string, unknown>) => {
+            const asked = readChiefAsk(body);
+            return asked && wakeChief(roomDeps, org, asked);
+          },
+          [CHIEF_HEARD_PATH]: (org: string, body: Record<string, unknown>) => {
+            const heard = readChiefHeard(body);
+            return heard && tellSenior(roomDeps, org, heard);
+          },
+        };
+        fromPulsar(CHIEF_ASK_PATH, chiefCalls[CHIEF_ASK_PATH]);
+        fromPulsar(CHIEF_HEARD_PATH, chiefCalls[CHIEF_HEARD_PATH]);
+        const chiefDeps: ChiefTalkDeps = {
+          ...briefDeps,
+          passOn: async (path, body) => {
+            const site = typeof body.site === "string" ? body.site : "";
+            const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+            if (!tenant) return undefined;
+            await duties.ensure();
+            const user = typeof body.user === "string" ? askedName(body.user, tenant.platform) : body.user; // as fromPulsar does
+            return (await chiefCalls[path](tenant.orgId, { ...body, user }))?.status;
+          },
+        };
+        fromStick(ASK_CHIEF_PATH, (stick, asked, body) => askChiefOf(chiefDeps, stick, asked, body));
+        fromStick(ANSWER_SENIOR_PATH, (stick, asked, body) => answerSenior(chiefDeps, stick, asked, body));
+        fromStick(ANSWER_CHIEF_PATH, (stick, asked, body) => answerChief(chiefDeps, stick, asked, body));
+        // Who is on a Stick's team, at every turn, and for the senior chief of staff which companies it reaches (team-note.ts).
+        const teamNotes = new TeamNotes({
+          query: sql,
+          companies: async (stick, userId) => {
+            const who = await nameFor(stick, userId);
+            const call = who ? await stickGateway(stick, who) : undefined;
+            const got = (await call?.("api.chiefs.companies", {})) as { companies?: Array<{ company?: unknown }> } | undefined;
+            return Array.isArray(got?.companies) ? got.companies.map((c) => String(c.company ?? "")).filter(Boolean) : undefined;
+          },
+        });
+        sticksRunNotes.push(teamNotes.note);
         // When the owner who asks is free, over all their businesses (owner-time.ts, patch 0132, queue item 782).
         const freeDeps = { isChief: briefDeps.isChief, gateway: stickGateway, facts: async (s: string) => timeFacts(sql, s, await clock(s)) };
         fromStick(OWNER_TIME_PATH, (stick, asked, body) => ownerFreeTime(freeDeps, stick, asked, body));
@@ -4045,7 +4173,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (!call) return c.json({ error: "This Stick has no Pulsar account yet" }, 503);
         try {
           const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-          return c.json(await runPluginTool(hit.tool.name, body, call, openFileFor(stick, site, plan)));
+          const at = { thread: c.req.header("x-sticks-thread") ?? "", run: c.req.header("x-sticks-run") ?? "" };
+          return c.json(await runPluginTool(hit.tool.name, body, call, { openFile: openFileFor(stick, site, plan), picture: async (id) => readChatPicture(pictures, { stick, threads: await chatsOf(at), id }) }));
         } catch (error) {
           if (error instanceof PluginToolError) return c.json({ error: error.message }, error.status);
           throw error;
@@ -4203,6 +4332,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
     return at;
   };
+  /** The chat a step is done in, and for a helper the chat of the Stick that sent it: where its pictures stand. */
+  const chatsOf = async (at: { thread: string; run: string }) => [at.thread, (await stickChatOf(at.run, at.thread)).thread];
+  const pictures: PictureDeps = { prisma: handles.prisma, artifacts: handles.artifacts, asSystem: (fn) => runAsSystem("a picture in a Stick's chat", fn) };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
   // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
   const readFor =
@@ -4214,6 +4346,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           (await handles.prisma.botEmailMessage.findMany({ where: { id: { in: ids }, botId: asked.stick }, select: { subject: true, fromAddress: true } })).map((m) => ({ subject: m.subject, from: m.fromAddress })),
         );
       }
+      // A picture that would go out with the step: only one that stands in this chat.
+      if (tool === "chat_picture") return pictureInChat(pictures, { stick: asked.stick, threads: await chatsOf(asked), id: args.id });
       const secret = engineSecretFrom(dir);
       if (!secret) return undefined;
       const r = stickToolRequest(tool, args, { stickId: asked.stick, threadId: asked.thread }, await approvedPlugins(sql));
@@ -4234,6 +4368,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return res.ok ? await res.json() : undefined;
     };
   sticksAskWords.write = (asked) => askWords(asked, readFor(asked));
+  // A file that nobody sent, on a web page (patch 0155) or in a repository, is opened like one from an email: in the
+  // sandbox, in its business's turn, and not kept (open-file.ts).
+  const openFoundFile = async (stick: string, file: AttachedFile) => {
+    const site = await pulsarSiteForStick(sql, stick);
+    const { features } = await readSitePlan(sql, site ?? "");
+    return openAttachedFile(file, {
+      stick,
+      job: { tenant: site ?? `stick:${stick}`, plan: features.operator || features.assign_people ? "team" : "standard" },
+      helper: helperFromEnv(env),
+    });
+  };
+  sticksWebFiles.open = (stick, file) => openFoundFile(stick, { ...file, from: "web" });
   handles.app.post("/internal/stick-tools/call", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -4375,7 +4521,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // A hung GitHub connection must not hold a Stick's run forever.
   const githubFetch: GithubFetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
   const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
-  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, installHint: githubConfig ? "Call connect_app with \"github\": its card has the button that connects it." : "",
+  const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, openFile: openFoundFile, installHint: githubConfig ? "Call connect_app with \"github\": its card has the button that connects it." : "",
     lent: async (stick, userId) => lentFor(stick, await pulsarNameFor(sql, stick, userId)) };
   // A Stick asks before it works on a business's code (code-jobs.ts, patch 0126).
   {
@@ -4663,6 +4809,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (extra.includes("gmail_search") && extra.includes("email_search")) extra.push("track_email");
     // Only the hub's dev lead and security reviewer, and only while somebody connected Claude Code (claude-team.ts).
     if (!claudeTeam || !valid || !(await claudeTeam.offered(stick).catch(() => false))) extra.push(CLAUDE_CODE_TOOL);
+    // GitHub's tools work only in a code job that a person started: before that they would only refuse (code-jobs.ts).
+    const job = valid && codeJobs ? await codeJobs.now(stick).catch(() => undefined) : undefined;
+    if (job) extra.push(...outsideJob(job));
+    // Only the senior chief of staff writes to the owner's companies, and only their chiefs of staff answer it (chief-talk.ts).
+    if (!valid || !(await isSeniorChief(sql, stick).catch(() => false))) extra.push(ASK_CHIEF_TOOL, ANSWER_CHIEF_TOOL);
+    const platformOwners = async (s: string, userId: string) => isPlatformOwner((await nameFor(s, userId)) ?? "", env) || (await isPlatformCaller(sql, userId));
+    if (!valid || !(await hasSenior(sql, stick, platformOwners).catch(() => false))) extra.push(ANSWER_SENIOR_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).

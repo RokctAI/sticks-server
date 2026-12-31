@@ -1,0 +1,168 @@
+From 6c375c6d4205f31925b7fdfb381d4063631c3d88 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Mon, 28 Dec 2026 10:31:05 +0000
+Subject: [PATCH] Sticks: a post on LinkedIn asks a person each time, with its
+ picture
+
+A Stick can post on a person's own LinkedIn profile (Ray 2026-12-28). It goes up in their name for everybody to read, and
+LinkedIn forbids automatic posts, so a person says yes to each one, in every approval mode, and the card never offers
+"Always allow". The words stand on the card as a draft that the person can change, which LinkedIn's API terms ask for. The
+question can carry the picture that goes along, so an app draws it. The engine gets the stored files, to hand that picture
+over. Built by Claude Duet.
+---
+ apps/api/src/app.ts                           |  4 +++
+ .../adapters/src/approvals/approval-ask.ts    | 23 ++++++++++++++--
+ .../contracts/src/threads/message-blocks.ts   |  2 ++
+ packages/core/src/runs/action-approval.ts     |  2 ++
+ .../src/runs/linkedin-post-approval.test.ts   | 26 +++++++++++++++++++
+ 5 files changed, 55 insertions(+), 2 deletions(-)
+ create mode 100644 packages/core/src/runs/linkedin-post-approval.test.ts
+
+diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
+index cdbc8c4..65af0fb 100644
+--- a/apps/api/src/app.ts
++++ b/apps/api/src/app.ts
+@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
+ import type {
+   AgentContextStrategy,
+   AgentRuntime,
++  ArtifactStore,
+   BillingProvider,
+   BrowserProvider,
+   ConnectorProvider,
+@@ -178,6 +179,8 @@ export interface AppHandles extends AppLifecycle {
+   deleteOrganization: (userId: string, organizationId: string) => Promise<void>;
+   app: Hono;
+   prisma: PrismaClient;
++  /** Sticks (patch 0151): the stored files, so the engine can hand a chat's picture to the app that posts it. */
++  artifacts: ArtifactStore;
+   jobs: JobPublisher;
+   sandbox: SandboxProvider;
+   composio?: ComposioProvider;
+@@ -854,6 +857,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+   let stopped: Promise<void> | undefined;
+   return {
+     memoryProviders,
++    artifacts,
+     deleteOrganization: (userId, organizationId) =>
+       runAsSystem("sticks: a business left", () =>
+         deleteOrganization(organizationDeletionDeps, userId, organizationId),
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index 1545a1c..8ffbeae 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -80,11 +80,13 @@ export type ApprovalCardOptions = {
+ /**
+  * Sticks: the mailbox an email send goes from, named on the ask (Ray 2026-12-07), so the Sticks app's Email card
+  * says "Sent from your Gmail" or "Sent from your Email". Gmail = the Gmail plugin's gmail_send; Email = the core
+- * email connector (api.connectors.email, our email_send plugin tool). Other tools get no app.
++ * email connector (api.connectors.email, our email_send plugin tool). A post on LinkedIn names LinkedIn (patch 0151).
++ * Other tools get no app.
+  */
+ export function sticksMailboxApp(toolName: string): string | undefined {
+   if (toolName === "email_send") return "Email";
+   if (toolName === "gmail_send") return "Gmail";
++  if (toolName === "linkedin_post") return "LinkedIn";
+   return undefined;
+ }
+ 
+@@ -124,6 +126,11 @@ export const sticksAskWords: {
+         yes: boolean;
+         rule?: { change: string; kind: string; value: string };
+         labels?: { allow: string; deny: string };
++        picture?: { artifactId: string; name: string };
++        /** False: no answer is marked, and no phone's widget offers a yes beside the first lines alone. */
++        recommend?: false;
++        /** The argument that holds the words of a public post, where the person may change them on the card. */
++        post?: string;
+       }
+     | undefined
+   >;
+@@ -153,13 +160,25 @@ export async function sticksPlainAsk(
+     .catch(() => undefined);
+   const { detail: _detail, detailFormat: _format, ...rest } = block;
+   const actions = block.actions ?? [];
++  // A post's words stand in the draft, for the person to change. Words that hold a secret are only shown, with it left out.
++  const words = plain?.post ? String(asked.args[plain.post] ?? "") : "";
++  const draft =
++    words && redactSecrets(words, secrets) === words
++      ? OutgoingDraft.safeParse({ source: block.app ?? asked.tool, values: { kind: "post", body: words }, keys: { body: plain!.post! } }).data
++      : undefined;
++  const under = words && !draft ? `\n\n${redactSecrets(words, secrets)}` : "";
+   return {
+     block: {
+       ...rest,
+-      text: plain ? redactSecrets(plain.text, secrets) : [block.text, detail].filter(Boolean).join("\n\n"),
++      text: plain ? `${redactSecrets(plain.text, secrets)}${under}` : [block.text, detail].filter(Boolean).join("\n\n"),
+       ...(plain?.about ? { about: redactSecrets(plain.about, secrets) } : {}),
+       ...(plain?.rule ? { rule: plain.rule } : {}),
+       ...(plain?.yes === false ? { noYes: true as const } : {}),
++      ...(plain?.recommend === false ? { recommend: false as const } : {}),
++      ...(plain?.picture
++        ? { picture: { ...plain.picture, name: redactSecrets(plain.picture.name, secrets) } }
++        : {}),
++      ...(draft ? { outgoingDraft: draft } : {}),
+       actions:
+         plain?.yes === false
+           ? actions.filter((a) => a.id === "deny").map((a) => ({ ...a, label: "OK, leave it" }))
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index ca2cc0d..4689dbf 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -175,6 +175,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     rule: z
+       .object({ change: z.string().max(20), kind: z.string().max(40), value: z.string().max(2_048) })
+       .optional(),
++    /** Sticks (patch 0151): the picture that goes out with this step, already in the chat, so an app can draw it. */
++    picture: z.object({ artifactId: Id, name: z.string().max(200) }).optional(),
+     /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
+     displayOnly: z.literal(true).optional(),
+     /** Sticks: when it was answered, so the answer stands there in the chat on every phone (Ray 2026-12-26). */
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 8a88ddf..83aba91 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -149,6 +149,8 @@ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set([
+   "business_plan_save",
+   // Sticks (patch 0125): a merge can put code live, so a person says yes to each one.
+   "github_merge_pull_request",
++  // Sticks (patch 0151): a post in a person's own name, for everybody to read: a yes to each one, never a rule.
++  "linkedin_post",
+ ]);
+ // Sticks (patch 0093): switch_on_automation raises no card. The app doesn't draw the words under a card's question, and a
+ // phone's widget shows only its first lines, so the owner says yes in the app's own page, beside the whole words. The
+diff --git a/packages/core/src/runs/linkedin-post-approval.test.ts b/packages/core/src/runs/linkedin-post-approval.test.ts
+new file mode 100644
+index 0000000..630cd79
+--- /dev/null
++++ b/packages/core/src/runs/linkedin-post-approval.test.ts
+@@ -0,0 +1,26 @@
++// Sticks (patch 0151): a post goes up in a person's own name for everybody to read, so they say yes to each one.
++import { describe, expect, it } from "vitest";
++import { planActionGate, toolAllowsStandingApproval, toolAsksInEveryMode } from "./action-approval.js";
++
++describe("posting on a person's LinkedIn profile", () => {
++  const name = "linkedin_post";
++
++  it("asks in every mode, also after an Always allow", () => {
++    for (const mode of ["ask", "auto", "never"] as const) {
++      expect(
++        planActionGate({
++          resolved: { decision: "allow", source: "always_allow", matchingRules: [] } as never,
++          mode,
++          everyMode: toolAsksInEveryMode(name),
++          consequential: true,
++          checkerConfigured: true,
++        }),
++        mode,
++      ).toBe("ask");
++    }
++  });
++
++  it("never offers Always allow", () => {
++    expect(toolAllowsStandingApproval(name)).toBe(false);
++  });
++});
+-- 
+2.43.0
+

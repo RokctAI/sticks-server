@@ -13,6 +13,7 @@ describe("what a Stick asked to connect", () => {
     expect(needOf("Microsoft 365")).toBe("m365");
     expect(needOf("Outlook")).toBe("m365");
     expect(needOf("GitHub")).toBe("github");
+    expect(needOf("LinkedIn")).toBe("linkedin");
     for (const said of ["", "  ", 7, undefined, "Pagesnap", "slack"]) expect(needOf(said), String(said)).toBeUndefined();
   });
 });
@@ -33,6 +34,9 @@ describe("whether something is missing", () => {
     expect(canConnect({ ...nothing, gmail: { connected: false, ready: false } }, "mailbox")).toEqual(["email"]);
     expect(canConnect({ ...nothing, gmail: { connected: false, paused: true } }, "mailbox")).toEqual(["email"]);
     expect(missingNeeds(nothing)).toEqual(["mailbox", "sage"]);
+    // LinkedIn stays away until this server has its key there (Ray 2026-12-28).
+    for (const linkedin of [off, { connected: false, ready: false }]) expect(missingNeeds({ ...nothing, linkedin })).toEqual(["mailbox", "sage"]);
+    expect(missingNeeds({ ...nothing, linkedin: { connected: false, ready: true } })).toEqual(["mailbox", "linkedin", "sage"]);
     expect(missingNeeds({ ...nothing, xero: { connected: false, ready: true } })).toEqual(["mailbox", "xero", "sage"]);
   });
 });

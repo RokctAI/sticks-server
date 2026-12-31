@@ -9,6 +9,18 @@ on:
       website_talks:
         description: "Instead: visitors talk to the websites' chat (tests/test_website_chat_talks.py). all, or a comma list such as cortex,polaris:borrow"
         required: false
+      tender_pack:
+        description: "Instead: a Stick takes a made-up tender from Accept to its pack (tests/test_tender_pack_talks.py). Any word"
+        required: false
+      coupon_form:
+        description: "Instead: a Stick fills the coupon form in (tests/test_coupon_form_talks.py). Any word"
+        required: false
+      task_card:
+        description: "Instead: a Stick gives its owner a task card, never a schedule or a ticket (tests/test_task_card_talks.py). Any word"
+        required: false
+      chat_style:
+        description: "Instead: how long a Stick's chat answers are, and that they keep their facts (tests/test_chat_style_talks.py). all, or a comma list such as warning,list; without: leaves the style out"
+        required: false
 
 permissions:
   contents: read
@@ -25,12 +37,19 @@ jobs:
           python-version: "3.12"
       # The talks run the engine's own website-chat.ts.
       - uses: actions/setup-node@v5
-        if: inputs.website_talks != ''
+        if: inputs.website_talks != '' || inputs.tender_pack != '' || inputs.chat_style != ''
         with:
           node-version: "24.24"
+      - if: inputs.tender_pack != ''
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends poppler-utils
       - name: Run the live check
         env:
           WEBSITE_TALKS: ${{ inputs.website_talks }}
+          TENDER_PACK: ${{ inputs.tender_pack }}
+          TENDER_PACK_OUT: tender-pack
+          COUPON_FORM: ${{ inputs.coupon_form }}
+          TASK_CARD: ${{ inputs.task_card }}
+          CHAT_STYLE: ${{ inputs.chat_style }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -43,4 +62,27 @@ jobs:
             { echo '```'; grep -E '^(RESULT|FAIL|     WRONG|NEXT)' talks.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit "$code"
           fi
+          if [ -n "$TENDER_PACK" ]; then
+            python -m unittest tests.test_tender_pack_talks.LiveTender -v
+            exit
+          fi
+          if [ -n "$COUPON_FORM" ]; then
+            python -m unittest tests.test_coupon_form_talks.LiveForms -v
+            exit
+          fi
+          if [ -n "$TASK_CARD" ]; then
+            python -m unittest tests.test_task_card_talks.LiveCards -v
+            exit
+          fi
+          if [ -n "$CHAT_STYLE" ]; then
+            python -m unittest tests.test_chat_style_talks.LiveChats -v
+            exit
+          fi
           python -m unittest tests.test_live_groq_tool_use -v
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.tender_pack != ''
+        with:
+          name: tender-pack
+          path: tender-pack
+          if-no-files-found: ignore
+          retention-days: 14

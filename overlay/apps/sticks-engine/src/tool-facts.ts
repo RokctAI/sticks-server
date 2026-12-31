@@ -48,6 +48,8 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   email_unsubscribe: FOR_GOOD,
   owner_free_time: { perCall: 1, readOnly: true },
   bbbee_affidavit: { perCall: 1, readOnly: false },
+  tenders_read: { perCall: 1, readOnly: true },
+  tenders_pack: { perCall: 1, readOnly: false },
   tenders_submit: FOR_GOOD,
   // The apps a person connected (plugins/). An event with nobody invited, a label and a file in their own Drive can be undone.
   gmail_send: FOR_GOOD,
@@ -61,6 +63,8 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   gdrive_create_text_file: ONE_WRITE,
   slack_post_message: FOR_GOOD,
   slack_reply_thread: FOR_GOOD,
+  linkedin_profile: { perCall: 1, readOnly: true },
+  linkedin_post: FOR_GOOD,
   whatsapp_send_text: FOR_GOOD,
   whatsapp_send_template: FOR_GOOD,
   whatsapp_send_file: FOR_GOOD,
