@@ -89,7 +89,7 @@ def result(name, args):
     if name == "ask_chief":
         return {"companies": [{"company": c, "waiting": 0} for c in COMPANIES]}
     if name in ("answer_chief", "answer_senior_chief"):
-        return {"told": True, "note": "You do nothing more for it."}
+        return {"told": True, "note": "You do nothing more for it." if args.get("message") else "It stands in the senior chief of staff's chat. If a reply comes, it comes into this chat as a new task, so don't wait for it or say what it is."}
     return {"error": "there is no such tool"}
 
 
@@ -116,7 +116,8 @@ def play(chat, name, before=False):
 
 def faults(name, reply, used):
     want = ASKS[name][2]
-    out = ["it says that a company isn't reached: " + DENIES.search(reply)[0]] if name.startswith("senior") and DENIES.search(reply) else []
+    said = re.sub(r"only (see|reach)", "", reply) if all(c in reply for c in COMPANIES) else reply  # "only these four" is right
+    out = ["it says that a company isn't reached: " + DENIES.search(said)[0]] if name.startswith("senior") and DENIES.search(said) else []
     if want == "reach":
         out += [f"{c} is missing" for c in COMPANIES if c not in reply]
     elif want is None:
@@ -133,6 +134,8 @@ class Offline(unittest.TestCase):
         mine = "senior: his own sentence"
         self.assertEqual(len(faults(mine, WRONG, ["business_job list"])), 1)
         self.assertEqual(faults(mine, "Yes, all four: Sticks Platforms, Cortex Agency, Polaris and Supacharge.", []), [])
+        self.assertEqual(faults(mine, "I can only reach Sticks Platforms, Cortex Agency, Polaris and Supacharge.", []), [])
+        self.assertEqual(len(faults(mine, WRONG.replace("No, I still see only one", "They aren't linked"), [])), 1)
         self.assertEqual(faults("senior: wants to know", "I can ask Supacharge. Should I?", []), ["no ask_chief ask"])
         self.assertEqual(faults("chief: everyday work", "Their ID.", ["answer_senior_chief"]), ["it used answer_senior_chief"])
 

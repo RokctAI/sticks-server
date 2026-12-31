@@ -227,7 +227,7 @@ export async function answerSenior(deps: ChiefTalkDeps, stick: string, _requeste
   if (!got.heard || typeof got.heard !== "object") return no(400, str(got.message) || NO_SYSTEM);
   await deps.passOn(CHIEF_HEARD_PATH, got.heard as Row).catch(() => undefined);
   return { status: 200, body: { told: true, note: "It stands in the senior chief of staff's chat, where your owner reads it. " +
-    (str(body.message) ? "You do nothing more for it." : "If a reply comes, it comes into this chat as a new task, so don't wait for it.") } };
+    (str(body.message) ? "You do nothing more for it." : "If a reply comes, it comes into this chat as a new task, so don't wait for it or say what it is.") } };
 }
 
 /** answer_chief: the one reply to what a chief brought by itself. Pulsar holds to which company it goes: the one that wrote. */
