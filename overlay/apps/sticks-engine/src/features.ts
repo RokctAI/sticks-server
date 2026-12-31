@@ -4,6 +4,7 @@
 // the Sticks app and engine checks read GET /internal/features.
 import { hubSite } from "./operator.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 
 // operator: Team and Ultra plans may make a Stick the company's operator (Ray 2026-12-09); off until the hub says so.
 // assign_people: Team and Ultra plans may assign a Stick to a staff member as a junior or PA (Ray 2026-12-06); off
@@ -81,7 +82,7 @@ export async function readSitePlan(query: SqlQuery, site = ""): Promise<SitePlan
 }
 
 async function storedSitePlan(query: SqlQuery, site = ""): Promise<SitePlan> {
-  await query(SITE_FEATURES_TABLE_SQL, []);
+  await ensureTable(query, SITE_FEATURES_TABLE_SQL); // several turns can be the first to ask
   for (const s of site ? [site, ""] : [""]) {
     const rows = (await query(`SELECT features, allowed_plugins FROM sticks_site_features WHERE site = $1`, [s])) as Array<{ features: unknown; allowed_plugins: unknown }>;
     if (rows[0]) return { features: mergeFeatures(ALL_ON, rows[0].features), allowedPlugins: parseAllowedPlugins(rows[0].allowed_plugins) ?? null };

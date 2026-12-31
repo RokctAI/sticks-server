@@ -1,0 +1,85 @@
+// Who is really on a Stick's team, told to it at every turn (Ray 2026-12-28: "Reliability engineer says there is a stick for
+// security but we don't have that yet"). Its own instructions said so, and other texts speak of roles that a business may not
+// have. So the last word is the team as it stands now, for every role: a Stick that was put away or never made isn't on it.
+//
+// - Only the Sticks of the person this turn is for are named. Of anybody else's, only that there are some.
+// - The hub's senior chief of staff also hears what the hub is and which companies it reaches (chief-talk.ts), by name.
+// - The host of a lesson, the onboarding chat and a website's chat talk to outsiders: they hear nothing of a team.
+import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
+import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
+import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
+import type { SqlQuery } from "./plugin-draft-store.js";
+import { CHAT_STICK_SPAWN_PREFIX } from "./preset-team-list.js";
+import { withoutPronouns } from "./stick-names.js";
+
+/** A longer team is named up to here; the rest is counted. */
+const MOST = 40;
+const OUTSIDE = [LESSON_HOST_SPAWN_PREFIX, ONBOARDING_SPAWN_KEY, CHAT_STICK_SPAWN_PREFIX];
+
+export type Mate = { id: string; name: string; description: string | null; spawnKey: string | null; userId: string };
+
+const line = (text: string) => text.replace(/[\s[\]]+/g, " ").trim().slice(0, 60);
+const role = (m: Pick<Mate, "description">) => line(withoutPronouns(m.description).split("\n")[0]!);
+
+/** The note. Undefined for a Stick that talks to outsiders. Pure; tested. */
+export function teamNote(team: readonly Mate[], self: string, userId: string): string | undefined {
+  const me = team.find((m) => m.id === self);
+  if (!me || OUTSIDE.some((p) => (me.spawnKey ?? "").startsWith(p))) return undefined;
+  const inside = team.filter((m) => !OUTSIDE.some((p) => (m.spawnKey ?? "").startsWith(p)));
+  const mine = inside.filter((m) => m.userId === userId || m.id === self);
+  const others = inside.length - mine.length;
+  const named = mine.slice(0, MOST).map((m) => [line(m.name), [role(m), m.id === self ? "you" : ""].filter(Boolean).join(", ")].filter(Boolean)).map(([name, is]) => (is ? `${name} (${is})` : name));
+  return [
+    `[Note from Sticks] The Sticks on this team now: ${named.join("; ")}${mine.length > MOST ? `; and ${mine.length - MOST} more` : ""}.`,
+    others ? `Other people here have ${others} of their own.` : "There is nobody else.",
+    "Never say that a Stick or a team exists for a job that nobody in this list does, also when your instructions speak of one: say that nobody does that yet.",
+  ].join(" ");
+}
+
+export async function teamOfSpace(query: SqlQuery, spaceId: string): Promise<Mate[]> {
+  return (await query(
+    `SELECT id, name, description, "spawnKey", "userId" FROM bots WHERE "spaceId" = $1 AND "archivedAt" IS NULL ORDER BY "createdAt" ASC, id ASC`,
+    [spaceId],
+  )) as Mate[];
+}
+
+/** What the senior chief of staff reaches, in one line. Undefined: Pulsar didn't say. Pure; tested. */
+export function companiesNote(companies: readonly string[] | undefined): string {
+  if (!companies) return '[Note from Sticks] Which companies you reach could not be read just now. ask_chief with do "list" says it.';
+  return (
+    `[Note from Sticks] The companies whose chief of staff you reach with ask_chief: ${companies.map(line).join("; ") || "none yet"}. ` +
+    "This chat is the hub, which stands above them and is none of them. Any other company you can't reach, and you say so."
+  );
+}
+
+export type TeamNoteDeps = {
+  query: SqlQuery;
+  /** The names Pulsar gives the senior chief of staff for this person; undefined when it didn't answer. */
+  companies: (stick: string, userId: string) => Promise<string[] | undefined>;
+  now?: () => number;
+};
+
+const KEPT_MS = 5 * 60_000;
+
+/** For sticksRunNotes (patch 0075). */
+export class TeamNotes {
+  private readonly kept = new Map<string, { until: number; companies: string[] }>();
+  constructor(private readonly d: TeamNoteDeps) {}
+
+  private async reached(stick: string, userId: string): Promise<string[] | undefined> {
+    const now = this.d.now?.() ?? Date.now();
+    const had = this.kept.get(`${stick} ${userId}`);
+    if (had && had.until > now) return had.companies;
+    const companies = await this.d.companies(stick, userId).catch(() => undefined);
+    if (companies) this.kept.set(`${stick} ${userId}`, { until: now + KEPT_MS, companies });
+    return companies;
+  }
+
+  readonly note = async (r: { botId: string; spaceId: string; userId: string; trigger: string }): Promise<string | undefined> => {
+    if (r.trigger === "messaging") return undefined; // somebody in a chat app, who may be anybody
+    const team = await teamOfSpace(this.d.query, r.spaceId);
+    const note = teamNote(team, r.botId, r.userId);
+    const senior = team.some((m) => m.id === r.botId && m.spawnKey === SENIOR_CHIEF_SPAWN_KEY && m.userId === r.userId);
+    return note && senior ? `${note}\n\n${companiesNote(await this.reached(r.botId, r.userId))}` : note;
+  };
+}

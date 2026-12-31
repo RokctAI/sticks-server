@@ -87,7 +87,7 @@ import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./accoun
 import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, ownsPlatform, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { ADOPT_EVERY_MS, adoptOurPhoneLines } from "./phone-host.js";
-import { PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
+import { isPlatformCaller, PLATFORM_CALLERS_TABLE_SQL, platformCallerOf } from "./platform-callers.js";
 import { pullSettings, SettingsError, SettingsStore } from "./settings.js";
 import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onboardingPluginDocument, readOnboardingToken, saveOnboardingToken, type OnboardingTool } from "./hub-onboarding.js";
 import { sqlDraftRepository } from "./plugin-draft-store.js";
@@ -190,6 +190,11 @@ import {
   maySee, ownerName, readAccess, startAccessApproval, waitsForOwner, type AccessDeps,
 } from "./record-access.js";
 import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass } from "./new-business-news.js";
+import {
+  ANSWER_CHIEF_PATH, ANSWER_CHIEF_TOOL, ANSWER_SENIOR_PATH, ANSWER_SENIOR_TOOL, answerChief, answerSenior, ASK_CHIEF_PATH, ASK_CHIEF_TOOL, askChiefOf, CHIEF_ASK_PATH, CHIEF_HEARD_PATH, type ChiefTalkDeps,
+  hasSenior, readChiefAsk, readChiefHeard, tellSenior, wakeChief,
+} from "./chief-talk.js";
+import { TeamNotes } from "./team-note.js";
 import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
@@ -3754,6 +3759,44 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));
+        // The senior chief of staff and the chiefs of the same owner's businesses (chief-talk.ts, patch 0154).
+        const chiefCalls = {
+          [CHIEF_ASK_PATH]: (org: string, body: Record<string, unknown>) => {
+            const asked = readChiefAsk(body);
+            return asked && wakeChief(roomDeps, org, asked);
+          },
+          [CHIEF_HEARD_PATH]: (org: string, body: Record<string, unknown>) => {
+            const heard = readChiefHeard(body);
+            return heard && tellSenior(roomDeps, org, heard);
+          },
+        };
+        fromPulsar(CHIEF_ASK_PATH, chiefCalls[CHIEF_ASK_PATH]);
+        fromPulsar(CHIEF_HEARD_PATH, chiefCalls[CHIEF_HEARD_PATH]);
+        const chiefDeps: ChiefTalkDeps = {
+          ...briefDeps,
+          passOn: async (path, body) => {
+            const site = typeof body.site === "string" ? body.site : "";
+            const tenant = site ? (knownTenant(site) ?? (await tenantBySite(sql, site))) : undefined;
+            if (!tenant) return undefined;
+            await duties.ensure();
+            const user = typeof body.user === "string" ? askedName(body.user, tenant.platform) : body.user; // as fromPulsar does
+            return (await chiefCalls[path](tenant.orgId, { ...body, user }))?.status;
+          },
+        };
+        fromStick(ASK_CHIEF_PATH, (stick, asked, body) => askChiefOf(chiefDeps, stick, asked, body));
+        fromStick(ANSWER_SENIOR_PATH, (stick, asked, body) => answerSenior(chiefDeps, stick, asked, body));
+        fromStick(ANSWER_CHIEF_PATH, (stick, asked, body) => answerChief(chiefDeps, stick, asked, body));
+        // Who is on a Stick's team, at every turn, and for the senior chief of staff which companies it reaches (team-note.ts).
+        const teamNotes = new TeamNotes({
+          query: sql,
+          companies: async (stick, userId) => {
+            const who = await nameFor(stick, userId);
+            const call = who ? await stickGateway(stick, who) : undefined;
+            const got = (await call?.("api.chiefs.companies", {})) as { companies?: Array<{ company?: unknown }> } | undefined;
+            return Array.isArray(got?.companies) ? got.companies.map((c) => String(c.company ?? "")).filter(Boolean) : undefined;
+          },
+        });
+        sticksRunNotes.push(teamNotes.note);
         // When the owner who asks is free, over all their businesses (owner-time.ts, patch 0132, queue item 782).
         const freeDeps = { isChief: briefDeps.isChief, gateway: stickGateway, facts: async (s: string) => timeFacts(sql, s, await clock(s)) };
         fromStick(OWNER_TIME_PATH, (stick, asked, body) => ownerFreeTime(freeDeps, stick, asked, body));
@@ -4722,6 +4765,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // GitHub's tools work only in a code job that a person started: before that they would only refuse (code-jobs.ts).
     const job = valid && codeJobs ? await codeJobs.now(stick).catch(() => undefined) : undefined;
     if (job) extra.push(...outsideJob(job));
+    // Only the senior chief of staff writes to the owner's companies, and only their chiefs of staff answer it (chief-talk.ts).
+    if (!valid || !(await isSeniorChief(sql, stick).catch(() => false))) extra.push(ASK_CHIEF_TOOL, ANSWER_CHIEF_TOOL);
+    const platformOwners = async (s: string, userId: string) => isPlatformOwner((await nameFor(s, userId)) ?? "", env) || (await isPlatformCaller(sql, userId));
+    if (!valid || !(await hasSenior(sql, stick, platformOwners).catch(() => false))) extra.push(ANSWER_SENIOR_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
     // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).

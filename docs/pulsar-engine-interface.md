@@ -376,6 +376,27 @@ The engine asks Pulsar as the Stick, with that Stick's own person named and sign
 morning brief starts (what came in, and from whom nothing did), and `api.briefings.joined` before a business's chief gives its
 own. `joined: true` skips that one; anything else, no answer included, lets it come.
 
+### The senior chief of staff and the companies
+
+On its owner's word the hub's senior chief of staff writes to the chief of staff of one of that owner's companies, Sticks
+Platforms too, and gets an answer (Ray 2026-12-28: "senior chief of staff can't talk to any chief of staff yet"). Core
+`pulsar/chief_talk.py` keeps every message and says whose companies these are: only the ones that person owns, never a business
+they only link. Code here: `chief-talk.ts`. The calls take the engine secret or the site's caller key.
+
+| Call | Body | Answer |
+|---|---|---|
+| `POST /internal/chiefs/ask` | `{site, message, user, text, reply?}` | `{status}`: `woken` (that person's chief of staff in this business has a run for it, once for each `message`; nobody there asked for it, so it opens no mail and every yes of that business still stands), `later`, `nobody`. Never the senior chief of staff. With `reply: 1` it is the senior one's reply to what this chief brought, and needs no answer. |
+| `POST /internal/chiefs/heard` | `{site, note, user, text, news?}` | `{status}`: `told` (once, word for word in the chat of that person's senior chief of staff, with no model turn; with `news: 1` the chief started the talk itself, and the senior one also gets one run in which it may reply once), `later`, `nobody`. |
+
+The Sticks use three tools (patch 0154): `ask_chief` (the senior chief of staff alone: `list`, `ask` and `read`, by
+`api.chiefs.companies`, `api.chiefs.ask {to, text}` and `api.chiefs.read {to}`, only while the owner is the one who asked),
+`answer_senior_chief` (a business's chief of staff: `api.chiefs.answer {text, message?}`; without `message` it starts the
+talk, five a day) and `answer_chief` (the senior one: `api.chiefs.reply {message, text}`, once, with nobody asking). What Pulsar
+answers to `ask`, `answer` and `reply` holds what these two calls would bring, so the engine does it at once; Pulsar repeats them within
+five minutes until they are done.
+
+At every turn a Stick is told who is really on its team, and the senior chief of staff also which companies it reaches (`team-note.ts`).
+
 The chief of staff looks up when the owner is free with `owner_free_time` (patch 0132, code here `owner-time.ts`, agent queue item 782).
 The engine calls `api.my_calendar.days {day, count}` as the Stick, with the owner who asks named and signed; nobody asked, nothing is read.
 Pulsar gives of another business only from when to when and its name, and the engine leaves the name out where colleagues can read the chat.
