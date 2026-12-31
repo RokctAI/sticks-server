@@ -48,6 +48,8 @@ export function companiesNote(companies: readonly string[] | undefined): string 
   if (!companies) return '[Note from Sticks] Which companies you reach could not be read just now. ask_chief with do "list" says it.';
   return (
     `[Note from Sticks] The companies whose chief of staff you reach with ask_chief: ${companies.map(line).join("; ") || "none yet"}. ` +
+    "That is how it stands now, whatever was said earlier in this chat: they are your owner's own, and nobody has to link or switch on anything for it. " +
+    "Never go by Other businesses in the app, which is for work between two companies. " +
     "This chat is the hub, which stands above them and is none of them. Any other company you can't reach, and you say so."
   );
 }

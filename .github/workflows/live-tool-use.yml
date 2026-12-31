@@ -21,6 +21,9 @@ on:
       chat_style:
         description: "Instead: how long a Stick's chat answers are, and that they keep their facts (tests/test_chat_style_talks.py). all, or a comma list such as warning,list; without: leaves the style out"
         required: false
+      chief_reach:
+        description: "Instead: the senior chief of staff says which companies it reaches (tests/test_chief_reach_talks.py). now, or before for the way it was on 31 December 2026"
+        required: false
 
 permissions:
   contents: read
@@ -50,6 +53,7 @@ jobs:
           COUPON_FORM: ${{ inputs.coupon_form }}
           TASK_CARD: ${{ inputs.task_card }}
           CHAT_STYLE: ${{ inputs.chat_style }}
+          CHIEF_REACH: ${{ inputs.chief_reach }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -68,6 +72,10 @@ jobs:
           fi
           if [ -n "$COUPON_FORM" ]; then
             python -m unittest tests.test_coupon_form_talks.LiveForms -v
+            exit
+          fi
+          if [ -n "$CHIEF_REACH" ]; then
+            python -m unittest tests.test_chief_reach_talks.LiveReach -v
             exit
           fi
           if [ -n "$TASK_CARD" ]; then

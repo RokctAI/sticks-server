@@ -229,6 +229,7 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
     const seen = await Promise.all(["senior", "hubchief", "globexchief", "bookkeeper", "theirchief"].map(async (n) => {
       const h = await hidden(n);
       expect(h.includes("answer_chief"), n).toBe(h.includes("ask_chief"));
+      expect(h.includes("business_job"), n).toBe(n === "senior"); // the rooms are Sticks Platforms' own, and that has its own chief
       return [n, !h.includes("ask_chief"), !h.includes("answer_senior_chief")];
     }));
     expect(seen).toEqual([["senior", true, false], ["hubchief", false, true], ["globexchief", false, true], ["bookkeeper", false, false], ["theirchief", false, false]]);

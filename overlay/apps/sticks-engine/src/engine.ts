@@ -4813,7 +4813,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const job = valid && codeJobs ? await codeJobs.now(stick).catch(() => undefined) : undefined;
     if (job) extra.push(...outsideJob(job));
     // Only the senior chief of staff writes to the owner's companies, and only their chiefs of staff answer it (chief-talk.ts).
-    if (!valid || !(await isSeniorChief(sql, stick).catch(() => false))) extra.push(ASK_CHIEF_TOOL, ANSWER_CHIEF_TOOL);
+    // The senior one has no business of its own: business_job would show it the rooms of Sticks Platforms, which has its own chief.
+    extra.push(...(valid && (await isSeniorChief(sql, stick).catch(() => false)) ? ["business_job"] : [ASK_CHIEF_TOOL, ANSWER_CHIEF_TOOL]));
     const platformOwners = async (s: string, userId: string) => isPlatformOwner((await nameFor(s, userId)) ?? "", env) || (await isPlatformCaller(sql, userId));
     if (!valid || !(await hasSenior(sql, stick, platformOwners).catch(() => false))) extra.push(ANSWER_SENIOR_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.

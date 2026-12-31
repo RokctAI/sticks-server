@@ -41,7 +41,7 @@ describe("who is really on the team (Ray 2026-12-28: \"there is a stick for secu
     let companies: string[] | undefined = ["Sticks Platforms", "Supacharge"];
     const notes = new TeamNotes({ query: (async () => [OLIVIA, LIAM]) as never, companies: async () => (looks++, companies), now: () => at });
     const run = (botId: string, userId = "ray") => notes.note({ botId, spaceId: "s", userId, trigger: "user" });
-    expect(await run("olivia")).toContain("reach with ask_chief: Sticks Platforms; Supacharge. This chat is the hub, which stands above them");
+    expect(await run("olivia")).toContain("reach with ask_chief: Sticks Platforms; Supacharge. That is how it stands now, whatever was said earlier in this chat");
     await run("olivia");
     expect(looks).toBe(1);
     for (const said of [await run("liam"), await run("olivia", "gia")]) expect(said).not.toContain("Supacharge");

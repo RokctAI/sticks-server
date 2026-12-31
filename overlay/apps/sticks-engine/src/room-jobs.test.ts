@@ -62,6 +62,8 @@ describe("a job from another business of the same owner (queue item 1004)", () =
   it("nobody without a chief of staff of theirs, later while nothing may start", async () => {
     expect(await give(world([MARKETER]).deps)).toEqual({ status: "nobody" });
     expect(await give(world([{ ...CHIEF, userId: "ann" }]).deps)).toEqual({ status: "nobody" });
+    // The hub's senior chief of staff is in Sticks Platforms' organization and does none of its jobs.
+    expect(await give(world([{ ...CHIEF, spawnKey: "sticks-hub-senior-chief-of-staff" }]).deps)).toEqual({ status: "nobody" });
     for (const more of [{ held: () => true }, { hasAccount: async () => false }, { duty: async () => ({ ...working, on_duty: false }) }]) {
       const w = world([CHIEF], more);
       expect(await give(w.deps)).toEqual({ status: "later" });

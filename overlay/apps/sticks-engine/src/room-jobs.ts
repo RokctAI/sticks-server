@@ -11,6 +11,7 @@
 import type { GatewayCall } from "./plugin-tools.js";
 import { ensureCalls, kindOf, lead, NAME, once, teamOf, type HandInReply, type QuestionAnswer, type RoomDeps } from "./rooms.js";
 import { cleanOutgoing } from "./swear-filter.js";
+import { isSenior } from "./weekly-briefing.js";
 
 export const BUSINESS_JOBS_PLUGIN = "business-jobs";
 export const ROOM_JOB_PATH = "/internal/rooms/job";
@@ -54,7 +55,7 @@ export async function askChief(deps: RoomDeps, org: string, j: RoomJob): Promise
   const call = `job ${j.job} ${j.try}`;
   if (((await query(`SELECT bot_id FROM sticks_room_calls WHERE org_id = $1 AND call = $2`, [org, call])) as unknown[]).length) return { status: "woken" };
   for (const stick of await teamOf(query, org)) {
-    if (kindOf(stick) !== "chief" || (await deps.personName(stick.id, stick.userId))?.trim().toLowerCase() !== j.user) continue;
+    if (kindOf(stick) !== "chief" || isSenior(stick) || (await deps.personName(stick.id, stick.userId))?.trim().toLowerCase() !== j.user) continue;
     if (deps.held(org) || !(await deps.hasAccount(stick.id)) || !(await deps.duty(stick.id)).on_duty) return { status: "later" };
     await once(query, org, call, stick.id, () => deps.startStick(lead(stick), jobPrompt(j), true));
     return { status: "woken" };
