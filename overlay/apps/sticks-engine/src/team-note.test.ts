@@ -39,12 +39,15 @@ describe("who is really on the team (Ray 2026-12-28: \"there is a stick for secu
   it("tells the senior chief of staff which companies it reaches, and asks for them once in five minutes", async () => {
     let [at, looks] = [0, 0];
     let companies: string[] | undefined = ["Sticks Platforms", "Supacharge"];
-    const notes = new TeamNotes({ query: (async () => [OLIVIA, LIAM]) as never, companies: async () => (looks++, companies), now: () => at });
+    const notes = new TeamNotes({ query: (async () => [OLIVIA, LIAM]) as never, companies: async (_stick, user) => (looks++, user === "ray" ? companies : undefined), now: () => at });
     const run = (botId: string, userId = "ray") => notes.note({ botId, spaceId: "s", userId, trigger: "user" });
     expect(await run("olivia")).toContain("reach with ask_chief: Sticks Platforms; Supacharge. That is how it stands now, whatever was said earlier in this chat");
     await run("olivia");
     expect(looks).toBe(1);
     for (const said of [await run("liam"), await run("olivia", "gia")]) expect(said).not.toContain("Supacharge");
+    // Pulsar decides who she reaches them for, also when she was made under another account of her owner's.
+    const older = new TeamNotes({ query: (async () => [{ ...OLIVIA, userId: "ray-before" }, LIAM]) as never, companies: async () => ["Supacharge"] });
+    expect(await older.note({ botId: "olivia", spaceId: "s", userId: "ray", trigger: "user" })).toContain("reach with ask_chief: Supacharge.");
     at = 6 * 60_000;
     companies = undefined;
     expect(await run("olivia")).toContain("could not be read just now");

@@ -81,7 +81,10 @@ export class TeamNotes {
     if (r.trigger === "messaging") return undefined; // somebody in a chat app, who may be anybody
     const team = await teamOfSpace(this.d.query, r.spaceId);
     const note = teamNote(team, r.botId, r.userId);
-    const senior = team.some((m) => m.id === r.botId && m.spawnKey === SENIOR_CHIEF_SPAWN_KEY && m.userId === r.userId);
-    return note && senior ? `${note}\n\n${companiesNote(await this.reached(r.botId, r.userId))}` : note;
+    const senior = team.find((m) => m.id === r.botId && m.spawnKey === SENIOR_CHIEF_SPAWN_KEY);
+    if (!note || !senior) return note;
+    // Pulsar says whose companies these are: whoever isn't the platform's owner gets none, and hears nothing of it here.
+    const companies = await this.reached(r.botId, r.userId);
+    return companies || senior.userId === r.userId ? `${note}\n\n${companiesNote(companies)}` : note;
   };
 }
