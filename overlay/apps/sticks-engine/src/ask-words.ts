@@ -11,6 +11,7 @@
 //     added up here (Ray 2026-11-21).
 //   - Where this can't say what the step is for, the question says so, and offers no yes if the step sends, pays,
 //     deletes or submits.
+import { type ClearingAnswer, unfound } from "./project-clearing.js";
 import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
 
 export type Args = Record<string, unknown>;
@@ -304,6 +305,29 @@ export const SAY: Record<string, Say> = {
     one(args.vat_number)
       ? { ask: `Set the business's VAT number to ${one(args.vat_number)}?`, action: "Set the VAT number", more: ["From then on the business charges VAT."] }
       : { ask: "Take the business's VAT number away?", action: "Take the VAT number away", more: ["From then on the business charges no VAT."] },
+  // What goes with each project stands on the card. One that the books name stays, and the card says that before the yes.
+  delete_project: with_(["projects"], "Delete projects", async (a, look) => {
+    const found = (await look("projects_look", { projects: a.projects })) as ClearingAnswer | undefined;
+    if (!found) return { ask: "", unknown: "which projects they are: I couldn't read them just now", risky: true };
+    const wrong = unfound(found);
+    if (wrong) return { ask: "", unknown: `which project you mean: ${wrong}`, risky: true };
+    const go = found.projects.filter((p) => !p.in_books);
+    const stay = found.projects.filter((p) => p.in_books);
+    const kept = stay.map((p) => `${one(p.title)} stays, because an invoice, a payment or a time sheet names it. I can archive it instead.`);
+    if (!go.length) return { ask: "", unknown: "how to delete what your books name", more: kept, risky: true };
+    const along = (p: { tasks: number; files: number }) => [p.tasks ? count(p.tasks, "task") : "", p.files ? count(p.files, "file") : ""].filter(Boolean).join(" and ");
+    return {
+      ask: go.length === 1 ? `Delete the project ${quoted(go[0]!.title)} for good?` : `Delete ${count(go.length, "project")} for good?`,
+      more: [
+        ...(go.length === 1 ? (along(go[0]!) ? [`Its ${along(go[0]!)} ${go[0]!.tasks + go[0]!.files === 1 ? "goes" : "go"} with it.`] : []) : go.map((p) => `- ${one(p.title)}${along(p) ? `, with its ${along(p)}` : ""}`)),
+        go.length === 1 ? "You can't bring it back." : "You can't bring them back.",
+        ...kept,
+      ],
+      ...(go.length > 1 ? { brings: go.map((p) => one(p.title)).join(", ") } : {}),
+      recommend: false,
+      risky: true,
+    };
+  }),
   business_plan_save: with_(["answers"], "Save your business plan", (a) => {
     const answers = (Array.isArray(a.answers) ? a.answers : []).filter(isMap);
     return { ask: "Save these answers as your business plan?", max: MAX_PLAN, ...(answers.length ? { more: answers.map((x) => `${label(one(x.key))}: ${value(x.answer)}`) } : { unknown: "which answers" }) };

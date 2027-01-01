@@ -24,6 +24,9 @@ on:
       chief_reach:
         description: "Instead: the senior chief of staff and the companies' chiefs take their own tools (tests/test_chief_reach_talks.py). now, or before for the way it was on 31 December 2026"
         required: false
+      project_clearing:
+        description: "Instead: a Stick archives or deletes a project when a person tells it to (tests/test_project_clearing_talks.py). Any word"
+        required: false
 
 permissions:
   contents: read
@@ -54,6 +57,7 @@ jobs:
           TASK_CARD: ${{ inputs.task_card }}
           CHAT_STYLE: ${{ inputs.chat_style }}
           CHIEF_REACH: ${{ inputs.chief_reach }}
+          PROJECT_CLEARING: ${{ inputs.project_clearing }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -76,6 +80,10 @@ jobs:
           fi
           if [ -n "$CHIEF_REACH" ]; then
             python -m unittest tests.test_chief_reach_talks.LiveReach -v
+            exit
+          fi
+          if [ -n "$PROJECT_CLEARING" ]; then
+            python -m unittest tests.test_project_clearing_talks.LiveClearing -v
             exit
           fi
           if [ -n "$TASK_CARD" ]; then
