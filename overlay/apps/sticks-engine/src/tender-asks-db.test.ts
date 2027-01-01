@@ -14,6 +14,7 @@ import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { leadSticks } from "./lead-stick.js";
 import { ensureMarketWatch, ensureMarketWatchRoutines, marketWatchId } from "./market-watch.js";
+import { newBusinessChiefId } from "./new-business-chief.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
 import type { NodeEnv } from "./serve.js";
@@ -74,6 +75,9 @@ describe("each tender at one chief only, on a real database (Ray 2026-12-23)", (
     const authorization = `Bearer ${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
     const res = await front.fetch(new Request(`http://engine${SIGN_IN_PATH}`, { method: "POST", headers: { authorization } }), {} as NodeEnv);
     expect(res.status).toBe(200);
+    // This test hires its own chiefs, so the one that an owner's first sign-in makes (new-business-chief.ts) goes again.
+    const [at] = (await handles.sql(`SELECT space_id FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ space_id: string }>;
+    await handles.sql(`DELETE FROM bots WHERE id = $1`, [newBusinessChiefId(at!.space_id)]);
     bearers[tenant] = ((await res.json()) as { token: string }).token;
     const raw = sessionTokenFrom(new Headers({ authorization: `Bearer ${bearers[tenant]}` }))!;
     return ((await handles.sql(`SELECT "userId" FROM session WHERE token = $1`, [raw])) as Array<{ userId: string }>)[0]!.userId;

@@ -6,6 +6,7 @@
 //
 // The invite is a one-shot routine (like the morning brief in lead-stick.ts), so the Stick writes it in its own
 // words, in the owner's language. The guide block in its instructions says how to run the questions later.
+import { STILL_ASKING_SQL } from "./first-hello.js";
 import { giveRoutine, type Zone, zoneFor } from "./given-routines.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -44,11 +45,12 @@ export function withGuide(instructions: string | null | undefined): string {
   return text.trim() ? `${text.trimEnd()}\n\n${PERSONALIZE_GUIDE}` : PERSONALIZE_GUIDE;
 }
 
-/** The Sticks made for an owner: the hub's Lead and each tenant's chief of staff, while not archived. */
+/** The Sticks made for an owner: the hub's Lead and each tenant's chief of staff, while not archived. Not one that is new and
+ * still asks the owner about the business (first-hello.ts): two things at once from somebody they just met is one too many. */
 async function firstSticks(query: SqlQuery): Promise<Array<{ id: string; spaceId: string; userId: string; instructions: string | null }>> {
   return (await query(
-    `SELECT id, "spaceId", "userId", instructions FROM bots
-     WHERE "archivedAt" IS NULL AND ("spawnKey" = $1 OR "spawnKey" LIKE 'chief-of-staff:%')`,
+    `SELECT b.id, b."spaceId", b."userId", b.instructions FROM bots b
+     WHERE b."archivedAt" IS NULL AND (b."spawnKey" = $1 OR b."spawnKey" LIKE 'chief-of-staff:%') AND NOT ${STILL_ASKING_SQL}`,
     [LEAD_SPAWN_KEY],
   )) as Array<{ id: string; spaceId: string; userId: string; instructions: string | null }>;
 }

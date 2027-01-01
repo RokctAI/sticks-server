@@ -44,7 +44,8 @@ import { prismaStickNotes } from "./stick-notes.js";
 import { repairScrambled } from "./stick-notes-repair.js";
 import { ensureMarketWatchRoutines } from "./market-watch.js";
 import { syncRhythm } from "./rhythm.js";
-import { onboardingStateFrom, type OnboardingState } from "./onboarding-gate.js";
+import { FIRST_HELLO_EVERY_MS, firstHelloPass, setupStateFrom, type SetupState } from "./first-hello.js";
+import { onboardingStateOf, type OnboardingState } from "./onboarding-gate.js";
 import { chiefsOnEveryday, everydayModel, putChiefsOnEveryday } from "./chief-model.js";
 import { ensureMorningBrief, leadSticks, moveInboxWatches } from "./lead-stick.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
@@ -162,6 +163,7 @@ import { LOOK_EVERY_MS as VERSION_LOOK_MS, WATCH_EVERY_MS as VERSION_WATCH_MS } 
 import { startModelFollower } from "./model-follow-live.js";
 import { sticksModelVersions } from "../../../packages/adapters/src/models/sticks-model-versions.ts";
 import { blocksText } from "./keep-going-wiring.js";
+import { prismaWords, SUGGESTION_TOKENS, suggestPlanAnswers, TooManySuggestions } from "./plan-suggestions.js";
 import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/runs/wakeups/in-memory-job-queue.ts";
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
@@ -2706,6 +2708,36 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const rows = (await sql(`SELECT site, space_id FROM sticks_tenants WHERE org_id = $1`, [org]).catch(() => [])) as Array<{ site: string; space_id: string }>;
       return rows[0];
     };
+    // POST /internal/plan-suggestions {open, known}: suggested answers for "Set up this business" (plan-suggestions.ts).
+    // Owner only: they come from what the owner wrote, and only the owner sees the questions.
+    const suggestTier = (() => {
+      try {
+        return parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
+      } catch {
+        return undefined;
+      }
+    })();
+    const suggestGateway = env.STICKS_GATEWAY_URL?.trim();
+    handles.app.post("/internal/plan-suggestions", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      if (!suggestTier || !suggestGateway) return c.json({ error: "not set up" }, 404);
+      const ask = gatewayAsk({
+        baseFor: (p) => gatewayUrlFor(suggestGateway, p),
+        headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)),
+        maxTokens: SUGGESTION_TOKENS,
+        timeoutMs: 45_000,
+        answered: countUncharged(sql, "plan_suggestions"),
+      });
+      try {
+        return c.json({ suggestions: await suggestPlanAnswers({ query: sql, words: prismaWords(handles.prisma, (fn) => runAsSystem("plan suggestions", fn)), tier: suggestTier, ask }, { org, user }, await c.req.json().catch(() => ({}))) });
+      } catch (error) {
+        if (error instanceof TooManySuggestions) return c.json({ error: "enough for now" }, 429);
+        logger.warn("no suggestions for a plan", { org, error: String(error) });
+        return c.json({ error: "no answer" }, 502);
+      }
+    });
     // GET /internal/asks: every question and offer that waits for the signed-in person, for the app's Asks page (asks.ts).
     handles.app.get("/internal/asks", async (c) => {
       const { user, org, owner } = await ownerOrgOfSession(c);
@@ -3408,19 +3440,42 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       {
         const boardSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks boards", fn);
         const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
-        // Whether the business finished onboarding (onboarding-gate.ts), asked with the lead's account; meetings wait until it has.
-        const onboarding = async (lead: { id: string }): Promise<OnboardingState> => {
+        // How far the business is with its plan (first-hello.ts), asked with the lead's account; meetings wait for it (onboarding-gate.ts).
+        const setup = async (lead: { id: string }): Promise<SetupState | undefined> => {
           const token = (await stickToken(sql, lead.id, secret)) ?? readSecret(`pulsar_token_${lead.id}`, dir);
-          if (!token) return "unknown";
+          if (!token) return undefined;
           const res = await fetchForSite(await pulsarSiteForStick(sql, lead.id))(`${pulsarUrl}${GATEWAY_PATH}`, {
             method: "POST",
             headers: { authorization: `token ${token}`, "content-type": "application/json" },
             body: JSON.stringify({ cmd: "api.sticks.onboarding_status", payload: {} }),
           });
-          return onboardingStateFrom(res.ok, await res.json().catch(() => undefined));
+          return setupStateFrom(res.ok, await res.json().catch(() => undefined));
         };
-        const sit = () =>
-          boardsPass({
+        const onboarding = async (lead: { id: string }): Promise<OnboardingState> => onboardingStateOf(await setup(lead));
+        // A new chief of staff says hello and asks its owner about the business (first-hello.ts): plain code, no model.
+        const hello = (freshOnly: boolean) =>
+          drainFlag.draining
+            ? Promise.resolve()
+            : firstHelloPass(
+                {
+                  query: sql,
+                  state: setup,
+                  businessName: (org) => companyName(sql, org, secret),
+                  postNote: (stick, text) => boardSys(() => store.postNote(stick, text)),
+                  accounts: ensureAccounts,
+                },
+                freshOnly,
+              )
+                .then((n) => n && logger.info("new chiefs of staff said hello", { sticks: n }))
+                .catch((error) => logger.error("a new chief's hello failed", error));
+        // One at a time, or two looks would say hello twice. Before the boards, whose note says the same in other words.
+        let helloQueue: Promise<unknown> = Promise.resolve();
+        const sayHello = (freshOnly: boolean) => (helloQueue = helloQueue.then(() => hello(freshOnly)));
+        const helloOnce = once(() => sayHello(true).then(() => undefined));
+        setInterval(() => void helloOnce(), FIRST_HELLO_EVERY_MS).unref();
+        const sit = async () => {
+          await sayHello(false);
+          await boardsPass({
             query: sql,
             readNote: stickNotes.read,
             leads: () => leadSticks(sql),
@@ -3459,6 +3514,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             },
             timezone: clock,
           }).catch((error) => logger.error("boards pass failed", error));
+        };
         // Offer cards from Stick notes (instruction-offers.ts): plain code, every minute.
         const offersOnce = once(() => collectOffers(sql, stickNotes).then(() => undefined).catch((error) => logger.error("instruction offers failed", error)));
         setInterval(() => void offersOnce(), 60_000).unref();

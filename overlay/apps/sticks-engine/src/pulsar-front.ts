@@ -97,10 +97,9 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         );
         // Where this person's own Pulsar calls go from now on (platform-callers.ts).
         if (registered) await notePlatformCaller(deps.query, session.userId, platformSite);
-        // A business the platform's own administrator made without the onboarding chat has no chief of staff yet
-        // (new-business-chief.ts): they get it, and the team planned for it, at their sign-in there, which goes on when it
-        // can't be made.
-        if (registered && !registered.platform && platformSite && isPlatformOwner(verified.user, deps.env)) {
+        // A new business has no chief of staff yet (new-business-chief.ts): its owner's first sign-in makes it, and so does
+        // that of the platform's own administrator in a business of theirs. The sign-in goes on when it can't be made.
+        if (registered && !registered.platform && (verified.role === "owner" || (platformSite && isPlatformOwner(verified.user, deps.env)))) {
           await ensureNewBusinessTeam(deps.query, registered, session.userId, at).catch((error) =>
             console.error(JSON.stringify({ level: "error", event: "new_business_chief_failed", tenant: registered.tenant, error: String(error) })),
           );
