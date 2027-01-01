@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { newBusinessChiefId } from "./new-business-chief.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
@@ -62,6 +63,9 @@ describe("another business asks, and a Stick writes the answer, on a real databa
     const authorization = `Bearer ${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
     const res = await front.fetch(new Request(`http://engine${SIGN_IN_PATH}`, { method: "POST", headers: { authorization } }), {} as NodeEnv);
     expect(res.status).toBe(200);
+    // This test hires its own chiefs, so the one that an owner's first sign-in makes (new-business-chief.ts) goes again.
+    const [at] = (await handles.sql(`SELECT space_id FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ space_id: string }>;
+    await handles.sql(`DELETE FROM bots WHERE id = $1`, [newBusinessChiefId(at!.space_id)]);
     const bearer = ((await res.json()) as { token: string }).token;
     const raw = sessionTokenFrom(new Headers({ authorization: `Bearer ${bearer}` }))!;
     const [row] = (await handles.sql(`SELECT "userId" FROM session WHERE token = $1`, [raw])) as Array<{ userId: string }>;

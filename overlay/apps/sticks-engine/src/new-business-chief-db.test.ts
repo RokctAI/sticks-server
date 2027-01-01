@@ -19,7 +19,7 @@ import type { NodeEnv } from "./serve.js";
 import { registerTenant } from "./tenants.js";
 
 // Ray 2026-12-25 ("Yes, set them up"), on a real Postgres: a business that was made without the onboarding chat gets its
-// chief of staff at the platform owner's sign-in there, once, and nobody else's sign-in makes one.
+// chief of staff at the platform owner's sign-in there or at its own owner's, once, and nobody else's sign-in makes one.
 const ORIGIN = "http://127.0.0.1:5173";
 // Fixtures, not credentials.
 const ENGINE_SECRET = "engine-secret-for-tests-" + "0990";
@@ -74,7 +74,7 @@ describe("the chief of staff of a business made without the onboarding chat", ()
       secretsDir: secrets,
       overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN },
     });
-    for (const tenant of ["acme", "globex", "initech", "cortex", "supacharge", "polaris"]) {
+    for (const tenant of ["acme", "globex", "initech", "umbrella", "cortex", "supacharge", "polaris"]) {
       await registerTenant(handles.sql, { tenant, site: `${tenant}.usesticks.com`, company: tenant, publicKey: publicRaw });
     }
   }, 600_000);
@@ -125,8 +125,19 @@ describe("the chief of staff of a business made without the onboarding chat", ()
     expect(await handles.sql(`SELECT 1 FROM computers WHERE "scopeKey" = $1`, [scopeKey])).toHaveLength(1);
   }, 60_000);
 
+  it("makes one for a customer at their own first sign-in, and it is theirs (Ray 2027-01-01, agent queue item 1268)", async () => {
+    await Promise.all([signIn("umbrella", "owner@umbrella.co", "Sticks Owner"), signIn("umbrella", "owner@umbrella.co", "Sticks Owner")]);
+    const [chief, ...more] = await sticks("umbrella");
+    expect(more).toEqual([]);
+    expect(chief!.description).toMatch(/^Chief of staff\n/);
+    expect(chief!.userId).toBe("umbrella/owner@umbrella.co");
+    expect(chief!.computerId).toBeTruthy();
+    await signIn("umbrella", "second@umbrella.co", "Sticks Owner"); // another owner works with the same one
+    expect((await sticks("umbrella")).map((b) => b.id)).toEqual([chief!.id]);
+  });
+
   it("makes none for anybody else, nor beside the onboarding chat", async () => {
-    await signIn("globex", "owner@globex.co", "Sticks Owner");
+    await signIn("globex", "admin@globex.co", "Sticks Admin");
     await signIn("globex", "helper@usesticks.com", "Sticks Admin", PLATFORM); // another platform administrator
     await signIn("globex", RAY, "Sticks Admin"); // his email, but signed in at the business itself
     expect(await sticks("globex")).toEqual([]);
@@ -134,6 +145,7 @@ describe("the chief of staff of a business made without the onboarding chat", ()
     const chat = { tenant: "initech", site: "initech.usesticks.com", company: "initech" };
     const started = await startOnboardingSession(handles.sql, "onboarding-token-initech", AUTH_SECRET, new Date(), chat);
     await signIn("initech", RAY, "Sticks Admin", PLATFORM);
+    await signIn("initech", "owner@initech.co", "Sticks Owner");
     expect((await sticks("initech")).map((b) => b.id)).toEqual([started.stickId]);
   });
 

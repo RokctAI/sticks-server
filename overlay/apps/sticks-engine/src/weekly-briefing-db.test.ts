@@ -11,6 +11,7 @@ import { DutyStore } from "./duty.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import { ensureHubTeamSpace, ensureSeniorChiefOfStaff } from "./hub-team.js";
+import { newBusinessChiefId } from "./new-business-chief.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { sessionTokenFrom } from "./pulsar-session.js";
@@ -160,6 +161,9 @@ describe("the morning briefing on a real database", () => {
     // The platform's own business has its lead Stick as chief, made at the owner's first sign-in.
     const [own] = (await handles.sql(`SELECT id FROM bots WHERE "spawnKey" = $1`, [LEAD_SPAWN_KEY])) as Array<{ id: string }>;
     sticks.hubchief = own!.id;
+    // This test hires its own chiefs, so the ones that an owner's first sign-in makes (new-business-chief.ts) go again.
+    const spaces = (await handles.sql(`SELECT space_id FROM sticks_tenants WHERE tenant <> 'hub'`)) as Array<{ space_id: string }>;
+    for (const at of spaces) await handles.sql(`DELETE FROM bots WHERE id = $1`, [newBusinessChiefId(at.space_id)]);
     await hire(atGlobex.bearer, "globexchief", "Chief of Staff");
     await hire(atGlobex.bearer, "bookkeeper", "Bookkeeper");
     await hire(someone.bearer, "theirchief", "Chief of Staff");

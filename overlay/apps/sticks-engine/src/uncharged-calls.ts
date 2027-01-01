@@ -1,7 +1,7 @@
-// AI work that no credit is taken for, counted (agent queue item 753). Five kinds of short question go straight to the model
+// AI work that no credit is taken for, counted (agent queue item 753). Six kinds of short question go straight to the model
 // gateway beside a chat run: picking the model for a task on Auto (model-chooser.ts), the second look before a risky step
-// (second-look.ts), the summary of a sign-up's chat (onboarding-sessions.ts), new names for Sticks (names-stick.ts) and the
-// test of a new model version (model-follow.ts). The platform pays for them, and nothing said how much they are. Summaries of chats are on the platform too; upstream keeps
+// (second-look.ts), the summary of a sign-up's chat (onboarding-sessions.ts), new names for Sticks (names-stick.ts), the
+// test of a new model version (model-follow.ts) and the answers suggested for a business's plan (plan-suggestions.ts). The platform pays for them, and nothing said how much they are. Summaries of chats are on the platform too; upstream keeps
 // those itself (usage_records, "compaction"), so they are read from there.
 //
 // Counted only: no business is charged, asked or stopped. One row holds an hour of one kind for one business: how many, how
@@ -12,7 +12,7 @@ import type { AnsweredCall } from "./model-chooser.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
 
-export type UnchargedKind = "model_choice" | "second_look" | "setup_summary" | "names" | "version_test";
+export type UnchargedKind = "model_choice" | "second_look" | "setup_summary" | "names" | "version_test" | "plan_suggestions";
 /** What upstream calls the summary of a chat in usage_records. */
 const COMPACTION = "compaction";
 
@@ -61,7 +61,7 @@ export function costMicros(t: Tokens, price: Tokens): number {
   return Math.ceil(t.input * price.input + t.output * price.output + t.cacheRead * price.cacheRead + t.cacheWrite * price.cacheWrite);
 }
 
-/** Writes one answered question down with the business of the chat or Stick it was for; without one it is the platform's own. */
+/** Writes one answered question down with the business of the chat or Stick it was for, or the one named; without one it is the platform's own. */
 export async function recordUncharged(query: SqlQuery, kind: UnchargedKind, call: AnsweredCall, now: Date = new Date()): Promise<void> {
   const used = tokensIn(call.answer);
   if (!used) return;
@@ -71,7 +71,8 @@ export async function recordUncharged(query: SqlQuery, kind: UnchargedKind, call
     `INSERT INTO sticks_uncharged_calls AS c (org_id, kind, model, hour, calls, tokens, used_micros)
      VALUES (COALESCE(
        (SELECT s."organizationId" FROM threads t JOIN spaces s ON s.id = t."spaceId" WHERE t.id = $1),
-       (SELECT s."organizationId" FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1), ''), $2, $3, date_trunc('hour', $4::timestamptz), 1, $5, $6)
+       (SELECT s."organizationId" FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1),
+       (SELECT o.id FROM organization o WHERE o.id = $1), ''), $2, $3, date_trunc('hour', $4::timestamptz), 1, $5, $6)
      ON CONFLICT (org_id, kind, model, hour) DO UPDATE
        SET calls = c.calls + 1, tokens = c.tokens + EXCLUDED.tokens, used_micros = c.used_micros + EXCLUDED.used_micros`,
     [call.about ?? "", kind, `${call.tier.provider}/${call.tier.id}`, now, used.input + used.output + used.cacheRead + used.cacheWrite, price ? costMicros(used, price) : 0],

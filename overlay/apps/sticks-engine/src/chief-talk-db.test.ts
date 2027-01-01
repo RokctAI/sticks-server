@@ -147,6 +147,8 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
       await setTenantPulsar(handles.sql, tenant, pulsarUrl);
     }
     const [atHub, atGlobex, someone] = [await signIn("hub", "Administrator"), await signIn("globex", RAY), await signIn("initech", "gia@initech.co")];
+    // The chiefs that those sign-ins made (new-business-chief.ts) make room for the ones hired here.
+    await handles.sql(`DELETE FROM bots WHERE "spawnKey" LIKE 'chief-of-staff:%'`);
     const [org] = (await handles.sql(`SELECT org_id FROM sticks_tenants WHERE tenant = 'hub'`)) as Array<{ org_id: string }>;
     const senior = await ensureSeniorChiefOfStaff(handles.sql, await ensureHubTeamSpace(handles.sql, org!.org_id, atHub.userId), atHub.userId);
     sticks.senior = senior.id;
