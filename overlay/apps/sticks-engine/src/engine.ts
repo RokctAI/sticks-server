@@ -125,6 +125,7 @@ import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, Webs
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
 import { figuresOf } from "./figure-sources.js";
 import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
+import { FIND_PLACES_TOOL, findPlaces, PLACES_PATH, PlacesReady } from "./places.js";
 import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
@@ -3834,6 +3835,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         // When the owner who asks is free, over all their businesses (owner-time.ts, patch 0132, queue item 782).
         const freeDeps = { isChief: briefDeps.isChief, gateway: stickGateway, facts: async (s: string) => timeFacts(sql, s, await clock(s)) };
         fromStick(OWNER_TIME_PATH, (stick, asked, body) => ownerFreeTime(freeDeps, stick, asked, body));
+        // Businesses and places by location (places.ts, patch 0159, agent queue item 1240).
+        const placeDeps = { gateway: stickGateway, country: async (s: string) => (await readLocale(sql, s)).country };
+        fromStick(PLACES_PATH, (stick, asked, body) => findPlaces(placeDeps, stick, asked, body));
         // A new business of the platform's owner and its team: their senior chief of staff says so once (new-business-news.ts).
         const newsOnce = once(() =>
           drainFlag.draining
@@ -4803,6 +4807,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       throw error;
     }
   });
+  const placesReady = new PlacesReady();
   handles.app.get("/internal/stick-tools/hidden", async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -4813,9 +4818,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const valid = /^[A-Za-z0-9_-]{1,64}$/.test(stick);
     const person = valid ? await askerFor(stick, c.req.query("run"), c.req.query("someone_else") !== "0").catch(() => undefined) : undefined;
     const extra: string[] = [];
+    let places = false;
     if (appGateway && valid) {
       const call = await appGateway(stick, person?.name).catch(() => undefined);
       if (call) {
+        places = await placesReady.offered(call);
         const site = (await pulsarSiteForStick(sql, stick).catch(() => undefined)) ?? stick;
         const paused = await pausedProviders(site, call);
         for (const p of paused) approved.delete(p);
@@ -4850,6 +4857,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!valid || !(await hasSenior(sql, stick, platformOwners).catch(() => false))) extra.push(ANSWER_SENIOR_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
+    // Places on the map: only where Pulsar has the key for it, and not for an outsider, who would use up the business's searches.
+    if (!places || c.req.query("someone_else") !== "0") extra.push(FIND_PLACES_TOOL);
     // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).
     const limit = { query: sql, prisma: handles.prisma, asSystem: <T>(fn: () => Promise<T>) => runAsSystem("a Stick's corrections today", fn) };
     if (valid && (await noMoreCorrections(limit, stick, c.req.query("run") ?? "").catch(() => false))) extra.push(CORRECT_TOOL);
