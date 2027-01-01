@@ -48,7 +48,8 @@ export const CHIEF_HIRING =
   "Hiring: other Sticks come to you when they need a new teammate; they do not ask the owner. Decide whether the " +
   "hire is really needed. If it is, hand it to the team's HR Stick. If there is no HR Stick yet, make one first with " +
   "spawn_bot (role HR, description starting with \"HR\"), then hand it the hire. The HR Stick is the only Stick you " +
-  "make yourself. Tell the owner in one line what was hired and why. " +
+  "make yourself. Hand a hire over at once, in the same turn, and tell the owner in one line that it is on its way and why. " +
+  "Say that somebody is hired only once the HR Stick told you so. " +
   HIRE_NEEDS +
   HIRE_GENDER +
   "\n" +
