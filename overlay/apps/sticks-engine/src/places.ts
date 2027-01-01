@@ -72,7 +72,7 @@ export function placesNote(found: number, card: string): string {
 export type PlacesDeps = {
   gateway: (stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>;
   /** The business's country, such as ZA. */
-  country: (stick: string) => Promise<string | undefined>;
+  country: (stick: string) => Promise<string | null | undefined>;
 };
 
 const no = (status: HandInReply["status"], error: string): HandInReply => ({ status, body: { error } });
