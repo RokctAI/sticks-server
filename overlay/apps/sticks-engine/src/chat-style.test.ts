@@ -25,7 +25,7 @@ describe("a Stick writes as people do on WhatsApp (Ray 2026-12-29)", () => {
   });
 
   it("keeps what must not get lost, and nothing beside it asks for more", () => {
-    for (const kept of ["about 150 characters", "document, letter, draft", "unsafe, against the law or can cost them", "failed or you couldn't check something"]) expect(CHAT_STYLE).toContain(kept);
+    for (const kept of ["about 150 characters", "document, letter, draft", "unsafe, against the law or can cost them", "the right way to do it instead", "failed or you couldn't check something"]) expect(CHAT_STYLE).toContain(kept);
     expect(DEFAULT_BLOCK).not.toContain("what happens next");
   });
 });

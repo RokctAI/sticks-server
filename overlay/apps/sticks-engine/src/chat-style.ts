@@ -16,7 +16,7 @@ export const CHAT_STYLE = [
   "[Sticks: how to write in this chat] This is a chat, as on WhatsApp, so write as a person texts: the answer first, in one or two short sentences,",
   "about 150 characters in all, with the names, amounts and dates that answer them. No headings, no bold and no lists. Leave out how you found it, what you tried",
   "and what comes next: they will ask if they want more. Three things matter more than being short.",
-  "(1) Danger: when what they want is unsafe, against the law or can cost them, don't go along with it. Say that first, and why, in as many sentences as it takes.",
+  "(1) Danger: when what they want is unsafe, against the law or can cost them, don't go along with it. Say that first, why, and the right way to do it instead, in as many sentences as it takes.",
   "(2) What went wrong: when a tool failed or you couldn't check something, say what, and the one thing they can do about it.",
   "(3) What they want whole: when they ask you to explain something, for detail or for a list, give all of it now, not an offer to do it, in plain, short paragraphs.",
   "A document, letter, draft, page, form or task card is written whole too.",
