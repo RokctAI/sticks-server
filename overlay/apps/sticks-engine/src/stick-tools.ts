@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk, project-clearing, send-paper) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk, project-clearing, send-paper, places) are the engine's own and always on.
 // - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
 //   Stick may do what.
 // - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
@@ -35,6 +35,7 @@ import { ARCHIVE_PROJECT_TOOL, DELETE_PROJECT_TOOL, PROJECT_CLEARING_PLUGIN, pro
 import { recordConfirmPluginDocument } from "./record-requests.js";
 import { SEND_PAPER_PLUGIN, SEND_PAPER_TOOL, sendPaperPluginDocument } from "./send-paper.js";
 import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
+import { FIND_PLACES_TOOL, PLACES_PLUGIN, placesPluginDocument } from "./places.js";
 import { PLAN_ANSWERS_PLUGIN, planAnswersPluginDocument } from "./plan-answers.js";
 import { PLUGIN_TOOL_NAMES } from "./plugin-tools.js";
 import { BUSINESS_JOBS_PLUGIN, businessJobsPluginDocument } from "./room-jobs.js";
@@ -63,7 +64,8 @@ const LOCAL = "https://engine.local";
 // project-clearing: projects are archived or deleted on a person's word, a delete after their yes on a card (project-clearing.ts).
 // send-paper: a quote or an invoice goes to its customer as its PDF, after the person's yes on a card (send-paper.ts).
 // owner-time: the chief of staff looks up when the owner who asks is free (owner-time.ts).
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN, SEND_PAPER_PLUGIN] as const;
+// places: businesses and places by location, from Google Maps through Pulsar (places.ts); offered only where Pulsar has the key.
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN, SEND_PAPER_PLUGIN, PLACES_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -84,6 +86,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(BUSINESS_JOBS_PLUGIN, businessJobsPluginDocument, ["business_job"]),
   ...fixed(WEEKLY_BRIEFING_PLUGIN, weeklyBriefingPluginDocument, ["weekly_brief"]),
   ...fixed(OWNER_TIME_PLUGIN, ownerTimePluginDocument, [OWNER_TIME_TOOL]),
+  ...fixed(PLACES_PLUGIN, placesPluginDocument, [FIND_PLACES_TOOL]),
   ...fixed(CLAUDE_CODE_PLUGIN, claudeCodePluginDocument, [CLAUDE_CODE_TOOL]),
   ...fixed(CHIEF_TALK_PLUGIN, chiefTalkPluginDocument, [ASK_CHIEF_TOOL, ANSWER_SENIOR_TOOL, ANSWER_CHIEF_TOOL]),
   ...fixed(PROJECT_CLEARING_PLUGIN, projectClearingPluginDocument, [ARCHIVE_PROJECT_TOOL, DELETE_PROJECT_TOOL]),
