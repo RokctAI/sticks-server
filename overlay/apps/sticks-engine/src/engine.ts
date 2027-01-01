@@ -163,6 +163,7 @@ import { LOOK_EVERY_MS as VERSION_LOOK_MS, WATCH_EVERY_MS as VERSION_WATCH_MS } 
 import { startModelFollower } from "./model-follow-live.js";
 import { sticksModelVersions } from "../../../packages/adapters/src/models/sticks-model-versions.ts";
 import { blocksText } from "./keep-going-wiring.js";
+import { prismaWords, SUGGESTION_TOKENS, suggestPlanAnswers, TooManySuggestions } from "./plan-suggestions.js";
 import { InMemoryJobQueue, jobJournals } from "../../../packages/adapters/src/runs/wakeups/in-memory-job-queue.ts";
 import { deadJobs, ensureDurableJobsTable, pruneDeadJobs, replayDeadJobs, restoreJobs, sqlJobJournal } from "./durable-jobs.js";
 import { daysFrom, recordEngineStart, reliabilityReport } from "./reliability.js";
@@ -2707,6 +2708,36 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const rows = (await sql(`SELECT site, space_id FROM sticks_tenants WHERE org_id = $1`, [org]).catch(() => [])) as Array<{ site: string; space_id: string }>;
       return rows[0];
     };
+    // POST /internal/plan-suggestions {open, known}: suggested answers for "Set up this business" (plan-suggestions.ts).
+    // Owner only: they come from what the owner wrote, and only the owner sees the questions.
+    const suggestTier = (() => {
+      try {
+        return parseAutoTiers(env.STICKS_AUTO_MODELS ?? "")[0];
+      } catch {
+        return undefined;
+      }
+    })();
+    const suggestGateway = env.STICKS_GATEWAY_URL?.trim();
+    handles.app.post("/internal/plan-suggestions", async (c) => {
+      const { user, org, owner } = await ownerOrgOfSession(c);
+      if (user === undefined || org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      if (!suggestTier || !suggestGateway) return c.json({ error: "not set up" }, 404);
+      const ask = gatewayAsk({
+        baseFor: (p) => gatewayUrlFor(suggestGateway, p),
+        headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)),
+        maxTokens: SUGGESTION_TOKENS,
+        timeoutMs: 45_000,
+        answered: countUncharged(sql, "plan_suggestions"),
+      });
+      try {
+        return c.json({ suggestions: await suggestPlanAnswers({ query: sql, words: prismaWords(handles.prisma, (fn) => runAsSystem("plan suggestions", fn)), tier: suggestTier, ask }, { org, user }, await c.req.json().catch(() => ({}))) });
+      } catch (error) {
+        if (error instanceof TooManySuggestions) return c.json({ error: "enough for now" }, 429);
+        logger.warn("no suggestions for a plan", { org, error: String(error) });
+        return c.json({ error: "no answer" }, 502);
+      }
+    });
     // GET /internal/asks: every question and offer that waits for the signed-in person, for the app's Asks page (asks.ts).
     handles.app.get("/internal/asks", async (c) => {
       const { user, org, owner } = await ownerOrgOfSession(c);

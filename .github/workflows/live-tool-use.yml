@@ -33,6 +33,9 @@ on:
       places:
         description: "Instead: a Stick looks a place up and shows the map card (tests/test_places_talks.py). Any word"
         required: false
+      plan_suggestions:
+        description: "Instead: suggested answers for a business's plan, from a few facts (tests/test_plan_suggestions_talks.py). Any word"
+        required: false
 
 permissions:
   contents: read
@@ -49,7 +52,7 @@ jobs:
           python-version: "3.12"
       # The talks run the engine's own website-chat.ts.
       - uses: actions/setup-node@v5
-        if: inputs.website_talks != '' || inputs.tender_pack != '' || inputs.chat_style != ''
+        if: inputs.website_talks != '' || inputs.tender_pack != '' || inputs.chat_style != '' || inputs.plan_suggestions != ''
         with:
           node-version: "24.24"
       - if: inputs.tender_pack != ''
@@ -66,6 +69,7 @@ jobs:
           PROJECT_CLEARING: ${{ inputs.project_clearing }}
           SEND_PAPER: ${{ inputs.send_paper }}
           PLACES: ${{ inputs.places }}
+          PLAN_SUGGESTIONS: ${{ inputs.plan_suggestions }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -108,6 +112,10 @@ jobs:
           fi
           if [ -n "$CHAT_STYLE" ]; then
             python -m unittest tests.test_chat_style_talks.LiveChats -v
+            exit
+          fi
+          if [ -n "$PLAN_SUGGESTIONS" ]; then
+            python -m unittest tests.test_plan_suggestions_talks.LiveSuggestions -v
             exit
           fi
           python -m unittest tests.test_live_groq_tool_use -v
