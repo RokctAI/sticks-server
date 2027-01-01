@@ -78,7 +78,7 @@ export type Waiting = OpenQuestion & {
 };
 
 /** A question with where its answer goes; `team` is the team chat it was asked in. Only inside the engine. */
-export type WaitingRow = { waiting: Waiting; space: string; run: string; team: { id: string; name: string } | null; block: Block; blocks: unknown[] };
+export type WaitingRow = { waiting: Waiting; space: string; run: string; thread: string; team: { id: string; name: string } | null; block: Block; blocks: unknown[] };
 
 /** Every question that waits for this person, the oldest first. One that cannot be read is left out. */
 export async function waitingRows(prisma: PrismaClient, userId: string): Promise<WaitingRow[]> {
@@ -86,7 +86,7 @@ export async function waitingRows(prisma: PrismaClient, userId: string): Promise
     where: { userId, status: "waiting_input" },
     orderBy: { updatedAt: "asc" },
     take: MAX_WAITS,
-    select: { id: true, spaceId: true, botId: true, thread: { select: { group: { select: { id: true, name: true, archivedAt: true } } } } },
+    select: { id: true, spaceId: true, botId: true, threadId: true, thread: { select: { group: { select: { id: true, name: true, archivedAt: true } } } } },
   });
   if (!runs.length) return [];
   const bots = await prisma.bot.findMany({
@@ -121,7 +121,7 @@ export async function waitingRows(prisma: PrismaClient, userId: string): Promise
         message: m.id,
         asked_at: m.createdAt.toISOString(),
       };
-      out.push({ waiting, space: run.spaceId, run: run.id, team: group ? { id: group.id, name: group.name } : null, block: found.block, blocks: m.blocks as unknown[] });
+      out.push({ waiting, space: run.spaceId, run: run.id, thread: run.threadId, team: group ? { id: group.id, name: group.name } : null, block: found.block, blocks: m.blocks as unknown[] });
       break;
     }
   }

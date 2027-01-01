@@ -32,7 +32,8 @@ export async function openAsks(
     who.offersOf ? openRoutineOffers(query, who.offersOf, who.userId, label) : [],
   ]);
   return {
-    asks: rows.map((r) => ({
+    // A card brought to the senior chief's chat from a company (relayed-asks.ts) stands here under that company already.
+    asks: rows.filter((r) => r.block.relayed !== true).map((r) => ({
       space: r.space,
       team: r.team,
       message: { id: r.waiting.message, runId: r.run, botId: r.waiting.stick.id, createdAt: r.waiting.asked_at, blocks: [r.block] },

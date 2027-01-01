@@ -219,7 +219,9 @@ import { tenderTools } from "./tender-tools.js";
 import { ARCHIVE_PROJECT_PATH, ARCHIVE_PROJECT_TOOL, clearProjects, type ClearingDeps, DELETE_PROJECT_PATH, DELETE_PROJECT_TOOL, lookAtProjects } from "./project-clearing.js";
 import { lookAtPaper, paperGuard, SEND_PAPER_PATH, SEND_PAPER_TOOL, sendPaper, type SendPaperDeps, writtenOut } from "./send-paper.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
-import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
+import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
+import { answerRunInput, askAnswerHooks, pressOnlyCards } from "../../../packages/db/src/threads/thread-ask.ts";
+import { answerRelayed, isRelayed, RELAY_EVERY_MS, type RelayDeps, relayPass } from "./relayed-asks.js";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError } from "./reactions.js";
@@ -3849,6 +3851,42 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         );
         setTimeout(() => void newsOnce(), 60_000).unref();
         setInterval(() => void newsOnce(), NEW_BUSINESS_NEWS_EVERY_MS).unref();
+        // What a company's Stick asks its owner also stands in their senior chief of staff's chat (relayed-asks.ts).
+        const relaySys = <T>(fn: () => Promise<T>) => runAsSystem("sticks relayed cards", fn);
+        const relayDeps: RelayDeps = {
+          query: sql,
+          waiting: (userId) => relaySys(() => waitingRows(handles.prisma, userId)),
+          blocksOf: (id) =>
+            relaySys(async () => {
+              const at = await handles.prisma.message.findUnique({ where: { id }, select: { thread: { select: { spaceId: true } } } });
+              if (!at) return undefined;
+              // Just after a start the space's keys are not in memory yet.
+              await contentEncryptionOf(handles.prisma)?.ring.all(at.thread.spaceId);
+              const m = await handles.prisma.message.findUnique({ where: { id } });
+              return m ? storedMessageBlocks(m as never) : undefined;
+            }),
+          businessName: (org) => companyName(sql, org, secret),
+          postCard: (senior, blocks, task) => relaySys(() => store.postBlocks(senior, blocks, task)),
+          postNote: roomDeps.postNote,
+          closeAsk: (a) => relaySys(() => store.closeAsk(a)),
+          answer: (input) =>
+            relaySys(async () => {
+              const given = await answerRunInput(handles.prisma, input, realtime);
+              if (given) await handles.jobs.enqueue(runContinueJob(input.runId));
+              return given;
+            }),
+        };
+        askAnswerHooks.push((input) => answerRelayed(relayDeps, input));
+        pressOnlyCards.push((runId) => isRelayed(sql, runId));
+        const relayOnce = once(() =>
+          drainFlag.draining
+            ? Promise.resolve()
+            : relayPass(relayDeps)
+                .then((n) => (n.copied || n.closed) && logger.info("cards of a company in the senior chief's chat", n))
+                .catch((error) => logger.error("bringing cards to the senior chief of staff failed", error)),
+        );
+        setTimeout(() => void relayOnce(), 45_000).unref();
+        setInterval(() => void relayOnce(), RELAY_EVERY_MS).unref();
       }
       // What a new Stick may open (record-access.ts, queue item 332): the owner's yes on the setup screen, or on a card in
       // the Stick's own chat. The minute pass also makes a new Stick's account, so the card is not a quarter hour late.
