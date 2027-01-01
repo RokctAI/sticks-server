@@ -11,7 +11,7 @@ import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { forgetConnectedApps } from "./connected-apps.js";
 import { type EngineHandles, startEngine } from "./engine.js";
-import { saveSitePlan } from "./features.js";
+import { NOT_OPEN, saveSitePlan } from "./features.js";
 import { openPulsarSession } from "./pulsar-session.js";
 import { setTenantPulsar } from "./pulsar-link.js";
 import { stickUserName } from "./pulsar-signing.js";
@@ -193,9 +193,12 @@ describe("another mailbox and an uploaded receipt, with nothing switched on by h
 
   it("a receipt a person uploaded is read by its path, and its bytes go to the business's own Pulsar only", async () => {
     expect(await offered(at.acme!, "ben@acme.co", DOCUMENTS)).toEqual(DOCUMENTS);
-    const out = await call(at.acme!, "ann@acme.co", "documents_parse", { type: "receipt", file: "attachments/r1.pdf" });
-    expect(out.result?.message).toEqual({ type: "receipt", ok: true, fields: [{ key: "total", value: "115.00" }], rows: [{ description: "Pine" }], rows_in_all: 1, checks_failed: [] });
-    expect(asked).toEqual([{ business: "acme", cmd: "api.documents.parse", who: "ann@acme.co", payload: { type: "receipt", file_base64: RECEIPT.toString("base64"), kind: "pdf" } }]);
+    // The second is how a run names it on the computer that the Sticks of a space share (patch 0120).
+    for (const file of ["attachments/r1.pdf", `bots/${at.acme!.stick}/attachments/r1.pdf`]) {
+      const out = await call(at.acme!, "ann@acme.co", "documents_parse", { type: "receipt", file });
+      expect(out.result?.message).toEqual({ type: "receipt", ok: true, fields: [{ key: "total", value: "115.00" }], rows: [{ description: "Pine" }], rows_in_all: 1, checks_failed: [] });
+      expect(asked).toEqual([{ business: "acme", cmd: "api.documents.parse", who: "ann@acme.co", payload: { type: "receipt", file_base64: RECEIPT.toString("base64"), kind: "pdf" } }]);
+    }
   });
 
   it("another business can't read it, and a Stick that may not change invoices is told so", async () => {
@@ -216,6 +219,14 @@ describe("another mailbox and an uploaded receipt, with nothing switched on by h
     expect((await handles.app.request("/internal/email/read?uid=7", { headers: as })).status).toBe(401);
     expect((await handles.app.request("/internal/pulsar/documents/parse", { method: "POST", headers: as, body: JSON.stringify({ type: "receipt", file: "attachments/r1.pdf" }) })).status).toBe(401);
     expect(asked).toEqual([]);
+  });
+
+  it("an area that the plan's list leaves out is refused, and never called an upgrade; with no list Pulsar answers", async () => {
+    const change = { area: "projects", doctype: "Project", name: "PROJ-0001", fields: { status: "Completed" } };
+    await saveSitePlan(handles.sql, "globex.usesticks.com", { allowed_plugins: ["email", "pulsar-crm"] });
+    for (const tool of ["pulsar_update", "pulsar_get"]) expect(await call(at.globex!, "gugu@globex.co", tool, change)).toMatchObject({ status: 403, error: NOT_OPEN });
+    await saveSitePlan(handles.sql, "globex.usesticks.com", { allowed_plugins: null });
+    for (const tool of ["pulsar_update", "pulsar_get"]) expect((await call(at.globex!, "gugu@globex.co", tool, change)).text).not.toMatch(/plan|upgrade/);
   });
 
   it("a business whose plan has neither is not offered the tools, and a call is refused", async () => {

@@ -33,6 +33,7 @@ import {
 import { registryFor, type StickUids } from "./uids.js";
 import { VmNetworkError, VmQueue, jobsAtOnceForPlan, runInMicroVm, vmSettingsFromEnv, vmWorks } from "./microvm.js";
 import { wallFor, type WallRun } from "./job-wall.js";
+import { bringHomesApart } from "./own-homes.js";
 
 /** Set once VM networking fails on this host: from then on, jobs that need the network use the per-uid sandbox. */
 let vmNetworkBroken = false;
@@ -559,6 +560,11 @@ export async function startHelper(options: { root: string; socketPath: string })
   }
   // A file that was being opened when the helper last stopped.
   await rm(`${options.root}.open`, { recursive: true, force: true });
+  const uids = defaultIsolation(options.root)?.uids;
+  const moved = await bringHomesApart(options.root, async (home, stickId) => {
+    if (uids) await ownTree(home, uids.uidFor(stickId));
+  });
+  if (moved) console.log(JSON.stringify({ msg: "files moved from shared homes to the Sticks' own folders", moved }));
   await mkdir(dirname(options.socketPath), { recursive: true });
   await unlink(options.socketPath).catch(() => undefined);
   const server = createServer((socket) => serveConnection(options.root, socket));

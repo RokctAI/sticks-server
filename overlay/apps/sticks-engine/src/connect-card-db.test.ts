@@ -13,6 +13,7 @@ import { type DisposablePostgres, startPostgres } from "../../../packages/testki
 import { NOBODY_THERE, NOT_THEIRS } from "./connect-card.js";
 import { forgetConnectedApps } from "./connected-apps.js";
 import { type EngineHandles, startEngine } from "./engine.js";
+import { saveSitePlan } from "./features.js";
 import { BRIEF_NAME } from "./lead-stick.js";
 import { keepAsChiefOfStaff, startOnboardingSession } from "./onboarding-sessions.js";
 import { setTenantPulsar } from "./pulsar-link.js";
@@ -165,6 +166,9 @@ describe("a Stick says that an app isn't connected, with a button that connects 
     vi.stubEnv("STICKS_SECRETS_DIR", secrets);
     await signUp("acme");
     await signUp("globex");
+    // The list that the hub had sent for a business on Ultra, when Connect app failed there (Cortex, 2026-12-31). It names no
+    // app, because an app that a person connects comes with every plan: everything below works with it.
+    await saveSitePlan(handles.sql, "acme.usesticks.com", { allowed_plugins: ["email", "pulsar-accounts", "pulsar-crm", "pulsar-documents", "pulsar-selling", "pulsar-stock", "tenders"] });
     await signIn("acme", "ann@acme.co");
     await signIn("acme", "cy@acme.co");
     await signIn("acme", "mo@acme.co", "member");
