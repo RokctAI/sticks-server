@@ -1,10 +1,12 @@
-// A card from a company's Stick also stands in the chat of its owner's senior chief of staff (Ray 2027-01-01, in his own
+// A card from a company's chief of staff also stands in the chat of its owner's senior chief of staff (Ray 2027-01-01, in his own
 // chat: he talks to the senior one, so what waits for him in his companies has to reach him there). Plain code copies the
 // question, with the company's and the Stick's name on it, as a card in the senior chief's voice: no model turn, no
 // credits. One answer closes it in both places. Built by Claude Duet, 2027-01-02.
 //
 //   - Only the platform owner has a senior chief of staff, and only their own companies count: where they are the owner,
 //     never a customer's business they look after. Checked when the card is copied and again when it is answered.
+//   - Only the chief of staff's own cards, never those of the Sticks under it (Ray 2027-01-02: "If I see from any bot it will
+//     flood and invites micromanaging"). Theirs stay in their own chats and on the app's Asks page.
 //   - Nothing of the company's chat comes along: only the question, as its own card words it.
 //   - The answer is given to the card it was copied from, as that person, through the same door as an answer there, so every
 //     check on an answer holds. Only a press answers a copy; words typed in the chat go to the senior chief of staff.
@@ -17,9 +19,11 @@ import { seniorChiefOfOwner } from "./new-business-news.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
 import { ownerName } from "./record-access.js";
+import { teamOf } from "./rooms.js";
 import type { Lead, PostedAsk } from "./tender-asks.js";
 import { ensureTenantsTable } from "./tenants.js";
 import { answerCard, answerValue } from "./waiting.js";
+import { isBusinessChief } from "./weekly-briefing.js";
 
 export const RELAY_EVERY_MS = 20_000;
 /** An older question isn't brought along any more, so the first look doesn't fill the chat. */
@@ -146,6 +150,8 @@ export async function relayPass(deps: RelayDeps): Promise<{ copied: number; clos
       if (done.copied >= MAX_PER_LOOK) return done;
       const w = waits.find((x) => x.run === row.run);
       if (!w) continue;
+      const [stick] = await teamOf(query, w.org, row.waiting.stick.id);
+      if (!stick || !isBusinessChief(stick)) continue;
       const asked = Date.parse(row.waiting.asked_at);
       if (["user", "call_end"].includes(w.trigger) && now - asked < RELAY_WATCHED_MS) continue;
       if (((await query(`SELECT 1 FROM sticks_relayed_asks WHERE message_id = $1`, [row.waiting.message])) as unknown[]).length) continue;

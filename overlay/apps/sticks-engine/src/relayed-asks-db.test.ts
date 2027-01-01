@@ -59,11 +59,11 @@ describe("a company's cards in the senior chief's chat", () => {
   const sys = <T>(fn: () => Promise<T>) => runAsSystem("test", fn);
 
   /** A Stick of this company asks this person, in a run that somebody else's message (`bot_message`) or their own started. */
-  const asks = async (tenant: string, userId: string, text: string, trigger = "bot_message", more: Record<string, unknown> = {}) => {
+  const asks = async (tenant: string, userId: string, text: string, trigger = "bot_message", more: Record<string, unknown> = {}, name = "Sipho", role = "Chief of Staff") => {
     const [t] = (await handles.sql(`SELECT space_id FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ space_id: string }>;
     const bot =
-      (await prisma.bot.findFirst({ where: { spaceId: t!.space_id, userId, name: "Sipho" } })) ??
-      (await prisma.bot.create({ data: { spaceId: t!.space_id, userId, name: "Sipho", description: "HR", instructions: "", color: "#3E63DD" } as never }));
+      (await prisma.bot.findFirst({ where: { spaceId: t!.space_id, userId, name } })) ??
+      (await prisma.bot.create({ data: { spaceId: t!.space_id, userId, name, description: role, instructions: "", color: "#3E63DD" } as never }));
     const store = tenderAskStore({ prisma: handles.prisma, realtime: new InMemoryRealtimeFanout(), enqueue: async () => {} });
     if (!(await prisma.thread.findFirst({ where: { botId: bot.id } }))) await prisma.thread.create({ data: { spaceId: bot.spaceId, botId: bot.id, userId } });
     const posted = (await sys(() => store.postBlocks({ id: bot.id, spaceId: bot.spaceId, userId }, [{ kind: "ask", text, status: "pending", actions: YES_NO, ...more }], "A job.")))!;
@@ -178,6 +178,13 @@ describe("a company's cards in the senior chief's chat", () => {
     expect(await copies()).toEqual([]);
   });
 
+  it("brings only the chief of staff's cards, never those of the Sticks under it", async () => {
+    await asks("acme", `acme/${RAY}`, "Save this sale?", "bot_message", {}, "Anna", "Cashier");
+    await asks("acme", `acme/${RAY}`, "Hire Ben?", "bot_message", {}, "Bongani", "HR");
+    expect(await relayPass(deps)).toEqual({ copied: 0, closed: 0 });
+    expect(await copies()).toEqual([]);
+  });
+
   it("leaves a card alone while he is talking there, and brings it after ten minutes", async () => {
     const asked = await asks("acme", `acme/${RAY}`, "Paint them blue?", "user", { actions: [{ id: "yes", label: "Yes" }, { id: "no", label: "No" }] });
     expect((await relayPass(deps)).copied).toBe(0);
@@ -193,7 +200,7 @@ describe("a company's cards in the senior chief's chat", () => {
     await handles.sql(`UPDATE member SET role = 'member' WHERE "userId" = $1`, [`acme/${RAY}`]);
     await answer(copy!, "yes");
     expect(await block(copy!.id)).toMatchObject({ answer: "No longer open" });
-    expect((await prisma.run.findFirstOrThrow({ where: { status: "waiting_input", userId: `acme/${RAY}` } })).status).toBe("waiting_input");
+    expect((await prisma.run.findFirstOrThrow({ where: { status: "waiting_input", userId: `acme/${RAY}`, bot: { name: "Sipho" } } })).status).toBe("waiting_input");
     await asks("acme", `acme/${RAY}`, "Hire Ben?");
     expect((await relayPass(deps)).copied).toBe(0);
   });

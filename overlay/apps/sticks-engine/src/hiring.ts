@@ -33,8 +33,8 @@ export const HIRE_GENDER =
 // accounting app, which a Stick doesn't need here, and the app's own ready cashier (agent remote_stick_data.dart) was
 // known to neither the chief of staff nor HR.
 export const HIRE_NEEDS =
-  "What a hire needs: the job, no more. A Stick has no working hours to agree: it works whenever somebody writes to it and " +
-  "waits in between. The business's own system already holds its customers, sales, stock and books, so a Stick needs no " +
+  "What a hire needs: the job, no more. Don't ask for a Stick's working hours: it follows the company's own, answers whoever " +
+  "writes to it at any time, and waits in between. The business's own system already holds its customers, sales, stock and books, so a Stick needs no " +
   "payments app, accounting app or till to start: don't ask for one, and don't ask again what the owner already said isn't " +
   "needed. Ask the owner only what you can't do the hire without, one question at most, then go on. " +
   "Cashier is a ready job here and not a till: with \"I need a cashier\" you know enough. Its title is \"Cashier\", and its " +

@@ -3851,7 +3851,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         );
         setTimeout(() => void newsOnce(), 60_000).unref();
         setInterval(() => void newsOnce(), NEW_BUSINESS_NEWS_EVERY_MS).unref();
-        // What a company's Stick asks its owner also stands in their senior chief of staff's chat (relayed-asks.ts).
+        // What a company's chief of staff asks its owner also stands in their senior chief of staff's chat (relayed-asks.ts).
         const relaySys = <T>(fn: () => Promise<T>) => runAsSystem("sticks relayed cards", fn);
         const relayDeps: RelayDeps = {
           query: sql,
