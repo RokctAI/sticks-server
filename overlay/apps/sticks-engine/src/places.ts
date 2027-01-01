@@ -63,10 +63,10 @@ const KEEP =
 /** How the Stick answers. Pure; tested. */
 export function placesNote(found: number, card: string): string {
   if (!found) return "Google Maps found nothing. Say so in a sentence, and offer to look nearby or with other words.";
-  const how = card
-    ? `Say in a sentence or two which one fits and why, by name. Then end your reply with this block as it is, on its own lines: the app shows all of them there on a map, each with its link to Google Maps, so don't list them or give links yourself.\n\`\`\`places\n{"card": "${card}"}\n\`\`\``
-    : "Name only the ones that fit, each as a Markdown link with its own link from here, and end with the words: From Google Maps.";
-  return `${how}\n${KEEP}`;
+  // The block comes last and alone: with words after it a free model copied them into its reply (2027-01-01).
+  return card
+    ? `${KEEP}\nThe person sees all of them on a map under your reply, each with its link to Google Maps. So list none and give no link. Say in a sentence or two which one fits and why, by name. End your reply with these three lines:\n\`\`\`places\n{"card": "${card}"}\n\`\`\``
+    : `${KEEP}\nName only the ones that fit, each as a Markdown link with its own link from here, and end with the words: From Google Maps.`;
 }
 
 export type PlacesDeps = {

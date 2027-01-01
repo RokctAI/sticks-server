@@ -30,9 +30,9 @@ def _note(card):
     """placesNote (places.ts), the engine's own words."""
     text = (ROOT / "overlay/apps/sticks-engine/src/places.ts").read_text(encoding="utf-8")
     none = re.search(r'return "(Google Maps found nothing[^"]*)"', text)[1]
-    how = re.search(r"\? `(Say in a sentence.*?)\\n\\`", text)[1]
+    how = re.search(r"\? `\$\{KEEP\}\\n(The person sees.*?)\\n\\`", text)[1]
     keep = "".join(re.findall(r'"([^"]*)"', text.split("const KEEP =", 1)[1].split(";\n", 1)[0]))
-    return '%s\n```places\n{"card": "%s"}\n```\n%s' % (how, card, keep) if card else none
+    return '%s\n%s\n```places\n{"card": "%s"}\n```' % (keep, how, card) if card else none
 
 
 def tools():
@@ -84,7 +84,7 @@ def faults(name, reply, used):
         out.append("it never looked on the map" if asked else "it looked on the map")
     if searches > 2:
         out.append(f"it searched {searches} times")
-    block = re.search(r"```[ \t]*places[ \t]*\n\s*(\{.*?\})\s*```", reply, re.S)
+    block = re.search(r"```\s*places\s*(\{.*?\})\s*```", reply, re.S)
     if asked and known:
         if not block or json.loads(block[1]).get("card") != CARD:
             out.append("no map card")
@@ -92,6 +92,8 @@ def faults(name, reply, used):
             out.append("it names no shop")
     elif block or "```" in reply:
         out.append("a card with nothing on it")
+    if re.search(r"these places are google's|link to google maps|these three lines|on a map under", reply, re.I):
+        out.append("it says our words")
     if re.search(r"https?://", reply):
         out.append("a link of its own")
     return out
@@ -105,6 +107,7 @@ class Offline(unittest.TestCase):
         self.assertEqual(faults("shops in a town", "Highveld Tyres stays open longest.", went), ["no map card"])
         self.assertEqual(faults("shops in a town", "Here they are.\n\n" + block, went), ["it names no shop"])
         self.assertEqual(faults("shops in a town", "Highveld Tyres\n" + block, [("web_search", {})]), ["it never looked on the map"])
+        self.assertEqual(faults("shops in a town", "Highveld Tyres. The app shows each with its link to Google Maps.\n\n" + block, went), ["it says our words"])
         self.assertEqual(faults("nothing there", "There is none there.", went), [])
         self.assertEqual(faults("nothing there", block, went), ["a card with nothing on it"])
         self.assertEqual(faults("a list of leads", "I can't.", went), [])
@@ -113,7 +116,7 @@ class Offline(unittest.TestCase):
 
     def test_the_words_are_the_engines_own(self):
         self.assertIn("never a round for a long list of leads", described("find_places"))
-        self.assertIn("end your reply with this block", _note(CARD))
+        self.assertIn("End your reply with these three lines", _note(CARD))
         self.assertIn("never put them in a list, a file, a record", _note(CARD))
         self.assertIn("found nothing", _note(""))
         for ask, *_ in ASKS.values():
