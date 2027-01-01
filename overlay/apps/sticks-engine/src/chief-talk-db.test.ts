@@ -229,6 +229,7 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
     const seen = await Promise.all(["senior", "hubchief", "globexchief", "bookkeeper", "theirchief"].map(async (n) => {
       const h = await hidden(n);
       expect(h.includes("answer_chief"), n).toBe(h.includes("ask_chief"));
+      expect(h.includes("business_job"), n).toBe(n === "senior"); // the rooms are Sticks Platforms' own, and that has its own chief
       return [n, !h.includes("ask_chief"), !h.includes("answer_senior_chief")];
     }));
     expect(seen).toEqual([["senior", true, false], ["hubchief", false, true], ["globexchief", false, true], ["bookkeeper", false, false], ["theirchief", false, false]]);
@@ -240,7 +241,9 @@ describe("the senior chief of staff and the chiefs of staff on a real database",
     expect(senior).toContain("reach with ask_chief: Hub; Globex.");
     const chief = await notes("globexchief");
     expect(chief).toContain("bookkeeper (Bookkeeper)");
-    expect(chief).not.toMatch(/ask_chief|Senior chief of staff|theirchief/);
+    expect(chief).toContain("whom you reach with answer_senior_chief");
+    expect(chief).not.toMatch(/ask_chief|theirchief/);
+    for (const name of ["bookkeeper", "theirchief"]) expect(await notes(name), name).not.toMatch(/senior/i); // no Stick but a chief of the owner's own
   }, 60_000);
 
   it("the words a senior chief was made with are renewed, and what its owner wrote stays", async () => {

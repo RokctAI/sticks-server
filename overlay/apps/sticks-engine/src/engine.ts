@@ -193,7 +193,7 @@ import {
 import { NEW_BUSINESS_NEWS_EVERY_MS, newBusinessNewsPass, seniorChiefOfOwner } from "./new-business-news.js";
 import {
   ANSWER_CHIEF_PATH, ANSWER_CHIEF_TOOL, ANSWER_SENIOR_PATH, ANSWER_SENIOR_TOOL, answerChief, answerSenior, ASK_CHIEF_PATH, ASK_CHIEF_TOOL, askChiefOf, CHIEF_ASK_PATH, CHIEF_HEARD_PATH, type ChiefTalkDeps,
-  hasSenior, readChiefAsk, readChiefHeard, tellSenior, wakeChief,
+  hasSenior, readChiefAsk, readChiefHeard, seniorOf, tellSenior, wakeChief,
 } from "./chief-talk.js";
 import { TeamNotes } from "./team-note.js";
 import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
@@ -607,6 +607,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   const wakeRoutine = (id: string, at: Date) => handles.jobs.enqueue(routineWakeupJob(id, at));
   // Whose apps a Stick may open (asker.ts, agent queue item 393): Pulsar is told who asked, by the name it knows them by.
   const nameFor = (stick: string, userId: string) => pulsarNameFor(sql, stick, userId);
+  const platformOwners = async (stick: string, userId: string) => isPlatformOwner((await nameFor(stick, userId)) ?? "", env) || (await isPlatformCaller(sql, userId));
   const asking = <T>(fn: () => Promise<T>) => runAsSystem("sticks who asked", fn);
   const askerDeps: AskerDeps = {
     run: (id) =>
@@ -3820,6 +3821,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         // Who is on a Stick's team, at every turn, and for the senior chief of staff which companies it reaches (team-note.ts).
         const teamNotes = new TeamNotes({
           query: sql,
+          seniorOf: (stick) => seniorOf(sql, stick, platformOwners),
           companies: async (stick, userId) => {
             const who = await nameFor(stick, userId);
             const call = who ? await stickGateway(stick, who) : undefined;
@@ -4818,8 +4820,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const job = valid && codeJobs ? await codeJobs.now(stick).catch(() => undefined) : undefined;
     if (job) extra.push(...outsideJob(job));
     // Only the senior chief of staff writes to the owner's companies, and only their chiefs of staff answer it (chief-talk.ts).
-    if (!valid || !(await isSeniorChief(sql, stick).catch(() => false))) extra.push(ASK_CHIEF_TOOL, ANSWER_CHIEF_TOOL);
-    const platformOwners = async (s: string, userId: string) => isPlatformOwner((await nameFor(s, userId)) ?? "", env) || (await isPlatformCaller(sql, userId));
+    // The senior one has no business of its own: business_job would show it the rooms of Sticks Platforms, which has its own chief.
+    extra.push(...(valid && (await isSeniorChief(sql, stick).catch(() => false)) ? ["business_job"] : [ASK_CHIEF_TOOL, ANSWER_CHIEF_TOOL]));
     if (!valid || !(await hasSenior(sql, stick, platformOwners).catch(() => false))) extra.push(ANSWER_SENIOR_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
