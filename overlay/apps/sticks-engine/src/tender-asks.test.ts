@@ -553,6 +553,11 @@ describe("a tender's briefing goes under the owner's own tasks (Ray 2026-12-24)"
     expect(briefingNote({ ...B, must: false, online: true, where: "Microsoft Teams", link })).toBe(
       `Reminder: the optional briefing for Rehabilitation of roads is on Thu 14 Jan at 10:00. It's online: Microsoft Teams. Join at ${link}`,
     );
+    for (const no_link of ["none", "web"])
+      expect(briefingNote({ ...B, online: true, where: "MS Teams", no_link })).toBe(
+        "Reminder: the compulsory briefing for Rehabilitation of roads is on Thu 14 Jan at 10:00. It's online: MS Teams. The listing gives no meeting link; your task says where to get it.",
+      );
+    expect(briefingNote({ ...B, online: true, where: "Meeting ID: 322 190 208 775", no_link: "id" })).not.toContain("no link");
     expect(briefingNote({ ...B, state: "changed", when: "2027-01-20", where: "" })).toBe(
       "The listing has changed the compulsory briefing for Rehabilitation of roads. It's on Wed 20 Jan.",
     );
