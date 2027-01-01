@@ -104,10 +104,23 @@ export async function saveSitePlan(query: SqlQuery, site: string, incoming: unkn
   return next;
 }
 
-/** True when the plan lets this plugin run. No list means every plugin is allowed. */
+/** What the hub's list speaks of (agent subscriptions SDK_PLUGINS): Pulsar's areas, tenders and email. */
+const inPlansList = (plugin: string): boolean => plugin.startsWith("pulsar-") || plugin === "tenders" || plugin === "email";
+
+/**
+ * True when the plan lets this plugin run. No list means every plugin is allowed. An app that a person connects with their
+ * own account (Gmail, Calendar, Drive, GitHub, LinkedIn, ...) comes with every plan and is never in the list: a list
+ * without it says nothing about it (Connect app failed on every business with a list, 2026-12-31).
+ */
 export function pluginAllowed(plan: SitePlan, plugin: string): boolean {
-  return plan.allowedPlugins === null || plan.allowedPlugins.includes(plugin);
+  return plan.allowedPlugins === null || !inPlansList(plugin) || plan.allowedPlugins.includes(plugin);
 }
 
-/** What a Stick hears when its plan leaves a plugin out, so it offers the upgrade instead of another way round. */
+/** What a Stick hears about something a higher plan brings, so it offers the upgrade instead of another way round. */
 export const NOT_IN_PLAN = "This is not in your plan. Tell the person it needs a plan upgrade; do not try another way to do it.";
+
+/** What it hears about any other part that is off. Every plan keeps those (Ray 2026-12-19), so an upgrade opens nothing. */
+export const NOT_OPEN = "Nothing was done. This part is switched off for this business, and not because of its plan: never tell the person to upgrade. Say in one line what you could not do and that Sticks Platforms has to look at it; do not try another way to do it.";
+
+/** Why pluginAllowed said no to this plugin: only tenders come with a higher plan. */
+export const planRefusal = (plugin: string): string => (plugin === "tenders" ? NOT_IN_PLAN : NOT_OPEN);

@@ -20,7 +20,7 @@ import { platformSkillHooks, skillUseHooks } from "../../../packages/adapters/sr
 import { BUILTIN_AGENT_SKILLS } from "../../../packages/adapters/src/tools/builtin-skills.prompt.ts";
 import { affidavitFileName, affidavitPdf, BBBEE_PATH, BBBEE_SKILL, BbbeeError, type BbbeeRules, readFacts, workOut } from "./bbbee.js";
 import { PlatformSkills, SkillVersionError } from "./platform-skills.js";
-import { helperSandboxFromEnv, sendToHelper } from "./helper-computer.js";
+import { helperSandboxFromEnv, placeOf, sendToHelper } from "./helper-computer.js";
 import { limitToolServers } from "./tool-server-limits.js";
 import { FUNDER_SITES, lockTenderSubmit, portalHosts, portalOf, TenderSubmitLock } from "./tender-submit-lock.js";
 import { createRuntimeModels } from "../../../packages/adapters/src/runtime/pi/pi-runtime-models.ts";
@@ -255,7 +255,7 @@ import { DEFAULT_POLICY, KeepGoingStore } from "./keep-going.js";
 import { clockOf, DayLimit, ensureDayStops, LIMIT_TASK, limitBlocks, spentSince } from "./day-limit.js";
 import { completeGoal, GoalError, GOALS_TABLE_SQL, goalPluginDocument, keepGoingAfterRun, queueFollowUpDurable, readGoal, setGoal, type FollowUpDeps, type RunFinished, type SnapshotReader } from "./keep-going-wiring.js";
 import { draftTaughtSkill, ensureTeachTables, lessonPrompt, MAX_LESSON_BYTES, mintTeachLink, ownerOfTeachToken, readLesson, saveLesson, TeachError } from "./teach-link.js";
-import { FEATURES_TABLE_SQL, NOT_IN_PLAN, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
+import { FEATURES_TABLE_SQL, NOT_IN_PLAN, planRefusal, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
 import { CATALOG_TABLE_SQL, readCatalog, saveCatalog } from "./app-catalog.js";
 import { CheckedBeforeDone, checkBeforeDoneOn } from "./checked-before-done.js";
 import { allowedGoOn, allowedNotDone, allowedPrompt, answerAndGoOn, createRecordRequest, getRecordRequest, listRecordRequests, RECORD_CARD_TELL, RECORD_REQUESTS_STICK_SQL, RECORD_REQUESTS_TABLE_SQL, recordConfirmPluginDocument, RecordRequestError } from "./record-requests.js";
@@ -3156,15 +3156,20 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           job: { tenant: site ?? `stick:${stick}`, plan: features.operator || features.assign_people ? "team" : "standard" },
           helper: helperFromEnv(env),
         });
+      /** Where the Stick's own file tools look for that path (placeOf): both must mean the same file. */
+      const placeOnComputer = async (stick: string, path: string) => {
+        const [at] = (await sql(`SELECT c."homeKey" AS home FROM bots b JOIN computers c ON c.id = b."computerId" WHERE b.id = $1`, [stick])) as Array<{ home: string }>;
+        return placeOf(at?.home ?? stick, path, stick);
+      };
       /** A file on the Stick's own computer. The helper keeps reads inside that Stick's folder. */
       const readOnComputer = (stick: string) => async (path: string) => {
         const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
-        const got = (await sendToHelper(socket, { op: "readBytes", stickId: stick, path })) as { base64: string };
+        const got = (await sendToHelper(socket, { op: "readBytes", ...(await placeOnComputer(stick, path)) })) as { base64: string };
         return new Uint8Array(Buffer.from(got.base64, "base64"));
       };
       const putOnComputer = async (stick: string, path: string, bytes: Uint8Array) => {
         const socket = (env.STICKS_SANDBOX_SOCKET ?? "").trim() || "/run/sticks/sandbox.sock";
-        await sendToHelper(socket, { op: "writeBytes", stickId: stick, path, base64: Buffer.from(bytes).toString("base64") });
+        await sendToHelper(socket, { op: "writeBytes", ...(await placeOnComputer(stick, path)), base64: Buffer.from(bytes).toString("base64") });
       };
       // The documents, the checklist and the pack of an accepted tender (tender-tools.ts): the engine answers these itself.
       const tenderWork = tenderTools({
@@ -3227,7 +3232,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
           // Plan gating (Ray 12-04): a plugin the tenant's plan switches off is refused here, whatever the Stick tries.
           const plan = await readSitePlan(sql, site ?? "");
-          if (!pluginAllowed(plan, plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
+          if (!pluginAllowed(plan, plugin)) return c.json({ error: planRefusal(plugin) }, 403);
           const res = await fetchForSite(site)(`${pulsarUrl}${GATEWAY_PATH}`, {
             method: "POST",
             headers: {
@@ -4036,7 +4041,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (!plugin) throw new Error(`unknown tool ${tool}`);
           const site = await pulsarSiteForStick(sql, routine.botId);
           if (!site && (await hasSharedTenants(sql))) throw new Error("This Stick's tenant is not known on this docker");
-          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), plugin)) throw new Error(NOT_IN_PLAN);
+          if (!pluginAllowed(await readSitePlan(sql, site ?? ""), plugin)) throw new Error(planRefusal(plugin));
           if (tool === EMAIL_WATCH && !(await approvedPlugins(sql)).has(plugin)) throw new Error("The email plugin is not switched on for this company");
           // A check of an owner's mailbox runs in that owner's name, and only while they allow it (mailbox-check.ts).
           const who = await madeFor(routine.botId, { userId: routine.userId, routineId: routine.id });
@@ -4170,7 +4175,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const site = await pulsarSiteForStick(sql, stick);
         if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
         const plan = await readSitePlan(sql, site ?? "");
-        if (!pluginAllowed(plan, hit.plugin)) return c.json({ error: NOT_IN_PLAN }, 403);
+        if (!pluginAllowed(plan, hit.plugin)) return c.json({ error: planRefusal(hit.plugin) }, 403);
         const call = await stickGateway(stick, requestedBy);
         if (!call) return c.json({ error: "This Stick has no Pulsar account yet" }, 503);
         try {
@@ -4221,7 +4226,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           // The Plan On A Page is in every plan; only the top Stick changes it (plan-editor.ts).
           if (c.req.param("area") === PLAN_AREA) {
             if (!PLAN_READ_OPS.includes(c.req.param("op")) && !(await mayEditPlan(sql, stick))) return c.json({ error: NOT_PLAN_EDITOR }, 403);
-          } else if (!PULSAR_GATED_AREAS.has(c.req.param("area")) && !pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: NOT_IN_PLAN }, 403);
+          } else if (!PULSAR_GATED_AREAS.has(c.req.param("area")) && !pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName(c.req.param("area")))) return c.json({ error: planRefusal(pluginName(c.req.param("area"))) }, 403);
           // A new Stick opens only what its owner said yes to (record-access.ts); Pulsar holds the same rights.
           if (accessApproval) {
             // Pulsar reads documents for whoever may change invoices (core parsers_api.py): the owner's yes to that.

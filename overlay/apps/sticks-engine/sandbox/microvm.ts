@@ -16,7 +16,7 @@
 // most `jobsAtOnce` per tenant (lower plans 2, Team/Ultra 10). Extra jobs wait in a queue.
 import { spawn } from "node:child_process";
 import { freemem } from "node:os";
-import { mkdtemp, mkdir, readFile, rm, writeFile, cp } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, readFile, rm, writeFile, cp } from "node:fs/promises";
 import { join } from "node:path";
 import { capOutput } from "./policy.js";
 import type { CommandResult } from "./helper.js";
@@ -261,15 +261,19 @@ export async function runInMicroVm(
     const stderr = capOutput(await read("stderr"));
     const timedOut = vm.timedOut || codeText === "137" || codeText === "124";
 
-    // Write the work folder back as the Stick itself: it can only touch its own folder.
-    const back = (argv: string[]) => runner(argv, { uid: stickUid });
-    if (stickUid !== undefined) {
-      // Only this Stick may read the copy: the job folder is passable (0711), the work copy is the Stick's own.
-      await run(["chmod", "711", dir, out]);
-      await run(["chown", "-R", `${stickUid}:${stickUid}`, join(out, "work")]);
+    // Write the work folder back as the Stick itself: it can only touch its own folder. Only from a VM that came to its
+    // end: one that was killed left its drive half written, and the Stick's files must not be replaced by less than all.
+    const whole = codeText !== "" && (await lstat(join(out, "work")).catch(() => undefined))?.isDirectory() === true;
+    if (whole) {
+      const back = (argv: string[]) => runner(argv, { uid: stickUid });
+      if (stickUid !== undefined) {
+        // Only this Stick may read the copy: the job folder is passable (0711), the work copy is the Stick's own.
+        await run(["chmod", "711", dir, out]);
+        await run(["chown", "-R", `${stickUid}:${stickUid}`, join(out, "work")]);
+      }
+      await back(["find", home, "-mindepth", "1", "-maxdepth", "1", "!", "-name", ".browser", "-exec", "rm", "-rf", "{}", "+"]);
+      await back(["cp", "-a", "--no-preserve=ownership", `${join(out, "work")}/.`, home]);
     }
-    await back(["find", home, "-mindepth", "1", "-maxdepth", "1", "!", "-name", ".browser", "-exec", "rm", "-rf", "{}", "+"]);
-    await back(["cp", "-a", "--no-preserve=ownership", `${join(out, "work")}/.`, home]);
 
     return {
       code: codeText === "" ? null : Number(codeText),

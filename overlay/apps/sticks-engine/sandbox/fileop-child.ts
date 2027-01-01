@@ -78,6 +78,8 @@ const ops = {
   },
   list(home, req) {
     const target = req.path ? relativeTarget(home, req.path) : home;
+    // A folder that isn't there yet (attachments/ before the first file) is empty, not a failed tool.
+    if (!fs.existsSync(target) && inside(fs.realpathSync(home), fs.realpathSync(deepestExisting(target)))) return { entries: [] };
     if (!inside(fs.realpathSync(home), fs.realpathSync(target))) throw new Error(LEAVES);
     const entries = fs.readdirSync(target, { withFileTypes: true });
     return {
