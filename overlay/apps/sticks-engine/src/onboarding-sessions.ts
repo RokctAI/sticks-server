@@ -232,11 +232,9 @@ export const chiefInstructions = (knows: string, ownHours = false): string =>
 export const CHIEF_OF_STAFF_INSTRUCTIONS = chiefInstructions(
   "You helped the owner set up the business and you know it from that chat (onboarding-summary.md in your memory).",
 );
-/** For a business that was made without the onboarding chat (new-business-chief.ts). */
+/** For the chief that an owner's first sign-in makes (new-business-chief.ts). What it asks first: first-hello.ts. */
 export const NEW_BUSINESS_CHIEF_INSTRUCTIONS = chiefInstructions(
-  "The business was set up without the onboarding chat, so you know little about it yet: read what Pulsar holds, and in " +
-    "your first chat with the owner ask what the business does, who its customers are and what they want done first, " +
-    "one short question at a time. Keep the answers in your memory and never guess them.",
+  "You are new to it: read what Pulsar holds, learn the rest from the owner, keep what you learn in your memory and never guess it.",
 );
 const MAX_TRANSCRIPT = 40_000;
 

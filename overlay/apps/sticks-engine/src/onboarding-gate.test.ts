@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { ONBOARDING_WAIT_NOTE, noteOnboardingWait, onboardingStateFrom } from "./onboarding-gate.js";
+import { setupStateFrom } from "./first-hello.js";
+import { ONBOARDING_WAIT_NOTE, noteOnboardingWait, onboardingStateOf } from "./onboarding-gate.js";
 
 const lead = { id: "cos", spaceId: "s1", userId: "u1" };
 
 describe("meetings wait for onboarding (Ray 2026-12-18)", () => {
-  it("reads Pulsar's answer; anything unclear is unknown", () => {
-    expect(onboardingStateFrom(true, { message: { done: true } })).toBe("done");
-    expect(onboardingStateFrom(true, { message: { done: false } })).toBe("waiting");
-    expect(onboardingStateFrom(true, { message: {} })).toBe("unknown");
-    expect(onboardingStateFrom(true, undefined)).toBe("unknown");
-    expect(onboardingStateFrom(false, { message: { done: false } })).toBe("unknown");
+  it("reads Pulsar's answer; anything unclear is unknown, and so is somebody's own account", () => {
+    const of = (ok: boolean, body: unknown) => onboardingStateOf(setupStateFrom(ok, body));
+    expect(of(true, { message: { done: true } })).toBe("done");
+    expect(of(true, { message: { done: false } })).toBe("waiting");
+    expect(of(true, { message: { done: false, ready: 2, personal: false } })).toBe("waiting");
+    expect(of(true, { message: { done: false, ready: 0, personal: true } })).toBe("unknown");
+    expect(of(true, { message: {} })).toBe("unknown");
+    expect(of(true, undefined)).toBe("unknown");
+    expect(of(false, { message: { done: false } })).toBe("unknown");
   });
 
   it("notes once while waiting, again only after it was done and is undone", async () => {

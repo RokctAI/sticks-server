@@ -1,15 +1,16 @@
-// The chief of staff of a business that never had the onboarding chat (Ray 2026-12-25, on Supacharge, Cortex Agency and
-// Polaris: "Yes, set them up"). A business that signs up gets its chief from that chat (onboarding-sessions.ts). His own
-// businesses are made by the hub without it (RokctAI/control own_businesses.py), so they stood on his home with no Stick,
-// and the app opens another business only by a tap on one of its Sticks.
+// The chief of staff of a new business. It was meant to come out of a chat right after the sign-up (onboarding-sessions.ts),
+// but no page ever opened that chat. So Ray's own businesses, which the hub makes, got theirs here first (Ray 2026-12-25, on
+// Supacharge, Cortex Agency and Polaris: "Yes, set them up"), and a customer's business started with no Stick at all and
+// nobody who asked its owner anything, until Ray met the same with Helios (2027-01-01, agent queue item 1268).
 //
-// Made at the platform owner's sign-in to that business, which his home does by itself for every business on his list, and
-// owned by him: he works in all of them from that one sign-in (Ray 2026-12-19), so its asks and briefs have to reach him
-// there. Never for anybody else, never where a Stick stands or ever stood (an archived one counts), and never while the
-// business is in its onboarding chat, whose Stick becomes the chief. It asks the questions of that chat itself, on the
-// owner's word (plan-answers.ts), and tells the owner so in the note that meetings wait for them (onboarding-gate.ts).
+// Made at the first sign-in of an owner of that business, or of the platform's own administrator in a business on their list
+// (the hub signs them in by itself, core engine_spaces.sign_owner_in), and it belongs to whoever that is, so its asks and
+// briefs reach them. Never for an admin or anybody else, never where a Stick stands or ever stood (an archived one counts),
+// and never while the business is in an onboarding chat, whose Stick becomes the chief. It says hello and asks about the
+// business by itself (first-hello.ts), and saves the answers on the owner's word (plan-answers.ts).
 import { COMPANY_TEMPLATES_PATH } from "./company-templates.js";
 import { fillDefaultCompanyHours } from "./duty.js";
+import { SETUP_GUIDE } from "./first-hello.js";
 import {
   CHIEF_OF_STAFF_SPAWN_KEY,
   chiefInstructions,
@@ -41,7 +42,7 @@ export function newBusinessChiefId(spaceId: string): string {
 }
 
 /**
- * The Sticks of a business of the platform owner's own: its chief of staff, and the team that was planned for it
+ * The Sticks a new business starts with: its chief of staff, and the team that was planned for it
  * (preset-team-list.ts), under that chief. A chief that came from the onboarding chat gets none.
  */
 export async function ensureNewBusinessTeam(
@@ -83,7 +84,7 @@ export async function ensureNewBusinessChief(
   if (chatting.length) return undefined;
   const team = presetTeam(business.tenant);
   const stick = { id: newBusinessChiefId(business.spaceId), spaceId: business.spaceId, userId: ownerUserId };
-  const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, team ? chiefInstructions(team.chief, team.ownHours) : NEW_BUSINESS_CHIEF_INSTRUCTIONS);
+  const named = await namedStick(query, ownerUserId, CHIEF_ROLE, CHIEF_PURPOSE, `${team ? chiefInstructions(team.chief, team.ownHours) : NEW_BUSINESS_CHIEF_INSTRUCTIONS}\n\n${SETUP_GUIDE}`);
   const made = (await query(
     `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) ON CONFLICT DO NOTHING RETURNING id`,
