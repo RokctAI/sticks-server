@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { toolRequiresApproval, toolResultTaintsRun } from "../../../packages/core/src/runs/action-approval.ts";
 import {
   answerChief, ANSWER_CHIEF_PATH, answerSenior, ANSWER_SENIOR_PATH, askChiefOf, ASK_CHIEF_PATH, CHIEF_ASK_PATH, CHIEF_HEARD_PATH, chiefPrompt, type ChiefTalkDeps,
-  NOT_A_BUSINESS_CHIEF, NOT_THE_SENIOR, ON_THEIR_WORD, readChiefAsk, readChiefHeard, seniorPrompt,
+  LISTED, NOT_A_BUSINESS_CHIEF, NOT_THE_SENIOR, ON_THEIR_WORD, readChiefAsk, readChiefHeard, seniorPrompt,
 } from "./chief-talk.js";
 import { NEW_WORK_TOOLS } from "./mailbox-check.js";
 import { hiddenStickTools, stickToolRequest } from "./stick-tools.js";
@@ -45,7 +45,7 @@ describe("the senior chief of staff asks, a company's chief answers (Ray 2026-12
   });
 
   it("names the companies, asks one and passes the message on at once", async () => {
-    expect(await askChiefOf(deps({ companies: [{ company: "Globex", waiting: 0 }] }), "senior", RAY, { do: "list" })).toEqual({ status: 200, body: { companies: [{ company: "Globex", waiting: 0 }] } });
+    expect(await askChiefOf(deps({ companies: [{ company: "Globex", waiting: 0 }] }), "senior", RAY, { do: "list" })).toEqual({ status: 200, body: { companies: [{ company: "Globex", waiting: 0 }], note: LISTED } });
     const r = await askChiefOf(deps({ company: "Globex", wake: WAKE }), "senior", RAY, { do: "ask", to: "Globex", text: WAKE.text });
     expect(r).toMatchObject({ status: 200, body: { sent: true, company: "Globex" } });
     expect(JSON.stringify(r.body)).not.toContain(RAY);
