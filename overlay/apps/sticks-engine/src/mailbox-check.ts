@@ -46,9 +46,9 @@ export const CHECK_TOOLS: Readonly<Record<App, ReadonlySet<string>>> = {
   gmail: new Set([...PLUGIN_TOOL_INDEX].filter(([, x]) => x.plugin === "gmail" && !x.tool.write).map(([name]) => name)),
   email: new Set(["email_search", "email_read", "email_open_file", "email_folders", "email_senders", "email_unsubscribed"]),
 };
-/** The tools that set up or rewrite work for later, or start it in another company (chief-talk.ts). A check gets none: such
- *  work would go on after the check is off. */
-export const NEW_WORK_TOOLS: readonly string[] = ["schedule_create", "schedule_update", "track_email", "ask_chief"];
+/** The tools that set up or rewrite work for later, start it in another company (chief-talk.ts) or clear projects away
+ *  (project-clearing.ts). A check gets none: such work would go on after the check is off, or nobody asked for it. */
+export const NEW_WORK_TOOLS: readonly string[] = ["schedule_create", "schedule_update", "track_email", "ask_chief", "archive_project", "delete_project"];
 /** Every tool that opens a person's mail, whichever app it is in. */
 export const opensMail = (tool: string): boolean => /^(gmail|email)_/.test(tool) || /^m365_.*mail/.test(tool);
 /** Routines the engine itself gives a chief of staff. Its person did not ask for them, so they open no mail unasked. */
