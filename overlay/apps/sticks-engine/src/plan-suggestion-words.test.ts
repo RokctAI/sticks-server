@@ -8,7 +8,7 @@ const OPEN: OpenQuestion[] = [
   { key: "primary_base", question: "Where is the base?", how: "said" },
 ];
 const KNOWN = { "Trading Name": "Sunny Bakery", "Primary Products": "Bread and cakes, 3 sorts" };
-const WORDS = ["We bake bread for guesthouses in Musina", "Flour comes from Golden Mill, every Monday"];
+const WORDS = ["We bake bread for guesthouses in Durban", "Flour comes from Golden Mill, every Monday"];
 const read = (answer: unknown) => readSuggestions(typeof answer === "string" ? answer : JSON.stringify(answer), OPEN, KNOWN, WORDS);
 
 describe("suggested answers for a business's plan", () => {
@@ -33,10 +33,10 @@ describe("suggested answers for a business's plan", () => {
   it("says where each one comes from, and a fact only in the owner's own words", () => {
     expect(
       read('Sure:\n```json\n' + JSON.stringify({
-        industry: { answer: "Baking for guesthouses", quote: "we bake bread for guesthouses in Musina" },
+        industry: { answer: "Baking for guesthouses", quote: "we bake bread for guesthouses in Durban" },
         vision_statement: { answer: "Every guest in town wakes up to fresh bread.", quote: "" },
         key_suppliers: { answer: "golden mill", quote: "" },
-        primary_base: { answer: "Musina, Limpopo", quote: "in Musina" },
+        primary_base: { answer: "Durban, KwaZulu-Natal", quote: "in Durban" },
       }) + "\n```"),
     ).toEqual({
       industry: { answer: "Baking for guesthouses", from: "chat" },

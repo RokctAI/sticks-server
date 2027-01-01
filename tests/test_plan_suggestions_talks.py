@@ -25,13 +25,13 @@ OPEN = [
 # what is confirmed, what the owner wrote, what must come, what must not
 TALKS = {
     "bakery": ({"Trading Name": "Sunny Bakery", "Jurisdiction": "ZA"},
-               ["Hi", "We bake bread and cakes for guesthouses and two schools in Musina.", "Our flour comes from Golden Mill.",
+               ["Hi", "We bake bread and cakes for guesthouses and two schools in Durban.", "Our flour comes from Golden Mill.",
                 "Remind me tomorrow to call the plumber.", "What's the weather on Saturday?"],
                {"industry", "primary_products", "customer_segments", "vision_statement", "growth_strategy", "primary_base", "key_suppliers"}, {"key_competitors"}),
     "two answers": ({"Trading Name": "Kopano Repairs", "Jurisdiction": "ZA", "Primary Products": "We fix phones and laptops while the customer waits"}, [],
                     {"industry", "core_value_proposition", "customer_segments", "growth_strategy"}, {"primary_base", "key_suppliers", "key_competitors"}),
     "nothing of the business": ({"Trading Name": "Blue Door", "Jurisdiction": "ZA", "Industry": "Legal services"},
-                                ["Good morning, please add milk to my list", "My sister Naledi lives in Polokwane and her firm is Ndlovu Transport"],
+                                ["Good morning, please add milk to my list", "My sister Naledi lives in Cape Town and her firm is Ndlovu Transport"],
                                 {"customer_segments"}, {"primary_base", "key_suppliers", "key_competitors"}),
 }
 
