@@ -5,7 +5,8 @@
 // the step runs, and put in the same words. When these differ from the card's, or it can't be read, nothing is done, and
 // the Stick asks again with what the record says now.
 //
-//   - Only for making a record in Pulsar final and for cancelling one. That can't be taken back.
+//   - Only for making a record in Pulsar final, for cancelling one and for sending a quote or an invoice (send-paper.ts).
+//     That can't be taken back.
 //   - What is compared is the card's own line (`about`): whom it is for and how much.
 //   - A step nobody was asked about, because of a rule or an "always" of the person, goes on as before.
 import { type Args, askWords, finalStep, type Look } from "./ask-words.js";
