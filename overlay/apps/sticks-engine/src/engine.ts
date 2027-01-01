@@ -111,7 +111,7 @@ import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay
 import { creditsRunHook } from "./credits-run-hook.js";
 import { chatsOfToday, clearLowMarker, payingOrg, summariseEarly, summariseOnceWhenLow } from "./credits-low.js";
 import { daySummaryOn, KEEP, LOOK_EVERY_MS as NIGHT_LOOK_MS, type NightResult, NightSummaries, stampIn, summariseThrough } from "./end-of-day.js";
-import { sticksAskWords } from "../../../packages/adapters/src/approvals/approval-ask.ts";
+import { sticksAskWords, sticksBeforeAsk } from "../../../packages/adapters/src/approvals/approval-ask.ts";
 import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin-tools.ts";
 import { sticksDraftChecks, sticksQuietFollowUps, sticksReplyWords } from "../../../packages/adapters/src/runtime/pi/sticks-draft.ts";
@@ -216,6 +216,7 @@ import { remindOfTenders } from "./tender-reminders.js";
 import { wordsOfPerson } from "./tender-said.js";
 import { tenderTools } from "./tender-tools.js";
 import { ARCHIVE_PROJECT_PATH, ARCHIVE_PROJECT_TOOL, clearProjects, type ClearingDeps, DELETE_PROJECT_PATH, DELETE_PROJECT_TOOL, lookAtProjects } from "./project-clearing.js";
+import { lookAtPaper, paperGuard, SEND_PAPER_PATH, SEND_PAPER_TOOL, sendPaper, type SendPaperDeps, writtenOut } from "./send-paper.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
@@ -4361,6 +4362,23 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return c.json(r.body, r.status);
     });
   }
+  // A quote or an invoice that a Stick sends as its PDF (send-paper.ts, patch 0158).
+  const papers: SendPaperDeps = { gateway: async (stick, who) => appGateway?.(stick, who) };
+  handles.app.post(SEND_PAPER_PATH, async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const stick = c.req.header("x-sticks-stick") ?? "";
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+    const r = await sendPaper(papers, stick, c.req.header("x-sticks-requested-by"), (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+    return c.json(r.body, r.status);
+  });
+  // A message that writes one out is turned back before anybody is asked about it.
+  const writesOne = paperGuard(papers.gateway);
+  sticksBeforeAsk.refuse = async (asked) => {
+    if (!writtenOut(asked.tool, asked.args)) return undefined; // nearly every step
+    const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
+    return writesOne({ stick: asked.stick, thread: asked.thread, tool: asked.tool, args: asked.args, requestedBy: who?.covers(SEND_PAPER_TOOL) ? who.name : undefined });
+  };
   const pictures: PictureDeps = { prisma: handles.prisma, artifacts: handles.artifacts, asSystem: (fn) => runAsSystem("a picture in a Stick's chat", fn) };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
   // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
@@ -4379,6 +4397,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (tool === "projects_look") {
         const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
         return lookAtProjects(clearing, asked.stick, who?.covers(DELETE_PROJECT_TOOL) ? who.name : undefined, args.projects);
+      }
+      // Whom a quote or an invoice would go to, and for how much: read with the same right, and nothing is sent by it.
+      if (tool === "paper_look") {
+        const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
+        return lookAtPaper(papers, asked.stick, who?.covers(SEND_PAPER_TOOL) ? who.name : undefined, args);
       }
       const secret = engineSecretFrom(dir);
       if (!secret) return undefined;
