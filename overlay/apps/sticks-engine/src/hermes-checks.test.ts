@@ -14,8 +14,8 @@ import { JOB_CALLS } from "./tool-facts.js";
 const schemaChars = (tools: readonly { name: string; description: string; inputSchema: unknown }[]) =>
   tools.reduce((n, t) => n + t.name.length + t.description.length + JSON.stringify(t.inputSchema).length, 0);
 
-// Listed on purpose: small and used all the time, or (patch 0156) offered to a chief of staff only, who must know its tool unasked.
-const LISTED = ["calculate", "check_credits", "show_steps", "ask_chief", "answer_senior_chief", "answer_chief"];
+// Listed on purpose: small and used all the time, or (patch 0156) offered to a chief of staff only, who must know its tool unasked; send_paper (patch 0158) also says that a quote is never typed out.
+const LISTED = ["calculate", "check_credits", "show_steps", "ask_chief", "answer_senior_chief", "answer_chief", "send_paper"];
 
 describe("Hermes idea 4: plugin tools load only when a Stick needs them", () => {
   it("every plugins repo tool is deferred behind find_tool, like the heavy built-ins (patch 0040 makes them built-ins)", () => {

@@ -12,6 +12,7 @@
 //   - Where this can't say what the step is for, the question says so, and offers no yes if the step sends, pays,
 //     deletes or submits.
 import { type ClearingAnswer, unfound } from "./project-clearing.js";
+import { paperAsked, type PaperLook } from "./send-paper.js";
 import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
 
 export type Args = Record<string, unknown>;
@@ -186,6 +187,10 @@ const dueLine = (r: Args): string[] => {
 
 /** "Make sales invoice INV-0142 final" or "Cancel ...", when that is what the step does to a record in Pulsar. */
 export function finalStep(tool: string, args: Args): string | undefined {
+  if (tool === "send_paper") {
+    const asked = paperAsked(args);
+    return asked && `Send ${asked.paper} ${asked.number} as its PDF`;
+  }
   const what = `${kindOf(args)} ${one(args.name)}`;
   if (need(args, "doctype", "name").length) return undefined;
   if (tool === "pulsar_submit") return `Make ${what} final`;
@@ -325,6 +330,16 @@ export const SAY: Record<string, Say> = {
       ],
       ...(go.length > 1 ? { brings: go.map((p) => one(p.title)).join(", ") } : {}),
       recommend: false,
+      risky: true,
+    };
+  }),
+  // The address, the customer and the amount are what Pulsar would send now; as-shown.ts holds the yes to them.
+  send_paper: with_(["paper", "number"], "Send a quote or an invoice", async (a, look) => {
+    const found = (await look("paper_look", a)) as PaperLook | { problem: string } | undefined;
+    if (!found || "problem" in found) return { ask: "", unknown: found ? `how to send it: ${one(found.problem).replace(/\.$/, "")}` : "whom it goes to and how much it is: I couldn't read it just now", risky: true };
+    return {
+      ask: `${finalStep("send_paper", a)}: ${[found.customer ? `for ${one(found.customer)}` : "", money(found.amount, found.currency), `to ${found.to}`].filter(Boolean).join(", ")}?`,
+      more: ["They get an email with the PDF, in your business's own look.", ...(found.draft ? ["It is a draft now. Sending makes it final: then it can't be changed, only cancelled."] : [])],
       risky: true,
     };
   }),

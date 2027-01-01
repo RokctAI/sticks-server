@@ -27,6 +27,9 @@ on:
       project_clearing:
         description: "Instead: a Stick archives or deletes a project when a person tells it to (tests/test_project_clearing_talks.py). Any word"
         required: false
+      send_paper:
+        description: "Instead: a Stick sends a quote or an invoice as its PDF and types none out (tests/test_send_paper_talks.py). Any word"
+        required: false
 
 permissions:
   contents: read
@@ -58,6 +61,7 @@ jobs:
           CHAT_STYLE: ${{ inputs.chat_style }}
           CHIEF_REACH: ${{ inputs.chief_reach }}
           PROJECT_CLEARING: ${{ inputs.project_clearing }}
+          SEND_PAPER: ${{ inputs.send_paper }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -84,6 +88,10 @@ jobs:
           fi
           if [ -n "$PROJECT_CLEARING" ]; then
             python -m unittest tests.test_project_clearing_talks.LiveClearing -v
+            exit
+          fi
+          if [ -n "$SEND_PAPER" ]; then
+            python -m unittest tests.test_send_paper_talks.LiveSending -v
             exit
           fi
           if [ -n "$TASK_CARD" ]; then
