@@ -5,7 +5,7 @@ import { cycleUsage } from "./cycle-usage.js";
 import { authorizeCaller, CallerKeyError, callerOfKey, callerScope, mintCaller, preBindSite, rebindSite, revokeCaller } from "./caller-keys.js";
 import { FORGET_EVERY_MS, forgetGoneChats } from "./chat-memory-forget.js";
 import { forgetChatRest, REST_EVERY_MS, restMode } from "./chat-rest.js";
-import { orgCreditsTransport, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
+import { orgCreditsTransport, orgOfStick, pulsarCall, PulsarLinkError, runCreditsTransport, setTenantPulsar, siteWebOrigin, targetForOrg, tenantEngram, validPulsarUrl } from "./pulsar-link.js";
 import { gatewayAnswer } from "./pulsar-answer.js";
 import { requesterHeaders } from "./pulsar-signing.js";
 import { fileURLToPath } from "node:url";
@@ -215,6 +215,7 @@ import { packStore } from "./tender-pack.js";
 import { remindOfTenders } from "./tender-reminders.js";
 import { wordsOfPerson } from "./tender-said.js";
 import { tenderTools } from "./tender-tools.js";
+import { ARCHIVE_PROJECT_PATH, ARCHIVE_PROJECT_TOOL, clearProjects, type ClearingDeps, DELETE_PROJECT_PATH, DELETE_PROJECT_TOOL, lookAtProjects } from "./project-clearing.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
@@ -4341,6 +4342,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   };
   /** The chat a step is done in, and for a helper the chat of the Stick that sent it: where its pictures stand. */
   const chatsOf = async (at: { thread: string; run: string }) => [at.thread, (await stickChatOf(at.run, at.thread)).thread];
+  /** Projects that a person tells a Stick to put away or to delete (project-clearing.ts): the side door of its business. */
+  const clearing: ClearingDeps = {
+    pulsar: async (stick, body) => {
+      const secret = engineSecretFrom(dir);
+      const org = await orgOfStick(sql, stick);
+      const target = secret && org ? await targetForOrg(sql, org) : undefined;
+      return target && secret ? pulsarCall(target, "/projects/asked", secret, body) : undefined;
+    },
+  };
+  for (const [path, tool] of [[ARCHIVE_PROJECT_PATH, ARCHIVE_PROJECT_TOOL], [DELETE_PROJECT_PATH, DELETE_PROJECT_TOOL]] as const) {
+    handles.app.post(path, async (c) => {
+      const secret = engineSecretFrom(dir);
+      if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+      const stick = c.req.header("x-sticks-stick") ?? "";
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+      const r = await clearProjects(clearing, stick, c.req.header("x-sticks-requested-by"), tool, (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+      return c.json(r.body, r.status);
+    });
+  }
   const pictures: PictureDeps = { prisma: handles.prisma, artifacts: handles.artifacts, asSystem: (fn) => runAsSystem("a picture in a Stick's chat", fn) };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
   // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
@@ -4355,6 +4375,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       }
       // A picture that would go out with the step: only one that stands in this chat.
       if (tool === "chat_picture") return pictureInChat(pictures, { stick: asked.stick, threads: await chatsOf(asked), id: args.id });
+      // What a delete would take along: read with the right of the person who asked, and nothing is changed by it.
+      if (tool === "projects_look") {
+        const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
+        return lookAtProjects(clearing, asked.stick, who?.covers(DELETE_PROJECT_TOOL) ? who.name : undefined, args.projects);
+      }
       const secret = engineSecretFrom(dir);
       if (!secret) return undefined;
       const r = stickToolRequest(tool, args, { stickId: asked.stick, threadId: asked.thread }, await approvedPlugins(sql));

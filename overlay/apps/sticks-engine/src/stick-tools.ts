@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk, project-clearing) are the engine's own and always on.
 // - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
 //   Stick may do what.
 // - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
@@ -31,6 +31,7 @@ import { goalPluginDocument } from "./keep-going-wiring.js";
 import { TRACKING_PLUGIN, trackingPluginDocument } from "./mail-tracking.js";
 import { OWNER_TIME_PLUGIN, OWNER_TIME_TOOL, ownerTimePluginDocument } from "./owner-time.js";
 import { areaPluginDocument, DOCUMENTS_AREA, pluginName, PULSAR_AREAS } from "./pulsar-plugin-docs.js";
+import { ARCHIVE_PROJECT_TOOL, DELETE_PROJECT_TOOL, PROJECT_CLEARING_PLUGIN, projectClearingPluginDocument } from "./project-clearing.js";
 import { recordConfirmPluginDocument } from "./record-requests.js";
 import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
 import { PLAN_ANSWERS_PLUGIN, planAnswersPluginDocument } from "./plan-answers.js";
@@ -58,8 +59,9 @@ const LOCAL = "https://engine.local";
 // drafts: a Stick that Pulsar woke hands in the letter it was asked for (wakes.ts).
 // claude-code: the hub's dev lead and security reviewer only, once the platform's administrator connected it (claude-team.ts).
 // chief-talk: the senior chief of staff and the chiefs of the same owner's businesses (chief-talk.ts).
+// project-clearing: projects are archived or deleted on a person's word, a delete after their yes on a card (project-clearing.ts).
 // owner-time: the chief of staff looks up when the owner who asks is free (owner-time.ts).
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN] as const;
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -82,6 +84,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(OWNER_TIME_PLUGIN, ownerTimePluginDocument, [OWNER_TIME_TOOL]),
   ...fixed(CLAUDE_CODE_PLUGIN, claudeCodePluginDocument, [CLAUDE_CODE_TOOL]),
   ...fixed(CHIEF_TALK_PLUGIN, chiefTalkPluginDocument, [ASK_CHIEF_TOOL, ANSWER_SENIOR_TOOL, ANSWER_CHIEF_TOOL]),
+  ...fixed(PROJECT_CLEARING_PLUGIN, projectClearingPluginDocument, [ARCHIVE_PROJECT_TOOL, DELETE_PROJECT_TOOL]),
   ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
   ...fixed(DRAFTS_PLUGIN, draftsPluginDocument, ["hand_in_draft"]),
