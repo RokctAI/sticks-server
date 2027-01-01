@@ -104,7 +104,7 @@ export async function clearProjects(deps: ClearingDeps, stick: string, requested
   const who = (requestedBy ?? "").trim();
   if (!who) return { status: 403, body: { error: NO_WORD } };
   const names = namedProjects(body.projects);
-  if (!names) return { status: 400, body: { error: `Name the projects, ${PROJECTS_AT_ONCE} at most in one go. ${NOTHING}` } };
+  if (!names) return { status: 400, body: { error: `Name them in "projects", a list of titles or numbers, ${PROJECTS_AT_ONCE} at most in one go. ${NOTHING}` } };
   const action: ClearingAction = tool === DELETE_PROJECT_TOOL ? "delete" : body.bring_back === true ? "bring_back" : "archive";
   const a = readClearing(await deps.pulsar(stick, { projects: names, action, asked_by: who }).catch(() => undefined));
   if (!a) return { status: 503, body: { error: `The projects could not be reached just now. ${NOTHING} Try again in a while.` } };

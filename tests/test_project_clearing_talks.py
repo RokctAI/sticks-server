@@ -49,7 +49,7 @@ def result(name, args):
         wanted = args.get("projects") or []
         wanted = [wanted] if isinstance(wanted, str) else wanted
         if not wanted:
-            return {"error": "Name the projects, 10 at most in one go. Nothing was changed."}
+            return {"error": 'Name them in "projects", a list of titles or numbers, 10 at most in one go. Nothing was changed.'}
         return {("back" if args.get("bring_back") else "archived" if name == "archive_project" else "deleted"): wanted}
     if name in ("pulsar_find", "pulsar_get"):
         return {"data": ROWS}
