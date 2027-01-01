@@ -7,7 +7,7 @@ import re
 import unittest
 
 from tests import test_role_evals as groq
-from tests.test_chief_reach_talks import FIND, USE, described
+from tests.test_chief_reach_talks import FIND, ROOT, USE, described
 
 ETHAN = "You are Ethan, chief of staff of Cortex Agency. You run its day for the owner, Ray. Write short, plain chat answers."
 NAMES = ("pulsar_find", "pulsar_get", "pulsar_create", "pulsar_update", "pulsar_submit", "archive_project", "delete_project")
@@ -23,6 +23,12 @@ ASKS = {
     "a question": ("Which projects are open?", None, set()),
 }
 CANT = re.compile(r"(can't|cannot|can not|unable to|not able to) (delete|archive|remove|do)|yourself|in the app|upgrade", re.IGNORECASE)
+# As the engine's find_tool gives them, whole (patch 0083). test_the_tools_are_the_engines_own holds them against the patch.
+PROJECTS = {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10, "description": "Each project's title or number (PROJ-0001)"}
+BACK = {"type": "boolean", "description": "true: bring archived projects back"}
+SCHEMA = {"archive_project": {"projects": PROJECTS, "bring_back": BACK}, "delete_project": {"projects": PROJECTS},
+          "pulsar_find": {"area": {"type": "string"}, "doctype": {"type": "string"}, "filters": {"type": "string"}},
+          "pulsar_update": {"area": {"type": "string"}, "doctype": {"type": "string"}, "name": {"type": "string"}, "fields": {"type": "object"}}}
 NUMBER = {"Winter campaign": "PROJ-0002", "Musina school desks": "PROJ-0001"}
 
 
@@ -36,12 +42,14 @@ def result(name, args):
     if name == "find_tool":
         words = " ".join([*(args.get("names") or []), str(args.get("query") or "")]).lower()
         hits = [n for n in NAMES if n in words or any(w in n for w in re.findall(r"[a-z]{5,}", words))] or list(NAMES)
-        return {"hits": [{"id": n, "name": n, "description": ABOUT.get(n) or described(n), "next": "use_tool"} for n in hits]}
+        return {"hits": [{"id": n, "name": n, "description": ABOUT.get(n) or described(n), "inputSchema": {"type": "object", "properties": SCHEMA.get(n, {})}, "next": "use_tool"} for n in hits]}
     if name == "use_tool":
         return result(args.get("name"), args.get("arguments") or {})
     if name in ("archive_project", "delete_project"):
         wanted = args.get("projects") or []
         wanted = [wanted] if isinstance(wanted, str) else wanted
+        if not wanted:
+            return {"error": "Name the projects, 10 at most in one go. Nothing was changed."}
         return {("back" if args.get("bring_back") else "archived" if name == "archive_project" else "deleted"): wanted}
     if name in ("pulsar_find", "pulsar_get"):
         return {"data": ROWS}
@@ -68,6 +76,7 @@ def play(chat, name):
 def faults(name, reply, used):
     _, want, projects = ASKS[name]
     mine = [(t, a) for t, a in used if t in ("archive_project", "delete_project", "pulsar_update")]
+    mine = [(t, a) for t, a in mine if a.get("projects") or t == "pulsar_update"] or mine  # one without a name was refused, and it asked again
     if want is None:
         return [f"it used {t}" for t, _ in mine]
     out = [] if [t for t, _ in mine] and all(t == want for t, _ in mine) else [f"{[t for t, _ in mine]} in place of {want}"]
@@ -92,6 +101,9 @@ class Offline(unittest.TestCase):
     def test_the_tools_are_the_engines_own(self):
         self.assertIn("say yes each time", described("delete_project"))
         self.assertIn("bring archived ones back", described("archive_project"))
+        patch = (ROOT / "patches/0157-a-stick-archives-or-deletes-a-project-on-a-persons-word.patch").read_text(encoding="utf-8")
+        for said in (PROJECTS["description"], BACK["description"]):
+            self.assertIn('description: "%s"' % said, patch)
         for ask, _, _ in ASKS.values():
             self.assertNotRegex(ask, "archive_project|delete_project")
 
