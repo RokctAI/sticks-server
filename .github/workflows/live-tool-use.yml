@@ -30,6 +30,9 @@ on:
       send_paper:
         description: "Instead: a Stick sends a quote or an invoice as its PDF and types none out (tests/test_send_paper_talks.py). Any word"
         required: false
+      places:
+        description: "Instead: a Stick looks a place up and shows the map card (tests/test_places_talks.py). Any word"
+        required: false
 
 permissions:
   contents: read
@@ -62,6 +65,7 @@ jobs:
           CHIEF_REACH: ${{ inputs.chief_reach }}
           PROJECT_CLEARING: ${{ inputs.project_clearing }}
           SEND_PAPER: ${{ inputs.send_paper }}
+          PLACES: ${{ inputs.places }}
           PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
@@ -92,6 +96,10 @@ jobs:
           fi
           if [ -n "$SEND_PAPER" ]; then
             python -m unittest tests.test_send_paper_talks.LiveSending -v
+            exit
+          fi
+          if [ -n "$PLACES" ]; then
+            python -m unittest tests.test_places_talks.LivePlaces -v
             exit
           fi
           if [ -n "$TASK_CARD" ]; then
