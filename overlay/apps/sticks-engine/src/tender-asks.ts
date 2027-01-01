@@ -759,7 +759,7 @@ const NOT_PLANNED_YET =
   "The owner accepted what follows some time ago, but its project never got a plan. Make the plan now. If work on it stands in this " +
   "chat already, go on from there, and don't do it twice.";
 
-type Briefing = { state?: unknown; title?: unknown; when?: unknown; where?: unknown; link?: unknown; online?: unknown; must?: unknown };
+type Briefing = { state?: unknown; title?: unknown; when?: unknown; where?: unknown; link?: unknown; online?: unknown; must?: unknown; no_link?: unknown };
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -778,7 +778,9 @@ export function briefingNote(b: Briefing): string {
   if (!day || (b.state !== "reminder" && b.state !== "changed")) return "";
   const what = `the ${b.must === true ? "compulsory" : "optional"} briefing for ${str(b.title) || "your tender"}`;
   const where = [b.online === true ? "It's online" : "", str(b.where)].filter(Boolean).join(": ");
-  const place = `${where ? ` ${where.replace(/\.$/, "")}.` : ""}${str(b.link) ? ` Join at ${str(b.link)}` : ""}`;
+  // "none" or "web": online, and the listing has no link to join with. The task says where to get it (Pulsar's briefing_task).
+  const missing = str(b.no_link) === "none" || str(b.no_link) === "web" ? " The listing gives no meeting link; your task says where to get it." : "";
+  const place = `${where ? ` ${where.replace(/\.$/, "")}.` : ""}${str(b.link) ? ` Join at ${str(b.link)}` : missing}`;
   return b.state === "changed" ? `The listing has changed ${what}. It's on ${day}.${place}` : `Reminder: ${what} is on ${day}.${place}`;
 }
 
