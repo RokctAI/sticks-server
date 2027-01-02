@@ -30,7 +30,7 @@ const LAST_CALLS = 3;
 const MAX_STEPS = 12;
 
 type Row = {
-  org_id: string; job: string; bot_id: string; user_id: string; title: string; prompt: string; credits: number; add_credits: number;
+  org_id: string; job: string; bot_id: string; user_id: string; title: string; task_id: string; credits: number; add_credits: number;
   state: "working" | "limit" | "stopped" | "done"; limit_run_id: string | null; limit_message_id: string | null;
 };
 type At = { org: string; job: string };
@@ -45,6 +45,9 @@ export type RoomJobCreditsDeps = {
   closeAsk: (a: { runId: string; messageId: string; answer: string }) => Promise<void>;
   /** Starts the chief of staff; `keep` is written with its run. */
   startStick: (stick: Lead, prompt: string, keep: KeepRun) => Promise<void>;
+  /** Keeps the brief as a task, encrypted as all of them are, and gives it back. */
+  keepBrief: (stick: Lead, prompt: string) => Promise<string>;
+  brief: (taskId: string) => Promise<string | undefined>;
   /** Tells Pulsar that the job waits for its owner (the credits it used), or no longer (0). */
   tell: (stick: string, job: string, used: number) => Promise<void>;
 };
@@ -99,10 +102,11 @@ export class RoomJobCredits {
   /** A brief, or the changes to it: starts the chief of staff. What earlier rounds used counts. */
   async begin(org: string, stick: Lead, job: string, title: string, credits: number, prompt: string): Promise<void> {
     await this.ready();
+    const task = await this.d.keepBrief(stick, prompt);
     const [r] = (await this.d.query(
-      `INSERT INTO sticks_room_jobs (org_id, job, bot_id, user_id, title, prompt, credits, add_credits) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
-       ON CONFLICT (org_id, job) DO UPDATE SET bot_id = EXCLUDED.bot_id, user_id = EXCLUDED.user_id, prompt = EXCLUDED.prompt, state = 'working' RETURNING *`,
-      [org, job, stick.id, stick.userId, title, prompt, credits],
+      `INSERT INTO sticks_room_jobs (org_id, job, bot_id, user_id, title, task_id, credits, add_credits) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+       ON CONFLICT (org_id, job) DO UPDATE SET bot_id = EXCLUDED.bot_id, user_id = EXCLUDED.user_id, task_id = EXCLUDED.task_id, state = 'working' RETURNING *`,
+      [org, job, stick.id, stick.userId, title, task, credits],
     )) as Row[];
     const used = await this.used({ org, job });
     if (r && used >= r.credits) return this.atLimit(r, used);
@@ -214,7 +218,7 @@ export class RoomJobCredits {
     const at = { org: r.org_id, job: r.job };
     if (!(await this.move(r, ["limit"], "state = 'working', credits = ceil($4::float8)::int + add_credits", [Math.max(await this.used(at), r.credits)]))) return true;
     try {
-      await this.start(stick, at, wentOn(r.add_credits, r.prompt));
+      await this.start(stick, at, wentOn(r.add_credits, (await this.d.brief(r.task_id)) ?? r.title));
     } catch (error) {
       // Nothing starts during an update or while the AI is down: the card stays open, so they can press it again.
       await this.move(r, ["working"], "state = 'limit', credits = $4", [r.credits]);

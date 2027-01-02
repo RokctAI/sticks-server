@@ -144,6 +144,13 @@ export function tenderAskStore(deps: Deps) {
       });
       await deps.enqueue(runId);
     },
+    /** Words kept as a task that no run has, encrypted as every task is: its id. */
+    keepTask: async (lead: Lead, prompt: string): Promise<string> => {
+      const threadId = await threadOf(prisma, lead.id);
+      if (!threadId) throw new Error("This Stick has no chat.");
+      return (await prisma.task.create({ data: { spaceId: lead.spaceId, botId: lead.id, threadId, userId: lead.userId, prompt, status: "completed" } })).id;
+    },
+    readTask: async (id: string): Promise<string | undefined> => (await prisma.task.findUnique({ where: { id }, select: { prompt: true } }))?.prompt,
     /** The same open card in another Stick's chat (a find belongs to its business's chief, tender-asks.ts). */
     copyAsk: async (a: PostedAsk, to: Lead): Promise<PostedAsk | undefined> => {
       const run = await prisma.run.findUnique({ where: { id: a.runId }, select: { spaceId: true } });

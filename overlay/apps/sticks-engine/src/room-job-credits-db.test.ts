@@ -73,7 +73,10 @@ describe("a job from another business stops at its credits and asks", () => {
     return (await res.json()) as Record<string, unknown>;
   };
   const give = (job: string, more: Record<string, unknown> = {}, path = LIMITED_JOB_PATH) => post(path, { site: SITE, job, try: 1, user: OWNER, task: "Draft two posts.", title: "Posts for the week", credits: 100, ...more });
-  const runsOf = async (job: string) => ((await handles.sql(`SELECT j.run_id AS id, t.prompt FROM sticks_room_job_runs j JOIN runs r ON r.id = j.run_id JOIN tasks t ON t.id = r."taskId" WHERE j.job = $1 ORDER BY r."createdAt"`, [job])) as Array<{ id: string; prompt: string }>);
+  const runsOf = async (job: string) => {
+    const ids = ((await handles.sql(`SELECT run_id AS id FROM sticks_room_job_runs WHERE job = $1`, [job])) as Array<{ id: string }>).map((r) => r.id);
+    return (await prisma.run.findMany({ where: { id: { in: ids } }, include: { task: true }, orderBy: { createdAt: "asc" } })).map((r) => ({ id: r.id, prompt: r.task.prompt }));
+  };
   const row = async (job: string) => ((await handles.sql(`SELECT * FROM sticks_room_jobs WHERE job = $1`, [job])) as Array<Record<string, unknown>>)[0]!;
   const makeRun = async (stick: string, trigger: string, more: Record<string, unknown> = {}) => {
     const bot = await prisma.bot.findUniqueOrThrow({ where: { id: sticks[stick]! }, include: { thread: true } });
@@ -109,6 +112,7 @@ describe("a job from another business stops at its credits and asks", () => {
       isAdmin: async () => false,
       postAsk: async (_stick, text) => (cards.push(text), { runId: "r", messageId: "m" }),
       postNote: async () => undefined, closeAsk: async () => undefined, startStick: async () => undefined, tell: async () => undefined,
+      keepBrief: async () => "t", brief: async () => undefined,
     });
     return { jobs, cards };
   };
@@ -164,6 +168,8 @@ describe("a job from another business stops at its credits and asks", () => {
   it("through the engine: it starts with its limit, stops at it, asks once, and goes on only on a yes", async () => {
     expect(await give("j1")).toEqual({ status: "woken" });
     expect(await row("j1")).toMatchObject({ bot_id: sticks.chief, credits: 100, state: "working", title: "Posts for the week" });
+    // What the brief says is nowhere in plain words.
+    expect(JSON.stringify(await handles.sql(`SELECT prompt FROM tasks WHERE id = $1`, [(await row("j1")).task_id]))).not.toContain("Draft two posts");
     const [first] = await runsOf("j1");
     expect(first!.prompt).toMatch(/Draft two posts[\s\S]*about 100 AI credits/);
     await spend(first!.id, 120);

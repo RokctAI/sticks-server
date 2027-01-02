@@ -3914,6 +3914,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             postNote: (stick, text) => roomSys(() => store.postNote(stick, text)),
             closeAsk: (a) => roomSys(() => store.closeAsk(a)),
             startStick: (stick, prompt, keep) => roomSys(() => store.startStick(stick, prompt, true, undefined, keep)),
+            keepBrief: (stick, prompt) => roomSys(() => store.keepTask(stick, prompt)),
+            brief: (id) => roomSys(() => store.readTask(id)),
             tell: async (stick, job, used) => void (await (await stickGateway(stick, undefined))?.("api.rooms.job_waits", { job, used })),
           }));
           askAnswerHooks.push((input) => limits.answer(input));

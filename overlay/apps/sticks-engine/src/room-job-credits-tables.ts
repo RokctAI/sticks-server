@@ -2,7 +2,8 @@
 
 /**
  * One row per job from another business of the same owner. state: working, limit (it used its credits and asks whether to go
- * on), stopped (the owner said no) or done (handed in). `credits` is what it may use in all.
+ * on), stopped (the owner said no) or done (handed in). `credits` is what it may use in all. The brief itself
+ * is kept as a task (`task_id`), because those are encrypted.
  */
 export const ROOM_JOBS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_room_jobs (
   org_id text NOT NULL,
@@ -10,7 +11,7 @@ export const ROOM_JOBS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_room_jobs 
   bot_id text NOT NULL,
   user_id text NOT NULL,
   title text NOT NULL DEFAULT '',
-  prompt text NOT NULL,
+  task_id text NOT NULL,
   credits integer NOT NULL,
   add_credits integer NOT NULL,
   state text NOT NULL DEFAULT 'working',
