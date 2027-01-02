@@ -5,7 +5,7 @@ import { changedSinceAsked } from "./as-shown.js";
 import { askWords, type Look } from "./ask-words.js";
 import { NEW_WORK_TOOLS } from "./mailbox-check.js";
 import type { GatewayCall } from "./plugin-tools.js";
-import { lookAtPaper, NOT_SENT_CMD, paperGuard, SEEMS_WRITTEN, SEND_CMD, SEND_PAPER_PATH, sendPaper, type SendPaperDeps, writtenOut } from "./send-paper.js";
+import { addressGuard, lookAtPaper, NOT_SENT_CMD, paperGuard, SEEMS_WRITTEN, SEND_CMD, SEND_PAPER_PATH, sendPaper, type SendPaperDeps, writtenOut } from "./send-paper.js";
 import { hiddenStickTools, stickToolRequest } from "./stick-tools.js";
 
 const RAY = "ray@hub.test";
@@ -52,6 +52,21 @@ describe("a Stick sends a quote or an invoice as its PDF (Ray 2027-01-01)", () =
     expect(NEW_WORK_TOOLS).toContain("send_paper");
   });
 
+  it("takes the customer's address along that the person told (agent queue item 1289)", async () => {
+    await sendPaper(deps({ sent_to: "x" }), "ethan", RAY, { ...ARGS, address: " 12 Main Road\nMusina ", without_address: true });
+    expect(asked.at(-1)!.payload).toEqual({ name: "SINV-00007", paper: "invoice", address: "12 Main Road\nMusina" });
+    expect((await sendPaper(deps({ sent_to: "x" }), "ethan", RAY, { ...ARGS, address: "x".repeat(1_001) })).status).toBe(400);
+  });
+
+  it("asks for an address that a big tax invoice misses, once and before the card", async () => {
+    const at = (args: Record<string, unknown>, missing?: string) => addressGuard(deps({ ...SHOWN, ...(missing ? { address_missing: missing } : {}) }), { stick: "ethan", args, requestedBy: RAY });
+    for (const missing of ["customer", "both"]) expect(await at(ARGS, missing)).toMatch(/Nothing was sent, and nobody was asked\. SINV-00007 .* address of Riverside Coffee/);
+    expect(asked.at(-1)!.payload).toMatchObject({ look: 1 }); // and sends nothing by that
+    for (const [args, missing] of [[ARGS, undefined], [ARGS, "own"], [{ ...ARGS, without_address: true }, "customer"], [{ paper: "invoice" }, "customer"]] as const) expect(await at(args, missing)).toBeUndefined();
+    // what can't be read, or can't be sent for another reason, is for the card to say
+    for (const answer of [new Error("down"), { problem: "It has no email address here." }, null]) expect(await addressGuard(deps(answer), { stick: "ethan", args: ARGS, requestedBy: RAY })).toBeUndefined();
+  });
+
   describe("its card", () => {
     const look = (answer: unknown): Look => async (tool, args) => (tool === "paper_look" ? lookAtPaper(deps(answer), "ethan", RAY, args) : undefined);
     const card = (answer: unknown) => askWords({ tool: "send_paper", args: ARGS, text: "Allow Send paper?", detail: "", reason: "", stick: "ethan", thread: "t", run: "r" }, look(answer));
@@ -62,6 +77,15 @@ describe("a Stick sends a quote or an invoice as its PDF (Ray 2027-01-01)", () =
       expect(c).toMatchObject({ yes: true, about: "Send invoice SINV-00007 as its PDF: for Riverside Coffee, R910.00, to hello@riverside.test" });
       expect(asked.at(-1)!.payload).toEqual({ name: "SINV-00007", paper: "invoice", look: 1 });
       expect((await card({ ...SHOWN, draft: false })).text).not.toContain("draft");
+    });
+
+    it("shows the address that goes on it, and whose is still missing", async () => {
+      expect((await card({ ...SHOWN, address: "12 Main Road\nMusina\n0900" })).text).toContain("\nThis address goes on it, and stays with the customer: 12 Main Road, Musina, 0900.\n");
+      for (const [missing, words] of [["own", "Your business's address isn't on it"], ["customer", "The customer's address isn't on it"], ["both", "Your business's address and the customer's aren't on it"]]) {
+        const c = await card({ ...SHOWN, address_missing: missing });
+        expect([c.yes, c.text.includes(`${words}, and a tax invoice above R5,000 needs it.`)]).toEqual([true, true]);
+      }
+      expect((await card({ ...SHOWN, address_missing: "theirs" })).text).not.toContain("address");
     });
 
     it("offers no yes when it can't be read or sent", async () => {

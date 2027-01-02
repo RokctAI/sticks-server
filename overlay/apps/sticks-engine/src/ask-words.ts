@@ -210,6 +210,10 @@ async function record(args: Args, look: Look): Promise<Args | undefined> {
   return holding(await look("pulsar_get", { area: args.area, doctype: args.doctype, name: args.name }), ["docstatus", "owner", "creation", ...WHO, ...AMOUNT]);
 }
 
+/** A tax invoice above R5,000 names the address of both: whose is not known. */
+const addressWords = (f: PaperLook): string[] =>
+  f.addressMissing ? [`${{ own: "Your business's address isn't on it", customer: "The customer's address isn't on it", both: "Your business's address and the customer's aren't on it" }[f.addressMissing]}, and a tax invoice above R5,000 needs it.`] : [];
+
 const pulsarSubmit = with_(["doctype", "name"], "Make a Pulsar record final", async (args, look) => {
   const what = `${kindOf(args)} ${one(args.name)}`;
   const r = await record(args, look);
@@ -330,7 +334,9 @@ function paymentSaid(f: SaleLook): Omit<Said, "action"> {
 function salesSaid(f: SaleLook, sales: Sale[]): Omit<Said, "action"> {
   const days = [...new Set(sales.map((s) => s.day))].sort();
   const oneDay = days.length === 1;
-  const more = sales.map((s) => `- ${oneDay ? "" : `${when(s.day)}: `}${s.lines.map(many).join(", ")}${saleEnd(s, f.currency)}${s.wholesale ? ", wholesale" : ""}`);
+  const whole = (s: Sale) => `${s.lines.map(many).join(", ")}${saleEnd(s, f.currency)}${s.wholesale ? ", wholesale" : ""}`;
+  const before = (s: Sale, was: Sale | undefined) => (f.what === "correct" && was ? `. It was ${was.day === s.day ? "" : `on ${when(was.day)}, `}${whole(was)}` : "");
+  const more = sales.map((s, n) => `- ${oneDay ? "" : `${when(s.day)}: `}${whole(s)}${before(s, f.were?.[n])}`);
   if (oneDay && days[0] !== f.today) more.push(`All sold on ${when(days[0])}.`);
   const vat = sales.reduce((sum, s) => sum + Math.round(s.vat * 100), 0) / 100;
   if (vat) more.push(`VAT of ${money(vat, f.currency)} is in it.`);
@@ -339,13 +345,17 @@ function salesSaid(f: SaleLook, sales: Sale[]): Omit<Said, "action"> {
   if (fresh.length) more.push(`${people(fresh)} ${fresh.length === 1 ? "is" : "are"} new among your customers.`);
   const left = sales.filter((s) => s.stockLeftAlone).length;
   if (left) more.push(`Your stock count holds fewer than that, so your stock stays as it is for ${left === sales.length ? "these" : `${left} of them`}.`);
+  if (f.what === "take_back") {
+    const owed = sales.filter((s) => s.paid === "later").length;
+    more.push(`${owed === sales.length ? "Nobody owes it any more." : `The money comes off what you received${owed ? ", and what was still owed isn't owed any more" : ""}.`} They stay in your books as cancelled.`);
+  }
   if (f.business) more.push(`In the books of ${one(f.business)}.`);
   const brings = oneDay ? when(days[0]) : `${when(days[0])} to ${when(days.at(-1))}`;
-  return { ask: `Write down ${count(sales.length, "sale")}, ${money(together(sales), f.currency)} together?`, more, risky: true, brings };
+  return { ask: `${{ add: "Write down", correct: "Correct", take_back: "Take back", payment: "" }[f.what]} ${count(sales.length, "sale")}, ${money(together(sales), f.currency)} together?`, more, risky: true, brings };
 }
 
 function saleSaid(f: SaleLook): Omit<Said, "action"> {
-  if (f.sales) return salesSaid(f, f.sales);
+  if (f.sales ?? f.were) return salesSaid(f, (f.sales ?? f.were)!);
   if (f.payment || f.paymentWas) return paymentSaid(f);
   const s = (f.sold ?? f.was)!;
   const was = f.was ? saleLine(f.was, f.currency) : "";
@@ -449,7 +459,15 @@ export const SAY: Record<string, Say> = {
           action: "Set the VAT number",
           more: [one(args.vat_from) ? `It counts from ${when(args.vat_from)}. Quotes and invoices of an earlier day have no VAT.` : "From then on the business charges VAT."],
         }
-      : { ask: "Take the business's VAT number away?", action: "Take the VAT number away", more: ["From then on the business charges no VAT."] },
+      : {
+          ask: "Take the business's VAT number away?",
+          action: "Take the VAT number away",
+          more: [
+            one(args.vat_until)
+              ? `Its last day was ${when(args.vat_until)}. Quotes and invoices of a later day have no VAT, those of up to that day keep it.`
+              : "From today on the business charges no VAT. Quotes and invoices of before today keep theirs.",
+          ],
+        },
   // What goes with each project stands on the card. One that the books name stays, and the card says that before the yes.
   delete_project: with_(["projects"], "Delete projects", async (a, look) => {
     const found = (await look("projects_look", { projects: a.projects })) as ClearingAnswer | undefined;
@@ -479,7 +497,7 @@ export const SAY: Record<string, Say> = {
     if (!found || "problem" in found) return { ask: "", unknown: found ? `how to send it: ${one(found.problem).replace(/\.$/, "")}` : "whom it goes to and how much it is: I couldn't read it just now", risky: true };
     return {
       ask: `${finalStep("send_paper", a)}: ${[found.customer ? `for ${one(found.customer)}` : "", money(found.amount, found.currency), `to ${found.to}`].filter(Boolean).join(", ")}?`,
-      more: ["They get an email with the PDF, in your business's own look.", ...(found.draft ? ["It is a draft now. Sending makes it final: then it can't be changed, only cancelled."] : [])],
+      more: ["They get an email with the PDF, in your business's own look.", ...(found.address ? [`This address goes on it, and stays with the customer: ${found.address.split("\n").map(one).join(", ")}.`] : []), ...addressWords(found), ...(found.draft ? ["It is a draft now. Sending makes it final: then it can't be changed, only cancelled."] : [])],
       risky: true,
     };
   }),

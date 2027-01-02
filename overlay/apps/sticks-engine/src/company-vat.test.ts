@@ -34,6 +34,11 @@ describe("the chief of staff adds the VAT number after onboarding (queue item 24
     expect(await setVatNumber(d, "cos", OWNER, { vat_number: "4123456789", vat_from: "2026-03-01" })).toMatchObject({ status: 200, body: { vat_from: "2026-03-01" } });
     expect(d.sent[0]!.payload).toEqual({ vat_number: "4123456789", vat_from: "2026-03-01" });
     expect(await setVatNumber(d, "cos", OWNER, { vat_number: "4123456789", vat_from: "1 March" })).toMatchObject({ status: 400 });
+    const gone = deps({ status: "success", vat: "not_registered", vat_number: null, vat_from: null, vat_until: "2026-11-30", changed: true });
+    expect(await setVatNumber(gone, "cos", OWNER, { vat_number: "", vat_until: "2026-11-30" })).toMatchObject({ status: 200, body: { vat_until: "2026-11-30" } });
+    expect(gone.sent[0]!.payload).toEqual({ vat_number: "", vat_until: "2026-11-30" });
+    for (const body of [{ vat_number: "", vat_until: "November" }, { vat_number: "4123456789", vat_until: "2026-11-30" }]) expect(await setVatNumber(gone, "cos", OWNER, body)).toMatchObject({ status: 400 });
+    expect(gone.sent).toHaveLength(1);
     expect(d.sent).toHaveLength(1);
   });
 

@@ -43,6 +43,8 @@ export function sendPaperPluginDocument(engineUrl: string): unknown {
                     paper: { type: "string", enum: [...PAPERS] },
                     number: { type: "string", description: "Its number, as the record has it" },
                     email: { type: "string", description: "Only when the person gave another address than the customer's own" },
+                    address: { type: "string", description: "The customer's street or postal address as the person told it, a line each. It goes on the paper and is kept with the customer" },
+                    without_address: { type: "boolean", description: "Only when the person said to send it without the customer's address" },
                   },
                 },
               },
@@ -58,20 +60,22 @@ export function sendPaperPluginDocument(engineUrl: string): unknown {
 const text = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v).trim() : "");
 const TELL = "Tell the person in plain words. Never write the quote or invoice out in a message instead, and never make a PDF of it yourself.";
 
-export type PaperAsked = { paper: Paper; number: string; email?: string };
+export type PaperAsked = { paper: Paper; number: string; email?: string; address?: string; withoutAddress?: true };
 /** What the call names, or undefined when it doesn't say which quote or invoice. */
 export function paperAsked(body: Record<string, unknown>): PaperAsked | undefined {
   const paper = PAPERS.find((p) => p === body.paper);
   const number = text(body.number);
   const email = text(body.email);
-  if (!paper || !number || number.length > 140 || email.length > 320) return undefined;
-  return { paper, number, ...(email ? { email } : {}) };
+  const address = text(body.address);
+  const without = body.without_address === true || body.without_address === "true";
+  if (!paper || !number || number.length > 140 || email.length > 320 || address.length > 1_000) return undefined;
+  return { paper, number, ...(email ? { email } : {}), ...(address ? { address } : {}), ...(without ? { withoutAddress: true } : {}) };
 }
 
 export type SendPaperDeps = { gateway: (stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined> };
 export type SendPaperReply = { status: 200 | 400 | 403 | 503; body: Record<string, unknown> };
 
-const payload = (a: PaperAsked) => ({ name: a.number, paper: a.paper, ...(a.email ? { email: a.email } : {}) });
+const payload = (a: PaperAsked) => ({ name: a.number, paper: a.paper, ...(a.email ? { email: a.email } : {}), ...(a.address ? { address: a.address } : {}) });
 
 /** One send_paper call from a Stick's run, after the person's yes. Pure apart from deps; tested. */
 export async function sendPaper(deps: SendPaperDeps, stick: string, requestedBy: string | undefined, body: Record<string, unknown>): Promise<SendPaperReply> {
@@ -92,7 +96,9 @@ export async function sendPaper(deps: SendPaperDeps, stick: string, requestedBy:
   return { status: 200, body: { sent_to: text(said!.sent_to), note: `The ${asked.paper} went out by email as its PDF. Say so in a few words; don't repeat what stands in it.` } };
 }
 
-export type PaperLook = { paper: Paper; number: string; to: string; customer: string; amount: unknown; currency: unknown; draft: boolean };
+const MISSING = ["own", "customer", "both"] as const;
+/** address: the one that was told, as it will stand on it. addressMissing: whose a tax invoice above R5,000 still wants (pay erp, by_hand.py). */
+export type PaperLook = { paper: Paper; number: string; to: string; customer: string; amount: unknown; currency: unknown; draft: boolean; address?: string; addressMissing?: (typeof MISSING)[number] };
 /** What the card about it has to say. Read only, as the person who asked; a problem is Pulsar's own sentence. */
 export async function lookAtPaper(deps: SendPaperDeps, stick: string, requestedBy: string | undefined, args: Record<string, unknown>): Promise<PaperLook | { problem: string } | undefined> {
   const asked = paperAsked(args);
@@ -103,7 +109,22 @@ export async function lookAtPaper(deps: SendPaperDeps, stick: string, requestedB
   const problem = problemOf(said);
   if (problem) return { problem };
   if (!said || !text(said.to)) return undefined;
-  return { paper: asked.paper, number: text(said.name) || asked.number, to: text(said.to), customer: text(said.customer), amount: said.amount, currency: said.currency, draft: said.draft === true };
+  const missing = MISSING.find((m) => m === said.address_missing);
+  return {
+    paper: asked.paper, number: text(said.name) || asked.number, to: text(said.to), customer: text(said.customer), amount: said.amount, currency: said.currency, draft: said.draft === true,
+    ...(text(said.address) ? { address: text(said.address) } : {}), ...(missing ? { addressMissing: missing } : {}),
+  };
+}
+
+/**
+ * Turns an invoice back, before anybody is asked about it, that the customer's address is still missing on (agent queue item
+ * 1289). Undefined lets it go on to its card, and so does a person who wants it sent without: the card then says what is missing.
+ */
+export async function addressGuard(deps: SendPaperDeps, at: { stick: string; requestedBy?: string; args: Record<string, unknown> }): Promise<string | undefined> {
+  if (paperAsked(at.args)?.withoutAddress) return undefined;
+  const found = await lookAtPaper(deps, at.stick, at.requestedBy, at.args).catch(() => undefined);
+  if (!found || "problem" in found || (found.addressMissing !== "customer" && found.addressMissing !== "both")) return undefined;
+  return `Nothing was sent, and nobody was asked. ${found.number} is a tax invoice above R5,000, which needs the address of ${found.customer || "the customer"}, and there is none here. Ask the person for it in one line, then send it again with address. When they don't have it or want it sent as it is, send it again and set without_address to true.`;
 }
 
 // ---- a message that writes one out -----------------------------------------------------------------------------------

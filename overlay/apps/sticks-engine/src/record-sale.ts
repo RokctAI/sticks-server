@@ -14,6 +14,8 @@
 //     received on the sale itself. A payment told wrong is taken back by its own number.
 //   - Somebody who fills in a week or a month tells several sales in one go: sales, each with its own day (item 1292). One card
 //     names every one of them, one yes writes them all or none.
+//   - A month that was written down wrong is put right the same way (item 1294): correct and take_back take several in sales,
+//     each with the number of the one it is about.
 //   - A sale that the person calls wholesale takes each product's wholesale price (Ray 2027-01-02: "just say wholesale"). What has
 //     none sells at its normal price, and the card and the Stick say so.
 //   - All of it needs the person who asked, and that person may do it themselves. The Stick's own rights stay as they are.
@@ -75,11 +77,11 @@ export function recordSalePluginDocument(engineUrl: string): unknown {
                     sales: {
                       type: "array",
                       maxItems: SALES_AT_ONCE,
-                      description: "For add: several sales told in one go, each with its own day, in place of items",
+                      description: "Several sales in one go. For add each has its own day and items, for correct its number in sale too, for take_back its number alone",
                       items: {
                         type: "object",
-                        required: ["items"],
                         properties: {
+                          sale: { type: "string" },
                           day: { type: "string", description: "Like 2027-01-02; today when left out" },
                           items: ITEMS,
                           paid: { type: "string", enum: [...PAID] },
@@ -116,8 +118,8 @@ const yes = (v: unknown): boolean => v === true || v === "true";
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export type SaleLine = { product: string; qty: number; price?: number; total?: number; not_listed?: true };
-type OneAsked = { items?: SaleLine[]; paid?: Paid; received?: number; customer?: string; new_customer?: true; wholesale?: true; day?: string };
-export type SaleAsked = { what: What; sale: OneAsked & { sale?: string; sales?: OneAsked[]; amount?: number; everything?: true; payment?: string } };
+type OneAsked = { sale?: string; items?: SaleLine[]; paid?: Paid; received?: number; customer?: string; new_customer?: true; wholesale?: true; day?: string };
+export type SaleAsked = { what: What; sale: OneAsked & { sales?: OneAsked[]; amount?: number; everything?: true; payment?: string } };
 
 /** A plain amount, undefined for none, or null for what isn't one. */
 const amountOf = (v: unknown): number | undefined | null => (!text(v) ? undefined : /^\d+(\.\d{1,2})?$/.test(text(v)) && Number(text(v)) > 0 ? Number(text(v)) : null);
@@ -128,7 +130,14 @@ export function saleAsked(body: Record<string, unknown>): SaleAsked | string {
   const sale = text(body.sale).slice(0, 140);
   if (!what) return 'Say what to do ("what"): add, payment, correct or take_back.';
   const payment = text(body.payment).slice(0, 140);
-  if (what === "take_back") return { what, sale: payment ? { payment } : sale ? { sale } : {} };
+  const told: Record<string, unknown>[] = Array.isArray(body.sales) ? body.sales.map((s) => (isMap(s) ? s : what === "take_back" ? { sale: s } : {})) : [];
+  if (told.length > SALES_AT_ONCE) return `That is more than ${SALES_AT_ONCE} sales at once. Do them in parts, the oldest first.`;
+  if (what === "take_back") {
+    const numbers = told.map((s) => text(s.sale).slice(0, 140));
+    if (numbers.some((n) => !n)) return 'Each sale to take back needs its number ("sale").';
+    if (numbers.length > 1) return { what, sale: { sales: numbers.map((n) => ({ sale: n })) } };
+    return { what, sale: payment ? { payment } : sale || numbers[0] ? { sale: sale || numbers[0]! } : {} };
+  }
   if (what === "payment") {
     const common = commonOf(body);
     if (typeof common === "string") return common;
@@ -137,17 +146,16 @@ export function saleAsked(body: Record<string, unknown>): SaleAsked | string {
     if (amount === null) return 'What they paid ("amount") has to be a plain number, like 1200 or 12.50. Leave it out when they paid all of it.';
     return { what, sale: { ...(sale ? { sale } : {}), ...(amount ? { amount } : {}), ...(yes(body.everything) ? { everything: true } : {}), ...common } };
   }
-  const told = Array.isArray(body.sales) ? body.sales.map((s) => (isMap(s) ? s : {})) : [];
   if (told.length) {
-    if (what === "correct") return 'Correct one sale at a time: its number, and the whole sale as it should be in "items".';
     if (Array.isArray(body.items) && body.items.length) return 'Send one sale in "items", or several in "sales", not both.';
-    if (told.length > SALES_AT_ONCE) return `That is more than ${SALES_AT_ONCE} sales at once. Write them down in parts, the oldest first.`;
     const sales: OneAsked[] = [];
     for (const [n, one] of told.entries()) {
       // what was said for all of them stands beside them: "all by card"
       const asked = oneSale({ paid: body.paid, customer: body.customer, new_customer: body.new_customer, wholesale: body.wholesale, day: body.day, ...one });
       if (typeof asked === "string") return `Sale ${n + 1} of ${told.length}${text(one.day) ? ` (${text(one.day).slice(0, 20)})` : ""}: ${asked}`;
-      sales.push(asked);
+      const number = text(one.sale).slice(0, 140);
+      if (what === "correct" && !number) return `Sale ${n + 1} of ${told.length}: say which sale it corrects, by its number ("sale").`;
+      sales.push({ ...(what === "correct" ? { sale: number } : {}), ...asked });
     }
     return { what, sale: sales.length === 1 ? sales[0]! : { sales } };
   }
@@ -215,7 +223,8 @@ export type Money = {
   for: Array<{ sale: string; day: string; what: string; amount: number; left: number }>;
   left: number;
 };
-export type SaleLook = { what: What; business: string; currency: string; today: string; sold?: Sale; sales?: Sale[]; was?: Sale; payment?: Money; paymentWas?: Money };
+/** were: what several sales were before, each in the place of the one in sales that it became. */
+export type SaleLook = { what: What; business: string; currency: string; today: string; sold?: Sale; sales?: Sale[]; was?: Sale; were?: Sale[]; payment?: Money; paymentWas?: Money };
 export type RecordSaleDeps = {
   gateway: (stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>;
   /** Whether the business's owner lets this Stick see invoices (record-access.ts); else the words for the Stick. */
@@ -274,8 +283,11 @@ function readLook({ what, sale }: SaleAsked, said: unknown): SaleLook | undefine
     return paymentWas && { ...base, paymentWas };
   }
   if (sale.sales) {
-    const sales = (Array.isArray(a.sales) ? a.sales : []).map(readSale).filter((s) => s !== undefined);
-    return sales.length === sale.sales.length ? { ...base, sales } : undefined;
+    const all = (v: unknown) => (Array.isArray(v) ? v : []).map(readSale).filter((s) => s !== undefined);
+    const [sales, were] = [all(a.sales), all(a.were)];
+    const count = sale.sales.length;
+    if (sales.length !== (what === "take_back" ? 0 : count) || were.length !== (what === "add" ? 0 : count)) return undefined;
+    return { ...base, ...(sales.length ? { sales } : {}), ...(were.length ? { were } : {}) };
   }
   const [sold, was] = [readSale(a.sold), readSale(a.was)];
   if (!!sold !== (what !== "take_back") || !!was !== (what !== "add")) return undefined;
@@ -328,7 +340,7 @@ export const together = (sales: Sale[]): number => sales.reduce((sum, s) => sum 
 export async function recordSale(deps: RecordSaleDeps, stick: string, requestedBy: string | undefined, body: Record<string, unknown>): Promise<RecordSaleReply> {
   const r = await ask(deps, stick, requestedBy, body, false);
   if (!r.ok) return { status: r.status, body: { error: `${r.error} ${r.unsure ? "" : "Nothing was written down. "}Tell the person in plain words.` } };
-  const { sold, sales, was, currency, payment, paymentWas } = r.look;
+  const { sold, sales, was, were, currency, payment, paymentWas } = r.look;
   const money = (m: Money) => ({
     customer: m.customer, amount: m.amount, currency, paid: m.paid, day: m.day, payments: m.payments,
     for: m.for.map((f) => ({ ...(f.sale ? { sale: f.sale, sold: f.what, day: f.day } : { sold: "owed from before Sticks" }), amount: f.amount, still_owed: f.left })), still_owed_by_them: m.left,
@@ -344,16 +356,20 @@ export async function recordSale(deps: RecordSaleDeps, stick: string, requestedB
   }
   if (paymentWas) return { status: 200, body: { payment_taken_back: money(paymentWas), note: "Say so in one short line, and that it is owed again." } };
   const facts = (s: Sale) => ({ sale: s.number, sold: s.lines.map((l) => ({ product: l.title, qty: l.qty, amount: l.amount })), total: s.total, ...(s.owed && s.paid !== "later" ? { still_owed: s.owed } : {}), currency, paid: s.paid, day: s.day, ...(s.customer ? { customer: s.customer } : {}), ...(s.wholesale ? { wholesale: true } : {}) });
+  if (were && !sales) {
+    return { status: 200, body: { taken_back: were.map(facts), count: were.length, total: together(were), currency, note: "Say in one short line how many sales you took back and how much together. Don't list them." } };
+  }
   if (sales) {
     return {
       status: 200,
       body: {
         sales: sales.map(facts),
+        ...(were ? { in_place_of: were.map((s) => s.number) } : {}),
         count: sales.length,
         total: together(sales),
         currency,
         note:
-          "Say in one short line, under 140 characters, how many sales you wrote down, for which days and how much together. Don't list them. Ask nothing else. " +
+          `Say in one short line, under 140 characters, how many sales you ${were ? "put right" : "wrote down"}, for which days and how much together. Don't list them. Ask nothing else. ` +
           "Keep each sale's number for yourself: correct and take_back need it." + sayNormal(sales) + (sales.some((s) => s.stockLeftAlone) ? COUNT_AGAIN : ""),
       },
     };

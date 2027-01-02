@@ -144,8 +144,27 @@ describe("a Stick writes down a sale that it is told (agent queue item 1281)", (
     expect(saleAsked({ sales: [{ items: [{ product: "Ice", qty: "two" }] }, one] })).toContain("Sale 1 of 2: How many");
     expect(saleAsked({ sales: [one, "Ice"] })).toContain("Sale 2 of 2: Say what was sold");
     expect(saleAsked({ sales: [one, one], ...one })).toContain("not both");
-    expect(saleAsked({ what: "correct", sale: "INV-1", sales: [one, one] })).toContain("one sale at a time");
+    expect(saleAsked({ what: "correct", sale: "INV-1", sales: [one, one] })).toContain("Sale 1 of 2: say which sale it corrects");
     expect(saleAsked({ sales: Array.from({ length: SALES_AT_ONCE + 1 }, () => one) })).toContain("in parts");
+  });
+
+  it("puts several right in one go (agent queue item 1294)", async () => {
+    const right = [{ sale: "INV-1", day: "2026-12-30", items: [{ product: WATER, qty: 4 }] }, { sale: "INV-2", day: "2026-12-31", items: [{ product: WATER, qty: 3 }] }];
+    const were = [SALE, four].map((s, n) => ({ ...s, sale: `INV-${n + 1}`, day: week[n]!.day }));
+    const r = await recordSale(deps(books({ sales: week, were })), "tanya", RAY, { what: "correct", sales: right });
+    expect(r).toMatchObject({ status: 200, body: { count: 2, total: 70, in_place_of: ["INV-1", "INV-2"] } });
+    expect(r.body.note).toContain("put right");
+    expect(asked.at(-1)!.payload).toMatchObject({ what: "correct", sale: { sales: [{ sale: "INV-1", day: "2026-12-30", paid: "cash" }, { sale: "INV-2" }] } });
+    const back = await recordSale(deps(books({ were })), "tanya", RAY, { what: "take_back", sales: ["INV-1", { sale: "INV-2", items: [] }] });
+    expect(back).toMatchObject({ status: 200, body: { count: 2, total: 70, taken_back: [{ sale: "INV-1" }, { sale: "INV-2" }] } });
+    expect(asked.at(-1)!.payload).toMatchObject({ what: "take_back", sale: { sales: [{ sale: "INV-1" }, { sale: "INV-2" }] } });
+    // half an answer, or one about something else, is no answer
+    for (const said of [{ sales: week }, { were }, { sales: week, were: were.slice(1) }]) expect((await recordSale(deps(books(said)), "tanya", RAY, { what: "correct", sales: right })).status).toBe(503);
+    expect((await recordSale(deps(books({ sales: week, were })), "tanya", RAY, { what: "take_back", sales: ["INV-1", "INV-2"] })).status).toBe(503);
+    expect(saleAsked({ what: "take_back", sales: ["INV-1"] })).toEqual({ what: "take_back", sale: { sale: "INV-1" } }); // one is one
+    expect(saleAsked({ what: "correct", sales: [right[0]] })).toEqual({ what: "correct", sale: { sale: "INV-1", day: "2026-12-30", items: [{ product: WATER, qty: 4 }], paid: "cash" } });
+    expect(saleAsked({ what: "take_back", sales: ["INV-1", {}] })).toContain("needs its number");
+    expect(saleAsked({ what: "take_back", sales: Array.from({ length: SALES_AT_ONCE + 1 }, (_, n) => `INV-${n}`) })).toContain("in parts");
   });
 
   it("sells at the wholesale price when the person calls it that, and says what has none", async () => {
@@ -245,11 +264,27 @@ describe("a Stick writes down a sale that it is told (agent queue item 1281)", (
       expect((await card(WEEK, { problem: "Sale 2 of 2 (2026-12-31): There is no price for “Tea”." })).yes).toBe(false);
     });
 
+    it("shows several as they will be beside what they were, and what taking them back does", async () => {
+      const were = [{ ...SALE, day: "2026-12-30" }, { ...SALE, day: "2026-12-29", paid: "later", customer: "Sam" }];
+      const ask = { what: "correct", sales: WEEK.sales.map((s, n) => ({ ...s, sale: `INV-${n}` })) };
+      expect((await card(ask, books({ sales: week, were }))).text).toBe(
+        "Correct 2 sales, R70.00 together?\n\n- 30 December 2026: 4 x Spring water 1.5 L, R40.00 cash. It was 3 x Spring water 1.5 L, R30.00 cash\n- 31 December 2026: 3 x Spring water 1.5 L, R30.00 cash. It was on 29 December 2026, 3 x Spring water 1.5 L to Sam, R30.00 still to be paid\nIn the books of Helios Foundry.",
+      );
+      const back = { what: "take_back", sales: ["INV-1", "INV-2"] };
+      const c = await card(back, books({ were: week }));
+      expect(c.text).toBe("Take back 2 sales, R70.00 together?\n\n- 30 December 2026: 4 x Spring water 1.5 L, R40.00 cash\n- 31 December 2026: 3 x Spring water 1.5 L, R30.00 cash\nThe money comes off what you received. They stay in your books as cancelled.\nIn the books of Helios Foundry.");
+      expect(c).toMatchObject({ yes: true, about: "Take back 2 sales, R70.00 together: 30 December 2026 to 31 December 2026" });
+      expect((await card(back, books({ were }))).text).toContain("The money comes off what you received, and what was still owed isn't owed any more.");
+      expect((await card(back, books({ were: [were[1], were[1]] }))).text).toContain("Nobody owes it any more. They stay");
+    });
+
     it("shows a whole month and still offers the yes", async () => {
       const days = Array.from({ length: SALES_AT_ONCE }, (_, n) => `2026-12-${String(n + 1).padStart(2, "0")}`);
       const c = await card({ what: "add", sales: days.map((day) => ({ day, items: TOLD.items })) }, books({ sales: days.map((day) => ({ ...SALE, day, customer: "Limpopo Valley Guest House", lines: [...SALE.lines, { title: "Spring water pack of 12", qty: 24, unit: "Nos", amount: 2040 }] })) }));
       expect(c.yes).toBe(true);
       expect(c.text).toContain("- 31 December 2026: ");
+      const both = await card({ what: "correct", sales: days.map((day) => ({ sale: day, day, items: TOLD.items })) }, books({ sales: days.map((day) => ({ ...SALE, day })), were: days.map((day) => ({ ...four, day })) }));
+      expect(both.yes).toBe(true);
     });
 
     it("offers no yes when it can't be worked out", async () => {
