@@ -54,6 +54,7 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   owner_free_time: { perCall: 1, readOnly: true },
   // One, not five: a long list is never a job for it (places.ts).
   find_places: { perCall: 1, readOnly: true },
+  business_figures: { perCall: 1, readOnly: true },
   bbbee_affidavit: { perCall: 1, readOnly: false },
   tenders_read: { perCall: 1, readOnly: true },
   tenders_pack: { perCall: 1, readOnly: false },

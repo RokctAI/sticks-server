@@ -245,8 +245,10 @@ describe("Instant support, on a real database", () => {
       await post("help", { id: j.id }, j.bearer);
       expect((await over(j.id, j.bearer)).state, String(what)).toBe("failed");
       expect(await started(j.thread)).toEqual([]);
-      await until(() => support().some((c) => c.path === "/credits/settle"));
-      expect(support().find((c) => c.path === "/credits/settle")!.body.used_micros, String(what)).toBe(cost);
+      // This chat's own bill: the one of the test before may still be on its way.
+      const bill = () => support().find((c) => c.path === "/credits/settle" && String(c.body.run).startsWith(`support-${j.id}~`));
+      await until(() => !!bill());
+      expect(bill()!.body.used_micros, String(what)).toBe(cost);
     }
   });
 
