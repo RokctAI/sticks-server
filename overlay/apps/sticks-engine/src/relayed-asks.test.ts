@@ -42,6 +42,18 @@ describe("a company's card in the senior chief's chat", () => {
       expect(note(relayOf(row(block), "Karoo")), block.text.slice(0, 20)).toMatch(/^Sipho of Karoo waits for you: [\s\S]+This one is answered in the chat with Sipho\.$/);
     expect(note(relayOf(row({ text: "What is the price?" }, { id: "g1", name: "Sales" }), "Karoo"))).toContain("in the team chat Sales");
   });
+  it("recommends nothing where the question itself doesn't", () => {
+    expect(card(relayOf(row({ text: "Delete it?", recommend: false, actions: YES_NO }), "Karoo"))).toMatchObject({ recommend: false });
+    expect(card(relayOf(row({ text: "Delete it?", actions: YES_NO }), "Karoo"))).not.toHaveProperty("recommend");
+  });
+  it("in the business itself names only the Stick, keeps a picture, and isn't read by the chief of staff", () => {
+    const picture = { artifactId: "a1", name: "pot.png" };
+    expect(card(relayOf(row({ text: "Post this?\n\nNew pots.", about: "Post this: New pots", picture, recommend: false, approvalEffectId: "e1", actions: [...YES_NO, { id: "always", label: "Always" }] })))).toEqual({
+      kind: "ask", text: "Sipho asks: Post this?\n\nNew pots.", about: "Sipho: Post this: New pots", relayed: true, displayOnly: true, status: "pending", actions: YES_NO, picture, recommend: false,
+    });
+    // These stay where they are, and the chief of staff says so in words.
+    expect(note(relayOf(row({ text: "Your password?", input: "secret", actions: YES_NO })))).toContain("in the chat with Sipho");
+  });
   it("leaves out tenders, and copies no copy", () => {
     expect(relayOf(row({ text: "Bid?", tender: { title: "x" }, actions: YES_NO }), "Karoo")).toBeUndefined();
     expect(relayOf(row({ text: "x", displayOnly: true, actions: YES_NO }), "Karoo")).toBeUndefined();

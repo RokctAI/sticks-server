@@ -80,6 +80,11 @@ export type Waiting = OpenQuestion & {
 /** A question with where its answer goes; `team` is the team chat it was asked in. Only inside the engine. */
 export type WaitingRow = { waiting: Waiting; space: string; run: string; thread: string; team: { id: string; name: string } | null; block: Block; blocks: unknown[] };
 
+/** A copy in a chief of staff's chat of a question that waits for the same person in the same business (relayed-asks.ts). */
+export const isCopyHere = (b: Block): boolean => b.relayed === true && b.displayOnly === true;
+/** What waits for a person, each question once: without the copies of those that stand in the same list. */
+export const eachOnce = (rows: WaitingRow[]): WaitingRow[] => rows.filter((r) => !isCopyHere(r.block));
+
 /** Every question that waits for this person, the oldest first. One that cannot be read is left out. */
 export async function waitingRows(prisma: PrismaClient, userId: string): Promise<WaitingRow[]> {
   const runs = await prisma.run.findMany({
@@ -210,7 +215,7 @@ export async function homeView(deps: HomeDeps, who: HomePerson, ask: { zone?: st
     [who.org, who.userId],
   )) as Array<{ id: string }>;
   const [waiting, credits, tasks, all, spent, onUs] = await Promise.all([
-    asSystem(() => waitingRows(prisma, who.userId)),
+    asSystem(async () => eachOnce(await waitingRows(prisma, who.userId))),
     deps.metered ? creditDays(query, runsIt ? { org: who.org } : { userId: who.userId }, zone, now) : null,
     asSystem(() => openTasks(prisma, spaces.map((s) => s.id))),
     everyone && deps.metered ? creditDays(query, { everyone: true }, zone, now) : null,

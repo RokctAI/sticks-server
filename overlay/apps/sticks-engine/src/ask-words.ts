@@ -13,7 +13,7 @@
 //     deletes or submits.
 import { type ClearingAnswer, unfound } from "./project-clearing.js";
 import type { ProductLook, ProductsLook } from "./save-products.js";
-import { type Money, type Sale, type SaleLook, together } from "./record-sale.js";
+import { atNormal, type Money, type Sale, type SaleLook, together } from "./record-sale.js";
 import { paperAsked, type PaperLook } from "./send-paper.js";
 import { briefLines } from "./teammate-brief.js";
 import { jobLines } from "./teammate-job.js";
@@ -261,7 +261,8 @@ const pulsarUpdate = with_(["doctype", "name", "fields"], "Change a record in Pu
 const perUnit = (price: number, unit: string, currency: string) => `${money(price, currency)}${/^nos$/i.test(unit) ? " each" : unit ? ` per ${unit.toLowerCase()}` : ""}`;
 
 function productsSaid(f: ProductsLook): Omit<Said, "action"> {
-  const cost = (p: ProductLook) => perUnit(p.price, p.unit, f.currency);
+  const per = (price: number, p: ProductLook) => perUnit(price, p.unit, f.currency);
+  const cost = (p: ProductLook) => per(p.price, p);
   const [first] = f.products;
   const more: string[] = [];
   let ask: string;
@@ -269,24 +270,30 @@ function productsSaid(f: ProductsLook): Omit<Said, "action"> {
     const was = first.was;
     const price = !!was && was.price !== first.price;
     const name = !!was && was.title !== first.title;
+    const cheaper = !!was && was.wholesale !== first.wholesale;
+    const note = was ? first.note !== was.note : !!first.note;
     if (!was) ask = `Add the product ${quoted(first.title)} at ${cost(first)}?`;
     else if (price) ask = `Change the price of ${quoted(was.title)} from ${money(was.price, f.currency)} to ${cost(first)}?`;
     else if (name) ask = `Rename the product ${quoted(was.title)} to ${quoted(first.title)}?`;
+    else if (cheaper && !first.wholesale) ask = `Take the wholesale price off ${quoted(was.title)}?`;
+    else if (cheaper) ask = was.wholesale ? `Change the wholesale price of ${quoted(was.title)} from ${money(was.wholesale, f.currency)} to ${per(first.wholesale!, first)}?` : `Give ${quoted(was.title)} a wholesale price of ${per(first.wholesale!, first)}?`;
     else ask = `Change the note of the product ${quoted(was.title)}?`;
+    if (was ? cheaper && (price || name) : first.wholesale) more.push(first.wholesale ? `Its wholesale price: ${per(first.wholesale, first)}${was?.wholesale ? ` (now ${money(was.wholesale, f.currency)})` : ""}.` : "Its wholesale price comes off.");
     if (price && name) more.push(`Its new name: ${quoted(first.title)}.`);
-    if (was ? first.note !== was.note : first.note) more.push(`Its note: ${one(first.note)}`);
+    if (note) more.push(`Its note: ${one(first.note)}`);
   } else {
     ask = f.what === "add" ? `Add ${count(f.products.length, "product")}?` : `Change ${count(f.products.length, "product")}?`;
     for (const p of f.products) {
       const was = p.was;
+      const cheaper = p.wholesale === was?.wholesale ? "" : p.wholesale ? `wholesale ${per(p.wholesale, p)}${was?.wholesale ? ` (now ${money(was.wholesale, f.currency)})` : ""}` : "no wholesale price any more";
       const changes = was
-        ? [was.price !== p.price ? `${cost(p)} (now ${money(was.price, f.currency)})` : "", was.title !== p.title ? `new name ${quoted(p.title)}` : "", was.note !== p.note ? `note: ${one(p.note)}` : ""]
-        : [cost(p), one(p.note)];
+        ? [was.price !== p.price ? `${cost(p)} (now ${money(was.price, f.currency)})` : "", cheaper, was.title !== p.title ? `new name ${quoted(p.title)}` : "", was.note !== p.note ? `note: ${one(p.note)}` : ""]
+        : [cost(p), cheaper, one(p.note)];
       more.push(`- ${one((was ?? p).title)}: ${changes.filter(Boolean).join(", ")}`);
     }
   }
   if (f.business) more.push(`For ${one(f.business)}.`);
-  if (f.beforeVat && f.products.some((p) => p.price !== p.was?.price)) more.push("VAT comes on top of these prices.");
+  if (f.beforeVat && f.products.some((p) => p.price !== p.was?.price || (p.wholesale && p.wholesale !== p.was?.wholesale))) more.push("VAT comes on top of these prices.");
   if (f.what === "change") more.push("Quotes and invoices you have already stay as they are.");
   return { ask, more, risky: true, ...(f.products.length > 1 ? { brings: f.products.map((p) => one((p.was ?? p).title)).join(", ") } : {}) };
 }
@@ -323,10 +330,11 @@ function paymentSaid(f: SaleLook): Omit<Said, "action"> {
 function salesSaid(f: SaleLook, sales: Sale[]): Omit<Said, "action"> {
   const days = [...new Set(sales.map((s) => s.day))].sort();
   const oneDay = days.length === 1;
-  const more = sales.map((s) => `- ${oneDay ? "" : `${when(s.day)}: `}${s.lines.map(many).join(", ")}${saleEnd(s, f.currency)}`);
+  const more = sales.map((s) => `- ${oneDay ? "" : `${when(s.day)}: `}${s.lines.map(many).join(", ")}${saleEnd(s, f.currency)}${s.wholesale ? ", wholesale" : ""}`);
   if (oneDay && days[0] !== f.today) more.push(`All sold on ${when(days[0])}.`);
   const vat = sales.reduce((sum, s) => sum + Math.round(s.vat * 100), 0) / 100;
   if (vat) more.push(`VAT of ${money(vat, f.currency)} is in it.`);
+  if (atNormal(sales)) more.push(atNormal(sales));
   const fresh = [...new Set(sales.filter((s) => s.newCustomer).map((s) => one(s.customer)))];
   if (fresh.length) more.push(`${people(fresh)} ${fresh.length === 1 ? "is" : "are"} new among your customers.`);
   const left = sales.filter((s) => s.stockLeftAlone).length;
@@ -349,6 +357,8 @@ function saleSaid(f: SaleLook): Omit<Said, "action"> {
   if (f.what !== "take_back" && partly(s)) more.push(`${one(s.customer)} still owes ${money(s.owed, f.currency)}.`);
   if (s.vat) more.push(`VAT of ${money(s.vat, f.currency)} is in it.`);
   if (f.what === "take_back") more.push(s.paid === "later" ? "Nobody owes it any more. It stays in your books as cancelled." : "The money comes off what you received. It stays in your books as cancelled.");
+  if (f.what !== "take_back" && s.wholesale) more.push("At your wholesale prices.");
+  if (f.what !== "take_back" && atNormal([s])) more.push(atNormal([s]));
   if (s.newCustomer) more.push(`${one(s.customer)} is new among your customers.`);
   if (s.stockLeftAlone) more.push("Your stock count holds fewer than that, so your stock stays as it is.");
   if (f.business) more.push(`In the books of ${one(f.business)}.`);
