@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk, project-clearing, send-paper, save-products, record-sale, places) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, business-details, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk, project-clearing, send-paper, save-products, record-sale, places) are the engine's own and always on.
 // - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
 //   Stick may do what.
 // - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
@@ -18,6 +18,7 @@
 import { AUTOMATIONS_PLUGIN, automationsPluginDocument } from "./automations.js";
 import { BBBEE_PLUGIN, bbbeePluginDocument } from "./bbbee.js";
 import { BRING_OVER_PLUGIN, BRING_OVER_TOOL, bringOverPluginDocument } from "./bring-over.js";
+import { BUSINESS_DETAILS_PLUGIN, BUSINESS_DETAILS_TOOL, businessDetailsPluginDocument } from "./business-details.js";
 import { calculatorPluginDocument } from "./calculator.js";
 import { ANSWER_CHIEF_TOOL, ANSWER_SENIOR_TOOL, ASK_CHIEF_TOOL, CHIEF_TALK_PLUGIN, chiefTalkPluginDocument } from "./chief-talk.js";
 import { CLAUDE_CODE_PLUGIN, CLAUDE_CODE_TOOL, claudeCodePluginDocument } from "./claude-team.js";
@@ -51,6 +52,7 @@ const LOCAL = "https://engine.local";
 
 // pulsar-plan: every company has its Plan On A Page, so every Stick may read it (writes: plan-editor.ts).
 // company-vat: the chief of staff keeps the business's VAT number on the owner's word (company-vat.ts).
+// business-details: the business's own website, app and phone number, as the person typed them (business-details.ts).
 // first-number: the number a business's first quote or invoice gets, as the person answered (first-number.ts).
 // bring-over: the lists of another system that a business brings along, handed in for a person to look over (bring-over.ts).
 // business-plan: the chief of staff asks the owner the onboarding questions where nobody did (plan-answers.ts).
@@ -71,7 +73,7 @@ const LOCAL = "https://engine.local";
 // owner-time: the chief of staff looks up when the owner who asks is free (owner-time.ts).
 // business-figures: sales, debts, bills and money, counted by Pulsar for the person the Stick works for (business-figures.ts).
 // places: businesses and places by location, from Google Maps through Pulsar (places.ts); offered only where Pulsar has the key.
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN, SEND_PAPER_PLUGIN, SAVE_PRODUCTS_PLUGIN, RECORD_SALE_PLUGIN, PLACES_PLUGIN, FIGURES_PLUGIN] as const;
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, BUSINESS_DETAILS_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN, SEND_PAPER_PLUGIN, SAVE_PRODUCTS_PLUGIN, RECORD_SALE_PLUGIN, PLACES_PLUGIN, FIGURES_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -84,6 +86,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(CREDITS_LOOK_PLUGIN, creditsLookPluginDocument, [CREDITS_LOOK_TOOL]),
   ...fixed("duty", dutyPluginDocument, ["set_duty"]),
   ...fixed(COMPANY_VAT_PLUGIN, companyVatPluginDocument, ["set_vat_number"]),
+  ...fixed(BUSINESS_DETAILS_PLUGIN, businessDetailsPluginDocument, [BUSINESS_DETAILS_TOOL]),
   ...fixed(FIRST_NUMBER_PLUGIN, firstNumberPluginDocument, [FIRST_NUMBER_TOOL]),
   ...fixed(BRING_OVER_PLUGIN, bringOverPluginDocument, [BRING_OVER_TOOL]),
   ...fixed(PLAN_ANSWERS_PLUGIN, planAnswersPluginDocument, ["business_plan_questions", "business_plan_save"]),

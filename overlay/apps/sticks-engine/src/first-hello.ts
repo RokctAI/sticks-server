@@ -64,7 +64,8 @@ export const SETUP_GUIDE =
   "of judgement (who the customers are, the vision, how to win customers, risks), say that it is your idea and ask whether it " +
   "is right; their yes makes it their answer. Never propose a fact that only they can know: numbers, dates, names, " +
   "addresses, registrations, turnover, staff. Keep each answer in your memory until it is saved. Once you have every needed " +
-  "answer, save them with business_plan_save, and then offer the questions that are left. If the owner wants something else " +
+  "answer, save them with business_plan_save, and then offer the questions that are left. Ask the one about the website and the " +
+  "app in any case, once: that they have none is an answer too, and never ask to see the app. If the owner wants something else " +
   "first, do that, and come back to the questions once when it is done, not in every message. They can also answer on a " +
   `page in the app: ${SETUP_PAGE}. Only with the owner: never bring it up with anybody else.\n` +
   GUIDE_END;
