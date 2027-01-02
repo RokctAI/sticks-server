@@ -224,7 +224,7 @@ describe("a Stick asks a person to call somebody", () => {
     const now = new Date();
     for (const [i, who] of ["Ann", "Bea", "Cas"].entries()) expect(await askToCall(deps, at, { ...CALL, who }, new Date(now.getTime() + i)), who).toMatchObject({ card_shown: true });
     expect(await askToCall(deps, at, { ...CALL, who: "Dan" }, now)).toMatchObject({ card_shown: false });
-    const ann = (await rows()).at(-3)!;
+    const ann = (await rows()).at(-4)!; // Lerato's, of 4 January, comes after these three
     await answerCallCard(deps, input(ann, WONT.id), now);
     expect(started.at(-1)).toContain("won't call Ann");
     expect(await askToCall(deps, { ...at, stick, thread, userId: owner, routine: true }, { ...CALL, who: "Ann" }, now)).toMatchObject({ card_shown: false });
