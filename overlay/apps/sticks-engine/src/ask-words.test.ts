@@ -275,8 +275,7 @@ describe("a teammate's setup (Ray 2027-01-02)", () => {
     expect(w).toMatchObject({ yes: true, action: "Change what a Stick does", about: "Change what Tammy does" });
   });
 
-  it("names a change of the platform's own lines, and shows the whole text when the one of now can't be read", async () => {
-    expect((await change("Write down every sale.\nAsk about cash in the till.")).text).toContain("The platform's own lines also change, on: hiring.");
+  it("shows the whole text when the one of now can't be read", async () => {
     expect((await change("Write down every sale.\nBe polite.", nothing)).text).toBe("Change what Tammy does?\n\nThe new words, in full:\n- Write down every sale.\n- Be polite.");
   });
 

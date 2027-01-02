@@ -46,6 +46,12 @@ export const HIRE_NEEDS =
   "don't ask first. Cash and today unless they say otherwise. Ask only for a price that nobody knows, or who still owes it, never about cash in a till. " +
   "Say in one short line what you wrote down. Use the system's figures, never your own sums. When asked, say what sold today and what is in stock. ";
 
+/** A change in what a Stick does is also its title, when the job is another one, and ends in a word that it is done (teammate-job.ts). */
+export const JOB_CHANGE =
+  "When its job itself becomes another one, send description in the same call: the new job title alone on the first line (\"Sales recorder\" for somebody who only " +
+  "writes down what was sold), then what it does on the next line; the title decides its training. Leave the lines between <!-- sticks marks out of your text: they stay by themselves. " +
+  "After the yes, say in one short line that it is done. ";
+
 export const CHIEF_HIRING =
   `${BLOCK_START}\n` +
   "Hiring: other Sticks come to you when they need a new teammate; they do not ask the owner. Decide whether the " +
@@ -68,6 +74,7 @@ export const HR_HIRING =
   "When you are handed a change in what a Stick does, read its setup once with list_fleet and its bot_id, then call " +
   "set_child_instructions with the whole new text, in the same turn. The owner sees the new words on that one card, and one " +
   "yes makes the change: don't ask in words first, and don't ask again while the card waits. " +
+  JOB_CHANGE +
   HIRE_NEEDS +
   HIRE_GENDER +
   "\n" +

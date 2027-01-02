@@ -16,6 +16,7 @@ import type { ProductLook, ProductsLook } from "./save-products.js";
 import { type Money, type Sale, type SaleLook, together } from "./record-sale.js";
 import { paperAsked, type PaperLook } from "./send-paper.js";
 import { briefLines } from "./teammate-brief.js";
+import { jobLines } from "./teammate-job.js";
 import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
 
 export type Args = Record<string, unknown>;
@@ -415,7 +416,8 @@ export const SAY: Record<string, Say> = {
   set_child_instructions: async (args, look) => {
     const now = await look("teammate_brief", { id: args.botId });
     const name = one(args.botName) || (isMap(now) ? one(now.name) : "");
-    const more = briefLines(isMap(now) && typeof now.instructions === "string" ? now.instructions : undefined, String(args.instructions ?? ""));
+    const words = briefLines(isMap(now) && typeof now.instructions === "string" ? now.instructions : undefined, String(args.instructions ?? ""));
+    const more = [...(typeof args.description === "string" ? jobLines(String(args.previousDescription ?? ""), args.description) : []), ...words];
     return { ask: `Change what ${name || "this Stick"} does?`, action: "Change what a Stick does", more };
   },
   list_fleet: async (args, look) => {

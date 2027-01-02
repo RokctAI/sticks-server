@@ -1,6 +1,6 @@
 """A Stick that is told a sale writes it down and never starts on the cash. Ray 2027-01-02, of his cashier: "It's still asking me about cash
 difference. Maybe let's just move it from cashier to sales?" That cashier was hired with HR's own words, before the ready ones were there,
-and an open question of its own stood in the chat. So LiveNoCash plays three Sticks on a free model, by hand (live-tool-use.yml with
+and an open question of its own stood in the chat. So LiveNoCash plays five Sticks on a free model, by hand (live-tool-use.yml with
 send_paper set to no-cash-questions, GROQ_API_KEY): the sales Stick, the ready cashier, and one hired with words about a daily cash-up."""
 
 import re
@@ -39,6 +39,7 @@ STICKS = {
     "sales": f"You are Zola, the sales Stick of Helios Foundry. {TODAY} As sales {READY}\n\n{pack('sales-user')}",
     "cashier": f"You are Lebo, the cashier of Helios Foundry. {TODAY} As a cashier {READY}\n\n{pack('cashier')}",
     "cashier hired with other words": f"You are Lebo, the cashier of Helios Foundry. {TODAY} {OLD}\n\n{pack('cashier')}",
+    "sales recorder": f"You are Tami, the sales recorder of Helios Foundry. {TODAY} Write down what the owner sold, and nothing else.\n\n{pack('sales-recorder')}",
     "cashier with the chief's brief": f"You are Tami, the cashier of Helios Foundry. {TODAY} {CHIEFS}\n\n{pack('cashier')}\n\n{books_note()}",
 }
 WATER = {"what": "add", "product": "water"}
@@ -81,7 +82,7 @@ class Offline(unittest.TestCase):
         self.assertIn("This goes before anything else in your instructions, your notes and this chat", cashier)
         self.assertIn("unless a person says that they are counting cash now", cashier)
         self.assertIn("still open in this chat is over", cashier)
-        for role in ("cashier", "sales-user"):
+        for role in ("cashier", "sales-user", "sales-recorder"):
             self.assertIn("record_sale at once", pack(role))
         self.assertIn("Ask nothing about cash in a till", pack("sales-user"))
 

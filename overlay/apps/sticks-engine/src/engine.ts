@@ -16,6 +16,7 @@ import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/sr
 import { databaseUrlWithPassword, readSecret, runtimeDatabaseUrl, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
 import { SkillCurator } from "./skill-curator.js";
+import { sticksTeammateJob } from "../../../packages/adapters/src/tools/fleet-tools.ts";
 import { platformSkillHooks, skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
 import { BUILTIN_AGENT_SKILLS } from "../../../packages/adapters/src/tools/builtin-skills.prompt.ts";
 import { affidavitFileName, affidavitPdf, BBBEE_PATH, BBBEE_SKILL, BbbeeError, type BbbeeRules, readFacts, workOut } from "./bbbee.js";
@@ -135,8 +136,9 @@ import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-ov
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
 import { chatStyleNote } from "./chat-style.js";
-import { cardWaits, type OpenCardDeps, tidyCards } from "./open-cards.js";
+import { cardWaits, closeOthersOn, type OpenCardDeps, tidyCards } from "./open-cards.js";
 import { chiefBriefNote, readsOwnTeam, teammateBrief } from "./teammate-brief.js";
+import { afterChange, jobOf, keepPlatformLines, newJob, ownWordsMark } from "./teammate-job.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
@@ -785,6 +787,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     prisma: handles.prisma,
     realtime,
     asSystem: (fn) => runAsSystem("sticks open cards", fn),
+    answer: async (input) => {
+      const given = await answerRunInput(handles.prisma, input, realtime);
+      if (given) await handles.jobs.enqueue(runContinueJob(input.runId));
+      return given;
+    },
     log: (line) => logger.info(line),
   };
   const cardsCheck = () => tidyCards(openCardDeps).catch((error) => logger.error("open cards check failed", error));
@@ -4678,6 +4685,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   // A teammate's setup is read without a yes for the owner who asked, and a card that waits isn't sent again (patch 0168).
   sticksBeforeAsk.ownTeam = (look) => readsOwnTeam({ query: sql, asker: (stick, run, someoneElse) => askerOfRun(askerDeps, stick, run, someoneElse) }, look);
   sticksBeforeAsk.waits = (asked) => cardWaits(openCardDeps, asked);
+  // One yes changes its job too, the platform's own lines stay, and who made the change says that it is done (patch 0174).
+  sticksTeammateJob.keep = keepPlatformLines;
+  sticksTeammateJob.own = ownWordsMark;
+  sticksTeammateJob.job = async ({ botId, said }) => newJob((await jobOf(sql, botId)) ?? { spawnKey: null, description: null }, said);
+  sticksTeammateJob.changed = async (done) => {
+    await closeOthersOn(openCardDeps, done.botId).catch((error) => logger.error("the other cards for a change could not be closed", error));
+    return afterChange(async (only) => {
+      const secret = engineSecretFrom(dir);
+      if (secret) await ensureRoleTraining(sql, secret, { only, earlier: true, log: (msg, f) => logger.info(msg, f as never) });
+    }, done);
+  };
   const pictures: PictureDeps = { prisma: handles.prisma, artifacts: handles.artifacts, asSystem: (fn) => runAsSystem("a picture in a Stick's chat", fn) };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
   // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
