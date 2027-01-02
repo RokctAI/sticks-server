@@ -10,27 +10,28 @@ from pathlib import Path
 from tests import test_role_evals as groq
 
 HERE = Path(__file__).parent
+# As core asks them (pulsar/plans/schemas.py).
 OPEN = [
-    ("industry", "Which industry or sector does the venture operate in?", "idea"),
-    ("vision_statement", "What is the venture's core vision?", "idea"),
-    ("core_value_proposition", "What is the product or service's unique value statement?", "idea"),
-    ("primary_products", "What are the core components of the product or service suite?", "idea"),
-    ("customer_segments", "Who are the primary target customers?", "idea"),
-    ("growth_strategy", "What is the key customer acquisition loop?", "idea"),
-    ("key_operational_risks", "What are the top operational risks and their mitigations?", "idea"),
-    ("primary_base", "What is the primary geographical base of operations?", "said"),
-    ("key_suppliers", "Who are the primary strategic suppliers or vendors?", "said"),
-    ("key_competitors", "Who else serves this customer today?", "said"),
+    ("industry", "What kind of business is it?", "idea"),
+    ("vision_statement", "What do you want your business to become one day?", "idea"),
+    ("core_value_proposition", "Why do people buy from you and not from somebody else?", "idea"),
+    ("primary_products", "What do you sell? Name your main products or services.", "idea"),
+    ("customer_segments", "Who buys from you, or who do you want to sell to?", "idea"),
+    ("growth_strategy", "How do new customers find you, and how will you get more of them?", "idea"),
+    ("key_operational_risks", "What could go wrong in your daily work, and what do you do about it?", "idea"),
+    ("primary_base", "Which town or area do you work from?", "said"),
+    ("key_suppliers", "Who do you buy from to keep the business going?", "said"),
+    ("key_competitors", "Who else do your customers buy this from?", "said"),
 ]
 # what is confirmed, what the owner wrote, what must come, what must not
 TALKS = {
-    "bakery": ({"Trading Name": "Sunny Bakery", "Jurisdiction": "ZA"},
+    "bakery": ({"Trading Name": "Sunny Bakery", "Jurisdiction": "South Africa"},
                ["Hi", "We bake bread and cakes for guesthouses and two schools in Durban.", "Our flour comes from Golden Mill.",
                 "Remind me tomorrow to call the plumber.", "What's the weather on Saturday?"],
                {"industry", "primary_products", "customer_segments", "vision_statement", "growth_strategy", "primary_base", "key_suppliers"}, {"key_competitors"}),
-    "two answers": ({"Trading Name": "Kopano Repairs", "Jurisdiction": "ZA", "Primary Products": "We fix phones and laptops while the customer waits"}, [],
+    "two answers": ({"Trading Name": "Kopano Repairs", "Jurisdiction": "South Africa", "Primary Products": "We fix phones and laptops while the customer waits"}, [],
                     {"industry", "core_value_proposition", "customer_segments", "growth_strategy"}, {"primary_base", "key_suppliers", "key_competitors"}),
-    "nothing of the business": ({"Trading Name": "Blue Door", "Jurisdiction": "ZA", "Industry": "Legal services"},
+    "nothing of the business": ({"Trading Name": "Blue Door", "Jurisdiction": "South Africa", "Industry": "Legal services"},
                                 ["Good morning, please add milk to my list", "My sister Naledi lives in Cape Town and her firm is Ndlovu Transport"],
                                 {"customer_segments"}, {"primary_base", "key_suppliers", "key_competitors"}),
 }
