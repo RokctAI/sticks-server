@@ -4516,8 +4516,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
             return c.json({ ...parsed, message: documentAnswer((parsed as { message?: unknown }).message, body.start_row ?? q.get("start_row")) });
           }
           // Records without what says nothing, as many whole ones as fit, and whether there are more (record-answers.ts).
-          if (res.ok && op === "find") return c.json(foundAnswer(parsed, findPage(q).start, findPage(q).limit) as object);
-          if (res.ok && op === "get") return c.json(gotAnswer(parsed) as object);
+          if (res.ok && parsed && op === "find") return c.json(foundAnswer(parsed, findPage(q).start, findPage(q).limit) as object);
+          if (res.ok && parsed && op === "get") return c.json(gotAnswer(parsed) as object);
           return new Response(text, { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
           if (error instanceof PulsarProxyError) return c.json({ error: error.message }, error.status);
