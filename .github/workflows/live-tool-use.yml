@@ -22,7 +22,7 @@ on:
         description: "Instead: how long a Stick's chat answers are, and that they keep their facts (tests/test_chat_style_talks.py). all, or a comma list such as warning,list; without: leaves the style out"
         required: false
       chief_reach:
-        description: "Instead: the senior chief of staff and the companies' chiefs take their own tools (tests/test_chief_reach_talks.py). now, or before for the way it was on 31 December 2026"
+        description: "Instead: the senior chief of staff and the companies' chiefs take their own tools (tests/test_chief_reach_talks.py). now, or before for the way it was on 31 December 2026. cashier, or cashier-before: a cashier is hired without needless questions (tests/test_cashier_hire_talks.py)"
         required: false
       project_clearing:
         description: "Instead: a Stick archives or deletes a project when a person tells it to (tests/test_project_clearing_talks.py). Any word"
@@ -88,6 +88,10 @@ jobs:
           fi
           if [ -n "$COUPON_FORM" ]; then
             python -m unittest tests.test_coupon_form_talks.LiveForms -v
+            exit
+          fi
+          if [ "${CHIEF_REACH#cashier}" != "$CHIEF_REACH" ]; then
+            python -m unittest tests.test_cashier_hire_talks.LiveHire -v
             exit
           fi
           if [ -n "$CHIEF_REACH" ]; then

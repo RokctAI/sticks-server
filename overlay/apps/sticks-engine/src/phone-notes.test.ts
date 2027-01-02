@@ -10,6 +10,7 @@ const row = (block: Block): WaitingRow => ({
   waiting: { question: "Q", site: null, answer_by: null, message: "m1", asked_at: "2026-12-22T07:40:00.000Z", stick: { id: "s1", name: "Thandi", role: "Sales", color: null, pronouns: "she" } },
   space: "sp1",
   run: "r1",
+  thread: "t1",
   team: null,
   block,
   blocks: [block],

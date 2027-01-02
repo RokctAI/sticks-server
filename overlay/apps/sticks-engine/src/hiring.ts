@@ -29,12 +29,28 @@ export const HIRE_GENDER =
   "the two, never both. Every Stick has a name of its own, so the new one may get another name than you gave: call it by " +
   "the name in the answer. When your owner chose the name, keep it and set name_is_owners.";
 
+// Ray 2027-01-01 wanted a cashier who records what he sells. He was asked for the Stick's hours, a payments app and an
+// accounting app, which a Stick doesn't need here, and the app's own ready cashier (agent remote_stick_data.dart) was
+// known to neither the chief of staff nor HR.
+export const HIRE_NEEDS =
+  "What a hire needs: the job, no more. Don't ask for a Stick's working hours: it follows the company's own, answers whoever " +
+  "writes to it at any time, and waits in between. The business's own system already holds its customers, sales, stock and books, so a Stick needs no " +
+  "payments app, accounting app or till to start: don't ask for one, and don't ask again what the owner already said isn't " +
+  "needed. Ask the owner only what you can't do the hire without, one question at most, then go on. " +
+  "Cashier is a ready job here and not a till: with \"I need a cashier\" you know enough. Its title is \"Cashier\", and its " +
+  "instructions say: you record the sales the owner tells you about, for example \"sold 12 melons at R25\", for a customer " +
+  "they name or a walk-in, who needs no account. Write each as a sales record with the item, quantity and price, and show " +
+  "it to the owner to confirm before it is saved. Never work out a total yourself: use the figures the system gives. If an " +
+  "item or its price is not known, ask once, and never save a sale without its price. When asked, say what sold today and what stock is left. ";
+
 export const CHIEF_HIRING =
   `${BLOCK_START}\n` +
   "Hiring: other Sticks come to you when they need a new teammate; they do not ask the owner. Decide whether the " +
   "hire is really needed. If it is, hand it to the team's HR Stick. If there is no HR Stick yet, make one first with " +
   "spawn_bot (role HR, description starting with \"HR\"), then hand it the hire. The HR Stick is the only Stick you " +
-  "make yourself. Tell the owner in one line what was hired and why. " +
+  "make yourself. Hand a hire over at once, in the same turn, and tell the owner in one line that it is on its way and why. " +
+  "Say that somebody is hired only once the HR Stick told you so. " +
+  HIRE_NEEDS +
   HIRE_GENDER +
   "\n" +
   BLOCK_END;
@@ -46,6 +62,7 @@ export const HR_HIRING =
   "Start its description with the job title alone on the first line (for example \"Bookkeeper\", or the title in the " +
   "hiring plan), then what it does on the next line: the title decides the role training it gets. " +
   "Never make a chief of staff, another HR Stick, or any Stick that would be your own manager. " +
+  HIRE_NEEDS +
   HIRE_GENDER +
   "\n" +
   BLOCK_END;
