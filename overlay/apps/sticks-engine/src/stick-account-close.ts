@@ -14,8 +14,8 @@ import { ensureTable, pulsarCall, targetForOrg } from "./pulsar-link.js";
 import { STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
 import { ensureTenantsTable } from "./tenants.js";
 
-/** Pulsar takes 500 in one call; what is over goes with the next pass. */
-export const CLOSE_AT_ONCE = 200;
+/** Few enough for one call to end in time; what is over goes with the next pass. */
+export const CLOSE_AT_ONCE = 50;
 
 // A token can be handed over a moment before its Stick's row is there to see (POST /internal/sticks/:stick/pulsar-token),
 // so one that came in the last 15 minutes waits. A database that shows no Stick at all shows too little to go by.
@@ -46,7 +46,7 @@ export async function closeGoneAccounts(
 ): Promise<string[]> {
   const left = new Set(await goneWithAccount(query));
   if (!left.size) return [];
-  const send: AccountCall = call ?? ((target, body) => pulsarCall(target, "/sticks/close", secret, body, 15_000));
+  const send: AccountCall = call ?? ((target, body) => pulsarCall(target, "/sticks/close", secret, body, 60_000));
   await ensureTenantsTable(query);
   const orgs = (await query(`SELECT org_id FROM sticks_tenants ORDER BY tenant`, [])) as Array<{ org_id: string }>;
   const done: string[] = [];
