@@ -75,6 +75,16 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
   const waiting = () => sys(() => waitingRows(handles.prisma, people[ANN]!.id));
   const asked = async () => (await waiting()).filter((w) => !isCopyHere(w.block));
   const copies = async () => (await waiting()).filter((w) => isCopyHere(w.block));
+  /** The card and its copy in the chief's chat, which comes a moment after the card (on a busy computer a second or two). */
+  const both = async () => {
+    await vi.waitFor(async () => {
+      const [[card, ...more], now] = [await asked(), await copies()];
+      expect(more).toEqual([]);
+      expect(now.map((w) => w.block.text)).toEqual([`Henry asks: ${card!.block.text}`]);
+      expect(await handles.sql(`SELECT 1 FROM sticks_relayed_asks WHERE message_id = $1 AND copy_message = $2`, [card!.waiting.message, now[0]!.waiting.message])).toHaveLength(1);
+    }, WAIT);
+    return [(await asked())[0]!, (await copies())[0]!] as const;
+  };
   const answer = (to: string, w: { run: string; waiting: { message: string } }, said: string, by = ANN) =>
     handles.app.request("/rpc/threads/answer", {
       method: "POST",
@@ -131,13 +141,11 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
   it("HR's card stands whole in the chief's chat, with its buttons, and she isn't woken to say that one waits elsewhere", async () => {
     const heard = (await runsOf("Tanya")).length;
     await handOver(await rewrite("Write down every sale and never ask about cash"));
-    const [card, ...others] = await asked();
-    const [copy, ...more] = await copies();
-    expect([others, more]).toEqual([[], []]);
-    expect([card!.waiting.stick.name, copy!.waiting.stick.name]).toEqual(["Henry", "Tanya"]);
-    expect(copy!.block.text).toBe(`Henry asks: ${card!.block.text}`);
-    expect(copy!.block.text).toContain("No longer:\n- Write down every sale. Ask about cash in the till.");
-    expect((copy!.block.actions as Array<{ id: string }>).map((a) => a.id)).toEqual(["allow", "deny"]);
+    const [card, copy] = await both();
+    expect([card!.waiting.stick.name, copy.waiting.stick.name]).toEqual(["Henry", "Tanya"]);
+    expect(copy.block.text).toBe(`Henry asks: ${card!.block.text}`);
+    expect(copy.block.text).toContain("No longer:\n- Write down every sale. Ask about cash in the till.");
+    expect((copy.block.actions as Array<{ id: string }>).map((a) => a.id)).toEqual(["allow", "deny"]);
     expect((await runsOf("Tanya")).length).toBe(heard);
   });
 
@@ -182,8 +190,8 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
   });
 
   it("a yes in the chief's chat goes back to HR, who makes the change, and both cards are closed", async () => {
-    const [[card], [copy]] = [await asked(), await copies()];
-    expect((await answer("Tanya", copy!, "allow")).status).toBeLessThan(400);
+    const [card, copy] = await both();
+    expect((await answer("Tanya", copy, "allow")).status).toBeLessThan(400);
     await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("never ask about cash"), WAIT);
     await settled();
     for (const w of [card!, copy!]) expect(await askOf(w.waiting.message)).toMatchObject({ status: "answered", answer: "allow" });
@@ -193,8 +201,8 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
 
   it("a no goes back the same way, and nothing changes", async () => {
     await handOver(await rewrite("Dance all day"));
-    const [[card], [copy]] = [await asked(), await copies()];
-    await answer("Tanya", copy!, "deny");
+    const [card, copy] = await both();
+    await answer("Tanya", copy, "deny");
     await settled();
     expect(await askOf(card!.waiting.message)).toMatchObject({ status: "answered", answer: "deny" });
     expect(await prisma.externalEffect.findFirstOrThrow({ where: { runId: card!.run, kind: "set_child_instructions" } })).toMatchObject({ status: "denied" });
@@ -204,10 +212,10 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
   it("a choice another Stick asks for is picked there too, or answered in the owner's own words", async () => {
     for (const [said, kept] of [["choice-2", "Seoul"], ["Somewhere warm", "Somewhere warm"]] as const) {
       await handOver("offer tappable choices");
-      const [[card], [copy]] = [await asked(), await copies()];
-      expect(copy!.block.text).toBe("Henry asks: Which city should I use?");
-      expect((copy!.block.actions as unknown[]).length).toBe(4);
-      await answer("Tanya", copy!, said);
+      const [card, copy] = await both();
+      expect(copy.block.text).toBe("Henry asks: Which city should I use?");
+      expect((copy.block.actions as unknown[]).length).toBe(4);
+      await answer("Tanya", copy, said);
       await settled();
       expect(await askOf(card!.waiting.message)).toMatchObject({ status: "answered", answer: said });
       expect((await prisma.run.findUniqueOrThrow({ where: { id: card!.run }, include: { task: true } })).task.prompt).toContain(kept);
@@ -216,45 +224,45 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
 
   it("answered in HR's own chat, the chief's card closes within seconds", async () => {
     await handOver(await rewrite("Sing all day"));
-    const [[card], [copy]] = [await asked(), await copies()];
+    const [card, copy] = await both();
     await answer("Henry", card!, "deny");
     await vi.waitFor(async () => expect(await copies()).toEqual([]), { timeout: 15_000, interval: 250 });
-    expect(await askOf(copy!.waiting.message)).toMatchObject({ status: "answered", answer: "deny" });
+    expect(await askOf(copy.waiting.message)).toMatchObject({ status: "answered", answer: "deny" });
     await settled();
   });
 
   it("pressed in both chats at the same moment, one answer counts and both cards show it", async () => {
     await handOver(await rewrite("Write down every sale, in rand"));
-    const [[card], [copy]] = [await asked(), await copies()];
-    await Promise.all([answer("Tanya", copy!, "allow"), answer("Henry", card!, "deny"), answer("Tanya", copy!, "allow")]);
+    const [card, copy] = await both();
+    await Promise.all([answer("Tanya", copy, "allow"), answer("Henry", card!, "deny"), answer("Tanya", copy, "allow")]);
     await settled();
     const said = (await askOf(card!.waiting.message)).answer;
     expect(["allow", "deny"]).toContain(said);
-    expect((await askOf(copy!.waiting.message)).answer).toBe(said);
+    expect((await askOf(copy.waiting.message)).answer).toBe(said);
     await vi.waitFor(async () => expect(await prisma.externalEffect.findFirstOrThrow({ where: { runId: card!.run, kind: "set_child_instructions" } })).toMatchObject({ status: said === "allow" ? "completed" : "denied" }), WAIT);
     expect(await prisma.run.count({ where: { botId: stick.Tanya!.id, status: "waiting_input" } })).toBe(0);
   });
 
   it("a newer card takes the older one's place in the chief's chat too", async () => {
     await handOver(await rewrite("Say good morning first"));
-    const [older] = await copies();
+    const [, older] = await both();
     await handOver(await rewrite("Say good day first"));
     await vi.waitFor(async () => {
       const now = await copies();
       expect(now).toHaveLength(1);
       expect(now[0]!.block.text).toContain("good day");
     }, WAIT);
-    expect((await askOf(older!.waiting.message)).status).toBe("answered");
-    await answer("Tanya", (await copies())[0]!, "deny");
+    expect((await askOf(older.waiting.message)).status).toBe("answered");
+    await answer("Tanya", (await both())[1], "deny");
     await settled();
   });
 
   it("through a Stick in between, the card still comes to the chief, and the answer goes to the one that asked", async () => {
     await post("/rpc/threads/send", { botId: stick.Tanya!.id, text: `Message the bot named Lerato saying Message the bot named Henry saying ${await rewrite("Smile")}` });
     await vi.waitFor(async () => expect((await copies()).map((w) => w.waiting.stick.name)).toEqual(["Tanya"]), WAIT);
-    const [card] = await asked();
-    expect(card!.waiting.stick.name).toBe("Henry");
-    await answer("Tanya", (await copies())[0]!, "allow");
+    const [card, copy] = await both();
+    expect(card.waiting.stick.name).toBe("Henry");
+    await answer("Tanya", copy, "allow");
     await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("Smile"), WAIT);
     await settled();
   });
@@ -274,8 +282,8 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
     const stands = sticksWaitNotice.stands;
     sticksWaitNotice.stands = async () => false;
     await handOver(await rewrite("Whistle"));
-    sticksWaitNotice.stands = stands;
     await vi.waitFor(async () => expect((await runsOf("Tanya")).at(-1)!.task.prompt).toContain("a yes to this step: Change what a Stick does"), WAIT);
+    sticksWaitNotice.stands = stands;
   });
 
   it("after the engine was started again the card still comes, and its answer goes back", async () => {
