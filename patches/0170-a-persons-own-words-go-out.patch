@@ -1,0 +1,314 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Sticks: a person's own words go out in place of a Stick's
+
+An email or a message that a Stick wants to send stands on its card in the question itself, and a person could only send it as the
+Stick wrote it or say no (agent queue item 748). The card now carries those words as they are stored (`ownWords`), and a yes may bring
+the person's own. Only the subject and the text of the step change; whom it goes to, a copy and the files stay as they were on the
+card. An app that doesn't know of it shows the same question with the same answers. Built by Claude Duet.
+---
+ .../adapters/src/approvals/approval-ask.ts    | 21 +++++
+ .../src/integrations/outgoing-draft.ts        | 22 +++++
+ .../contracts/src/threads/message-blocks.ts   |  7 +-
+ packages/db/src/threads/outgoing-draft.ts     | 85 +++++++++++++++++--
+ packages/db/src/threads/thread-ask.ts         | 17 +++-
+ 5 files changed, 142 insertions(+), 10 deletions(-)
+
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index 22c8b05..ee2c28f 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -5,6 +5,7 @@ import {
+   BOT_INSTRUCTIONS_MAX_LENGTH,
+   draftBatchEntry,
+   OutgoingDraft,
++  OwnWords,
+   TEAM_CHAT_RULES_MAX_LENGTH,
+ } from "@rakazo/contracts";
+ import {
+@@ -136,6 +137,8 @@ export const sticksAskWords: {
+         recommend?: false;
+         /** The argument that holds the words of a public post, where the person may change them on the card. */
+         post?: string;
++        /** The arguments that hold the words of an email or a message, which the person may change on the card (patch 0170). */
++        own?: { subject?: string; body: string };
+       }
+     | undefined
+   >;
+@@ -188,6 +191,8 @@ export async function sticksPlainAsk(
+     words && redactSecrets(words, secrets) === words
+       ? OutgoingDraft.safeParse({ source: block.app ?? asked.tool, values: { kind: "post", body: words }, keys: { body: plain!.post! } }).data
+       : undefined;
++  const own =
++    plain?.own && plain.yes && !asked.someoneElse ? ownWordsOf(asked.args, plain.own, secrets) : undefined;
+   const under = words && !draft ? `\n\n${redactSecrets(words, secrets)}` : "";
+   return {
+     block: {
+@@ -201,6 +206,7 @@ export async function sticksPlainAsk(
+         ? { picture: { ...plain.picture, name: redactSecrets(plain.picture.name, secrets) } }
+         : {}),
+       ...(draft ? { outgoingDraft: draft } : {}),
++      ...(own ? { ownWords: own } : {}),
+       actions:
+         plain?.yes === false
+           ? actions.filter((a) => a.id === "deny").map((a) => ({ ...a, label: "OK, leave it" }))
+@@ -214,6 +220,21 @@ export async function sticksPlainAsk(
+   };
+ }
+ 
++/** Sticks (patch 0170): the words of a step as they are stored. None where they hold a secret, which a card never shows. */
++function ownWordsOf(
++  args: Record<string, unknown>,
++  keys: { subject?: string; body: string },
++  secrets: string[],
++): OwnWords | undefined {
++  const words = [args[keys.body], ...(keys.subject ? [args[keys.subject]] : [])];
++  if (!words.every((w) => typeof w === "string" && redactSecrets(w, secrets) === w)) return undefined;
++  return OwnWords.safeParse({
++    keys,
++    body: words[0],
++    ...(keys.subject ? { subject: words[1] } : {}),
++  }).data;
++}
++
+ export function buildApprovalAskBlock(
+   effectId: string,
+   toolName: string,
+diff --git a/packages/contracts/src/integrations/outgoing-draft.ts b/packages/contracts/src/integrations/outgoing-draft.ts
+index 7709ec7..2463546 100644
+--- a/packages/contracts/src/integrations/outgoing-draft.ts
++++ b/packages/contracts/src/integrations/outgoing-draft.ts
+@@ -63,6 +63,28 @@ export const OutgoingDraft = z.object({
+ });
+ export type OutgoingDraft = z.infer<typeof OutgoingDraft>;
+ 
++const OwnSubject = z
++  .string()
++  .max(998)
++  .regex(/^[^\r\n]*$/);
++const OwnBody = z
++  .string()
++  .max(16_000)
++  .refine((body) => body.trim().length > 0);
++
++/** Sticks (patch 0170): words on a question that the person may change. Whom they go to is no part of it, so it can't be changed here. */
++export const OwnWords = z.object({
++  keys: z.object({ subject: argumentKey.optional(), body: argumentKey }),
++  subject: OwnSubject.optional(),
++  body: OwnBody,
++});
++export type OwnWords = z.infer<typeof OwnWords>;
++
++/** A yes to a step with the person's own words in place of the Stick's: `{"ownWords":{"subject":"...","body":"..."}}`. */
++export const OwnWordsAnswer = z.strictObject({
++  ownWords: z.strictObject({ subject: OwnSubject.optional(), body: OwnBody }),
++});
++
+ /** Only a committed card replaces local edits with the server's reviewed values. */
+ export function outgoingDraftPresentation(
+   card: { status?: "pending" | "answered"; answer?: string; expired?: true },
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index 0e615e3..499b5c4 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -10,7 +10,7 @@ import { Id, ThinkingLevelSchema } from "../ids.js";
+ import { AgentImportSetupItemSchema } from "../integrations/agent-import-setup.js";
+ import { McpTransportSchema } from "../integrations/mcp.js";
+ import { McpAppCspSchema } from "../integrations/mcp-app.js";
+-import { OutgoingDraft } from "../integrations/outgoing-draft.js";
++import { OutgoingDraft, OwnWords } from "../integrations/outgoing-draft.js";
+ import { ToolQuestionSchema } from "../integrations/tool-question.js";
+ import { PhoneCallEndReason, PhoneCallStatus } from "../phone-calls/phone-calls.js";
+ import { MAX_CHART_DATA_ROWS } from "./chart-limits.js";
+@@ -175,6 +175,11 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     rule: z
+       .object({ change: z.string().max(20), kind: z.string().max(40), value: z.string().max(2_048) })
+       .optional(),
++    /**
++     * Sticks (patch 0170): the words that go out with this step (an email's subject and text, a message's text) as the Stick wrote
++     * them, and the arguments that hold them, so the person can change them before their yes.
++     */
++    ownWords: OwnWords.optional(),
+     /** Sticks (patch 0151): the picture that goes out with this step, already in the chat, so an app can draw it. */
+     picture: z.object({ artifactId: Id, name: z.string().max(200) }).optional(),
+     /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
+diff --git a/packages/db/src/threads/outgoing-draft.ts b/packages/db/src/threads/outgoing-draft.ts
+index f46d791..1161529 100644
+--- a/packages/db/src/threads/outgoing-draft.ts
++++ b/packages/db/src/threads/outgoing-draft.ts
+@@ -1,5 +1,10 @@
+-import type { OutgoingDraft } from "@rakazo/contracts";
+-import { CATALOG_APPROVAL_TOOL, draftBatchEntry, OutgoingDraftValues } from "@rakazo/contracts";
++import type { OutgoingDraft, OwnWords } from "@rakazo/contracts";
++import {
++  CATALOG_APPROVAL_TOOL,
++  draftBatchEntry,
++  OutgoingDraftValues,
++  OwnWordsAnswer,
++} from "@rakazo/contracts";
+ import { z } from "zod";
+ import { JsonObject, readJsonColumn } from "../database/json-column.js";
+ 
+@@ -75,17 +80,25 @@ export function editOutgoingDraft(
+       ? { ...args, [batch.items]: [{ ...entry.item, [batch.arguments]: updated }] }
+       : updated;
+   };
++  const request = editedRequest(effect, edit);
++  return request === undefined ? undefined : { values, request };
++}
++
++/** The stored step with its arguments changed, whichever way the step was stored; undefined when `edit` refuses them. */
++function editedRequest(
++  effect: { id: string; request: unknown },
++  edit: (args: Record<string, unknown>) => Record<string, unknown> | undefined,
++): unknown {
+   const column = { table: "external_effects", column: "request", id: effect.id };
+   if (!Array.isArray(effect.request)) {
+     const args = readJsonColumn(JsonObject, effect.request, column, "reject");
+-    const request = edit(args);
+-    return request ? { values, request } : undefined;
++    return edit(args);
+   }
+   const bound = BoundRequest.safeParse(effect.request);
+   if (bound.success) {
+     const [marker, tag, payload] = bound.data;
+     const args = edit(payload.args);
+-    return args ? { values, request: [marker, tag, { ...payload, args }] } : undefined;
++    return args ? [marker, tag, { ...payload, args }] : undefined;
+   }
+   const [marker, tool, wrapper, ...route] = readJsonColumn(
+     CatalogRequest,
+@@ -94,7 +107,63 @@ export function editOutgoingDraft(
+     "reject",
+   );
+   const args = edit(wrapper.arguments);
+-  return args
+-    ? { values, request: [marker, tool, { ...wrapper, arguments: args }, ...route] }
+-    : undefined;
++  return args ? [marker, tool, { ...wrapper, arguments: args }, ...route] : undefined;
++}
++
++/**
++ * Sticks (patch 0170): a yes that carries the person's own words. Only the words of the step change: undefined when the answer
++ * is anything else, or when the step no longer holds the words that stood on the card.
++ */
++export function editOwnWords(
++  effect: { id: string; request: unknown },
++  own: OwnWords,
++  answer: string,
++): { ownWords: OwnWords; request: unknown } | undefined {
++  let decoded: unknown;
++  try {
++    decoded = JSON.parse(answer);
++  } catch {
++    return undefined;
++  }
++  const given = OwnWordsAnswer.safeParse(decoded).data?.ownWords;
++  const { keys } = own;
++  if (!given || (given.subject === undefined) !== (keys.subject === undefined)) return undefined;
++  const request = editedRequest(effect, (args) => {
++    if (args[keys.body] !== own.body) return undefined;
++    if (keys.subject && args[keys.subject] !== own.subject) return undefined;
++    return {
++      ...args,
++      [keys.body]: given.body,
++      ...(keys.subject ? { [keys.subject]: given.subject } : {}),
++    };
++  });
++  return request === undefined ? undefined : { ownWords: { keys, ...given }, request };
++}
++
++const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
++/** What the card that stays in the chat says: the words that went out, in the place of the Stick's. */
++export function withOwnWords(
++  card: { text: string; about?: string },
++  was: OwnWords,
++  now: OwnWords,
++): { text: string; about?: string } {
++  const subject = (words: OwnWords) => oneLine(words.subject ?? "") || "(none)";
++  const text =
++    was.subject === undefined
++      ? card.text
++      : card.text.replace(`Subject: ${subject(was)}`, () => `Subject: ${subject(now)}`);
++  const body = was.body.trim();
++  const at = text.indexOf(body, Math.max(0, text.indexOf("\n\n")));
++  const first = (words: OwnWords) =>
++    words.subject === undefined ? oneLine(words.body.trim().split("\n")[0]!) : subject(words);
++  const short = card.about?.lastIndexOf(first(was).slice(0, 20)) ?? -1;
++  return {
++    text: at < 0 ? text : `${text.slice(0, at)}${now.body.trim()}${text.slice(at + body.length)}`,
++    ...(card.about === undefined
++      ? {}
++      : {
++          about:
++            short < 0 ? card.about : `${card.about.slice(0, short)}${first(now)}`.slice(0, 400),
++        }),
++  };
+ }
+diff --git a/packages/db/src/threads/thread-ask.ts b/packages/db/src/threads/thread-ask.ts
+index b156a97..e423c51 100644
+--- a/packages/db/src/threads/thread-ask.ts
++++ b/packages/db/src/threads/thread-ask.ts
+@@ -65,7 +65,7 @@ import {
+   readMessageBlocks,
+ } from "./message-blocks.js";
+ import { createThreadMessageInTransaction, loadMessageAuthor } from "./messages.js";
+-import { editOutgoingDraft } from "./outgoing-draft.js";
++import { editOutgoingDraft, editOwnWords, withOwnWords } from "./outgoing-draft.js";
+ import { createPendingSteeringRun, releaseUnreadHandovers } from "./thread-steering.js";
+ 
+ export const STRATEGIC_INITIATIVE_NONCE_PREFIX = "strategic-initiative";
+@@ -333,6 +333,8 @@ async function commitAnswerRunInput(
+   } | null = null;
+   let editedInstructions: string | undefined;
+   let editedDraft: ReturnType<typeof editOutgoingDraft>;
++  // Sticks (patch 0170): the person's own words in place of the Stick's.
++  let changed: ReturnType<typeof editOwnWords>;
+   let approvalAnswer = input.answer;
+   if (approvalAsk && pendingAsk.instructionUpdate && input.answer.startsWith("{")) {
+     try {
+@@ -355,6 +357,8 @@ async function commitAnswerRunInput(
+ 
+   if (approvalAsk) {
+     if (pendingAsk.outgoingDraft && input.answer !== "deny") approvalAnswer = "allow";
++    const ownWords = input.answer.startsWith("{") ? pendingAsk.ownWords : undefined;
++    if (ownWords) approvalAnswer = "allow";
+     // Every site is an Always allow whose site rule covers them all.
+     if (approvalAnswer === ALLOW_ANY_SITE_ANSWER && pendingAsk.anySite) approvalAnswer = "always";
+     if (!pendingAsk.actions?.some((action) => action.id === approvalAnswer)) return null;
+@@ -371,6 +375,10 @@ async function commitAnswerRunInput(
+       editedDraft = editOutgoingDraft(approvalEffect, pendingAsk.outgoingDraft, input.answer);
+       if (!editedDraft) return null;
+     }
++    if (ownWords) {
++      changed = editOwnWords(approvalEffect, ownWords, input.answer);
++      if (!changed) return null;
++    }
+     if (pendingAsk.instructionUpdate) {
+       if (
+         approvalEffect.kind !== "update_bot" ||
+@@ -504,6 +512,7 @@ async function commitAnswerRunInput(
+       data: {
+         status: decided,
+         ...(editedDraft ? { request: editedDraft.request as Prisma.InputJsonValue } : {}),
++        ...(changed ? { request: changed.request as Prisma.InputJsonValue } : {}),
+         ...(expired ? { result: APPROVAL_EXPIRED_RESULT } : {}),
+       },
+     });
+@@ -602,6 +611,12 @@ async function commitAnswerRunInput(
+           ...(editedDraft && pendingAsk.outgoingDraft
+             ? { outgoingDraft: { ...pendingAsk.outgoingDraft, values: editedDraft.values } }
+             : {}),
++          ...(changed && pendingAsk.ownWords
++            ? {
++                ownWords: changed.ownWords,
++                ...withOwnWords(pendingAsk, pendingAsk.ownWords, changed.ownWords),
++              }
++            : {}),
+           ...(editedInstructions !== undefined && pendingAsk.instructionUpdate
+             ? {
+                 instructionUpdate: { ...pendingAsk.instructionUpdate, after: editedInstructions },
+-- 
+2.43.0
+

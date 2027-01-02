@@ -37,7 +37,7 @@ const has = (b: Block, id: string) => Array.isArray(b.actions) && b.actions.some
 
 /** What may stand on a question that is approved from the notification. Anything else on it is something the notification
  *  doesn't show, so the app has to. */
-const KNOWN = new Set(["kind", "text", "detail", "detailFormat", "status", "approvalEffectId", "outgoingDraft", "app", "about", "actions"]);
+const KNOWN = new Set(["kind", "text", "detail", "detailFormat", "status", "approvalEffectId", "outgoingDraft", "ownWords", "app", "about", "actions"]);
 const PLAIN = new Set(["kind", "to", "subject", "body"]);
 
 /** Nothing to show: no words, no list, no file. */

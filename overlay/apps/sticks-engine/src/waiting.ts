@@ -15,6 +15,12 @@ const MAX_TYPED = 4_000;
 /** What the Stick wants to send or submit, as the app's draft card shows it. */
 export type Draft = { kind: string; to: string; subject: string; body: string; reply_to: string; files: string[] };
 
+/**
+ * The words that would go out, whole, for a person to change before they say yes (agent queue item 748). Who gets them, a copy to
+ * somebody and the files stay as the Stick chose them: `rest` is what stands beside the words on the card (From, Files, why it asks).
+ */
+export type Change = { kind: "email" | "message" | "post"; subject: string | null; body: string; rest: string };
+
 export type AnswerCard = Waiting & {
   /** The whole question; of a step that needs a yes its first paragraph, with the rest in `detail`. */
   full: string;
@@ -22,6 +28,8 @@ export type AnswerCard = Waiting & {
   said: string;
   detail: string;
   draft: Draft | null;
+  /** Null where the words can't be changed: a question without any, or words that hold a secret. */
+  change: Change | null;
   options: Array<{ id: string; label: string }>;
   /** The person may also answer in their own words. */
   typed: boolean;
@@ -75,6 +83,27 @@ function factsOnly(b: Block): boolean {
   }
 }
 
+const KINDS = new Set(["email", "message", "post"]);
+/** The yes that goes with changed words, which is a yes to this one step: never the rule that stops a Stick asking. */
+const ONE_YES = "allow";
+
+function changeOf(b: Block, detail: string): Change | null {
+  const v = isMap(b.outgoingDraft) ? b.outgoingDraft.values : undefined;
+  if (isMap(v) && KINDS.has(words(v.kind))) {
+    const kind = words(v.kind) as Change["kind"];
+    return { kind, subject: kind === "email" ? String(v.subject ?? "") : null, body: String(v.body ?? ""), rest: "" };
+  }
+  // An email or a message whose words stand in the question itself (ask-words.ts, patch 0170).
+  const own = b.ownWords;
+  if (!isMap(own) || typeof own.body !== "string") return null;
+  const mail = typeof own.subject === "string";
+  const body = own.body.trim();
+  const at = detail.indexOf(body, mail ? Math.max(0, detail.indexOf("\n\n")) : 0);
+  if (at < 0) return null;
+  const rest = [...detail.slice(0, at).split("\n").filter((l) => !l.startsWith("Subject: ")), detail.slice(at + body.length)];
+  return { kind: mail ? "email" : "message", subject: mail ? (own.subject as string) : null, body, rest: rest.map((l) => l.trim()).filter(Boolean).join("\n") };
+}
+
 const optionsOf = (b: Block) =>
   ((b.actions as unknown[] | undefined) ?? [])
     .filter(isMap)
@@ -97,6 +126,7 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
     said: clip(above.filter((x) => x.kind === "text").map((x) => words(x.text)).filter(Boolean).join("\n\n")),
     detail: draft || factsOnly(b) ? "" : clip(detail),
     draft,
+    change: secret ? null : changeOf(b, detail),
     options,
     typed,
     in_app: secret,
@@ -105,24 +135,50 @@ export function answerCard(row: Pick<WaitingRow, "waiting" | "block" | "blocks">
 
 const REFUSALS = new Set(["deny", "decline"]);
 
+const MAX_SUBJECT = 998;
+const MAX_BODY = 16_000;
+
+/** The words as the person left them; undefined when they can't go out like that. */
+function changedWords(change: Change, given: unknown): { subject?: string; body: string } | undefined {
+  if (!isMap(given) || typeof given.body !== "string" || (change.subject !== null) !== (typeof given.subject === "string")) return undefined;
+  const body = given.body.replace(/\r\n?/g, "\n").trim();
+  const subject = change.subject === null ? undefined : String(given.subject).replace(/\s+/g, " ").trim();
+  if (!body || body.length > MAX_BODY || (subject ?? "").length > MAX_SUBJECT) return undefined;
+  return subject === undefined ? { body } : { subject, body };
+}
+
 /** What threads.answer takes for this option or these words; undefined when the question does not offer it. Pure; tested. */
-export function answerValue(row: Pick<WaitingRow, "waiting" | "block" | "blocks">, given: { option?: unknown; text?: unknown }): string | undefined {
+export function answerValue(row: Pick<WaitingRow, "waiting" | "block" | "blocks">, given: { option?: unknown; text?: unknown; changed?: unknown }): string | undefined {
   const card = answerCard(row);
   if (card.in_app) return undefined;
+  if (given.changed !== undefined) return changedAnswer(row.block, card, given);
   const text = words(given.text);
   if (text) return card.typed && text.length <= MAX_TYPED ? text : undefined;
   const option = card.options.find((o) => o.id === words(given.option));
   if (!option) return undefined;
   const values = isMap(row.block.outgoingDraft) ? row.block.outgoingDraft.values : undefined;
   if (!isMap(values) || REFUSALS.has(option.id)) return option.id;
-  // A yes to a draft carries the draft, as the app sends it. The website sends it as the Stick wrote it.
-  const body = String(values.body ?? "");
+  return draftAnswer(values, String(values.subject ?? ""), String(values.body ?? ""));
+}
+
+/** A yes to a draft carries the draft, as the app sends it. */
+function draftAnswer(values: Block, subject: string, body: string): string {
   const to = String(values.to ?? "");
   const outgoingDraft =
     values.kind === "message" ? { kind: "message", to, body }
     : values.kind === "post" ? { kind: "post", ...(words(values.replyTo) ? { replyTo: values.replyTo } : {}), body }
-    : { kind: "email", to, subject: String(values.subject ?? ""), body };
+    : { kind: "email", to, subject, body };
   return JSON.stringify({ outgoingDraft });
+}
+
+/** A yes with the person's own words. They go out as they are; the engine changes nothing else of the step. */
+function changedAnswer(b: Block, card: AnswerCard, given: { option?: unknown; changed?: unknown }): string | undefined {
+  const now = card.change && changedWords(card.change, given.changed);
+  const option = card.options.find((o) => o.id === words(given.option));
+  if (!now || !option || REFUSALS.has(option.id)) return undefined;
+  const values = isMap(b.outgoingDraft) ? b.outgoingDraft.values : undefined;
+  if (isMap(values)) return draftAnswer(values, now.subject ?? "", now.body);
+  return option.id === ONE_YES ? JSON.stringify({ ownWords: now }) : undefined;
 }
 
 export async function waitingCards(prisma: PrismaClient, userId: string): Promise<{ items: AnswerCard[] }> {
@@ -134,7 +190,7 @@ export type Answered = { status: 200; body: { answered: true } } | { status: 400
 /** Sends one answer as the person. 409 when the question no longer waits, 400 when it does not offer that answer. */
 export async function answerWaiting(
   rows: WaitingRow[],
-  given: { message?: unknown; option?: unknown; text?: unknown },
+  given: { message?: unknown; option?: unknown; text?: unknown; changed?: unknown },
   send: (space: string, input: ({ botId: string } | { groupId: string }) & { runId: string; messageId: string; answer: string }) => Promise<Response>,
 ): Promise<Answered> {
   const row = rows.find((r) => r.waiting.message === words(given.message));
