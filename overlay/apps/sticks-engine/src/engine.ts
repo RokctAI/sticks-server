@@ -219,6 +219,7 @@ import { remindOfTenders } from "./tender-reminders.js";
 import { wordsOfPerson } from "./tender-said.js";
 import { tenderTools } from "./tender-tools.js";
 import { ARCHIVE_PROJECT_PATH, ARCHIVE_PROJECT_TOOL, clearProjects, type ClearingDeps, DELETE_PROJECT_PATH, DELETE_PROJECT_TOOL, lookAtProjects } from "./project-clearing.js";
+import { aboutProducts, lookAtProducts, productsGuard, SAVE_PRODUCTS_PATH, SAVE_PRODUCTS_TOOL, saveProducts, type SaveProductsDeps } from "./save-products.js";
 import { lookAtPaper, paperGuard, SEND_PAPER_PATH, SEND_PAPER_TOOL, sendPaper, type SendPaperDeps, writtenOut } from "./send-paper.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
@@ -4470,9 +4471,26 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const r = await sendPaper(papers, stick, c.req.header("x-sticks-requested-by"), (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
     return c.json(r.body, r.status);
   });
-  // A message that writes one out is turned back before anybody is asked about it.
+  // Products that a Stick adds or changes (save-products.ts, patch 0161).
+  const goods: SaveProductsDeps = {
+    gateway: papers.gateway,
+    maySee: async (stick) => (accessApproval ? mayOpen(sql, stick, "Item", "get") : { ok: true }),
+  };
+  handles.app.post(SAVE_PRODUCTS_PATH, async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+    const stick = c.req.header("x-sticks-stick") ?? "";
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+    const r = await saveProducts(goods, stick, c.req.header("x-sticks-requested-by"), (await c.req.json().catch(() => ({}))) as Record<string, unknown>);
+    return c.json(r.body, r.status);
+  });
+  // A message that writes one out, and a product that can't be saved as it is asked, are turned back before anybody is asked.
   const writesOne = paperGuard(papers.gateway);
   sticksBeforeAsk.refuse = async (asked) => {
+    if (aboutProducts(asked.tool, asked.args)) {
+      const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
+      return productsGuard(goods, { stick: asked.stick, tool: asked.tool, args: asked.args, requestedBy: who?.covers(SAVE_PRODUCTS_TOOL) ? who.name : undefined });
+    }
     if (!writtenOut(asked.tool, asked.args)) return undefined; // nearly every step
     const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
     return writesOne({ stick: asked.stick, thread: asked.thread, tool: asked.tool, args: asked.args, requestedBy: who?.covers(SEND_PAPER_TOOL) ? who.name : undefined });
@@ -4500,6 +4518,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (tool === "paper_look") {
         const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
         return lookAtPaper(papers, asked.stick, who?.covers(SEND_PAPER_TOOL) ? who.name : undefined, args);
+      }
+      // What products would be called and cost, and what they do now: read with the same right, and nothing is saved by it.
+      if (tool === "products_look") {
+        const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
+        return lookAtProducts(goods, asked.stick, who?.covers(SAVE_PRODUCTS_TOOL) ? who.name : undefined, args);
       }
       const secret = engineSecretFrom(dir);
       if (!secret) return undefined;

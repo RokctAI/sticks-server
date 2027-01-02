@@ -12,6 +12,7 @@
 //   - Where this can't say what the step is for, the question says so, and offers no yes if the step sends, pays,
 //     deletes or submits.
 import { type ClearingAnswer, unfound } from "./project-clearing.js";
+import type { ProductLook, ProductsLook } from "./save-products.js";
 import { paperAsked, type PaperLook } from "./send-paper.js";
 import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
 
@@ -247,6 +248,42 @@ const pulsarUpdate = with_(["doctype", "name", "fields"], "Change a record in Pu
   };
 });
 
+// --- Products -----------------------------------------------------------------------------------------------------
+
+/** "R12.50 each", "R45.00 per kg". */
+const perUnit = (price: number, unit: string, currency: string) => `${money(price, currency)}${/^nos$/i.test(unit) ? " each" : unit ? ` per ${unit.toLowerCase()}` : ""}`;
+
+function productsSaid(f: ProductsLook): Omit<Said, "action"> {
+  const cost = (p: ProductLook) => perUnit(p.price, p.unit, f.currency);
+  const [first] = f.products;
+  const more: string[] = [];
+  let ask: string;
+  if (f.products.length === 1 && first) {
+    const was = first.was;
+    const price = !!was && was.price !== first.price;
+    const name = !!was && was.title !== first.title;
+    if (!was) ask = `Add the product ${quoted(first.title)} at ${cost(first)}?`;
+    else if (price) ask = `Change the price of ${quoted(was.title)} from ${money(was.price, f.currency)} to ${cost(first)}?`;
+    else if (name) ask = `Rename the product ${quoted(was.title)} to ${quoted(first.title)}?`;
+    else ask = `Change the note of the product ${quoted(was.title)}?`;
+    if (price && name) more.push(`Its new name: ${quoted(first.title)}.`);
+    if (was ? first.note !== was.note : first.note) more.push(`Its note: ${one(first.note)}`);
+  } else {
+    ask = f.what === "add" ? `Add ${count(f.products.length, "product")}?` : `Change ${count(f.products.length, "product")}?`;
+    for (const p of f.products) {
+      const was = p.was;
+      const changes = was
+        ? [was.price !== p.price ? `${cost(p)} (now ${money(was.price, f.currency)})` : "", was.title !== p.title ? `new name ${quoted(p.title)}` : "", was.note !== p.note ? `note: ${one(p.note)}` : ""]
+        : [cost(p), one(p.note)];
+      more.push(`- ${one((was ?? p).title)}: ${changes.filter(Boolean).join(", ")}`);
+    }
+  }
+  if (f.business) more.push(`For ${one(f.business)}.`);
+  if (f.beforeVat && f.products.some((p) => p.price !== p.was?.price)) more.push("VAT comes on top of these prices.");
+  if (f.what === "change") more.push("Quotes and invoices you have already stay as they are.");
+  return { ask, more, risky: true, ...(f.products.length > 1 ? { brings: f.products.map((p) => one((p.was ?? p).title)).join(", ") } : {}) };
+}
+
 // --- Mail, calendars, messages -------------------------------------------------------------------------------------
 
 /** An email that goes out: to whom in the question, every word of it under it. */
@@ -342,6 +379,12 @@ export const SAY: Record<string, Say> = {
       more: ["They get an email with the PDF, in your business's own look.", ...(found.draft ? ["It is a draft now. Sending makes it final: then it can't be changed, only cancelled."] : [])],
       risky: true,
     };
+  }),
+  // What is called what and costs how much, now and then, as Pulsar would save it (save-products.ts).
+  save_products: with_(["what", "products"], "Add or change products", async (a, look) => {
+    const found = (await look("products_look", a)) as ProductsLook | { problem: string } | undefined;
+    if (!found || "problem" in found) return { ask: "", unknown: found ? `how to save it: ${one(found.problem).replace(/\.$/, "")}` : "which products these are and what they cost: I couldn't read it just now", risky: true };
+    return productsSaid(found);
   }),
   business_plan_save: with_(["answers"], "Save your business plan", (a) => {
     const answers = (Array.isArray(a.answers) ? a.answers : []).filter(isMap);
