@@ -73,6 +73,8 @@ export const JOBS: Readonly<Record<string, Access>> = {
   "Sales User": SALES,
   // A cashier opens what the sales job opens, as before it had training of its own (2027-01-02).
   Cashier: SALES,
+  // One that only writes sales down needs the same four, so a cashier who becomes one is asked for nothing and loses nothing.
+  "Sales recorder": SALES,
   "Sales Manager": SALES,
   "Sales Master Manager": SALES,
   Seller: SHOP,
