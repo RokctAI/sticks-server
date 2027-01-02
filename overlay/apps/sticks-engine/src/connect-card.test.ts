@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { booksAreHere, BOOKS_HERE_NOTE, canConnect, connectCard, missingInBrief, missingNeeds, missingNote, needOf, standing, type States } from "./connect-card.js";
+import { booksAreHere, BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, canConnect, connectCard, missingInBrief, missingNeeds, missingNote, needOf, standing, type States } from "./connect-card.js";
 import { answerCard } from "./waiting.js";
 
 const off = { connected: false };
@@ -58,7 +58,7 @@ describe("a business's books are here (Ray 2027-01-02)", () => {
   it("the note goes before what a Stick was hired with or wrote down, and an owner who uses another program can say so", () => {
     expect(BOOKS_HERE_NOTE).toMatch(/Never ask or write down which accounting program .* whatever your instructions, a brief or your notes say/);
     expect(BOOKS_HERE_NOTE).toContain("no cash-up, float or cash difference belongs to it");
-    expect(BOOKS_HERE_NOTE).toMatch(/Only when the person themselves says .* connect_app/);
+    expect(BOOKS_ELSEWHERE_NOTE).toMatch(/Only when the person themselves says .* connect_app/);
     for (const app of ["quickbooks", "xero", "sage"]) expect(needOf(app)).toBe(app);
   });
 });

@@ -10,7 +10,7 @@ import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
-import { BOOKS_HERE_NOTE, NOBODY_THERE, NOT_THEIRS } from "./connect-card.js";
+import { BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, NOBODY_THERE, NOT_THEIRS } from "./connect-card.js";
 import { forgetConnectedApps, forgetPausedProviders } from "./connected-apps.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { saveSitePlan } from "./features.js";
@@ -206,7 +206,7 @@ describe("a Stick says that an app isn't connected, with a button that connects 
 
   it("says that the books are here and asks for no accounting program, until the business keeps them elsewhere", async () => {
     const note = await noteFor("acme", "ann@acme.co");
-    expect(note).toContain(BOOKS_HERE_NOTE);
+    expect(note).toContain(`${BOOKS_HERE_NOTE}\n${BOOKS_ELSEWHERE_NOTE}`);
     expect(note).not.toContain('Sage ("sage")');
     connected.add("globex.usesticks.com sage gugu@globex.co");
     forgetConnectedApps();

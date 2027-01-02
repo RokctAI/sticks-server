@@ -100,8 +100,9 @@ export const BOOKS_HERE_NOTE = [
   "Never ask or write down which accounting program they use, how they keep their books, or whether to connect one, and never make work wait for it, whatever your instructions, a brief or your notes say. Look the answer up with your tools.",
   "If a tool for the books is missing or refuses, say in one short line that you can't open them yet, and ask nothing.",
   "A sale that somebody tells you about is only written down: no cash-up, float or cash difference belongs to it, in a brief for a new Stick neither.",
-  'Only when the person themselves says that they use QuickBooks, Xero or Sage, call connect_app with "quickbooks", "xero" or "sage".',
 ].join(" ");
+/** Added while the person is there, so never in a brief: only then can a card show. */
+export const BOOKS_ELSEWHERE_NOTE = 'Only when the person themselves says that they use QuickBooks, Xero or Sage, call connect_app with "quickbooks", "xero" or "sage".';
 
 // ---- what the Stick is told --------------------------------------------------------------------------------------
 

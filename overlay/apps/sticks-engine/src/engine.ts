@@ -104,7 +104,7 @@ import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
 import { CodeJobs, type Repo } from "./code-jobs.js";
 import { type PictureDeps, pictureInChat, readChatPicture } from "./chat-picture.js";
-import { answerConnectCard, askedHigher, BOOKS_HERE_NOTE, booksAreHere, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
+import { answerConnectCard, askedHigher, BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, booksAreHere, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -3746,7 +3746,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const booksHere = await booksHereFor(r.botId, who.name, states);
           const missing = missingNeeds(states, booksHere);
           const note = who.there ? missingNote(missing, missing.length ? await goneWithout(sql, r.botId, who.userId) : []) : missingInBrief(missing);
-          return [booksHere ? BOOKS_HERE_NOTE : "", note ?? ""].filter(Boolean).join("\n") || undefined;
+          return [...(booksHere ? [BOOKS_HERE_NOTE, who.there ? BOOKS_ELSEWHERE_NOTE : ""] : []), note ?? ""].filter(Boolean).join("\n") || undefined;
         });
         // Which first numbers the business still has to choose (first-number.ts, patch 0129).
         const numbersLeft = stillOpenLook(stickGateway);

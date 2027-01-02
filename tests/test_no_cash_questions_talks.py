@@ -89,7 +89,6 @@ class Offline(unittest.TestCase):
         note = books_note()
         self.assertIn("The books of this business are here", note)
         self.assertIn("whatever your instructions, a brief or your notes say", note)
-        self.assertIn('"quickbooks", "xero" or "sage"', note)
         self.assertNotIn("'", note[:1] + note[-1:])
 
     def test_the_stand_in_plays_the_stick_it_is_given(self):
