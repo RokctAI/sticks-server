@@ -104,8 +104,8 @@ export function asked(body: Record<string, unknown>): { who: string; why: string
 
 const KINDS: Readonly<Record<string, string>> = { customer: "Customer", supplier: "Supplier", enquiry: "Enquiry" };
 
-/** The card. Its question says it all in words; the app draws its own from the facts in `detail`. Pure; tested. */
-export function callCard(c: ToCall): { text: string; detail: string } {
+/** The card, after `tries` calls without an answer. Its question says it all in words; the app draws its own from the facts in `detail`. Pure; tested. */
+export function callCard(c: ToCall, tries = 0): { text: string; detail: string } {
   const from = KINDS[c.kind];
   return {
     text: [
@@ -118,7 +118,7 @@ export function callCard(c: ToCall): { text: string; detail: string } {
       ...c.say.map((s) => `- ${s}`),
       ...(c.other ? ["", "I read another number somewhere. This one is from your own records."] : []),
     ].join("\n"),
-    detail: JSON.stringify({ call_person: { name: c.name, kind: c.kind, number: c.number, why: c.why, say: c.say, about: c.about, other: c.other } }),
+    detail: JSON.stringify({ call_person: { name: c.name, kind: c.kind, number: c.number, why: c.why, say: c.say, about: c.about, other: c.other, again: tries + 1 < MOST_TRIES } }),
   };
 }
 
@@ -268,7 +268,7 @@ export async function callPass(deps: CallDeps, now: Date = new Date()): Promise<
       continue;
     }
     if (!(await deps.onDuty(row.bot_id, now))) continue;
-    const card = callCard(c);
+    const card = callCard(c, row.tries);
     const posted = await deps.postAsk(stick, card.text, card.detail, actions()).catch(() => undefined);
     if (!posted) continue;
     await deps.query(`UPDATE sticks_call_card SET again_at = NULL, run_id = $2, message_id = $3 WHERE id = $1`, [row.id, posted.runId, posted.messageId]);
