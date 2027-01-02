@@ -107,7 +107,7 @@ import { CodeJobs, type Repo } from "./code-jobs.js";
 import { type PictureDeps, pictureInChat, readChatPicture } from "./chat-picture.js";
 import { answerConnectCard, askedHigher, BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, booksAreHere, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { type CreditsTransport, acknowledgeCreditsBack, MICROS_PER_CREDIT, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay } from "./credits-look.js";
 import { creditsRunHook } from "./credits-run-hook.js";
@@ -245,6 +245,9 @@ import { ensureV2Looks, jobMoved, seenV2Change, stickLooks } from "./stick-v2.js
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale, UNKNOWN_LOCALE } from "./company-locale.js";
 import { answerOf, feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
+import { chargedAsk, mostMicros } from "./charged-ask.js";
+import { isSupportRun, StickHelp, stickOfSupport } from "./stick-help.js";
+import { ANSWER_TOKENS, HELP_KINDS, type HelpKind, MOST_PROMPT } from "./stick-help-words.js";
 import {
   addLine, ANSWERS, answerJob, type Answer, eraseOldChats, feedbackBoard, type JobAsk, JobFeedbackError, mayAsk, openChat, type ReadPage, staffSwitch, takeBack,
 } from "./job-feedback.js";
@@ -940,6 +943,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           runTransport(),
           sql,
           async (runId) =>
+            isSupportRun(runId) ? await stickOfSupport(sql, runId) :
             (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
           // Wrap up near the limit (credits-wrap-up.ts, Ray 2026-12-17): the percent of the period's credits used.
           { percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT) },
@@ -2517,11 +2521,66 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         throw error;
       }
     };
+    // Instant support (stick-help.ts): the model above the cheapest one reads the chat, because it puts the cheapest one right.
+    // `help.most` tells the app the most credits that reading costs, and that there is support here at all.
+    const support = (() => {
+      const secret = engineSecretFrom(dir);
+      const gateway = env.STICKS_GATEWAY_URL?.trim();
+      const [cheapest, next] = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "");
+      const tier = next ?? cheapest;
+      if (!secret || !gateway || !tier || env.STICKS_INSTANT_SUPPORT?.trim().toLowerCase() === "off") return undefined;
+      const helpSys = <T>(fn: () => Promise<T>) => runAsSystem("instant support", fn);
+      return {
+        most: () => Math.ceil((mostMicros(tier, MOST_PROMPT, ANSWER_TOKENS) ?? 5 * MICROS_PER_CREDIT) / MICROS_PER_CREDIT),
+        help: new StickHelp({
+          query: sql,
+          secret,
+          tier,
+          ask: async (run, who, prompt, used) =>
+            chargedAsk({
+              run,
+              kind: "support",
+              observer: runCredits?.observer({ userId: who.userId, spaceId: who.spaceId }),
+              send: (t, p, maxTokens, answered) => gatewayAsk({ baseFor: (x) => gatewayUrlFor(gateway, x), headersFor: (x) => gatewayHeaders(x, readGatewayKey(dir, env)), maxTokens, timeoutMs: 60_000, answered })(t, p),
+              keep: async (u) => {
+                used(u);
+                await helpSys(() => handles.prisma.usageRecord.create({ data: { spaceId: who.spaceId, botId: who.botId, userId: who.userId, runId: run, operationKind: "support", ...u } }));
+              },
+            })(tier, prompt, ANSWER_TOKENS),
+          done: async (run, who) => {
+            await runCredits?.finished({ runId: run, spaceId: who.spaceId, threadId: who.threadId, botId: who.botId }, true);
+          },
+          start: async (who, prompt) => startInChat?.({ bot: who.botId, thread: who.threadId, space: who.spaceId, user: who.userId, fromRun: who.runId || null }, prompt),
+          skillText: (key, version) => platformSkills.says(key, version),
+          ownerOf: async (stick, userId) => ((await sql(`SELECT 1 FROM bots WHERE id = $1 AND "userId" = $2`, [stick, userId])) as unknown[]).length > 0,
+          log: (msg, error) => logger.error(msg, error),
+        }),
+      };
+    })();
+    const kindName = (kind: string) => HELP_KINDS[kind as HelpKind] ?? kind;
     handles.app.post("/internal/job-feedback/ask", async (c) => {
       const body = await jsonBody(c);
       const asked = await askedOf(c, body);
       if (!asked) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ ask: await mayAsk(sql, asked, body.thumb === true) });
+      const ask = await mayAsk(sql, asked, body.thumb === true);
+      return c.json({ ask, ...(ask && support ? { help: { most: support.most() } } : {}) });
+    });
+    handles.app.post("/internal/job-feedback/help", async (c) => {
+      const who = await feedbackPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      if (!support) return c.json({ error: "not set up here" }, 404);
+      const body = await jsonBody(c);
+      return feedbackAnswer(c, async () => {
+        const { help, work } = await support.help.begin(who.userId, body.id, body.line);
+        void work;
+        return help;
+      });
+    });
+    handles.app.get("/internal/job-feedback/help", async (c) => {
+      const who = await feedbackPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      if (!support) return c.json({ error: "not set up here" }, 404);
+      return feedbackAnswer(c, () => support.help.look(who.userId, c.req.query("id")));
     });
     handles.app.post("/internal/job-feedback/answer", async (c) => {
       const body = await jsonBody(c);
@@ -2571,14 +2630,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     handles.app.get("/internal/job-feedback/board", async (c) => {
       const secret = engineSecretFrom(dir);
       if (!secret || !secretCaller(c)) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await feedbackBoard(sql, secret, Math.min(daysFrom(c.req.query("days")), 30)));
+      return c.json(await feedbackBoard(sql, secret, Math.min(daysFrom(c.req.query("days")), 30), new Date(), kindName));
     });
     handles.app.post("/internal/job-feedback/open", async (c) => {
       const secret = engineSecretFrom(dir);
       if (!secret || !secretCaller(c)) return c.json({ error: "unauthorized" }, 401);
       const body = await jsonBody(c);
       if (typeof body.by !== "string" || !body.by) return c.json({ error: "by is required" }, 400);
-      const chat = await openChat(sql, secret, body.id, body.by);
+      const chat = await openChat(sql, secret, body.id, body.by, new Date(), kindName);
       return chat ? c.json({ chat }) : c.json({ error: "not there any more" }, 404);
     });
     // The engine secret sees every organization (the role evals); a signed-in person sees their own organization's Sticks.

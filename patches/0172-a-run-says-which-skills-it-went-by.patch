@@ -1,0 +1,66 @@
+From 63b6e7885300267e7599c4056381c51801a66a1f Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 13:40:46 +0000
+Subject: [PATCH] Sticks: a run says which skills it went by
+
+The engine already notes the version of a platform skill beside the run that read it (patch 0108). A skill that the space wrote or
+taught, and any other built-in one, is told too, by its name alone, so that a chat its person sends for help can say what its Stick
+went by (job-feedback.ts). Never what is in it. Built by Claude Duet.
+---
+ .../adapters/src/runs/assembly/run-assembly-context.ts    | 8 ++++++++
+ packages/adapters/src/runs/tools/run-tools-tasks.ts       | 4 +++-
+ packages/adapters/src/tools/skill-tools.ts                | 2 ++
+ 3 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/runs/assembly/run-assembly-context.ts b/packages/adapters/src/runs/assembly/run-assembly-context.ts
+index 23e8c23..d429209 100644
+--- a/packages/adapters/src/runs/assembly/run-assembly-context.ts
++++ b/packages/adapters/src/runs/assembly/run-assembly-context.ts
+@@ -401,6 +401,14 @@ export async function buildTurnPrompt(
+           skill.name || skill.goal,
+         ),
+     );
++  // Sticks (patch 0172): the same for skills of the space's own, written or taught, whose text stands in this prompt.
++  for (const name of new Set([
++    ...runAgentSkills
++      .filter((skill) => skill.source !== "builtin" && skill.content.trim() && taskPrompt.includes(skill.content.trim()))
++      .map((skill) => skill.name),
++    ...(invokedSkill ? [invokedSkill.name || invokedSkill.goal.slice(0, 80)] : []),
++  ]))
++    tellPlatformSkillUse({ name, own: true, spaceId: run.spaceId, botId: run.botId, threadId: thread.id, runId: run.id });
+   const basePrompt = invokedSkill
+     ? `${formatSkillRunPrompt(
+         invokedSkill.name || invokedSkill.goal.slice(0, 80),
+diff --git a/packages/adapters/src/runs/tools/run-tools-tasks.ts b/packages/adapters/src/runs/tools/run-tools-tasks.ts
+index ef0a086..d3489d9 100644
+--- a/packages/adapters/src/runs/tools/run-tools-tasks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-tasks.ts
+@@ -329,9 +329,11 @@ export const taskTools: ToolHandlers = {
+       },
+     );
+     // Sticks (patch 0108): the version of a platform skill is noted with the run that read it.
+-    if (skill.source === "builtin")
++    // Sticks (patch 0172): any other skill by its name, so that a chat sent for help can say what its Stick went by.
++    if ("source" in skill)
+       tellPlatformSkillUse({
+         name: String(skill.name),
++        ...(skill.source === "builtin" ? {} : { own: true as const }),
+         spaceId: run.spaceId,
+         botId: ctx.bot.id,
+         threadId: ctx.thread.id,
+diff --git a/packages/adapters/src/tools/skill-tools.ts b/packages/adapters/src/tools/skill-tools.ts
+index 8619f34..bd8c84d 100644
+--- a/packages/adapters/src/tools/skill-tools.ts
++++ b/packages/adapters/src/tools/skill-tools.ts
+@@ -297,6 +297,8 @@ function tellSkillUse(event: { kind: "read" | "create"; skillId: string; spaceId
+ /** One run that had a built-in skill's text in front of it. */
+ export type PlatformSkillUse = {
+   name: string;
++  /** Sticks (patch 0172): one that somebody in the space wrote, known by its name alone. Absent: it came with the engine. */
++  own?: true;
+   spaceId: string;
+   botId: string;
+   threadId?: string;
+-- 
+2.43.0
+
