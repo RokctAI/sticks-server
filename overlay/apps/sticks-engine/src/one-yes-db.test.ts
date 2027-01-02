@@ -220,16 +220,18 @@ describe("one yes for a change in what a Stick does", { timeout: 300_000 }, () =
     await vi.waitFor(async () => expect((await runsOf("Thandi")).length).toBeGreaterThan(heard + 1), WAIT);
   });
 
-  /** The owner writes to the chief in its own chat, and the chief has done what it can. */
+  /** The owner writes to the chief in its own chat, and the chief has done what it can. Written while it is at work, it waits for its turn. */
   const tell = async (text: string) => {
-    const before = (await runsOf("Thandi", "user")).length;
+    await vi.waitFor(async () => expect(await prisma.run.count({ where: { botId: { in: [stick.Thandi!.id, stick.Bongani!.id] }, status: { in: ["queued", "running"] } } })).toBe(0), WAIT);
+    const before = new Set((await prisma.run.findMany({ where: { botId: stick.Thandi!.id, trigger: { in: ["user", "follow_up"] } }, select: { id: true } })).map((r) => r.id));
     await post("/rpc/threads/send", { botId: stick.Thandi!.id, text });
-    await vi.waitFor(async () => {
-      const runs = await runsOf("Thandi", "user");
-      expect(runs.length).toBe(before + 1);
-      expect(["completed", "waiting_input"], `${runs.at(-1)!.status} ${runs.at(-1)!.error ?? ""}`).toContain(runs.at(-1)!.status);
+    return vi.waitFor(async () => {
+      const runs = await prisma.run.findMany({ where: { botId: stick.Thandi!.id, trigger: { in: ["user", "follow_up"] } } });
+      const mine = runs.filter((r) => !before.has(r.id));
+      expect(mine).toHaveLength(1);
+      expect(["completed", "waiting_input"], `${mine[0]!.status} ${mine[0]!.error ?? ""}`).toContain(mine[0]!.status);
+      return mine[0]!;
     }, WAIT);
-    return (await runsOf("Thandi", "user")).at(-1)!;
   };
   const allow = (who: string, card: { run: string; waiting: { message: string } }) =>
     post("/rpc/threads/answer", { botId: stick[who]!.id, runId: card.run, messageId: card.waiting.message, answer: "allow" });
@@ -261,18 +263,21 @@ describe("one yes for a change in what a Stick does", { timeout: 300_000 }, () =
     expect(JSON.stringify(closed.blocks)).toContain(DONE_MEANWHILE);
   });
 
-  it("a yes typed under the card is the yes: the change is made, and no second card comes", async () => {
-    const words = await rewrite("Write down every sale, and say thank you");
-    const run = await tell(words);
-    expect(run.status).toBe("waiting_input");
+  it.each(["user", "follow_up"])("a yes typed under two cards (%s) is the yes to the newest: the change is made, the older one goes, and no third comes", async (trigger) => {
+    const waits = sticksBeforeAsk.waits;
+    delete sticksBeforeAsk.waits;
+    const older = await tell(await rewrite(`Write down every sale, and say thanks, ${trigger}`));
+    const run = await tell(await rewrite(`Write down every sale, and say thank you, ${trigger}`));
+    sticksBeforeAsk.waits = waits;
+    expect((await waiting()).map((c) => c.run).sort()).toEqual([older.id, run.id].sort());
     // What the Stick does with that yes: it starts afresh in the same chat and wants to make the same change again.
-    const { spaceId, botId, threadId, userId } = await prisma.run.findUniqueOrThrow({ where: { id: run.id } });
-    const yes = await prisma.message.create({ data: { threadId, role: "user", blocks: [{ kind: "text", text: "Yes" }], authorUserId: userId, seq: 1_000_000 } as never });
+    const { spaceId, botId, threadId, userId } = run;
+    const yes = await prisma.message.create({ data: { threadId, role: "user", blocks: [{ kind: "text", text: "Yes" }], authorUserId: userId, seq: trigger === "user" ? 1_000_000 : 2_000_000 } as never });
     const task = await prisma.task.create({ data: { spaceId, botId, threadId, userId, prompt: "Yes", status: "completed" } as never });
-    const next = await prisma.run.create({ data: { spaceId, botId, threadId, userId, taskId: task.id, status: "completed", trigger: "user", sourceMessageId: yes.id } as never });
-    const request = { botId: stick.Tammy!.id, instructions: "Write down every sale and say thanks", expectedVersion: "x" };
+    const next = await prisma.run.create({ data: { spaceId, botId, threadId, userId, taskId: task.id, status: "completed", trigger, sourceMessageId: yes.id } as never });
+    const request = { botId: stick.Tammy!.id, instructions: "Write down every sale and be kind", expectedVersion: "x" };
     expect(await sticksBeforeAsk.waits!({ stick: stick.Thandi!.id, thread: threadId, run: next.id, kind: "set_child_instructions", request, ownerStarted: true })).toEqual({ told: YES_TAKEN });
-    await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("Write down every sale, and say thank you"), WAIT);
+    await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain(`say thank you, ${trigger}`), WAIT);
     await vi.waitFor(async () => expect(await question()).toEqual([]), WAIT);
   });
 

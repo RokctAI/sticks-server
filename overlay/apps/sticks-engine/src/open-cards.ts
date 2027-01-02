@@ -132,6 +132,18 @@ type Asked = { stick: string; run: string; kind: string; request: unknown; owner
 type Waits = { told: string } | { replaced: true } | undefined;
 type RunRow = { userId: string; botId: string; spaceId: string; threadId: string; trigger: string; sourceMessageId: string | null };
 
+/**
+ * What the owner wrote last to a run of theirs, in the app. Written while the Stick was at work it waits, and comes as a run of its own
+ * ("follow_up") or goes into the one that is running (a steering message).
+ */
+async function lastSaid(prisma: PrismaClient, runId: string, run: RunRow) {
+  if (run.trigger !== "user" && run.trigger !== "follow_up") return undefined;
+  const added = await prisma.steeringMessage.findMany({ where: { runId, botId: run.botId, userId: run.userId, originTrigger: null }, include: { message: true } });
+  const first = run.sourceMessageId ? await prisma.message.findUnique({ where: { id: run.sourceMessageId } }) : null;
+  const last = [...(first ? [first] : []), ...added.map((a) => a.message)].sort((a, b) => a.seq - b.seq).at(-1);
+  return last && last.role === "user" && last.authorUserId === run.userId ? last : undefined;
+}
+
 /** A change of a teammate that is about to be asked: every card of this owner for the same one counts, whoever put it up. */
 async function changeWaits(d: OpenCardDeps, asked: Asked, run: RunRow): Promise<Waits> {
   const open = (await openCards(d.prisma, { spaceId: run.spaceId, userId: run.userId })).filter((c) => c.run !== asked.run && c.kind === CHANGE && sameTeammate(CHANGE, c.request, asked.request));
@@ -141,8 +153,8 @@ async function changeWaits(d: OpenCardDeps, asked: Asked, run: RunRow): Promise<
     // The one that the person asked for themselves goes first.
     if (open.some((c) => !BY_OTHERS.includes(c.trigger))) return { told: OTHER_WAITS };
   } else {
-    const said = run.trigger === "user" && run.sourceMessageId ? await d.prisma.message.findUnique({ where: { id: run.sourceMessageId } }) : null;
-    if (said && said.role === "user" && plainYes(storedMessageBlocks(said as never).map((b) => (b.kind === "text" ? b.text : "?")).join(" "))) {
+    const said = await lastSaid(d.prisma, asked.run, run);
+    if (said && plainYes(storedMessageBlocks(said as never).map((b) => (b.kind === "text" ? b.text : "?")).join(" "))) {
       const mine = open.filter((c) => c.thread === run.threadId && c.stick === asked.stick && c.at < said.createdAt).at(-1);
       if (!mine) return { told: OTHER_WAITS };
       const given = await d.answer({ spaceId: mine.space, threadId: mine.thread, runId: mine.run, messageId: mine.message, answeredByUserId: run.userId, answer: "allow" });
