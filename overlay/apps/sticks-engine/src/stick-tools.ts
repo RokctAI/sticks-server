@@ -25,6 +25,7 @@ import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
 import { CREDITS_LOOK_PLUGIN, CREDITS_LOOK_TOOL, creditsLookPluginDocument } from "./credits-look.js";
 import { dutyPluginDocument } from "./duty.js";
 import { GITHUB_OPS } from "./github-app.js";
+import { STORY_TOOL_NAMES } from "./stories.js";
 import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
 import { FIRST_NUMBER_PLUGIN, FIRST_NUMBER_TOOL, firstNumberPluginDocument } from "./first-number.js";
 import { goalPluginDocument } from "./keep-going-wiring.js";
@@ -113,10 +114,10 @@ export const PULSAR_TOOL_NAMES = PULSAR_VERBS.map((verb) => `pulsar_${verb}`);
 export const PULSAR_TOOL_AREAS = Object.keys(PULSAR_AREAS).filter((area) => area !== DOCUMENTS_AREA);
 
 /** GitHub through the Sticks GitHub App (github-app.ts): github_<op>, answered by /internal/github/<op>. The two code
- * job tools (code-jobs.ts) are kept with the run that asks, so the route of the tools answers them itself. */
+ * job tools (code-jobs.ts) are kept with the run that asks, so the route of the tools answers them itself, and so it does with the two for a story on the business's news site (stories.ts). */
 export const GITHUB_PLUGIN = "github";
 export const CODE_JOB_TOOL_NAMES = ["github_start_code_job", "github_finish_code_job"];
-export const GITHUB_TOOL_NAMES = [...CODE_JOB_TOOL_NAMES, ...GITHUB_OPS.map((op) => `github_${op}`)];
+export const GITHUB_TOOL_NAMES = [...CODE_JOB_TOOL_NAMES, ...STORY_TOOL_NAMES, ...GITHUB_OPS.map((op) => `github_${op}`)];
 
 export const ALL_STICK_TOOL_NAMES = [...STICK_TOOLS.keys(), ...PULSAR_TOOL_NAMES, ...GITHUB_TOOL_NAMES, ...PLUGIN_TOOL_NAMES];
 

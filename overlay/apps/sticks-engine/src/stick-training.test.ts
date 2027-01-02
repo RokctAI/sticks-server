@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_INSTRUCTIONS, DEFAULT_BLOCK, applyBlock } from "./first-boot.js";
 import { CHIEF_HIRING, withHiring } from "./hiring.js";
-import { applyCompanyBlock, companyBlock } from "./company-templates.js";
+import { applyCompanyBlock, companyBlock, findStartTemplate, startBlock } from "./company-templates.js";
 import { COMPANY_TEMPLATES } from "./company-templates.generated.js";
 import { CHIEF_OF_STAFF_INSTRUCTIONS } from "./onboarding-sessions.js";
 import { withGuide } from "./personalize.js";
@@ -56,8 +56,10 @@ describe("the job in a Stick's description", () => {
 describe("the training fits", () => {
   it("in a chief of staff's instructions with the longest company template and a second job", () => {
     const za = { country: "ZA", countryName: "South Africa", currency: "ZAR", timeZone: "Africa/Johannesburg" };
+    // One that Sticks run themselves has words of its own (business-template.ts).
+    const blockOf = (t: (typeof COMPANY_TEMPLATES)[number]) => (findStartTemplate(t.id) ? startBlock(findStartTemplate(t.id)!) : companyBlock(t));
     for (const t of COMPANY_TEMPLATES) {
-      const full = applyBlock(withHiring(withGuide(applyCompanyBlock(CHIEF_OF_STAFF_INSTRUCTIONS, companyBlock(t))), "chief"), DEFAULT_BLOCK);
+      const full = applyBlock(withHiring(withGuide(applyCompanyBlock(CHIEF_OF_STAFF_INSTRUCTIONS, blockOf(t))), "chief"), DEFAULT_BLOCK);
       expect(full).toContain(CHIEF_HIRING);
       expect(applyRoleBlock(full, roleBlock(["Projects Manager", "Sales User"], za)).length, t.id).toBeLessThan(MAX_INSTRUCTIONS);
       expect(applyRoleBlock(full, roleBlock(["Projects Manager", "Cashier"], za)).length, t.id).toBeLessThan(MAX_INSTRUCTIONS);

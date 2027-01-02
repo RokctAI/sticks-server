@@ -632,6 +632,75 @@ export async function runGithubTool(deps: GithubDeps, stickId: string, op: strin
   return shapeReply(op, body, args);
 }
 
+/** What the engine itself does in one repository of the business, for a story that may go up (stories.ts). Never for a Stick's own tool. */
+export type RepoDoor = {
+  repo: string;
+  file: (path: string) => Promise<{ text: string; sha: string } | undefined>;
+  /** A new branch from the newest commit of the main one. */
+  branch: (name: string) => Promise<void>;
+  /** Writes one new file there and answers the commit. */
+  put: (path: string, text: string, message: string, branch: string) => Promise<string>;
+  /** What GitHub's checks and the website's host say of a commit. */
+  states: (sha: string) => Promise<Array<{ name: string; state: "good" | "failed" | "waits"; said: string }>>;
+  merge: (branch: string, message: string) => Promise<void>;
+  forget: (branch: string) => Promise<void>;
+  remove: (path: string, sha: string, message: string) => Promise<void>;
+};
+
+/** Only a repository that this business itself gave Sticks: what another business of the same owner lends is for the chat. */
+export async function repoDoor(deps: GithubDeps, stickId: string, repo: string): Promise<RepoDoor | undefined> {
+  const [, owner, name] = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/.exec(repo) ?? [];
+  const installation = owner ? (await installationsForStick(deps.query, stickId)).find((i) => i.account.toLowerCase() === owner.toLowerCase()) : undefined;
+  if (!deps.tokens || !installation) return undefined;
+  const at = `/repos/${owner}/${name}`;
+  const call = async (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: Record<string, unknown>) => {
+    const res = await deps.fetcher(`${API}${at}${path}`, {
+      method,
+      headers: { ...ghHeaders(), authorization: `Bearer ${await deps.tokens!.token(installation.id, name)}`, ...(body ? { "content-type": "application/json" } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return { status: res.status, ok: res.ok, answer };
+  };
+  const must = async (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: Record<string, unknown>) => {
+    const r = await call(method, path, body);
+    if (r.ok) return r.answer;
+    throw new GithubError(r.status >= 500 ? "GitHub did not answer." : `GitHub refused it: ${String(r.answer.message ?? `HTTP ${r.status}`).slice(0, 200)}.`, r.status === 403 || r.status === 404 ? r.status : 400);
+  };
+  const of = (path: string) => `/contents/${path.split("/").map(encodeURIComponent).join("/")}`;
+  const here = await call("GET", "");
+  const main = here.ok && typeof here.answer.default_branch === "string" ? here.answer.default_branch : undefined;
+  if (!main) return undefined;
+  return {
+    repo: typeof here.answer.full_name === "string" ? here.answer.full_name : repo,
+    file: async (path) => {
+      const r = await call("GET", `${of(path)}?ref=${encodeURIComponent(main)}`);
+      if (r.status === 404) return undefined;
+      if (!r.ok || typeof r.answer.sha !== "string") throw new GithubError("GitHub did not answer.", 502);
+      return { text: Buffer.from(String(r.answer.content ?? ""), "base64").toString("utf8"), sha: r.answer.sha };
+    },
+    branch: async (branch) => {
+      const head = (await must("GET", `/git/ref/${encodeURI(`heads/${main}`)}`)) as { object?: { sha?: string } };
+      await must("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: head.object?.sha });
+    },
+    put: async (path, text, message, branch) => {
+      const r = (await must("PUT", of(path), { message, content: Buffer.from(text, "utf8").toString("base64"), branch })) as { commit?: { sha?: string } };
+      return String(r.commit?.sha ?? "");
+    },
+    states: async (sha) => {
+      const runs = ((await must("GET", `/commits/${sha}/check-runs?per_page=50`)).check_runs ?? []) as Array<{ name: string; status: string; conclusion: string | null; output?: { title?: string | null } }>;
+      const host = ((await must("GET", `/commits/${sha}/status?per_page=50`)).statuses ?? []) as Array<{ context: string; state: string; description?: string | null }>;
+      return [
+        ...runs.map((r) => ({ name: r.name, state: r.status !== "completed" ? ("waits" as const) : ["success", "neutral", "skipped"].includes(r.conclusion ?? "") ? ("good" as const) : ("failed" as const), said: r.output?.title ?? "" })),
+        ...host.map((h) => ({ name: h.context, state: h.state === "pending" ? ("waits" as const) : h.state === "success" ? ("good" as const) : ("failed" as const), said: h.description ?? "" })),
+      ];
+    },
+    merge: async (branch, message) => void (await must("POST", "/merges", { base: main, head: branch, commit_message: message })),
+    forget: async (branch) => void (await call("DELETE", `/git/refs/${encodeURI(`heads/${branch}`)}`)),
+    remove: async (path, sha, message) => void (await must("DELETE", of(path), { message, sha, branch: main })),
+  };
+}
+
 /** A website's host, such as Vercel, says on the commit whether the site could be built: in GitHub's older list, not among the checks. */
 async function hostStates(checks: string, send: (c: Call) => Promise<{ ok: boolean; body: unknown }>): Promise<unknown[]> {
   const r = await send({ method: "GET", path: checks.replace(/\/check-runs\?.*$/, "/status?per_page=50") });

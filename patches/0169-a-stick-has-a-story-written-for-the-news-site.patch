@@ -1,0 +1,154 @@
+From 581cca059d5f69c130e0596923bfefc831df06aa Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 12:35:02 +0000
+Subject: [PATCH] Sticks: a Stick has a story written for the business's news
+ site
+
+write_story and list_stories (agent queue items 1333 and 1313; Ray 2027-01-02, "Build it"): the Sticks engine reads the
+pages, writes the story from what stands in them, has it checked and asks the owner, or puts it up where the owner turned that
+on. Only pages that the run's own search found can be named. Built by Claude Duet.
+---
+ .../src/runs/tools/run-tools-sticks.test.ts   | 18 ++++++++++++++++
+ .../src/runs/tools/run-tools-sticks.ts        | 21 +++++++++++++++++++
+ .../tools/builtin-sticks.tool-definition.ts   | 15 +++++++++++++
+ .../adapters/src/tools/builtin-tool-bridge.ts |  2 ++
+ packages/contracts/src/bots/builtin-tools.ts  |  6 ++++++
+ 5 files changed, 62 insertions(+)
+ create mode 100644 packages/adapters/src/runs/tools/run-tools-sticks.test.ts
+
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.test.ts b/packages/adapters/src/runs/tools/run-tools-sticks.test.ts
+new file mode 100644
+index 0000000..54de46d
+--- /dev/null
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.test.ts
+@@ -0,0 +1,18 @@
++import { describe, expect, it } from "vitest";
++import { pagesNotFound } from "./run-tools-sticks.js";
++
++// Sticks (patch 0168): which pages a story may be written from.
++describe("the pages of a story", () => {
++  const trust = {
++    searchResultUrls: new Set(["https://town.example/notice?id=4"]),
++    loadTrustedSites: async () => new Set(["lab.example"]),
++  };
++  it("are those that the run's own search found, or of a site its person named", async () => {
++    expect(await pagesNotFound(trust, ["https://town.example/notice?id=4", "https://lab.example/report"])).toEqual([]);
++  });
++  it("are never an address that something it read planted", async () => {
++    const planted = ["https://town.example/notice?id=5", "https://evil.example/?said=secret", "http://127.0.0.1:3100/internal", "file:///etc/passwd", "no address"];
++    expect(await pagesNotFound(trust, planted)).toEqual(planted);
++    expect(await pagesNotFound(trust, undefined)).toEqual([]);
++  });
++});
+diff --git a/packages/adapters/src/runs/tools/run-tools-sticks.ts b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+index 7ee5e1b..3fb084e 100644
+--- a/packages/adapters/src/runs/tools/run-tools-sticks.ts
++++ b/packages/adapters/src/runs/tools/run-tools-sticks.ts
+@@ -4,6 +4,7 @@
+ import { readFile } from "node:fs/promises";
+ import { join } from "node:path";
+ import { STICKS_TOOL_NAMES } from "@rakazo/contracts";
++import { normalizedHttpUrl, urlSite } from "@rakazo/core/egress";
+ import { resolveBotWorkspacePath } from "../../computers/screens/computer-support.js";
+ import type { RunContext } from "../assembly/run-context.js";
+ import type { ToolHandler, ToolHandlers } from "./run-tool-gate.js";
+@@ -68,6 +69,22 @@ async function withOwnFiles(ctx: RunContext, name: string, args: unknown): Promi
+   }
+ }
+ 
++/**
++ * Sticks (patch 0168): the engine reads the pages that a story is written from, past the gate of web_fetch, so only pages
++ * that this run's own search found go through, and those of a site that the run's person named or allowed. An address that
++ * a page or an email planted could carry something of the business away in itself.
++ */
++export async function pagesNotFound(trust: Pick<RunContext["trust"], "searchResultUrls" | "loadTrustedSites">, pages: unknown): Promise<string[]> {
++  const urls = Array.isArray(pages) ? pages.filter((p): p is string => typeof p === "string") : [];
++  if (!urls.length) return [];
++  const sites = await trust.loadTrustedSites();
++  return urls.filter((u) => {
++    const url = normalizedHttpUrl(u);
++    const site = url && urlSite(url);
++    return !url || !site || !(trust.searchResultUrls.has(url) || sites.has(site));
++  });
++}
++
+ const sticksTool =
+   (name: string): ToolHandler =>
+   async (ctx, call) => {
+@@ -75,6 +92,10 @@ const sticksTool =
+     if (!secret) return call.finish({ error: "This tool is not set up on this server. Nothing was done." });
+     const ready = await withOwnFiles(ctx, name, call.args);
+     if ("error" in ready) return call.finish(ready);
++    if (name === "write_story") {
++      const unknown = await pagesNotFound(ctx.trust, (ready.args as Record<string, unknown> | undefined)?.pages);
++      if (unknown.length) return call.finish({ error: `Only pages that you found in this run with web_search can be used, and these were not: ${unknown.slice(0, 8).join(", ")}. Search for them first. Nothing was written.` });
++    }
+     try {
+       const res = await fetch(`${engineBase()}/internal/stick-tools/call`, {
+         method: "POST",
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 05d7211..25f358f 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -889,6 +889,21 @@ export const sticksTools: ConnectorTool[] = [
+   { name: "github_create_branch", description: "GitHub: make your code job's one branch (from develop for hub builders). Code only with github_ tools, never build or test on your computer: write files on it, open the pull request, fix what github_get_checks shows failing.", inputSchema: obj({ owner: str(), repo: str(), branch: str("New branch name"), sha: str("Commit to branch from (github_get_branch)") }, ["owner", "repo", "branch", "sha"]) },
+   // Sticks (patch 0167): a whole new website in one go, where a model would write some twenty files one by one.
+   { name: "github_add_starter_site", description: "GitHub: put a ready news or blog website (Next.js) on your code job's branch in one go. Only for a business without a website, in a new repository. Use this instead of writing a site file by file; then change its settings and pages with github_write_file.", inputSchema: obj({ owner: str(), repo: str(), name: str("The site's name"), tagline: str("One line that says what the site is about, in its language"), language: str("The site's language as a short code, such as en") }, ["owner", "repo", "name", "tagline"]) },
++  // Sticks (patch 0168): written by the engine in fixed steps, for a sixth of what a long chat uses.
++  {
++    name: "write_story",
++    description:
++      "Have a story written for the business's own news site (one that Sticks put there): the pages you name are read, the story is written from what stands in them, checked against them and put right, for about 20 credits. It answers at once and goes on by itself. Then the owner gets a card with the whole story, or it goes up by itself where the owner turned that on. Find good pages with web_search first; never write a story for the site in the chat yourself.",
++    inputSchema: obj({
++      repo: str("The site's repository as owner/name; list_stories names it"),
++      story: str("What the story must find out for the site's readers, in one or two sentences"),
++      topic: str("One of the site's topics, by its short name"),
++      pages: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 8, description: "The addresses of the pages to write it from, as web_search gave them: the source itself before a newspaper, a newspaper before a blog" },
++      again: str("The id of a story to write again with something changed, instead of repo, story, topic and pages"),
++      change: str("With again: what has to be different"),
++    }),
++  },
++  { name: "list_stories", description: "The stories of the business's news site: what is being written, waits for the owner, went up or came to nothing and why, and whether checked stories go up by themselves. Look here before you choose new ones.", inputSchema: obj({}), readOnly: true },
+   { name: "github_list_files", description: "GitHub: every file path at a branch or sha (paths only), to find what to read. In a big repo it names the folders first: call it again with path.", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha"), path: str("Only what is in this folder") }, ["owner", "repo", "ref"]), readOnly: true },
+   { name: "github_get_checks", description: "GitHub: CI checks on a branch or sha (name, status, conclusion, summary).", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha") }, ["owner", "repo", "ref"]), readOnly: true },
+   { name: "github_merge_pull_request", description: "GitHub: put the pull request of your own code job live, only when the person says so (asks them once more).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index 56eac07..ebfe33d 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -123,6 +123,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+   ["tenders", (name) => name.startsWith("tenders_") || name === "bbbee_affidavit"],
+   // Sticks (patch 0032)
+   ["GitHub", (name) => name.startsWith("github_")],
++  // Sticks (patch 0168)
++  ["the business's news site", (name) => name === "write_story" || name === "list_stories"],
+   // Sticks (patch 0040)
+   ["connected apps", (name) => (STICKS_PLUGIN_TOOL_NAMES as readonly string[]).includes(name)],
+   ["goals and duty", (name) => /^(set_goal|complete_goal|set_duty)$/.test(name)],
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 524f405..4631dff 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -145,6 +145,9 @@ export const BUILTIN_TOOL_NAMES = [
+   "github_get_checks",
+   // Sticks (patch 0167)
+   "github_add_starter_site",
++  // Sticks (patch 0168): a story for the business's news site.
++  "write_story",
++  "list_stories",
+   // Sticks (patch 0040): tools from the plugins repo (sticks-server scripts/sync_plugins.mjs).
+   ...STICKS_PLUGIN_TOOL_NAMES,
+   // Sticks (patch 0056): a Stick fixes a mistake in its own newest reply.
+@@ -356,6 +359,9 @@ export const STICKS_TOOL_NAMES = [
+   "github_get_checks",
+   // Sticks (patch 0167)
+   "github_add_starter_site",
++  // Sticks (patch 0168): a story for the business's news site.
++  "write_story",
++  "list_stories",
+   // Sticks (patch 0040): tools from the plugins repo (sticks-server scripts/sync_plugins.mjs).
+   ...STICKS_PLUGIN_TOOL_NAMES,
+ ] as const;
+-- 
+2.43.0
+

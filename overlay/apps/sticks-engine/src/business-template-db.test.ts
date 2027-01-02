@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
+import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { boardsPass } from "./boards.js";
 import { ensureTemplateWork, helloOfTemplate, memberInstructions, teamHereText, WEEKLY_PLAN } from "./business-template.js";
@@ -217,10 +218,9 @@ describe("a business that starts from a template", () => {
     await regular();
     expect((await work("acme")).filter((w) => w.active).map((w) => w.name)).toEqual([WEEKLY_PLAN]);
     // The chief tells them, since its hello was said before.
-    const told = (await handles.sql(
-      `SELECT 1 FROM messages m JOIN threads t ON t.id = m."threadId" WHERE t."botId" = $1 AND m::text LIKE '%Your team for the blog%'`, [(await chiefOf("acme")).id],
-    )) as unknown[];
-    expect(told).toHaveLength(1);
+    const chief = (await chiefOf("acme")).id;
+    const told = await asSystem(handles.prisma).message.findMany({ where: { thread: { botId: chief }, role: "bot" }, select: { blocks: true } });
+    expect(told.filter((m) => JSON.stringify(m.blocks).includes(teamHereText(BLOG).slice(0, 30)))).toHaveLength(1);
     for (const again of ["blog", ""]) expect((await choice(owner, { template: again })).status).toBe(409);
   });
 

@@ -96,9 +96,13 @@ import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onb
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
-import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, outsideJob, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, outsideJob, repoDoor, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { lentGithub, platformIsAbove, type Lent as LentGithub } from "./github-lent.js";
 import { connectLink, disconnectOwner, ownRepos, githubOwners, ownersLink } from "./github-owners.js";
+import { Stories, STORIES_LOOK_MS, STORY_TOOL_NAMES } from "./stories.js";
+import { PAGE_CHARS } from "./story-words.js";
+import { createWebProvider } from "../../../packages/adapters/src/web/web-provider-factory.ts";
+import { chargedAsk, isStoryRun, storyOfRun, storyRun } from "./story-credits.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
 import { connectionOf, PLUGIN_TOOL_INDEX, PLUGIN_TOOL_NAMES, PluginToolError, pluginLabel, runPluginTool, type GatewayCall } from "./plugin-tools.js";
@@ -933,6 +937,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           runTransport(),
           sql,
           async (runId) =>
+            isStoryRun(runId) ? await storyOfRun(sql, runId) :
             (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
           // Wrap up near the limit (credits-wrap-up.ts, Ray 2026-12-17): the percent of the period's credits used.
           { percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT) },
@@ -1077,6 +1082,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   });
 
   let codeJobs: CodeJobs | undefined;
+  let stories: Stories | undefined;
   if (runCredits) {
     // A code job ends at the credits a person gave it (code-jobs.ts), before the business's own are looked at.
     sticksCallObservers.push((scope) => {
@@ -4766,6 +4772,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           throw error;
         }
       }
+      // A story for the business's news site is written here, after the run has gone on (stories.ts).
+      if (STORY_TOOL_NAMES.includes(tool)) {
+        if (!stories) return c.json({ error: "Stories can't be written on this server. Nothing was done." }, 503);
+        const args = (r.body ?? {}) as Record<string, unknown>;
+        try {
+          const asker = body.someone_else !== false ? undefined : await askerOfRun(askerDeps, stickId, runId, false);
+          if (!asker) return c.json({ error: "Only the business's own people have stories written for its site. Nothing was done." }, 403);
+          return c.json({ result: tool === "list_stories" ? await stories.list(stickId) : await stories.write(stickId, asker.userId, args) });
+        } catch (error) {
+          if (error instanceof GithubError) return c.json({ error: `${error.message} Nothing was done.` }, error.status);
+          throw error;
+        }
+      }
       const res = await handles.app.request(r.path, {
         method: r.method,
         headers: {
@@ -4826,6 +4845,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   const githubTokens = githubConfig ? new InstallationTokens(githubConfig, githubFetch) : undefined;
   const githubDeps: GithubDeps = { query: sql, fetcher: githubFetch, tokens: githubTokens, openFile: openFoundFile, installHint: githubConfig ? "Call connect_app with \"github\": its card has the button that connects it." : "",
     lent: async (stick, userId) => lentFor(stick, await pulsarNameFor(sql, stick, userId)) };
+  /** Whether somebody is an owner or an admin of a Stick's business. */
+  const orgAdmin = async (stick: string, userId: string): Promise<boolean> => {
+    const [at] = (await sql(`SELECT m.role FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN member m ON m."organizationId" = s."organizationId" WHERE b.id = $1 AND m."userId" = $2`, [stick, userId])) as Array<{ role: string | null }>;
+    return holdsOrgAdminRole(at?.role);
+  };
   // A Stick asks before it works on a business's code (code-jobs.ts, patch 0126).
   {
     const jobSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks code jobs", fn);
@@ -4836,10 +4860,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (!githubTokens || (!(await installationsForStick(sql, stick)).length && !(await githubDeps.lent!(stick, userId)).length)) return undefined;
         return (await runGithubTool(githubDeps, stick, "list_repos", {}, undefined, userId)) as Repo[];
       },
-      isAdmin: async (stick, userId) => {
-        const [at] = (await sql(`SELECT m.role FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN member m ON m."organizationId" = s."organizationId" WHERE b.id = $1 AND m."userId" = $2`, [stick, userId])) as Array<{ role: string | null }>;
-        return holdsOrgAdminRole(at?.role);
-      },
+      isAdmin: orgAdmin,
       spent: (stick, since) => spentSince(sql, stick, since),
       postAsk: (stick, text, detail, actions, task) => jobSys(() => store.postAsk(stick, text, detail, undefined, { actions, task, json: detail.startsWith("{") })),
       postNote: (stick, text) => jobSys(() => store.postNote(stick, text)),
@@ -4893,6 +4914,83 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       }
       return c.json(r.body, r.status);
     });
+  }
+  // Stories for a business's news site (stories.ts), on the two models of Auto that the sums were made for: the cheapest one
+  // reads and checks, the next one writes.
+  {
+    const [reader, writer] = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "");
+    const gateway = env.STICKS_GATEWAY_URL?.trim();
+    if (reader && gateway && githubTokens) {
+      const storySys = <T>(fn: () => Promise<T>) => runAsSystem("sticks stories", fn);
+      const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+      const web = createWebProvider();
+      const made = (stories = new Stories({
+        query: sql,
+        door: (stick, repo) => repoDoor(githubDeps, stick, repo),
+        read: async (url, who) => {
+          const signal = AbortSignal.timeout(40_000);
+          const got = (await web.fetch({ url, maxChars: PAGE_CHARS, signal } as never, { operationId: who.story, traceId: who.story, spaceId: who.spaceId, userId: who.userId, botId: who.id, signal })) as { title?: string; text?: string };
+          return { title: got.title ?? "", text: got.text ?? "" };
+        },
+        asks: (who) => {
+          const run = storyRun(who.story);
+          const observer = runCredits?.observer({ userId: who.userId, spaceId: who.spaceId });
+          const ask = chargedAsk({
+            run,
+            observer,
+            send: (tier, prompt, maxTokens, answered) => gatewayAsk({ baseFor: (p) => gatewayUrlFor(gateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)), maxTokens, timeoutMs: 180_000, answered })(tier, prompt),
+            keep: (used) => storySys(() => handles.prisma.usageRecord.create({ data: { spaceId: who.spaceId, botId: who.id, userId: who.userId, runId: run, operationKind: "story", ...used } })).then(() => undefined),
+          });
+          return {
+            ask: (of, prompt) => ask(of === "writer" ? (writer ?? reader) : reader, prompt, of === "writer" ? 8000 : 3000),
+            done: async () => {
+              const [chat] = (await sql(`SELECT id FROM threads WHERE "botId" = $1 ORDER BY "createdAt" LIMIT 1`, [who.id])) as Array<{ id: string }>;
+              await runCredits?.finished({ runId: run, spaceId: who.spaceId, threadId: chat?.id ?? "", botId: who.id });
+            },
+          };
+        },
+        today: async (stick) => new Intl.DateTimeFormat("en-CA", { timeZone: await clock(stick), year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()),
+        isAdmin: orgAdmin,
+        postAsk: (stick, text, detail, actions, task) => storySys(() => store.postAsk(stick, text, detail, undefined, { actions, task })),
+        postNote: (stick, text) => storySys(() => store.postNote(stick, text)),
+        closeAsk: (a) => storySys(() => store.closeAsk(a)),
+        startStick: (stick, prompt, asked) => storySys(() => store.startStick(stick, prompt, asked)),
+        log: (msg, error) => logger.error(msg, error),
+      }));
+      askAnswerHooks.push((input) => made.answer(input));
+      let looking = false;
+      const look = async () => {
+        if (looking) return;
+        looking = true;
+        await made.look().catch((error) => logger.error("the stories were not looked at", error));
+        looking = false;
+      };
+      setInterval(() => void look(), STORIES_LOOK_MS).unref();
+      // The site's page in the app: the stories on it and the switch, for the business's owner and admins.
+      const mine = async (c: { req: { raw: Request } }) => {
+        const raw = sessionTokenFrom(c.req.raw.headers);
+        const person = raw ? await signedPersonOf(sql, raw) : undefined;
+        if (!person?.org || !holdsOrgAdminRole(person.role)) return undefined;
+        const [tenant] = (await sql(`SELECT space_id FROM sticks_tenants WHERE org_id = $1`, [person.org]).catch(() => [])) as Array<{ space_id: string }>;
+        return tenant ? { space: tenant.space_id, user: person.userId } : undefined;
+      };
+      handles.app.get("/internal/story-sites", async (c) => {
+        const at = await mine(c);
+        return at ? c.json(await made.view(at.space)) : c.json({ error: "owner_only" }, 403);
+      });
+      handles.app.post("/internal/story-sites", async (c) => {
+        const at = await mine(c);
+        if (!at) return c.json({ error: "owner_only" }, 403);
+        const body = (await c.req.json().catch(() => ({}))) as { repo?: unknown; live?: unknown };
+        return (await made.setLive(at.space, body.repo, body.live, at.user)) ? c.json(await made.view(at.space)) : c.json({ error: "no such site" }, 404);
+      });
+      handles.app.post("/internal/stories/:id/down", async (c) => {
+        const at = await mine(c);
+        if (!at) return c.json({ error: "owner_only" }, 403);
+        const out = await made.takeDown(at.space, c.req.param("id"));
+        return out === "done" ? c.json(await made.view(at.space)) : c.json({ error: out === "gone" ? "That story is not on the site any more." : "GitHub didn't answer, so the story is still on the site." }, out === "gone" ? 404 : 502);
+      });
+    }
   }
   // The hub's dev team hands coding to Claude Code (claude-team.ts, patch 0146), for the platform's administrator alone. It
   // does nothing until they connect their own task there.
@@ -5068,6 +5166,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       const lentTo = who && (pass ? pass.user === who.userId : !who.unasked && !who.routineId) ? who.userId : undefined;
       const answer = await runGithubTool(githubDeps, stick, op, body, pass, lentTo);
       await codeJobs?.did(stick, op, body, answer);
+      if (op === "add_starter_site") await stories?.started(stick, pass!.repo, String(body.name ?? ""));
       return c.json(answer);
     } catch (error) {
       if (error instanceof GithubError) return c.json({ error: error.message }, error.status);
@@ -5118,6 +5217,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // GitHub's tools work only in a code job that a person started: before that they would only refuse (code-jobs.ts).
     const job = valid && codeJobs ? await codeJobs.now(stick).catch(() => undefined) : undefined;
     if (job) extra.push(...outsideJob(job));
+    // Stories: only where there is a news site to write for (stories.ts).
+    if (!stories || !valid || c.req.query("someone_else") !== "0" || !(await stories.offered(stick).catch(() => false))) extra.push(...STORY_TOOL_NAMES);
     // Only the senior chief of staff writes to the owner's companies, and only their chiefs of staff answer it (chief-talk.ts).
     // The senior one has no business of its own: business_job would show it the rooms of Sticks Platforms, which has its own chief.
     extra.push(...(valid && (await isSeniorChief(sql, stick).catch(() => false)) ? ["business_job"] : [ASK_CHIEF_TOOL, ANSWER_CHIEF_TOOL]));

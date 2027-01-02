@@ -1,7 +1,7 @@
 // The engine's own rows for one tenant, carried with a docker move (sticks-org export/import; Paramount thread).
 // The upstream rows move through org-move.ts by foreign key; the engine's sticks_* tables have no foreign keys, so
 // each is picked here by the tenant's organization: its sticks_tenants row, its Sticks' Pulsar tokens, what
-// their owner lets them open, which mailboxes they may check, whose yes their offered routines run on, which regular work the engine gave them once, which chiefs of staff had Everyday, whether their owner wants the brief this weekend, the weather in it and its town, the checklists of its bids and what its owner said for their forms, which emails they wait for, their code jobs, which run a run came from, keep-going switches and credit pauses (by bot), the good jobs and v2 looks of its Sticks, its record cards (by thread), its guest marks (by user), which names a deleted account had, whether its other people are asked how a Stick did, and what it was told of its rooms.
+// their owner lets them open, which mailboxes they may check, whose yes their offered routines run on, which regular work the engine gave them once, which chiefs of staff had Everyday, whether their owner wants the brief this weekend, the weather in it and its town, the checklists of its bids and what its owner said for their forms, which emails they wait for, their code jobs, the stories of its news site, which run a run came from, keep-going switches and credit pauses (by bot), the good jobs and v2 looks of its Sticks, its record cards (by thread), its guest marks (by user), which names a deleted account had, whether its other people are asked how a Stick did, and what it was told of its rooms.
 // Stick Pulsar tokens are sealed with the docker's engine secret, which differs per docker. Export opens them and
 // seals them again with a one-off move key (a file the move runner makes and gives to both sides, then deletes);
 // import opens them with that key and seals them with the target engine secret, so no token needs rotating.
@@ -16,6 +16,7 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 export type EngineRows = Record<string, Array<Record<string, unknown>>>;
 
 const BOTS = `SELECT b.id FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE s."organizationId" = $1`;
+const SPACES = `SELECT id FROM spaces WHERE "organizationId" = $1`;
 const THREADS = `SELECT t.id FROM threads t JOIN spaces s ON s.id = t."spaceId" WHERE s."organizationId" = $1`;
 const USERS = `SELECT "userId" FROM member WHERE "organizationId" = $1`;
 
@@ -26,6 +27,8 @@ export const PICKS: Array<{ table: string; keys: string[]; where: string }> = [
   { table: "sticks_pulsar_tokens", keys: ["stick_id"], where: `stick_id IN (${BOTS})` },
   { table: "sticks_connect_card", keys: ["id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_code_jobs", keys: ["id"], where: `bot_id IN (${BOTS})` },
+  { table: "sticks_story_sites", keys: ["space_id", "repo"], where: `space_id IN (${SPACES})` },
+  { table: "sticks_stories", keys: ["id"], where: `space_id IN (${SPACES})` },
   { table: "sticks_record_access", keys: ["bot_id"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_mailbox_check", keys: ["bot_id", "user_id", "app"], where: `bot_id IN (${BOTS})` },
   { table: "sticks_offered_routines", keys: ["routine_id"], where: `bot_id IN (${BOTS})` },
