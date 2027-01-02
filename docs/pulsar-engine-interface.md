@@ -251,6 +251,20 @@ Pulsar reads what came in with the engine secret, for the platform's owner alone
 business; `POST /internal/job-feedback/open {id, by}` gives one chat and writes down who opened it. After 30 days a chat is
 erased and only the count stays. Older sides: an engine without these answers 404, and card, switch and row stay away.
 
+**Instant support** (agent queue item 1340; `stick-help.ts`, its words in `stick-help-words.ts`): a person who sent a chat can
+have it read by our support, one question to a model with no tools and no memory. What it says goes to that one Stick in the
+same chat, as advice and never as a yes, and the Stick does the job over. `/ask` adds `help: {most}`, the most credits support
+itself can use, and only then may an app offer it. `POST /internal/job-feedback/help {id, line?}` starts it and answers at once;
+`GET /internal/job-feedback/help?id=` says how it stands: `{state, told, credits}`, `state` one of `working`, `told`,
+`no_credits` (nothing was asked, the chat was sent all the same) and `failed` (may be tried again; an answer that held no
+advice is still paid for). Only the person who sent the chat may ask. It is paid like a run from the business's credits, with a
+run id `support-<id>~<time>` of its own (`charged-ask.ts`); what the Stick then does is an ordinary run.
+
+A chat that is sent says which skills the Stick went by (patch 0172): `engine/<name>` for ours, `business/<name>` for one of the
+business's own, of which only the name goes along. The board adds `skills: [{skill, chats, helps, kind, businesses, look}]`
+(`look` from three businesses on), `helps: {count, told, credits}`, and on each row `skills`, `model` and `help`. When a chat is
+erased, what was told and the names of the business's own skills go with it. `STICKS_INSTANT_SUPPORT=off` takes it all away.
+
 ## 5e. Pulsar wakes a Stick (agent queue item 492; built)
 
 Pulsar sees that a customer needs one letter (a booking they missed, an invoice still unpaid after its last reminder) and
