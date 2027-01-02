@@ -35,6 +35,7 @@ import { BRIEF_WEATHER_TABLE_SQL, WEATHER_TOWN_TABLE_SQL } from "./brief-weather
 import { BID_FACTS_TABLE_SQL, TENDER_PACKS_TABLE_SQL } from "./tender-pack-table.js";
 import { WEEKEND_BRIEF_TABLE_SQL } from "./weekend-brief-tables.js";
 import { CODE_JOBS_TABLE_SQL } from "./code-jobs-tables.js";
+import { BUSINESS_TEMPLATE_TABLE_SQL } from "./business-template-tables.js";
 import { STORIES_TABLE_SQL, STORY_SITES_TABLE_SQL } from "./stories-tables.js";
 import { CONNECT_CARD_TABLE_SQL } from "./connect-card-tables.js";
 import { RUN_FROM_TABLE_SQL } from "./run-from.js";
@@ -50,6 +51,7 @@ import { GUEST_TABLE_SQL } from "./pulsar-session.js";
 const ENGINE_TABLES: Record<string, string> = {
   sticks_connect_card: CONNECT_CARD_TABLE_SQL,
   sticks_code_jobs: CODE_JOBS_TABLE_SQL,
+  sticks_business_template: BUSINESS_TEMPLATE_TABLE_SQL,
   sticks_story_sites: STORY_SITES_TABLE_SQL,
   sticks_stories: STORIES_TABLE_SQL,
   sticks_tenants: TENANTS_TABLE_SQL,
