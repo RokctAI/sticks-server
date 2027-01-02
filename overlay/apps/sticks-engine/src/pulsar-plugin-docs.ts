@@ -24,6 +24,24 @@ export const PULSAR_AREAS: Readonly<Record<string, { title: string; doctypes: re
 /** Record types a Stick reads and never writes, whatever the owner opened for it. Pulsar holds the same (core stick_access.py LOOK_ONLY). */
 export const LOOK_ONLY: ReadonlySet<string> = new Set([...PULSAR_AREAS.lms!.doctypes, ...PULSAR_AREAS.lending!.doctypes]);
 
+/** The one way to add a product or to change its price or name (save-products.ts): the person's yes on a card, each time. */
+export const SAVE_PRODUCTS_TOOL = "save_products";
+const PRODUCT = "Item";
+/** What of a product's record is its name or its price. */
+const PRODUCT_WORDS: readonly string[] = ["item_code", "item_name", "standard_rate"];
+
+/**
+ * Why a write through the general tools for records is turned back: it makes a product, or changes one's name or price.
+ * `tool` is the tool or the plugin operation (pulsar_create, stock_create, create). Undefined: it is something else.
+ */
+export function productByRecord(tool: string, args: Record<string, unknown>): string | undefined {
+  const verb = /(?:^|_)(create|update)$/.exec(tool)?.[1];
+  if (!verb || args.doctype !== PRODUCT) return undefined;
+  const fields = args.fields && typeof args.fields === "object" ? Object.keys(args.fields) : [];
+  if (verb === "update" && !fields.some((f) => PRODUCT_WORDS.includes(f))) return undefined;
+  return `Nothing was saved. Products are added with ${SAVE_PRODUCTS_TOOL}, and their names and prices are changed with it: the person sees them on a card and says yes.`;
+}
+
 /** Areas the plan's list of plugins doesn't name: Pulsar itself opens them only to a business that has that SDK (sdk_access.py). */
 export const PULSAR_GATED_AREAS: ReadonlySet<string> = new Set(["lms", "lending"]);
 
@@ -166,6 +184,8 @@ export function pulsarRequest(area: string, op: string, q: URLSearchParams, body
   const doctype = String((op === "find" || op === "get" ? q.get("doctype") : body.doctype) ?? "");
   if (!a.doctypes.includes(doctype)) throw new PulsarProxyError(`${doctype || "that record type"} is not in ${a.title}`, 403);
   if (LOOK_ONLY.has(doctype) && op !== "find" && op !== "get") throw new PulsarProxyError(`A Stick may read a ${doctype} but never change one. Nothing was changed.`, 403);
+  const product = productByRecord(op, body);
+  if (product) throw new PulsarProxyError(product, 403);
   const dt = encodeURIComponent(doctype);
   const name = String((op === "get" ? q.get("name") : body.name) ?? "");
   if ((op === "get" || op === "update" || op === "submit") && !name) throw new PulsarProxyError("name is required", 400);

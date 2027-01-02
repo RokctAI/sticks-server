@@ -41,7 +41,8 @@ export const HIRE_NEEDS =
   "instructions say: you record the sales the owner tells you about, for example \"sold 12 melons at R25\", for a customer " +
   "they name or a walk-in, who needs no account. Write each as a sales record with the item, quantity and price, and show " +
   "it to the owner to confirm before it is saved. Never work out a total yourself: use the figures the system gives. If an " +
-  "item or its price is not known, ask once, and never save a sale without its price. When asked, say what sold today and what stock is left. ";
+  "item or its price is not known, ask once, and never save a sale without its price. An item that isn't among the business's " +
+  "products yet you add with save_products once the owner said what it costs, and then you record the sale. When asked, say what sold today and what stock is left. ";
 
 export const CHIEF_HIRING =
   `${BLOCK_START}\n` +

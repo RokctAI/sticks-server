@@ -40,6 +40,7 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   archive_project: ONE_WRITE,
   delete_project: FOR_GOOD,
   send_paper: FOR_GOOD,
+  save_products: ONE_WRITE,
   email_search: { perCall: 20, readOnly: true },
   email_read: { perCall: 1, readOnly: true },
   email_open_file: { perCall: 1, readOnly: true },

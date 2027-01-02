@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk, project-clearing, send-paper, places) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk, project-clearing, send-paper, save-products, places) are the engine's own and always on.
 // - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
 //   Stick may do what.
 // - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
@@ -33,6 +33,7 @@ import { OWNER_TIME_PLUGIN, OWNER_TIME_TOOL, ownerTimePluginDocument } from "./o
 import { areaPluginDocument, DOCUMENTS_AREA, pluginName, PULSAR_AREAS } from "./pulsar-plugin-docs.js";
 import { ARCHIVE_PROJECT_TOOL, DELETE_PROJECT_TOOL, PROJECT_CLEARING_PLUGIN, projectClearingPluginDocument } from "./project-clearing.js";
 import { recordConfirmPluginDocument } from "./record-requests.js";
+import { SAVE_PRODUCTS_PLUGIN, SAVE_PRODUCTS_TOOL, saveProductsPluginDocument } from "./save-products.js";
 import { SEND_PAPER_PLUGIN, SEND_PAPER_TOOL, sendPaperPluginDocument } from "./send-paper.js";
 import { tendersPluginDocument, TENDERS_PLUGIN_NAME } from "./tenders-plugin.js";
 import { FIND_PLACES_TOOL, PLACES_PLUGIN, placesPluginDocument } from "./places.js";
@@ -63,9 +64,10 @@ const LOCAL = "https://engine.local";
 // chief-talk: the senior chief of staff and the chiefs of the same owner's businesses (chief-talk.ts).
 // project-clearing: projects are archived or deleted on a person's word, a delete after their yes on a card (project-clearing.ts).
 // send-paper: a quote or an invoice goes to its customer as its PDF, after the person's yes on a card (send-paper.ts).
+// save-products: products are added, or get a new price or name, after the person's yes on a card (save-products.ts).
 // owner-time: the chief of staff looks up when the owner who asks is free (owner-time.ts).
 // places: businesses and places by location, from Google Maps through Pulsar (places.ts); offered only where Pulsar has the key.
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN, SEND_PAPER_PLUGIN, PLACES_PLUGIN] as const;
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN, SEND_PAPER_PLUGIN, SAVE_PRODUCTS_PLUGIN, PLACES_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -91,6 +93,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(CHIEF_TALK_PLUGIN, chiefTalkPluginDocument, [ASK_CHIEF_TOOL, ANSWER_SENIOR_TOOL, ANSWER_CHIEF_TOOL]),
   ...fixed(PROJECT_CLEARING_PLUGIN, projectClearingPluginDocument, [ARCHIVE_PROJECT_TOOL, DELETE_PROJECT_TOOL]),
   ...fixed(SEND_PAPER_PLUGIN, sendPaperPluginDocument, [SEND_PAPER_TOOL]),
+  ...fixed(SAVE_PRODUCTS_PLUGIN, saveProductsPluginDocument, [SAVE_PRODUCTS_TOOL]),
   ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
   ...fixed(DRAFTS_PLUGIN, draftsPluginDocument, ["hand_in_draft"]),
