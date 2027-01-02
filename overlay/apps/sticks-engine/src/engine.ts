@@ -84,7 +84,7 @@ import {
 import { incoming as gmailIncoming } from "./plugins/gmail.js";
 import { AssignError, clearAssignment, clearAssignmentsOf, listAssignments, saveAssignment } from "./assigned-people.js";
 import { eraseDueTenants, keepDays, LEAVING_TABLE_SQL, type LeaveHooks, LeaveRefused, LeaveUnknownSite, tenantLeaves } from "./tenant-leave.js";
-import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
+import { holdsOrgAdminRole, mayActForStick, pulsarNameOf, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount, leaveEngine, leaverId } from "./account-delete.js";
 import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, ownsPlatform, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
@@ -96,8 +96,9 @@ import { callHub, mayUseOnboardingToken, OnboardingError, onboardingEnabled, onb
 import { sqlDraftRepository } from "./plugin-draft-store.js";
 import { seedBuiltinPlugin } from "./plugin-seed.js";
 import { BUILTIN_PLUGIN } from "./builtin-plugins.js";
-import { type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, NothingInstalled, outsideJob, runGithubTool, saveInstallation, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
+import { foundInstallations, type GithubDeps, GithubError, githubStatus, installationsForStick, installLink, InstallationTokens, keepInstallations, type LinkFor, NothingInstalled, outsideJob, runGithubTool, verifyState, type Fetch as GithubFetch, type GithubAppConfig } from "./github-app.js";
 import { lentGithub, platformIsAbove, type Lent as LentGithub } from "./github-lent.js";
+import { askPage, connectedPage, notNowPage, PAGE_HEADERS, readOffer, signOffer, stoppedPage } from "./github-connect-page.js";
 import { connectLink, disconnectOwner, ownRepos, githubOwners, ownersLink } from "./github-owners.js";
 import { ALL_STICK_TOOL_NAMES, approvedPlugins, CODE_JOB_TOOL_NAMES, hiddenStickTools, PLAN_PLUGINS, StickToolError, stickToolRequest, toolsOf } from "./stick-tools.js";
 import { type AttachedFile, helperFromEnv, openAttachedFile } from "./open-file.js";
@@ -4966,7 +4967,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   });
   // GitHub through the Sticks GitHub App (github-app.ts, Ray 2026-12-06). The App's secrets are optional: without them
   // the GitHub tools say GitHub is not set up. A company's owner or admin gets an install link; GitHub sends them back to
-  // /internal/github/setup with a state this engine signed for their organization.
+  // /internal/github/setup with a state this engine signed for their organization, and a page there asks before it saves.
   const githubConfig = ((): GithubAppConfig | undefined => {
     try {
       return {
@@ -5123,17 +5124,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const look = once(() => (drainFlag.draining ? Promise.resolve() : team.pass()).catch((error) => logger.error("the dev team's look failed", error)));
     setInterval(() => void look(), CLAUDE_TEAM_EVERY_MS).unref();
   }
-  const orgAdminOf = async (headers: Headers): Promise<string | undefined> => {
+  const linkMakerOf = async (headers: Headers): Promise<LinkFor | undefined> => {
     const raw = sessionTokenFrom(headers);
     if (!raw) return undefined;
     const rows = (await sql(
       // The session's own active organization, never "any organization this user is an admin of".
-      `SELECT m."organizationId" AS org FROM session se JOIN member m ON m."userId" = se."userId" AND m."organizationId" = se."activeOrganizationId"
+      `SELECT m."organizationId" AS org, se."userId" AS by FROM session se JOIN member m ON m."userId" = se."userId" AND m."organizationId" = se."activeOrganizationId"
        WHERE se.token = $1 AND se."expiresAt" > $2 AND m.role IN ('owner', 'admin')`,
       [raw, new Date()],
-    )) as { org: string }[];
-    return rows[0]?.org;
+    )) as LinkFor[];
+    return rows[0];
   };
+  const orgAdminOf = async (headers: Headers) => (await linkMakerOf(headers))?.org;
   // A short pass to read Supacharge's lessons, for this server's own Pulsar only (lessons-pass.ts, Ray 2026-12-27).
   const lessonsPass = new LessonsPass(githubConfig, sql, githubFetch);
   handles.app.post("/internal/lessons/pass", async (c) => {
@@ -5166,9 +5168,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   handles.app.get("/internal/github/install-link", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!githubConfig || !secret) return c.json({ error: "GitHub is not set up on this server" }, 503);
-    const org = await orgAdminOf(c.req.raw.headers);
-    if (!org) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
-    return c.json({ url: await connectLink(sql, githubConfig, org, secret), owners: ownersLink(githubConfig, org, secret) });
+    const link = await linkMakerOf(c.req.raw.headers);
+    if (!link) return c.json({ error: "only the company's owner or an admin can connect GitHub" }, 401);
+    return c.json({ url: await connectLink(sql, githubConfig, link, secret), owners: ownersLink(githubConfig, link, secret) });
   });
   // The business's own repositories, for the owner who picks which of them another of their businesses may use.
   handles.app.get("/internal/github/repos", async (c) => {
@@ -5195,19 +5197,39 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       throw error;
     }
   });
+  // Back from GitHub. Nothing is saved on the way in: the page names the business the link belongs to, and its Connect
+  // saves (github-connect-page.ts). Owners that this business has already are only brought up to date.
+  const businessOf = async (org: string, secret: string) =>
+    (await companyName(sql, org, secret)) || (((await sql(`SELECT name FROM organization WHERE id = $1`, [org])) as Array<{ name: string }>)[0]?.name ?? "");
+  const linkOver = "This link is too old. Press Connect again in Sticks.";
   handles.app.get("/internal/github/setup", async (c) => {
     const secret = engineSecretFrom(dir);
-    if (!githubConfig || !secret) return c.text("GitHub is not set up on this server.", 503);
-    const org = verifyState(c.req.query("state") ?? "", secret);
-    if (!org) return c.text("This link has expired. Open Connect GitHub again from Sticks.", 400);
+    if (!githubConfig || !secret) return c.body(stoppedPage("GitHub is not set up on this server."), 503, PAGE_HEADERS);
+    const link = verifyState(c.req.query("state") ?? "", secret);
+    if (!link) return c.body(stoppedPage(linkOver), 400, PAGE_HEADERS);
     try {
-      const accounts = (
-        await saveInstallation(sql, githubFetch, githubConfig, org, c.req.query("installation_id") ?? "", c.req.query("code") ?? "", c.req.query("setup_action") ?? "")
-      ).filter(Boolean);
-      return c.text(`GitHub is connected${accounts.length ? ` for ${accounts.join(", ")}` : ""}. Your Sticks can now use the repos you picked. You can close this page.`);
+      const { held, fresh } = await foundInstallations(sql, githubFetch, githubConfig, link.org, c.req.query("installation_id") ?? "", c.req.query("code") ?? "", c.req.query("setup_action") ?? "");
+      if (held.length) await keepInstallations(sql, link.org, held);
+      const business = await businessOf(link.org, secret);
+      if (!fresh.length) return c.body(connectedPage(business, held.map((i) => i.account)), 200, PAGE_HEADERS);
+      return c.body(askPage(business, pulsarNameOf(link.by), fresh, signOffer(link.org, fresh, secret)), 200, PAGE_HEADERS);
     } catch (error) {
-      if (error instanceof NothingInstalled) return c.redirect(installLink(githubConfig, org, secret), 302);
-      if (error instanceof GithubError) return c.text(error.message, error.status as 400);
+      if (error instanceof NothingInstalled) return c.redirect(installLink(githubConfig, link, secret), 302);
+      if (error instanceof GithubError) return c.body(stoppedPage(error.message), error.status, PAGE_HEADERS);
+      throw error;
+    }
+  });
+  handles.app.post("/internal/github/setup", async (c) => {
+    const secret = engineSecretFrom(dir);
+    if (!githubConfig || !secret) return c.body(stoppedPage("GitHub is not set up on this server."), 503, PAGE_HEADERS);
+    const form = new URLSearchParams(await c.req.text());
+    if (form.get("answer") !== "connect") return c.body(notNowPage(), 200, PAGE_HEADERS);
+    const offer = readOffer(form.get("offer") ?? "", secret);
+    if (!offer) return c.body(stoppedPage(linkOver), 400, PAGE_HEADERS);
+    try {
+      return c.body(connectedPage(await businessOf(offer.org, secret), await keepInstallations(sql, offer.org, offer.list)), 200, PAGE_HEADERS);
+    } catch (error) {
+      if (error instanceof GithubError) return c.body(stoppedPage(error.message), error.status, PAGE_HEADERS);
       throw error;
     }
   });

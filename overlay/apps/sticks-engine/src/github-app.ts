@@ -5,11 +5,12 @@
 //
 // Secrets (engine secrets folder): github_app_id, github_app_private_key (the App's .pem), github_app_slug (the
 // App's URL name, for the install link). Without them the GitHub tools say GitHub is not set up.
-// Which company has which installation: sticks_github_installs (org_id -> installation_id), saved when GitHub sends
-// the admin back to the App's Setup URL (/internal/github/setup) with a state this engine signed for that
-// organization and an OAuth code (the App requests user authorization during installation). The installation id in
+// Which company has which installation: sticks_github_installs (org_id -> installation_id). GitHub sends the person
+// back to the App's Setup URL (/internal/github/setup) with a state this engine signed for that organization and an
+// OAuth code (the App requests user authorization during installation). Nothing is saved yet: a page names the business
+// and asks, and only its Connect saves (github-connect-page.ts). The installation id in
 // the URL is never trusted alone: ids are sequential, so the engine exchanges the code for the installing user's
-// token and saves the id only if it is in that user's own GET /user/installations list, that user manages it
+// token and offers the id only if it is in that user's own GET /user/installations list, that user manages it
 // (managesInstallation: the list also holds accounts where they may only read one repo), and no other company already
 // has it. Secrets also needed: github_app_client_id, github_app_client_secret.
 import { createHmac, createSign, timingSafeEqual } from "node:crypto";
@@ -78,24 +79,33 @@ function ghHeaders(): Record<string, string> {
 
 // ---- install link and setup ------------------------------------------------------------------------------------
 
-/** A state that ties an install to one organization for an hour: org.expiry.hmac. */
-export function signState(org: string, secret: string, now = Date.now()): string {
-  const payload = `${b64url(org)}.${Math.floor(now / 1000) + 3600}`;
+/** Who a link was made for: the organization, and the person in it who asked for the link. */
+export type LinkFor = { org: string; by: string };
+
+/** A state that ties an install to one organization, and says who made the link, for an hour: org.by.expiry.hmac. */
+export function signState(link: LinkFor, secret: string, now = Date.now()): string {
+  const payload = `${b64url(link.org)}.${b64url(link.by)}.${Math.floor(now / 1000) + 3600}`;
   return `${payload}.${createHmac("sha256", secret).update(payload).digest("base64url")}`;
 }
 
-export function verifyState(state: string, secret: string, now = Date.now()): string | undefined {
-  const [org, exp, mac] = state.split(".");
-  if (!org || !exp || !mac) return undefined;
-  const want = createHmac("sha256", secret).update(`${org}.${exp}`).digest();
-  const got = Buffer.from(mac, "base64url");
-  if (got.length !== want.length || !timingSafeEqual(got, want)) return undefined;
+export function verifyState(state: string, secret: string, now = Date.now()): LinkFor | undefined {
+  const parts = state.split(".");
+  const [org, by, exp, mac] = parts;
+  if (parts.length !== 4 || !org || !by || !exp || !mac) return undefined;
+  if (!sameMac(mac, createHmac("sha256", secret).update(`${org}.${by}.${exp}`).digest())) return undefined;
   if (Number(exp) * 1000 < now) return undefined;
-  return Buffer.from(org, "base64url").toString("utf8");
+  const read = (part: string) => Buffer.from(part, "base64url").toString("utf8");
+  return { org: read(org), by: read(by) };
 }
 
-export function installLink(config: GithubAppConfig, org: string, secret: string): string {
-  return `https://github.com/apps/${encodeURIComponent(config.slug)}/installations/new?state=${encodeURIComponent(signState(org, secret))}`;
+/** Whether `mac` (base64url) is `want`, in the same time whatever it holds. */
+export function sameMac(mac: string, want: Buffer): boolean {
+  const got = Buffer.from(mac, "base64url");
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+
+export function installLink(config: GithubAppConfig, link: LinkFor, secret: string): string {
+  return `https://github.com/apps/${encodeURIComponent(config.slug)}/installations/new?state=${encodeURIComponent(signState(link, secret))}`;
 }
 
 /** Exchanges the OAuth code GitHub sent with the installer for that user's token (GitHub's web flow). */
@@ -167,14 +177,19 @@ export function resetInstallsTableCheck(): void {
   installsTableReady = false;
 }
 
+/** One GitHub account (a person's or an organization's) that has the App. */
+export type Installation = { id: string; account: string };
+
 /**
- * Saves what GitHub sent back. One company can hold several GitHub accounts (Ray 2026-12-14: he connected RokctAI,
- * then sticksplatform, and only the second showed). The installing user's own installations of this App are read with
- * their token, so an id is never trusted alone; the one in the URL (if any) and every other installation they manage
- * (managesInstallation) that no other company holds are saved. GitHub sends no installation id when the App was already on the account,
- * or when the install waits for an org owner's approval: the first case is caught by this sweep, the second is said.
+ * What GitHub sent back, looked through; nothing is saved here. One company can hold several GitHub accounts (Ray
+ * 2026-12-14: he connected RokctAI, then sticksplatform, and only the second showed). The installing user's own
+ * installations of this App are read with their token, so an id is never trusted alone; the one in the URL (if any) and
+ * every other installation they manage (managesInstallation) that no other company holds come back: `held` are the ones
+ * this company has already, `fresh` the ones it would get. GitHub sends no installation id when the App was already on
+ * the account, or when the install waits for an org owner's approval: the first case is caught by this sweep, the
+ * second is said.
  */
-export async function saveInstallation(
+export async function foundInstallations(
   query: SqlQuery,
   fetcher: Fetch,
   config: GithubAppConfig,
@@ -182,7 +197,7 @@ export async function saveInstallation(
   installationId: string,
   code: string,
   setupAction = "",
-): Promise<string[]> {
+): Promise<{ held: Installation[]; fresh: Installation[] }> {
   if (installationId && !/^\d{1,20}$/.test(installationId)) throw new GithubError("bad installation_id", 400);
   const userToken = await userTokenFromCode(fetcher, config, code);
   const asUser = { headers: { ...ghHeaders(), authorization: `Bearer ${userToken}` } };
@@ -202,7 +217,8 @@ export async function saveInstallation(
   if (typeof me !== "number") throw new GithubError("GitHub would not say who you are. Open Connect GitHub again.", 502);
   const tokens = new InstallationTokens(config, fetcher);
   await ensureInstallsTable(query);
-  const saved: string[] = [];
+  const held: Installation[] = [];
+  const fresh: Installation[] = [];
   let notTheirs = false;
   for (const i of mine) {
     const id = String(i.id);
@@ -217,15 +233,9 @@ export async function saveInstallation(
       notTheirs = true;
       continue;
     }
-    const account = i.account?.login ?? null;
-    await query(
-      `INSERT INTO sticks_github_installs (org_id, installation_id, account, updated_at) VALUES ($1, $2, $3, now())
-       ON CONFLICT (org_id, installation_id) DO UPDATE SET account = EXCLUDED.account, updated_at = now()`,
-      [org, id, account],
-    );
-    saved.push(account ?? "");
+    (holders.length ? held : fresh).push({ id, account: i.account?.login ?? "" });
   }
-  if (!saved.length) {
+  if (!held.length && !fresh.length) {
     // From GitHub's plain sign-in, with no owner that has Sticks: next is the page where Sticks is put on one.
     if (!installationId && !setupAction) throw new NothingInstalled(notTheirs ? NOT_YOURS : "Sticks is not on any GitHub account of yours yet.", 400);
     throw new GithubError(
@@ -237,7 +247,27 @@ export async function saveInstallation(
       400,
     );
   }
-  return saved;
+  return { held, fresh };
+}
+
+/**
+ * Gives these installations to a company, after its person pressed Connect, and answers with the accounts it holds of
+ * them now. One that another company got in the meantime stays there.
+ */
+export async function keepInstallations(query: SqlQuery, org: string, list: Installation[]): Promise<string[]> {
+  await ensureInstallsTable(query);
+  const kept: string[] = [];
+  for (const { id, account } of list) {
+    const rows = (await query(
+      `INSERT INTO sticks_github_installs (org_id, installation_id, account, updated_at)
+       SELECT $1, $2::bigint, nullif($3, ''), now() WHERE NOT EXISTS (SELECT 1 FROM sticks_github_installs WHERE installation_id = $2::bigint AND org_id <> $1)
+       ON CONFLICT (org_id, installation_id) DO UPDATE SET account = EXCLUDED.account, updated_at = now() RETURNING installation_id`,
+      [org, id, account],
+    )) as unknown[];
+    if (rows.length) kept.push(account);
+  }
+  if (!kept.length) throw new GithubError("That GitHub account is already connected to another business. Nothing was saved.", 403);
+  return kept;
 }
 
 /** For the app's GitHub row: is the App on this server, and which GitHub accounts this company connected. */
