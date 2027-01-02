@@ -5,7 +5,7 @@
 // writes company-templates.generated.ts.
 import { MAX_INSTRUCTIONS } from "./first-boot.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { COMPANY_TEMPLATES, type CompanyTemplate } from "./company-templates.generated.js";
+import { COMPANY_TEMPLATES, type CompanyTemplate, type ReadyTemplate } from "./company-templates.generated.js";
 
 export const COMPANY_START = "<!-- sticks-company:start -->";
 export const COMPANY_END = "<!-- sticks-company:end -->";
@@ -15,6 +15,52 @@ export function findCompanyTemplate(id: string): CompanyTemplate | undefined {
 }
 
 /** The list a picker or the chief of staff shows the owner: id, name and one-line summary, no team detail. */
+/** The templates that somebody can start a business from: their team comes at once (business-template.ts). */
+export type StartTemplate = CompanyTemplate & { ready: ReadyTemplate };
+export const startTemplates = (): StartTemplate[] => COMPANY_TEMPLATES.filter((t): t is StartTemplate => t.ready !== undefined);
+export const findStartTemplate = (id: string): StartTemplate | undefined => startTemplates().find((t) => t.id === id);
+
+const list = (items: readonly string[]) => items.map((i) => `- ${i}`);
+
+/** What the chief of staff of a business that was started from a template always keeps in mind. The rest is in its plan. */
+export function startBlock(t: StartTemplate): string {
+  const here = t.team.slice(1).filter((r) => r.starts);
+  const later = t.team.slice(1).filter((r) => !r.starts);
+  return [
+    COMPANY_START,
+    `This business was started from a template that its owner chose: ${t.name}. ${t.summary}`,
+    `You run it: you are the one who ${t.team[0]!.duties}. The whole plan is ${COMPANY_PLAN_PATH} in your memory; read it before you plan work or hire.`,
+    `Your team is here already: ${here.map((r) => r.title).join(", ")}. These join later, one at a time, when there is real work for them and the owner said yes: ${later.map((r) => r.title).join(", ")}. HR hires them; make the HR Stick first if there is none. Every Stick shares the plan's credits.`,
+    `First questions stand in that plan. Ask the owner those before any other question about the business, one in each message, and keep the answers in your memory. The first one is: ${t.ready.questions[0]} What they answer here is never asked again in other words.`,
+    "Always ask the owner first about:",
+    ...list(t.ready.askFirst),
+    "- what stands in the plan under The owner keeps",
+    "Never:",
+    ...list(t.ready.never),
+    COMPANY_END,
+  ].join("\n");
+}
+
+/** The whole plan of such a template, for the chief's memory. */
+export function startPlanDocument(t: StartTemplate): string {
+  return [
+    `# ${t.name}`,
+    t.summary,
+    "## First questions",
+    ...list(t.ready.questions),
+    "## The team",
+    ...t.team.map((r) => `- ${r.title} (Pulsar role: ${r.role}), reports to the ${r.reportsTo}: ${r.duties}.${r.starts || r === t.team[0] ? " Starts on the first day." : " Joins when there is work for it."}`),
+    "## Regular work",
+    ...list(t.routines),
+    "## The first 30 days",
+    ...list(t.ready.days),
+    "## Apps to suggest the owner connects",
+    `${t.plugins.join(", ")}.`,
+    "## The owner keeps",
+    `${t.ownerKeeps}.`,
+  ].join("\n");
+}
+
 export function companyTemplateList(): Array<{ id: string; name: string; summary: string; roles: number }> {
   return COMPANY_TEMPLATES.map((t) => ({ id: t.id, name: t.name, summary: t.summary, roles: t.team.length }));
 }
@@ -61,6 +107,9 @@ export async function applyCompanyTemplate(query: SqlQuery, chiefOfStaffId: stri
   return done.length ? "applied" : "edited_meanwhile";
 }
 
+/** The plan that the owner chose, in the chief of staff's memory: written by the chief, or with the team (startPlanDocument). */
+export const COMPANY_PLAN_PATH = "company-plan.md";
+
 /** Memory file with every template's full plan, written into the chief of staff's own memory at finish. */
 export const COMPANY_TEMPLATES_PATH = "company-templates.md";
 
@@ -79,7 +128,7 @@ export function companyOfferText(): string {
     `Company templates: if this is a business (not a personal "My life" account) and the owner has no team yet, offer ` +
     `once, in one short message, a ready-made team for their kind of business: ${names}. Full plans are in ` +
     `${COMPANY_TEMPLATES_PATH} in your memory. Never pick one for them. When the owner chooses one, save the chosen ` +
-    `plan to company-plan.md in your memory and follow it as your hiring plan: HR first, then one role at a time when ` +
+    `plan to ${COMPANY_PLAN_PATH} in your memory and follow it as your hiring plan: HR first, then one role at a time when ` +
     `there is real work for it. They can say no, or change it later.`
   );
 }

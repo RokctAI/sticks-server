@@ -1,0 +1,79 @@
+:root {
+  --paper: #fbfaf7;
+  --ink: #1b1a17;
+  --soft: #5d5a52;
+  --line: #dcd8cd;
+  --accent: var(--chosen);
+  --heading: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #171613;
+    --ink: #f0ede4;
+    --soft: #b0aba0;
+    --line: #38352e;
+    --accent: color-mix(in oklab, var(--chosen) 40%, white);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 72rem; padding: 0 1.25rem; background: var(--paper); color: var(--ink); font: 1.0625rem/1.65 var(--body); overflow-wrap: break-word; }
+a { color: inherit; text-decoration-color: var(--accent); text-underline-offset: 0.18em; }
+a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+h1, h2, h3, .name { font-family: var(--heading); font-weight: 700; line-height: 1.15; letter-spacing: -0.01em; margin: 0; text-wrap: balance; }
+img { display: block; width: 100%; height: auto; }
+.skip, .unseen { position: absolute; left: -999rem; }
+.skip:focus { left: 1rem; top: 1rem; padding: 0.5rem 1rem; background: var(--paper); }
+
+header { padding: 2.25rem 0 0; border-bottom: 3px solid var(--ink); text-align: center; }
+.name { font-size: clamp(2.25rem, 8vw, 4.25rem); }
+.name a, .card h2 a, .card h3 a { text-decoration: none; }
+.card h2 a:hover, .card h3 a:hover { text-decoration: underline; text-decoration-color: var(--accent); }
+.tagline { margin: 0.5rem 0 1.5rem; color: var(--soft); }
+nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 1.5rem; }
+nav a { padding: 0.65rem 0; text-decoration: none; font-weight: 600; font-size: 0.9375rem; }
+nav a:hover { text-decoration: underline; text-decoration-color: var(--accent); }
+header nav { border-top: 1px solid var(--line); }
+
+main { padding: 2rem 0 3rem; }
+.label { margin: 0 0 0.4rem; font-size: 0.875rem; font-weight: 700; color: var(--accent); }
+.label a { text-decoration: none; }
+.label.paid { display: inline-block; padding: 0.1rem 0.5rem; border: 1px solid currentColor; }
+.summary { margin: 0.6rem 0 0; color: var(--soft); }
+.when { margin: 0.6rem 0 0; font-size: 0.875rem; color: var(--soft); }
+.empty { padding: 4rem 0; text-align: center; color: var(--soft); font: 1.5rem var(--heading); }
+.lead { padding-bottom: 2rem; margin-bottom: 2rem; border-bottom: 1px solid var(--line); }
+.lead h2 { font-size: clamp(1.9rem, 5vw, 3.25rem); }
+.lead .summary { font-size: 1.1875rem; max-width: 42rem; }
+.lead img { margin-bottom: 1.25rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 2.25rem 2rem; }
+.grid h3 { font-size: 1.375rem; line-height: 1.25; }
+.grid img { margin-bottom: 0.9rem; aspect-ratio: 3 / 2; object-fit: cover; }
+.topic { font-size: clamp(1.9rem, 5vw, 2.75rem); margin-bottom: 1.75rem; }
+@media (min-width: 52rem) {
+  .lead:has(img) { display: grid; grid-template-columns: 3fr 2fr; gap: 2rem; align-items: center; }
+  .lead img { margin: 0; }
+}
+
+.read { max-width: 42rem; margin: 0 auto; }
+.read h1 { font-size: clamp(2rem, 6vw, 3rem); }
+.read > .summary { font-size: 1.1875rem; }
+.read > .when { padding-bottom: 1.25rem; margin-bottom: 1.5rem; border-bottom: 1px solid var(--line); }
+.read h2 { margin: 2.25rem 0 0.5rem; font-size: 1.5rem; }
+.read h3 { margin: 1.75rem 0 0.4rem; font-size: 1.2rem; }
+.read blockquote { margin: 1.5rem 0; padding-left: 1.25rem; border-left: 3px solid var(--accent); font: 1.25rem/1.5 var(--heading); }
+.read button { padding: 0.65rem 1.1rem; border: 1px solid var(--accent); background: none; color: var(--accent); font: 600 1rem var(--body); cursor: pointer; }
+.read li { margin: 0.3rem 0; }
+figure { margin: 1.5rem 0; }
+figcaption { margin-top: 0.5rem; font-size: 0.875rem; color: var(--soft); }
+.note { padding: 0.85rem 1rem; border: 1px solid var(--line); }
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { padding: 0.55rem 0.75rem 0.55rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.more { margin-top: 3.5rem; padding-top: 1.75rem; border-top: 3px solid var(--ink); }
+.more > h2 { margin-bottom: 1.5rem; font-size: 1.5rem; }
+
+aside { margin-bottom: 2rem; padding: 1.25rem; border: 1px solid var(--line); text-align: center; }
+aside p { margin: 0.4rem 0 0; }
+footer { padding: 1rem 0 2.5rem; border-top: 1px solid var(--line); text-align: center; font-size: 0.9375rem; color: var(--soft); }
+footer p { margin: 0.5rem 0 0; }

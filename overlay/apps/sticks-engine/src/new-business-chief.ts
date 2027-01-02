@@ -8,6 +8,7 @@
 // briefs reach them. Never for an admin or anybody else, never where a Stick stands or ever stood (an archived one counts),
 // and never while the business is in an onboarding chat, whose Stick becomes the chief. It says hello and asks about the
 // business by itself (first-hello.ts), and saves the answers on the owner's word (plan-answers.ts).
+import { setUpTemplate } from "./business-template.js";
 import { COMPANY_TEMPLATES_PATH } from "./company-templates.js";
 import { fillDefaultCompanyHours } from "./duty.js";
 import { SETUP_GUIDE } from "./first-hello.js";
@@ -43,7 +44,8 @@ export function newBusinessChiefId(spaceId: string): string {
 
 /**
  * The Sticks a new business starts with: its chief of staff, and the team that was planned for it
- * (preset-team-list.ts), under that chief. A chief that came from the onboarding chat gets none.
+ * (preset-team-list.ts) or that comes with the template somebody picked before the sign-up (business-template.ts), under that
+ * chief. A chief that came from the onboarding chat gets none.
  */
 export async function ensureNewBusinessTeam(
   query: SqlQuery,
@@ -52,9 +54,10 @@ export async function ensureNewBusinessTeam(
   now: Date = new Date(),
 ): Promise<void> {
   await ensureNewBusinessChief(query, business, ownerUserId, now);
-  if (!presetTeam(business.tenant)) return;
   const chief = (await query(`SELECT id, "userId" FROM bots WHERE id = $1 AND "archivedAt" IS NULL`, [newBusinessChiefId(business.spaceId)])) as Array<{ id: string; userId: string }>;
-  if (chief[0]) await ensurePresetTeam(query, business, chief[0], now);
+  if (!chief[0]) return;
+  if (presetTeam(business.tenant)) await ensurePresetTeam(query, business, chief[0], now);
+  else await setUpTemplate(query, business.spaceId, chief[0], now);
 }
 
 /** Makes the business's chief of staff when it has none coming; answers its id, or undefined when nothing was made. */

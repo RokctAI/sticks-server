@@ -16,6 +16,7 @@ import { createHmac, createSign, timingSafeEqual } from "node:crypto";
 
 import type { Lent } from "./github-lent.js";
 import { type AttachedFile, isDocument, isPicture, OPEN_FILE_BYTES, type OpenedFile, piece } from "./open-file.js";
+import { addStarterSite } from "./site-starter.js";
 
 export const GITHUB_INSTALLS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_github_installs (
   org_id text PRIMARY KEY,
@@ -271,10 +272,12 @@ export const GITHUB_OPS = [
   // Coding jobs (Ray 2026-12-11): a Stick codes with these tools only; no IDE and no builds on its computer. It
   // branches, writes files, opens a PR, then reads CI (GitHub runs builds and tests) and fixes what fails.
   "get_branch", "create_branch", "list_files", "get_checks",
+  // A whole new website on the job's branch in one go (site-starter.ts).
+  "add_starter_site",
 ] as const;
 export type GithubOp = (typeof GITHUB_OPS)[number];
 
-type Call = { method: "GET" | "POST" | "PUT"; path: string; body?: Record<string, unknown> };
+type Call = { method: "GET" | "POST" | "PUT" | "PATCH"; path: string; body?: Record<string, unknown> };
 
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const NUM = /^\d{1,10}$/;
@@ -315,7 +318,7 @@ const BODY_CHARS = 6_000;
  */
 export type JobPass = { repo: string; change: "look" | "draft"; branch: string | null; pr: number | null; done: boolean; user?: string };
 
-const WRITES: readonly string[] = ["write_file", "create_branch", "create_pull_request", "create_issue", "comment_on_issue", "merge_pull_request"];
+const WRITES: readonly string[] = ["write_file", "add_starter_site", "create_branch", "create_pull_request", "create_issue", "comment_on_issue", "merge_pull_request"];
 /** What a Stick may still do with its own pull request after it handed the job in. */
 const AFTER: readonly string[] = ["get_pull_request", "get_checks", "merge_pull_request"];
 const NO_JOB = "No code job was started here. Call github_start_code_job first: its card asks the person, and you start when they press Start.";
@@ -355,6 +358,9 @@ export function withinJob(op: string, args: Record<string, unknown>, job: JobPas
       // GitHub runs these files by itself, with the business's own keys.
       if (String(args.path ?? "").split("/").find((part) => part && part !== ".")?.toLowerCase() === ".github") throw nothing("A Stick does not change what is under .github, because GitHub runs it by itself. Say in the chat what should change there.");
       return { ...args, branch };
+    case "add_starter_site":
+      if (!branch) throw nothing("Make this job's branch first with github_create_branch.");
+      return args;
     case "create_pull_request":
       if (!branch) throw nothing("Make this job's branch first with github_create_branch.");
       if (job.pr) throw nothing(`This job already has its pull request, number ${job.pr}. What you write on ${branch} goes into it.`);
@@ -553,7 +559,8 @@ const notFound = (op: string, args: Record<string, unknown>): string => {
 export async function runGithubTool(deps: GithubDeps, stickId: string, op: string, asked: Record<string, unknown>, job?: JobPass, userId?: string): Promise<unknown> {
   if (!deps.tokens) throw new GithubError("GitHub is not set up on this server (the Sticks GitHub App's secrets are missing). Nothing was done.", 503);
   const args = withinJob(op, asked, job);
-  const call = githubCall(op, args);
+  const starter = op === "add_starter_site";
+  const call = githubCall(starter ? "get_repo" : op, args);
   const installations = await installationsForStick(deps.query, stickId);
   const lent = userId && deps.lent ? await deps.lent(stickId, userId) : [];
   if (!installations.length && !lent.length) throw new GithubError(`GitHub is not connected for this company. ${deps.installHint} Nothing was done.`, 403);
@@ -610,6 +617,7 @@ export async function runGithubTool(deps: GithubDeps, stickId: string, op: strin
   if (!installation) throw new GithubError(`Not Found: ${NOT_GIVEN}`, 404);
   const only = from ? repo : undefined;
   if (op === "merge_pull_request") return merge(args, job!, (c) => send(installation, c, only).then(must));
+  if (starter) return addStarterSite(args, call.path, job!.branch!, (c) => send(installation, c, only).then(must));
   let res = await send(installation, call, only);
   // A private repository on GitHub's free plan has no drafts: then it is an ordinary pull request, which goes live as little.
   if (op === "create_pull_request" && res.status === 422 && /draft/i.test(JSON.stringify(res.body))) {
@@ -619,8 +627,85 @@ export async function runGithubTool(deps: GithubDeps, stickId: string, op: strin
   // A link in the repo can lead to such a file under another name: GitHub's answer names the file it read.
   const readPath = op === "read_file" && !Array.isArray(body) ? (body as { path?: unknown })?.path : undefined;
   if (typeof readPath === "string" && holdsKeys(readPath)) throw new GithubError(KEYS_CLOSED, 403);
+  if (op === "get_checks") return [...(shapeReply(op, body) as unknown[]), ...(await hostStates(call.path, (c) => send(installation, c, only)))];
   if (op === "read_file" && body && !Array.isArray(body)) return readFile(deps, stickId, body as RepoFile, args, (path) => send(installation, { method: "GET", path }, only).then(must));
   return shapeReply(op, body, args);
+}
+
+/** What the engine itself does in one repository of the business, for a story that may go up (stories.ts). Never for a Stick's own tool. */
+export type RepoDoor = {
+  repo: string;
+  file: (path: string) => Promise<{ text: string; sha: string } | undefined>;
+  /** A new branch from the newest commit of the main one. */
+  branch: (name: string) => Promise<void>;
+  /** Writes one new file there and answers the commit. */
+  put: (path: string, text: string, message: string, branch: string) => Promise<string>;
+  /** What GitHub's checks and the website's host say of a commit. */
+  states: (sha: string) => Promise<Array<{ name: string; state: "good" | "failed" | "waits"; said: string }>>;
+  merge: (branch: string, message: string) => Promise<void>;
+  forget: (branch: string) => Promise<void>;
+  remove: (path: string, sha: string, message: string) => Promise<void>;
+};
+
+/** Only a repository that this business itself gave Sticks: what another business of the same owner lends is for the chat. */
+export async function repoDoor(deps: GithubDeps, stickId: string, repo: string): Promise<RepoDoor | undefined> {
+  const [, owner, name] = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})$/.exec(repo) ?? [];
+  const installation = owner ? (await installationsForStick(deps.query, stickId)).find((i) => i.account.toLowerCase() === owner.toLowerCase()) : undefined;
+  if (!deps.tokens || !installation) return undefined;
+  const at = `/repos/${owner}/${name}`;
+  const call = async (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: Record<string, unknown>) => {
+    const res = await deps.fetcher(`${API}${at}${path}`, {
+      method,
+      headers: { ...ghHeaders(), authorization: `Bearer ${await deps.tokens!.token(installation.id, name)}`, ...(body ? { "content-type": "application/json" } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return { status: res.status, ok: res.ok, answer };
+  };
+  const must = async (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: Record<string, unknown>) => {
+    const r = await call(method, path, body);
+    if (r.ok) return r.answer;
+    throw new GithubError(r.status >= 500 ? "GitHub did not answer." : `GitHub refused it: ${String(r.answer.message ?? `HTTP ${r.status}`).slice(0, 200)}.`, r.status === 403 || r.status === 404 ? r.status : 400);
+  };
+  const of = (path: string) => `/contents/${path.split("/").map(encodeURIComponent).join("/")}`;
+  const here = await call("GET", "");
+  const main = here.ok && typeof here.answer.default_branch === "string" ? here.answer.default_branch : undefined;
+  if (!main) return undefined;
+  return {
+    repo: typeof here.answer.full_name === "string" ? here.answer.full_name : repo,
+    file: async (path) => {
+      const r = await call("GET", `${of(path)}?ref=${encodeURIComponent(main)}`);
+      if (r.status === 404) return undefined;
+      if (!r.ok || typeof r.answer.sha !== "string") throw new GithubError("GitHub did not answer.", 502);
+      return { text: Buffer.from(String(r.answer.content ?? ""), "base64").toString("utf8"), sha: r.answer.sha };
+    },
+    branch: async (branch) => {
+      const head = (await must("GET", `/git/ref/${encodeURI(`heads/${main}`)}`)) as { object?: { sha?: string } };
+      await must("POST", "/git/refs", { ref: `refs/heads/${branch}`, sha: head.object?.sha });
+    },
+    put: async (path, text, message, branch) => {
+      const r = (await must("PUT", of(path), { message, content: Buffer.from(text, "utf8").toString("base64"), branch })) as { commit?: { sha?: string } };
+      return String(r.commit?.sha ?? "");
+    },
+    states: async (sha) => {
+      const runs = ((await must("GET", `/commits/${sha}/check-runs?per_page=50`)).check_runs ?? []) as Array<{ name: string; status: string; conclusion: string | null; output?: { title?: string | null } }>;
+      const host = ((await must("GET", `/commits/${sha}/status?per_page=50`)).statuses ?? []) as Array<{ context: string; state: string; description?: string | null }>;
+      return [
+        ...runs.map((r) => ({ name: r.name, state: r.status !== "completed" ? ("waits" as const) : ["success", "neutral", "skipped"].includes(r.conclusion ?? "") ? ("good" as const) : ("failed" as const), said: r.output?.title ?? "" })),
+        ...host.map((h) => ({ name: h.context, state: h.state === "pending" ? ("waits" as const) : h.state === "success" ? ("good" as const) : ("failed" as const), said: h.description ?? "" })),
+      ];
+    },
+    merge: async (branch, message) => void (await must("POST", "/merges", { base: main, head: branch, commit_message: message })),
+    forget: async (branch) => void (await call("DELETE", `/git/refs/${encodeURI(`heads/${branch}`)}`)),
+    remove: async (path, sha, message) => void (await must("DELETE", of(path), { message, sha, branch: main })),
+  };
+}
+
+/** A website's host, such as Vercel, says on the commit whether the site could be built: in GitHub's older list, not among the checks. */
+async function hostStates(checks: string, send: (c: Call) => Promise<{ ok: boolean; body: unknown }>): Promise<unknown[]> {
+  const r = await send({ method: "GET", path: checks.replace(/\/check-runs\?.*$/, "/status?per_page=50") });
+  const list = (r.ok && (r.body as { statuses?: Array<{ context: string; state: string; description?: string | null; target_url?: string | null }> })?.statuses) || [];
+  return list.map((s) => ({ name: s.context, status: s.state === "pending" ? "in_progress" : "completed", conclusion: s.state === "pending" ? null : s.state, details_url: s.target_url ?? undefined, summary: (s.description ?? "").slice(0, 800) }));
 }
 
 type RepoFile = { type?: string; path: string; sha: string; size: number; content?: string; encoding?: string };

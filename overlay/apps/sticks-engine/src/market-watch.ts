@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
+import { templateSpaces } from "./business-template-tables.js";
 import { giveRoutine, goOn, type Stopped, type Zone, zoneFor } from "./given-routines.js";
 import { GIVEN_ROUTINES_TABLE_SQL } from "./given-routines-tables.js";
 import { hubTeamSpace } from "./hub-team.js";
@@ -116,6 +117,7 @@ async function restSignUps(query: SqlQuery, leads: Lead[], wake: (routineId: str
 /**
  * Every company with a chief of staff gets its Market watch and, once ever (given-routines.ts), the weekly check. The hub
  * team's space is no company: it gets none, and one it had from before is not touched, so once archived it stays archived.
+ * A business that was started from a template has none either (business-template-tables.ts).
  * A check the owner paused, renamed or deleted stays that way. Returns how many checks were added.
  */
 export async function ensureMarketWatchRoutines(
@@ -127,9 +129,10 @@ export async function ensureMarketWatchRoutines(
 ): Promise<number> {
   await restSignUps(query, leads, wake, now);
   const hub = await hubTeamSpace(query);
+  const fromTemplate = await templateSpaces(query);
   let added = 0;
   for (const lead of leads) {
-    if (lead.spaceId === hub) continue;
+    if (lead.spaceId === hub || fromTemplate.has(lead.spaceId)) continue;
     const id = await ensureMarketWatch(query, lead, now);
     const timezone = await zoneFor(zone, lead.id);
     const check = { name: MARKET_WATCH_ROUTINE, prompt: MARKET_WATCH_PROMPT, cron: MARKET_WATCH_CRON, timezone, notify: false, leads: false };

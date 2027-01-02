@@ -5,6 +5,7 @@
 // note with at most three decisions. When no goals cover today it proposes the next quarter's three goals as an ask.
 // The Goals page in the app reads what this keeps (productivity tenant.api.get_goals_board). Plan records are written
 // only by the chief of staff and each write still asks the owner (plan-editor.ts).
+import { templateSpaces } from "./business-template-tables.js";
 import { followLead, giveRoutine, type Zone, zoneFor } from "./given-routines.js";
 import { leadSticks } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -69,8 +70,10 @@ export async function ensureWeeklyReview(
 ): Promise<number> {
   let added = 0;
   const leads = await leadSticks(query);
+  const fromTemplate = await templateSpaces(query);
   await followLead(query, leads, [REVIEW_NAME], wake, now);
   for (const lead of leads) {
+    if (fromTemplate.has(lead.spaceId)) continue; // its Monday goes to the template's weekly plan
     const timezone = await zoneFor(zone, lead.id);
     const given = await giveRoutine(query, lead, { name: REVIEW_NAME, prompt: REVIEW_PROMPT, cron: REVIEW_CRON, timezone, notify: true, leads: true }, wake, now);
     if (given.made) added++;

@@ -1,0 +1,51 @@
+From c802bf81e798e2440955ae2f16771781c613ab95 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 10:29:23 +0000
+Subject: [PATCH] Sticks: a Stick puts a ready website in a new repository
+
+github_add_starter_site writes the whole starter site on the code job's own branch in one commit, so a business without a
+website gets one for a few credits (Ray 2027-01-02). Covered by the person's Start on the code job's card, like the job's
+other files, and nothing goes live from it: a merge still asks. Built by Claude Duet.
+---
+ packages/adapters/src/tools/builtin-sticks.tool-definition.ts | 2 ++
+ packages/contracts/src/bots/builtin-tools.ts                  | 4 ++++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index dd7332b..05d7211 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -887,6 +887,8 @@ export const sticksTools: ConnectorTool[] = [
+   // Sticks (patch 0052): coding jobs. A Stick codes with these only: no builds on its computer; GitHub CI runs them.
+   { name: "github_get_branch", description: "GitHub: a branch and the sha of its latest commit.", inputSchema: obj({ owner: str(), repo: str(), branch: str() }, ["owner", "repo", "branch"]), readOnly: true },
+   { name: "github_create_branch", description: "GitHub: make your code job's one branch (from develop for hub builders). Code only with github_ tools, never build or test on your computer: write files on it, open the pull request, fix what github_get_checks shows failing.", inputSchema: obj({ owner: str(), repo: str(), branch: str("New branch name"), sha: str("Commit to branch from (github_get_branch)") }, ["owner", "repo", "branch", "sha"]) },
++  // Sticks (patch 0167): a whole new website in one go, where a model would write some twenty files one by one.
++  { name: "github_add_starter_site", description: "GitHub: put a ready news or blog website (Next.js) on your code job's branch in one go. Only for a business without a website, in a new repository. Use this instead of writing a site file by file; then change its settings and pages with github_write_file.", inputSchema: obj({ owner: str(), repo: str(), name: str("The site's name"), tagline: str("One line that says what the site is about, in its language"), language: str("The site's language as a short code, such as en") }, ["owner", "repo", "name", "tagline"]) },
+   { name: "github_list_files", description: "GitHub: every file path at a branch or sha (paths only), to find what to read. In a big repo it names the folders first: call it again with path.", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha"), path: str("Only what is in this folder") }, ["owner", "repo", "ref"]), readOnly: true },
+   { name: "github_get_checks", description: "GitHub: CI checks on a branch or sha (name, status, conclusion, summary).", inputSchema: obj({ owner: str(), repo: str(), ref: str("Branch or sha") }, ["owner", "repo", "ref"]), readOnly: true },
+   { name: "github_merge_pull_request", description: "GitHub: put the pull request of your own code job live, only when the person says so (asks them once more).", inputSchema: obj({ owner: str(), repo: str(), pull_number: str() }, ["owner", "repo", "pull_number"]) },
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 31635f5..524f405 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -143,6 +143,8 @@ export const BUILTIN_TOOL_NAMES = [
+   "github_create_branch",
+   "github_list_files",
+   "github_get_checks",
++  // Sticks (patch 0167)
++  "github_add_starter_site",
+   // Sticks (patch 0040): tools from the plugins repo (sticks-server scripts/sync_plugins.mjs).
+   ...STICKS_PLUGIN_TOOL_NAMES,
+   // Sticks (patch 0056): a Stick fixes a mistake in its own newest reply.
+@@ -352,6 +354,8 @@ export const STICKS_TOOL_NAMES = [
+   "github_create_branch",
+   "github_list_files",
+   "github_get_checks",
++  // Sticks (patch 0167)
++  "github_add_starter_site",
+   // Sticks (patch 0040): tools from the plugins repo (sticks-server scripts/sync_plugins.mjs).
+   ...STICKS_PLUGIN_TOOL_NAMES,
+ ] as const;
+-- 
+2.43.0
+

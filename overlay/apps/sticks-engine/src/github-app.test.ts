@@ -21,6 +21,7 @@ import {
   type JobPass,
   withinJob,
 } from "./github-app.js";
+import { STORY_TOOL_NAMES } from "./stories.js";
 import { GITHUB_TOOL_NAMES, hiddenStickTools, stickToolRequest } from "./stick-tools.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -308,9 +309,11 @@ describe("GitHub through the Sticks GitHub App", () => {
   });
 
   it("a run is offered only the GitHub tools it can use", () => {
-    const closed = (now: Parameters<typeof outsideJob>[0]) => GITHUB_TOOL_NAMES.filter((name) => !outsideJob(now).includes(name));
+    // The two for stories need no code job (stories.ts).
+    const codeTools = GITHUB_TOOL_NAMES.filter((name) => !STORY_TOOL_NAMES.includes(name));
+    const closed = (now: Parameters<typeof outsideJob>[0]) => codeTools.filter((name) => !outsideJob(now).includes(name));
     expect(closed("none")).toEqual(["github_start_code_job", "github_list_repos"]);
-    expect(closed("draft")).toEqual(GITHUB_TOOL_NAMES);
+    expect(closed("draft")).toEqual(codeTools);
     expect(closed("after").sort()).toEqual(["github_get_checks", "github_get_pull_request", "github_list_repos", "github_merge_pull_request", "github_start_code_job"]);
     expect(closed("look")).toEqual(expect.arrayContaining(["github_list_files", "github_read_file", "github_finish_code_job"]));
     expect(closed("look")).not.toContain("github_write_file");

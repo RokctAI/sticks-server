@@ -82,6 +82,17 @@ admin can press Start, and can change all of that first. Code: `code-jobs.ts`; t
   allow" (patch 0125). A Stick merges only the pull request of its own job.
 - **Credits:** what the Stick and its helpers use from Start on. At the limit its GitHub tools close and a card asks
   whether to go on, by the same amount again. A run that goes on without GitHub gets three more model calls, then ends.
+- **A new website** (patch 0167): `github_add_starter_site` puts the ready news site from `site-starters/news` on the
+  job's branch in one commit, only in a repository that holds nothing but a README, a license and the like. When to offer
+  a site, and what to say about credits and the host first, stands in the skill `skills/website`.
+- **Stories for that site** (patch 0169, `stories.ts`): `write_story` needs no code job and gives a Stick nothing on GitHub.
+  The engine itself writes one new file under `content/posts` on a branch of its own, lets the site's host try it, and
+  merges it. It does so after the owner's yes on a card with the whole story, or without the card where the owner turned
+  that on (`sticks_story_sites.live`) and the story has no doubt and is about nothing that the owner decides
+  (`mayGoUp`). Only for a repository of the business's own that has the starter's `content/site.json`, never for a
+  lent one. Until then nothing of a story is on GitHub. `POST /internal/stories/:id/down` takes one off again.
+- `github_get_checks` also shows what a website's host (Vercel, say) put on the commit, so a Stick sees that a site could
+  not be built.
 - **Stop** ends the Stick's run. What is on the branch stays.
 
 A company whose repo sends every branch or pull request live by itself (a preview site, say) gets that for a Stick's

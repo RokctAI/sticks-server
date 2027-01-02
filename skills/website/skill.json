@@ -1,0 +1,20 @@
+{
+  "name": "Website",
+  "description": "A business needs a website, a blog or a news site, or wants work done on the one it has: read this before you offer or start anything",
+  "current": "1.0.0",
+  "versions": [
+    {
+      "version": "1.0.0",
+      "date": "2027-01-02",
+      "rules_checked": "2027-01-02",
+      "check_every_days": 90,
+      "changed": "First version.",
+      "sources": [
+        "https://vercel.com/legal/terms",
+        "https://vercel.com/pricing",
+        "https://vercel.com/docs/git",
+        "https://vercel.com/docs/git/vercel-for-github"
+      ]
+    }
+  ]
+}
