@@ -16,6 +16,7 @@ import { leadAmong, type Rank } from "./business-chiefs.js";
 import { followLead, giveRoutine, type Zone, zoneFor } from "./given-routines.js";
 import { hubTeamSpace } from "./hub-team.js";
 import type { App } from "./mail-tracking.js";
+import { templateSpaces } from "./business-template-tables.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { notPrivateSql } from "./private-stick-key.js";
 
@@ -112,9 +113,11 @@ export async function ensureMorningBrief(
 ): Promise<number> {
   let added = 0;
   const hub = await hubTeamSpace(query);
+  const fromTemplate = await templateSpaces(query);
   const leads = await leadSticks(query);
   await followLead(query, leads, [BRIEF_NAME], wake, now);
   for (const lead of leads) {
+    if (fromTemplate.has(lead.spaceId)) continue; // it reports on Fridays
     const prompt = briefPrompt(audience, lead.spaceId !== hub);
     const timezone = await zoneFor(zone, lead.id);
     const given = await giveRoutine(query, lead, { name: BRIEF_NAME, prompt, cron: BRIEF_CRON, was: OLD_BRIEF_CRONS, timezone, notify: true, leads: true }, wake, now);

@@ -14,6 +14,8 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
 import type { Lead } from "./board-notes.js";
 import { ONBOARDING_WAIT_SQL, ONBOARDING_WAIT_WORDS, ONBOARDING_WAIT_WORDS_SQL } from "./onboarding-wait-table.js";
+import { helloOfTemplate, templateOf } from "./business-template.js";
+import type { StartTemplate } from "./company-templates.js";
 import { ensureTenantsTable } from "./tenants.js";
 
 /** How often it looks for a chief that hasn't said hello. */
@@ -40,9 +42,10 @@ export function setupStateFrom(ok: boolean, body: unknown): SetupState | undefin
 export const SETUP_PAGE = "Tasks, Business, Set up this business";
 
 /** The hello. Short, as a person would text it (Ray 2026-12-29: "WhatsApp chat style"). Pure; tested. */
-export function helloText(stick: string, company: string, state: SetupState): string {
+export function helloText(stick: string, company: string, state: SetupState, template?: StartTemplate): string {
   const where = company || "your business";
   if (state.personal) return `Hi, I'm ${stick}, your first Stick. What would you like help with first?`;
+  if (template) return `Hi, I'm ${stick}, your chief of staff at ${where}. ${helloOfTemplate(template)}`;
   if (state.ready > 0) {
     return `Hi, I'm ${stick}, your chief of staff at ${where}. What you wrote down about the business is ready for your OK, so your team can work from it: ${SETUP_PAGE}.`;
   }
@@ -59,7 +62,7 @@ export const SETUP_GUIDE =
   "Setting up this business with the owner: its plan isn't there yet, and board and team meetings wait for it. When " +
   "the owner answers your hello, or writes to you and hasn't been asked yet, read business_plan_questions and go through the " +
   "needed questions with them, one short question in each message, in their language and in plain words, with an example " +
-  "where it helps. These take the place of any other first questions in your instructions. Don't ask what they told you already: say " +
+  "where it helps. These take the place of any other first questions in your instructions, except those of a template that the business was started from: ask those first. Don't ask what they told you already: say " +
   "what you have and let them correct it. Once they have told you a little, propose the answer yourself where it is a matter " +
   "of judgement (who the customers are, the vision, how to win customers, risks), say that it is your idea and ask whether it " +
   "is right; their yes makes it their answer. Never propose a fact that only they can know: numbers, dates, names, " +
@@ -118,7 +121,7 @@ export async function firstHelloPass(deps: FirstHelloDeps, freshOnly = false): P
     const hello = !state.done && !talked.length;
     if (hello) {
       // Posted before it is recorded, so a failed post is tried again at the next look.
-      await deps.postNote(chief, helloText(chief.name, await deps.businessName(chief.org), state));
+      await deps.postNote(chief, helloText(chief.name, await deps.businessName(chief.org), state, await templateOf(query, chief.spaceId)));
       said++;
       // It asks the questions itself, so the note that meetings wait for them has nothing to add (onboarding-gate.ts).
       if (open) {

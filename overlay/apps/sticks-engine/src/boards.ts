@@ -41,6 +41,7 @@
 import { randomUUID } from "node:crypto";
 
 import { BOARD_REPORTS_PATH, BRIEF_FOR_BOARD_PATH, type Lead } from "./board-notes.js";
+import { templateSpaces } from "./business-template-tables.js";
 import { ensureMarketWatch, marketWatchId } from "./market-watch.js";
 import { noteOnboardingWait, type OnboardingState } from "./onboarding-gate.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -568,6 +569,7 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
   await deleteSittingSticks(query, left.map((r) => r.id));
   let opened = 0;
   let closed = 0;
+  const fromTemplate = await templateSpaces(query);
   for (const lead of await deps.leads()) {
     const rows = (await query(`SELECT * FROM sticks_board_sittings WHERE space_id = $1 ORDER BY opened_at DESC LIMIT 50`, [lead.spaceId])) as SittingRow[];
     // The hub team has no boards, and its lead gets no word about them: no sitting, no minutes, no note that they wait.
@@ -603,7 +605,9 @@ export async function boardsPass(deps: BoardDeps, now: Date = new Date()): Promi
       const lastRegular = mine.find((r) => r.regular)?.opened_at;
       const lastExtra = mine.find((r) => !r.regular)?.opened_at;
       const call = calls.filter((c) => c.board === board);
-      if (regularDue(board, lastRegular ? new Date(lastRegular) : undefined, now, await deps.timezone(lead.id))) {
+      // Started from a template: its advisory board sits only when it is called (business-template-tables.ts).
+      const regular = board === "directors" || !fromTemplate.has(lead.spaceId);
+      if (regular && regularDue(board, lastRegular ? new Date(lastRegular) : undefined, now, await deps.timezone(lead.id))) {
         await openSitting(deps, lead, board, call.map((c) => c.reason), true, now);
         opened++;
       } else if (call.length && (!lastExtra || now.getTime() - new Date(lastExtra).getTime() >= EXTRA_GAP_MS[board])) {

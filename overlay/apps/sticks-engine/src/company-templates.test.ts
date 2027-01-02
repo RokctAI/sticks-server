@@ -5,13 +5,14 @@ import { COMPANY_TEMPLATES } from "./company-templates.generated.js";
 import { applyCompanyBlock, applyCompanyTemplate, COMPANY_END, COMPANY_START, companyBlock, companyTemplateList, findCompanyTemplate } from "./company-templates.js";
 
 describe("company templates", () => {
-  it("ship the agreed six, each led by a chief of staff and an HR Stick", () => {
+  it("ship the agreed six and the one to start from, each led by a chief of staff", () => {
     expect(COMPANY_TEMPLATES.map((t) => t.id).sort()).toEqual(
-      ["influencer", "marketing-agency", "newsletter", "online-shop", "software-studio", "tender-consultancy"],
+      ["blog", "influencer", "marketing-agency", "newsletter", "online-shop", "software-studio", "tender-consultancy"],
     );
     for (const t of COMPANY_TEMPLATES) {
       expect(t.team[0]).toMatchObject({ title: "Chief of staff", reportsTo: "owner" });
-      expect(t.team.some((r) => r.title === "HR" && r.reportsTo.toLowerCase() === "chief of staff")).toBe(true);
+      // The team of one to start from is there at once; its chief makes HR at the first hire.
+      if (!t.ready) expect(t.team.some((r) => r.title === "HR" && r.reportsTo.toLowerCase() === "chief of staff")).toBe(true);
     }
   });
 

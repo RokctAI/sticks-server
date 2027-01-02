@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { DutyStore } from "./duty.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { CHIEF_WORDS_NOW, presetSpawnKey, presetTeam } from "./preset-team-list.js";
+import { CHIEF_WORDS_NOW, type PresetMember, presetSpawnKey, presetTeam } from "./preset-team-list.js";
 import { ensureTable } from "./pulsar-link.js";
 import { businessCountry, namedStick } from "./stick-names.js";
 import { ensureStickSetup } from "./stick-setup.js";
@@ -30,6 +30,27 @@ export function fixedId(words: string): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 export const presetMemberId = (spaceId: string, key: string): string => fixedId(`sticks-preset-team:${spaceId}:${key}`);
+
+export type Member = Pick<PresetMember, "key" | "role" | "purpose" | "color" | "instructions">;
+
+/** One Stick of a team that comes ready, with its chat and computer. Under the chief when the Stick it reports to is gone. */
+export async function makeMember(
+  query: SqlQuery,
+  stick: { id: string; spaceId: string; userId: string },
+  m: Member,
+  spawnKey: string,
+  above: string,
+  chiefId: string,
+  now: Date,
+): Promise<void> {
+  const named = await namedStick(query, stick.userId, m.role, m.purpose, m.instructions, await businessCountry(query, stick.spaceId));
+  await query(
+    `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "parentBotId", "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE((SELECT id FROM bots WHERE id = $9), $10), $11, $11) ON CONFLICT DO NOTHING`,
+    [stick.id, stick.spaceId, stick.userId, named.name, named.description, named.instructions, m.color, spawnKey, above, chiefId, now],
+  );
+  await ensureStickSetup(query, stick, now);
+}
 
 /** Makes the planned members that were never made, under this chief of staff; answers how many. */
 export async function ensurePresetTeam(
@@ -51,14 +72,7 @@ export async function ensurePresetTeam(
     if (had.has(m.key)) continue;
     const stick = { id: presetMemberId(business.spaceId, m.key), spaceId: business.spaceId, userId: chief.userId };
     const above = m.reportsTo ? presetMemberId(business.spaceId, m.reportsTo) : chief.id;
-    const named = await namedStick(query, stick.userId, m.role, m.purpose, m.instructions, await businessCountry(query, business.spaceId));
-    // Under the chief when the Stick it reports to is gone.
-    await query(
-      `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "spawnKey", "parentBotId", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE((SELECT id FROM bots WHERE id = $9), $10), $11, $11) ON CONFLICT DO NOTHING`,
-      [stick.id, stick.spaceId, stick.userId, named.name, named.description, named.instructions, m.color, presetSpawnKey(business.tenant, m.key, business.spaceId), above, chief.id, now],
-    );
-    await ensureStickSetup(query, stick, now);
+    await makeMember(query, stick, m, presetSpawnKey(business.tenant, m.key, business.spaceId), above, chief.id, now);
     if (team.ownHours) await duty.setAlwaysOn(stick.id);
     await query(`INSERT INTO sticks_preset_made (space_id, key, bot_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [business.spaceId, m.key, stick.id]);
     made++;

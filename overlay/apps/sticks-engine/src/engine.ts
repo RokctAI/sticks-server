@@ -52,6 +52,7 @@ import { closeGoneAccounts } from "./stick-account-close.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { type BriefWeatherDeps, briefWeatherForRun, sayWeatherTown } from "./brief-weather.js";
 import { businessChiefs } from "./business-chiefs.js";
+import { chooseTemplate, ensureTemplateWork, keepPicked, teamHereText, templateChoice } from "./business-template.js";
 import { companyName, ensureSpaceNames } from "./company-name.js";
 import { ensureWeeklyReview } from "./weekly-review.js";
 import { WEEKEND_CHOICES, WeekendBrief } from "./weekend-brief.js";
@@ -84,7 +85,7 @@ import { incoming as gmailIncoming } from "./plugins/gmail.js";
 import { AssignError, clearAssignment, clearAssignmentsOf, listAssignments, saveAssignment } from "./assigned-people.js";
 import { eraseDueTenants, keepDays, LEAVING_TABLE_SQL, type LeaveHooks, LeaveRefused, LeaveUnknownSite, tenantLeaves } from "./tenant-leave.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
-import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
+import { hubSite, OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
 import { AccountDeleteRefused, deleteEngineAccount, leaveEngine, leaverId } from "./account-delete.js";
 import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, ownsPlatform, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
@@ -713,6 +714,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         })
         .catch((error) => logger.error("space names failed", error)),
       offeredOnOwnClock(sql, clock, wakeRoutine).catch((error) => logger.error("offered work's clock failed", error)),
+      // The Monday plan of a business that was started from a template (business-template.ts).
+      ensureTemplateWork(sql, clock, wakeRoutine).catch((error) => logger.error("a template's weekly plan failed", error)),
       // The chief of staff's Monday review of goals and scorecard (weekly-review.ts).
       ensureWeeklyReview(sql, clock, wakeRoutine).catch((error) => logger.error("weekly review setup failed", error)),
       // Every Stick is a man or a woman, and one we named is drawn as its name says (stick-genders.ts); the log names, by id, those an owner has to pick.
@@ -1790,6 +1793,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (body.pulsar_url !== undefined) validPulsarUrl(body.pulsar_url);
       const t = await registerTenant(sql, { tenant: body.tenant, site: body.site, company: body.company, publicKey: body.public_key });
       if (body.pulsar_url !== undefined) await setTenantPulsar(sql, t.tenant, body.pulsar_url);
+      // The ready-made business that was picked before the sign-up (business-template.ts). Never a reason to refuse one.
+      if (body.business_template !== undefined && !t.platform) {
+        await keepPicked(sql, t.spaceId, body.business_template).catch((error) => logger.error("a picked template was not kept", { tenant: t.tenant, error: String(error) }));
+      }
       return c.json({ tenant: t.tenant, organization: t.orgId });
     } catch (error) {
       if (error instanceof TenantConflictError) return c.json({ error: error.message }, 409);
@@ -2800,6 +2807,35 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         logger.warn("no suggestions for a plan", { org, error: String(error) });
         return c.json({ error: "no answer" }, 502);
       }
+    });
+    // GET /internal/business-template: what the owner picked for "Set up this business" and what there is to pick.
+    // POST {template}: picks one and makes its team; '' says that they have a business already (business-template.ts).
+    handles.app.get("/internal/business-template", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t || t.site === hubSite()) return c.json({ error: "unknown workspace" }, 404);
+      return c.json(await templateChoice(sql, t.space_id));
+    });
+    handles.app.post("/internal/business-template", async (c) => {
+      const { org, owner } = await ownerOrgOfSession(c);
+      if (org === undefined) return c.json({ error: "unauthorized" }, 401);
+      if (!owner) return c.json({ error: "owner_only" }, 403);
+      const t = await operatorTenant(org);
+      if (!t || t.site === hubSite()) return c.json({ error: "unknown workspace" }, 404);
+      const body = (await c.req.json().catch(() => ({}))) as { template?: unknown };
+      const out = await chooseTemplate(sql, t.space_id, body.template);
+      if (out.status !== 200) return c.json({ error: out.status === 400 ? "no such template" : "already set up" }, out.status);
+      if (out.made && out.chief) {
+        // Their accounts now, not at the next pass; and the chief goes on in the chat, unless its hello is still to come.
+        void ensureAccounts().catch((error) => logger.error("stick accounts failed", error));
+        void ensureTemplateWork(sql, clock, wakeRoutine).catch((error) => logger.error("a template's weekly plan failed", error));
+        const greeted = (await sql(`SELECT 1 FROM sticks_first_hello WHERE bot_id = $1`, [out.chief.id]).catch(() => [])) as unknown[];
+        const say = () => tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} }).postNote(out.chief!, teamHereText(out.made!));
+        if (greeted.length) await runAsSystem("a template's team is here", say).catch((error) => logger.error("the chief's word on its new team failed", error));
+      }
+      return c.json(await templateChoice(sql, t.space_id));
     });
     // GET /internal/asks: every question and offer that waits for the signed-in person, for the app's Asks page (asks.ts).
     handles.app.get("/internal/asks", async (c) => {
