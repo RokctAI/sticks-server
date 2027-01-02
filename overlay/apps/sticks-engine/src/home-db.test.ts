@@ -173,6 +173,46 @@ describe("the website's home (agent queue item 480)", () => {
     expect((await answer(owner, { message: card!.message, option: "yes" })).status).toBe(409);
   }, 120_000);
 
+  // Agent queue item 748: the email that a Stick wrote goes out in its person's own words.
+  it("puts the person's own words in an email before it goes, and nothing else of theirs", async () => {
+    await registerTenant(handles.sql, { tenant: "zeta", site: "zeta.usesticks.com", company: "Zeta", publicKey: publicRaw });
+    const [owner, admin] = [await signIn("zeta", "zeta.usesticks.com", "owner@example.com", "Sticks Owner"), await signIn("zeta", "zeta.usesticks.com", "admin@example.com", "Sticks Admin")];
+    const { space_id } = await org("zeta");
+    const mine = "zeta/owner@example.com";
+    const thandi = await stick(space_id, mine, "Thandi", "Sales");
+    const request = { to: "zanele@example.com", subject: "Your quote", body: "Hi Zanele,\n\nIt is R100.\n" };
+    const ownWords = { keys: { subject: "subject", body: "body" }, subject: request.subject, body: request.body };
+    const card = async (effect: string) => {
+      const text = `Send this email to ${request.to} from your Gmail?\n\nSubject: ${request.subject}\n\n${request.body.trim()}`;
+      const run = await asks(thandi, mine, [{ kind: "ask", approvalEffectId: effect, text, about: "Send this email to zanele@example.com from your Gmail: Your quote", ownWords, app: "Gmail", status: "pending", actions: [{ id: "allow", label: "Allow once" }, { id: "always", label: "Always allow this kind of step" }, { id: "deny", label: "Deny" }] }]);
+      await prisma.externalEffect.create({ data: { id: effect, spaceId: space_id, runId: run.id, kind: "gmail_send", idempotencyKey: effect, status: "intended", request } });
+      return run;
+    };
+    const waiting = async () => ((await (await handles.app.request("/internal/waiting", { headers: { authorization: `Bearer ${owner}` } })).json()) as { items: AnswerCard[] }).items;
+    const answer = async (bearer: string, body: unknown) =>
+      (await handles.app.request("/internal/waiting/answer", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify(body) })).status;
+    const effect = (id: string) => prisma.externalEffect.findUniqueOrThrow({ where: { id }, select: { status: true, request: true } });
+
+    const run = await card("effect-0748");
+    const [open] = await waiting();
+    expect(open!.change).toEqual({ kind: "email", subject: "Your quote", body: "Hi Zanele,\n\nIt is R100.", rest: "" });
+    const yes = { message: open!.message, option: "allow", changed: { subject: "Your price", body: "Hi Zanele,\n\nIt is R500.", to: "other@example.com" } };
+    expect(await answer(admin, yes)).toBe(409);
+    expect(await answer(owner, { ...yes, option: "always" })).toBe(400);
+    expect(await effect("effect-0748")).toEqual({ status: "intended", request });
+    expect(await answer(owner, yes)).toBe(200);
+    // What goes out is theirs, to whom the Stick asked; and the card that stays says so.
+    expect(await effect("effect-0748")).toEqual({ status: "approved", request: { to: request.to, subject: "Your price", body: "Hi Zanele,\n\nIt is R500." } });
+    const [said] = (await prisma.message.findFirstOrThrow({ where: { runId: run.id, role: "bot" } })).blocks as unknown as Array<Record<string, unknown>>;
+    expect(said).toMatchObject({ status: "answered", answer: "allow", text: "Send this email to zanele@example.com from your Gmail?\n\nSubject: Your price\n\nHi Zanele,\n\nIt is R500.", about: "Send this email to zanele@example.com from your Gmail: Your price" });
+    expect(await answer(owner, yes)).toBe(409);
+
+    // A plain yes, as every app gives it, sends the Stick's own words.
+    await card("effect-0749");
+    expect(await answer(owner, { message: (await waiting())[0]!.message, option: "allow" })).toBe(200);
+    expect(await effect("effect-0749")).toEqual({ status: "approved", request });
+  }, 120_000);
+
   // Agent queue item 290: the app's Asks page.
   it("gives the app every question with its team chat, and the offers to the owner only", async () => {
     await registerTenant(handles.sql, { tenant: "gamma", site: "gamma.usesticks.com", company: "Gamma", publicKey: publicRaw });
