@@ -1,13 +1,16 @@
 """Builds the starter website (site-starters/news) with made-up stories, opens it and looks at every page.
 
-python scripts/try_site_starter.py [--pictures FOLDER]
+python scripts/try_site_starter.py [--pictures FOLDER] [--print]
 Needs Node 20.9 or newer and npm. Works in a temporary folder and leaves nothing behind. --pictures also keeps a
-picture of some pages, taken with the Chrome that stands on the machine (CI).
+picture of some pages, taken with the Chrome that stands on the machine (CI). --print writes them in the log as well,
+because a task's computer can read a job's log and not its files: python scripts/try_site_starter.py --from-log LOG FOLDER
 """
 import argparse
+import base64
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -117,10 +120,32 @@ def pictures(folder):
         want((folder / f"{name}.png").exists(), f"picture {name} {r.stderr[-200:] if r.returncode else ''}")
 
 
+def print_pictures(folder):
+    for at in sorted(folder.glob("*.png")):
+        data = base64.b64encode(at.read_bytes()).decode()
+        for i in range(0, len(data), 4000):
+            print(f"PICTURE {at.stem} {data[i:i + 4000]}")
+
+
+def from_log(log, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    found = {}
+    for name, part in re.findall(r"PICTURE ([a-z-]+) ([A-Za-z0-9+/=]+)", log.read_text(encoding="utf-8")):
+        found[name] = found.get(name, "") + part
+    for name, data in found.items():
+        (folder / f"{name}.png").write_bytes(base64.b64decode(data))
+    print(f"{len(found)} pictures: {folder}")
+
+
 def main():
     args = argparse.ArgumentParser()
     args.add_argument("--pictures", type=pathlib.Path)
-    keep = args.parse_args().pictures
+    args.add_argument("--print", action="store_true")
+    args.add_argument("--from-log", nargs=2, type=pathlib.Path)
+    told = args.parse_args()
+    if told.from_log:
+        return from_log(*told.from_log)
+    keep = told.pictures
     with tempfile.TemporaryDirectory() as tmp:
         site = pathlib.Path(tmp)
         put(site)
@@ -142,6 +167,8 @@ def main():
             look()
             if keep:
                 pictures(keep.resolve())
+                if told.print:
+                    print_pictures(keep)
         finally:
             server.terminate()
             server.wait(10)

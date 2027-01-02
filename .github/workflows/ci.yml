@@ -70,14 +70,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24.24"
-      - run: python scripts/try_site_starter.py --pictures "$RUNNER_TEMP/website"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: website-starter
-          path: ${{ runner.temp }}/website
-          retention-days: 14
-          if-no-files-found: ignore
+      - run: python scripts/try_site_starter.py --pictures "$RUNNER_TEMP/website" --print
 
   engine:
     name: Engine build, typecheck and overlay tests
