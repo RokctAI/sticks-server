@@ -56,7 +56,7 @@ describe("each question says whose it was", () => {
 
   it("Auto asks about the chat it chooses for", async () => {
     const about: unknown[] = [];
-    const choose = autoModelChooser({ tiers: parseAutoTiers("a/x-lite,a/x-max"), task: async () => "Write the bid", ask: async (_t, _p, chat) => (about.push(chat), "lite") });
+    const choose = autoModelChooser({ tiers: parseAutoTiers("a/x-lite,a/x-max"), work: async ({ threadId }) => ({ key: threadId, text: "Write the bid" }), ask: async (_t, _p, chat) => (about.push(chat), "lite") });
     await choose({ runId: "r1", threadId: "t1", provider: "a", id: "x-lite" });
     expect(about).toEqual(["t1"]);
   });

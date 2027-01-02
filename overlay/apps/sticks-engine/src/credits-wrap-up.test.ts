@@ -97,9 +97,12 @@ describe("a run at zero", () => {
     const { t, calls } = pulsar({ used_percent: 100, balance_micros: 0 });
     const hook = creditsRunHook(t, db().query, async () => "bot1");
     const observer = hook.observer({ userId: "u1", spaceId: "s1" });
-    // The block is 1,000,000 micros; each call may cost 300,000, so the third one needs an extend.
-    await observer.beforeCall(call("r1", 0.3));
-    await observer.beforeCall(call("r1", 0.3));
+    // The block is 1,000,000 micros; each call may cost 300,000 and does. The third one would need an extend and spends
+    // the block instead, and so does the fourth, which is a step that is finished; then there is nothing left.
+    for (let i = 0; i < 4; i++) {
+      const id = await observer.beforeCall(call("r1", 0.3));
+      await observer.afterCall(id, { costUsd: 0.3 } as never);
+    }
     await expect(observer.beforeCall(call("r1", 0.3))).rejects.toBeInstanceOf(CreditsRefused);
     expect(calls.some((c) => c.path === "/credits/extend")).toBe(false);
   });

@@ -6,7 +6,7 @@ import { BUILTIN_TOOL_NAMES } from "../../../packages/contracts/src/bots/builtin
 import { STICKS_PLUGIN_WRITE_TOOLS } from "../../../packages/contracts/src/bots/sticks-plugin-tools.generated.ts";
 import { MessageBlock } from "../../../packages/contracts/src/threads/message-blocks.ts";
 import { isApprovalAskBlock, toolRequiresApproval } from "../../../packages/core/src/runs/action-approval.ts";
-import { editOutgoingDraft } from "../../../packages/db/src/threads/outgoing-draft.ts";
+import { editOutgoingDraft, editOwnWords, withOwnWords } from "../../../packages/db/src/threads/outgoing-draft.ts";
 import { type Args, askWords, type Look, MAX_ASK, money, named, riskyName, ruleWords, SAY, when } from "./ask-words.js";
 
 const INVOICE = {
@@ -343,6 +343,34 @@ describe("the card (patch 0094)", () => {
     expect(JSON.stringify(kept.block)).not.toContain("hunter2secret");
     // No yes, no draft: a press on it would count as one.
     expect((await card("linkedin_post", { profile: "p1", text })).block).not.toHaveProperty("outgoingDraft");
+  });
+
+  // Agent queue item 748: the words of an email or a message may be changed before the yes; whom they go to may not.
+  it("an email's and a message's words can be changed, and only those", async () => {
+    const live = reads({ slack_list_channels: { channels: [{ id: "C1", name: "sales" }] } });
+    const mail = { to: ["zanele@example.com"], cc: "boss@example.com", subject: "Your quote", body: "Hi,\n\nIt is R100.\n", attachments: ["quote.pdf"] };
+    for (const tool of ["gmail_send", "email_send", "m365_send_mail"]) {
+      const { block } = await card(tool, mail);
+      const own = (block as unknown as { ownWords: never }).ownWords;
+      expect(own, tool).toEqual({ keys: { subject: "subject", body: "body" }, subject: mail.subject, body: mail.body });
+      expect(MessageBlock.safeParse(block).success).toBe(true);
+      // Apps that don't know of it show the same question with the same answers.
+      expect(block.text).toContain("Subject: Your quote\nFiles: quote.pdf\n\nHi,\n\nIt is R100.");
+      expect(block.actions.map((a) => a.id)).toEqual(tool === "email_send" ? ["allow", "deny"] : ["allow", "always", "deny"]);
+      const theirs = { subject: "Your price", body: "It is R500." };
+      const changed = editOwnWords({ id: "e1", request: mail }, own, JSON.stringify({ ownWords: theirs }))!;
+      expect(changed.request).toEqual({ ...mail, ...theirs });
+      const after = withOwnWords(block, own, changed.ownWords);
+      expect(after.text).toBe(block.text.replace("Your quote", "Your price").replace("Hi,\n\nIt is R100.", "It is R500."));
+      expect(after.about).toBe(block.about!.replace("Your quote", "Your price"));
+      for (const no of [{ ...theirs, to: "other@example.com" }, { body: "x" }, { ...theirs, body: " " }]) expect(editOwnWords({ id: "e1", request: mail }, own, JSON.stringify({ ownWords: no }))).toBeUndefined();
+      expect(editOwnWords({ id: "e1", request: { ...mail, body: "Other" } }, own, JSON.stringify({ ownWords: theirs }))).toBeUndefined();
+    }
+    const { block } = await card("slack_post_message", { channel_id: "C1", text: "Fresh bread" }, live);
+    expect(block).toMatchObject({ ownWords: { keys: { body: "text" }, body: "Fresh bread" } });
+    expect((await card("whatsapp_send_text", { to: "27820000000", text: "On my way" })).block).toMatchObject({ ownWords: { body: "On my way" } });
+    // No yes, no words that go out, or a secret in them: nothing to change.
+    for (const [tool, args, secrets] of [["email_send", { ...mail, body: "x".repeat(MAX_ASK) }, []], ["email_send", { ...mail, body: "It is hunter2secret." }, ["hunter2secret"]], ["email_send", { to: "a@example.com", body: "No subject" }, []], ["pulsar_submit", { doctype: "Sales Invoice", name: "INV-1" }, []]] as const) expect((await card(tool, args as never, live, [...secrets])).block, tool).not.toHaveProperty("ownWords");
   });
 
   it("carries a rule a Stick offers, with its own buttons", async () => {

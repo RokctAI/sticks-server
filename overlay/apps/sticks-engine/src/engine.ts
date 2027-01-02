@@ -121,7 +121,7 @@ import { sticksWebFiles } from "../../../packages/adapters/src/web/sticks-web-fi
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
-import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { autoModelChooser, gatewayAsk, parseAutoTiers, workOfRun } from "./model-chooser.js";
 import { groupFits, WHATSAPP } from "./phone-answer.js";
 import { chatStick } from "./website-chat-stick.js";
 import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
@@ -205,7 +205,8 @@ import {
   hasSenior, readChiefAsk, readChiefHeard, seniorOf, tellSenior, wakeChief,
 } from "./chief-talk.js";
 import { TeamNotes } from "./team-note.js";
-import { askChief, BUSINESS_JOB_PATH, businessJob, mayBrief, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
+import { askChief, BUSINESS_JOB_PATH, businessJob, LIMITED_JOB_PATH, mayBrief, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
+import { RoomJobCredits } from "./room-job-credits.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
 } from "./rooms.js";
@@ -990,12 +991,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       sticksModelChoosers.push(
         autoModelChooser({
           tiers,
-          task: async (threadId) => {
-            const m = await runAsSystem("auto: latest user task", () =>
-              handles.prisma.message.findFirst({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, select: { blocks: true } }),
-            );
-            return m ? blocksText(m.blocks) : undefined;
-          },
+          work: (run) =>
+            workOfRun(sql, run, async (threadId) => {
+              const m = await runAsSystem("auto: latest user task", () =>
+                handles.prisma.message.findFirst({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, select: { blocks: true } }),
+              );
+              return m ? blocksText(m.blocks) : undefined;
+            }),
           ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)), answered: countUncharged(sql, "model_choice") }),
           log: (msg, data) => console.log(JSON.stringify({ msg, ...data })),
           record: (choice) => {
@@ -1087,11 +1089,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   });
 
   let codeJobs: CodeJobs | undefined;
+  let roomJobs: RoomJobCredits | undefined;
   if (runCredits) {
-    // A code job ends at the credits a person gave it (code-jobs.ts), before the business's own are looked at.
+    // A code job ends at the credits a person gave it (code-jobs.ts), a job from another business at its own (room-job-credits.ts), before the business's own are looked at.
     sticksCallObservers.push((scope) => {
       const observer = runCredits.observer(scope);
-      return { ...observer, beforeCall: async (call) => (await codeJobs?.beforeCall(call.runId), observer.beforeCall(call)) };
+      return { ...observer, beforeCall: async (call) => (await codeJobs?.beforeCall(call.runId), await roomJobs?.beforeCall(call.runId), observer.beforeCall(call)) };
     });
     // Near the limit each run is asked once to wrap up, after its tools (patch 0071).
     sticksTurnSteers.push(runCredits.steer);
@@ -1117,6 +1120,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         });
         console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length }));
       });
+    setInterval(() => void runCredits.settleStopped().catch((error) => logger.error("credits of stopped runs not settled; trying again", error)), 60_000).unref();
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
       // The business's credits low: summarise its chats of today into Engram now, once per low event (credits-low.ts).
@@ -2664,10 +2668,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Credits calls for the signed-in person's tenant (its own Pulsar on a shared engine, else the bundled socket).
     const creditsTransport = (org: string | undefined): CreditsTransport | undefined =>
       meterRuns ? (orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket)) : undefined;
+    // `owner`: only the owner may buy credits, so the app offers a top-up to nobody else.
     handles.app.get("/internal/credits", async (c) => {
-      const org = await orgOfSession(c);
+      const { org, owner } = await ownerOrgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await creditsView(sql, creditsTransport(org), org));
+      return c.json({ ...(await creditsView(sql, creditsTransport(org), org)), owner });
     });
     handles.app.post("/internal/credits/ack", async (c) => {
       const org = await orgOfSession(c);
@@ -2706,7 +2711,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
     };
     // The page where they answer (waiting.ts): GET /internal/waiting -> every open question in full, and
-    // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer, as the person.
+    // POST /internal/waiting/answer {message, option | text, changed?: {subject?, body}} -> upstream's own threads.answer, as the person.
     handles.app.get("/internal/waiting", async (c) => {
       const user = await sessionUser(c);
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
@@ -3917,9 +3922,34 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const question = readQuestion(body);
           return question && askStick(roomDeps, org, question);
         });
+        // What a job may use is looked at before each model call, which is done where calls are counted (runCredits).
+        if (runCredits) {
+          const limits = (roomJobs = new RoomJobCredits({
+            query: sql,
+            asker: askerDeps,
+            isAdmin: async (stick, userId) => {
+              const [at] = (await sql(`SELECT m.role FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN member m ON m."organizationId" = s."organizationId" WHERE b.id = $1 AND m."userId" = $2`, [stick, userId])) as Array<{ role: string | null }>;
+              return holdsOrgAdminRole(at?.role);
+            },
+            postAsk: (stick, text, detail, actions, task) => roomSys(() => store.postAsk(stick, text, detail, undefined, { actions, task })),
+            postNote: (stick, text) => roomSys(() => store.postNote(stick, text)),
+            closeAsk: (a) => roomSys(() => store.closeAsk(a)),
+            startStick: (stick, prompt, keep) => roomSys(() => store.startStick(stick, prompt, true, undefined, keep)),
+            keepBrief: (stick, prompt) => roomSys(() => store.keepTask(stick, prompt)),
+            brief: (id) => roomSys(() => store.readTask(id)),
+            tell: async (stick, job, used) => void (await (await stickGateway(stick, undefined))?.("api.rooms.job_waits", { job, used })),
+          }));
+          askAnswerHooks.push((input) => limits.answer(input));
+          sticksTurnSteers.push(limits.steer);
+          runFinishedHooks.push(limits.finished);
+          fromPulsar(LIMITED_JOB_PATH, (org, body) => {
+            const job = readJob(body);
+            return job && askChief(roomDeps, org, job, limits);
+          });
+        }
         fromPulsar(ROOM_JOB_PATH, (org, body) => {
           const job = readJob(body);
-          return job && askChief(roomDeps, org, job);
+          return job && askChief(roomDeps, org, job, roomJobs);
         });
         fromPulsar(ROOM_NOTE_PATH, (org, body) => {
           const note = readNote(body);
@@ -3949,6 +3979,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         fromStick(BUSINESS_JOB_PATH, (stick, asked, body) => businessJob({
           isChief: (s) => isChiefOfStaff(sql, s), mayBrief: (s) => mayBrief(sql, s), gateway: stickGateway,
           readFile: (s, path) => readOnComputer(s)(path), writeFile: putOnComputer,
+          handedIn: async (s, job) => {
+            const [at] = (await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [s])) as Array<{ org: string }>;
+            if (at) await roomJobs?.handedIn(at.org, job);
+          },
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));

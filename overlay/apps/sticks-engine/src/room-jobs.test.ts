@@ -44,7 +44,9 @@ const give = (deps: RoomDeps, more: Record<string, unknown> = {}) => askChief(de
 
 describe("a job from another business of the same owner (queue item 1004)", () => {
   it("is read only when it is whole", () => {
-    expect(readJob(JOB)).toEqual({ job: "J-1", try: 1, user: "ray@hub.test", task: JOB.task });
+    expect(readJob(JOB)).toEqual({ job: "J-1", try: 1, user: "ray@hub.test", task: JOB.task, title: "", credits: 200 });
+    expect(readJob({ ...JOB, title: "Posts for\nthe week", credits: 500 })).toMatchObject({ title: "Posts for the week", credits: 500 });
+    for (const credits of [0, -1, "500", 1e9, null]) expect(readJob({ ...JOB, credits })!.credits).toBe(200); // never without a limit
     expect(readJob({ ...JOB, task: "x".repeat(19_000) })).toBeDefined(); // a long brief with the last work and the change
     for (const wrong of [{ job: "" }, { job: 'x"y' }, { user: " " }, { try: 0 }, { try: "1" }, { task: " " }, { task: "x".repeat(20_001) }]) {
       expect(readJob({ ...JOB, ...wrong }), JSON.stringify(wrong).slice(0, 40)).toBeUndefined();
@@ -57,6 +59,14 @@ describe("a job from another business of the same owner (queue item 1004)", () =
     expect(started.map((s) => s.id)).toEqual(["chief"]);
     await give(deps, { try: 2 });
     expect(started.map((s) => s.id)).toEqual(["chief", "chief"]);
+  });
+
+  it("starts through its credits where the engine counts them", async () => {
+    const { deps, started } = world([CHIEF]);
+    const begun: unknown[] = [];
+    await askChief(deps, "cortex", readJob({ ...JOB, title: "Posts", credits: 100 })!, { begin: async (...a) => void begun.push(a) });
+    expect(started).toEqual([]);
+    expect(begun).toEqual([["cortex", expect.objectContaining({ id: "chief" }), "J-1", "Posts", 100, expect.stringContaining("about 100 AI credits")]]);
   });
 
   it("nobody without a chief of staff of theirs, later while nothing may start", async () => {
