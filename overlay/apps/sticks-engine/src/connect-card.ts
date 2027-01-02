@@ -4,6 +4,8 @@
 // card for apps in its own catalogue, which this server does not have, and the Sticks app draws no such card.
 //
 // - Each run starts with one line on what the person who asked has not connected (missingNote, patch 0075's hook).
+// - A business's books are in Pulsar, so no accounting program is ever missing there (BOOKS_HERE_NOTE), unless its owner says
+//   that they use one: then connect_app still shows the card.
 // - connect_app (patch 0105) posts the card in the Stick's chat. "A mailbox" is one need: Gmail, Microsoft 365 or any
 //   other mailbox will do. Only apps that can be signed in to from the Sticks app get a card (SIGN_IN).
 // - The app signs in on the person's own phone. Pulsar keeps the connection; nothing of it passes through here.
@@ -72,7 +74,35 @@ export const canConnect = (states: States, need: string): string[] =>
 
 /** A need for each thing a card can offer, a mailbox first. */
 const NEEDS: readonly string[] = [MAILBOX, ...SIGN_IN.filter((app) => !MAIL_APPS.includes(app))];
-export const missingNeeds = (states: States): string[] => NEEDS.filter((need) => standing(states, need) === "missing" && canConnect(states, need).length > 0);
+/** The accounting programs a business can use in place of its own books here. */
+export const ACCOUNTING: readonly string[] = ["quickbooks", "xero", "sage"];
+/**
+ * What is missing. `booksHere`: the business's books are kept in Pulsar, so no accounting program is missing. Before, every
+ * Stick heard at each run that Sage wasn't connected, and asked (Ray 2027-01-02: "There is also a question of accounting. I
+ * didn't expect that is pulsar is connected").
+ */
+export const missingNeeds = (states: States, booksHere = false): string[] =>
+  NEEDS.filter((need) => !(booksHere && ACCOUNTING.includes(need)) && standing(states, need) === "missing" && canConnect(states, need).length > 0);
+
+/**
+ * Whether the books are here: the part is open for this business, the company picked no other home for them, and nobody
+ * connected an accounting program of their own. Pure; tested.
+ */
+export const booksAreHere = (a: { open: boolean; paused: readonly string[]; states: States }): boolean =>
+  a.open && !a.paused.includes("pulsar-accounts") && !ACCOUNTING.some((app) => a.states[app]?.connected === true);
+
+/**
+ * Said at the start of each run, so that it reaches every Stick hired before too, whatever its brief or its notes say: a chief
+ * of staff had written "no accounting connection until the owner decides" into a cashier's brief (Ray 2027-01-02).
+ */
+export const BOOKS_HERE_NOTE = [
+  "The books of this business are here, in its own system: sales, invoices, payments, stock and accounts. They are always there, so there is nothing to connect and nothing for the owner to decide.",
+  "Never ask or write down which accounting program they use, how they keep their books, or whether to connect one, and never make work wait for it, whatever your instructions, a brief or your notes say. Look the answer up with your tools.",
+  "If a tool for the books is missing or refuses, say in one short line that you can't open them yet, and ask nothing.",
+  "A sale that somebody tells you about is only written down: no cash-up, float or cash difference belongs to it, in a brief for a new Stick neither.",
+].join(" ");
+/** Added while the person is there, so never in a brief: only then can a card show. */
+export const BOOKS_ELSEWHERE_NOTE = 'Only when the person themselves says that they use QuickBooks, Xero or Sage, call connect_app with "quickbooks", "xero" or "sage".';
 
 // ---- what the Stick is told --------------------------------------------------------------------------------------
 

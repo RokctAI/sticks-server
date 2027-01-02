@@ -41,7 +41,7 @@ export const LETTER_TASK = "Letter to a customer (posted without a model turn)";
 export const WAKE_JOBS: Readonly<Record<string, { roles: readonly string[]; doctype: string }>> = {
   diary: { roles: ["Company User"], doctype: "Appointment" },
   books: { roles: ["Accounts User", "Accounts Manager"], doctype: "Sales Invoice" },
-  sales: { roles: ["Sales User", "Sales Manager", "Sales Master Manager", "Seller", "Shop Manager"], doctype: "Quotation" },
+  sales: { roles: ["Sales User", "Sales Manager", "Sales Master Manager", "Seller", "Shop Manager", "Cashier"], doctype: "Quotation" },
 };
 
 export type WakeStick = {

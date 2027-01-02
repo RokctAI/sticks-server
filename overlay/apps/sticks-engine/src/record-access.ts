@@ -71,6 +71,8 @@ export const JOBS: Readonly<Record<string, Access>> = {
   "Accounts Manager": { ...BOOKS, stock: "look", projects: "look" },
   Auditor: { invoices: "look", sales: "look", customers: "look", stock: "look" },
   "Sales User": SALES,
+  // A cashier opens what the sales job opens, as before it had training of its own (2027-01-02).
+  Cashier: SALES,
   "Sales Manager": SALES,
   "Sales Master Manager": SALES,
   Seller: SHOP,

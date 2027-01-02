@@ -32,13 +32,12 @@ export const TRAINING_START_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_role_
 /** What a chief of staff does in most company templates: runs the plan and the team's work. */
 export const CHIEF_ROLE = "Projects Manager";
 
-/** Job titles that are neither a standard role nor in a company template: the app's own (Secretary, Cashier) and
+/** Job titles that are neither a standard role nor in a company template: the app's own (Secretary, Sales) and
  * common words for a role we have a pack for. */
 const OTHER_TITLES: Record<string, string> = {
   secretary: "Company User",
   "personal assistant": "Company User",
   receptionist: "Company User",
-  cashier: "Sales User",
   sales: "Sales User",
   salesperson: "Sales User",
   accountant: "Accounts Manager",

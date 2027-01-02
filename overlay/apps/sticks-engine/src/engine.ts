@@ -105,7 +105,7 @@ import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
 import { CodeJobs, type Repo } from "./code-jobs.js";
 import { type PictureDeps, pictureInChat, readChatPicture } from "./chat-picture.js";
-import { answerConnectCard, askedHigher, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
+import { answerConnectCard, askedHigher, BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, booksAreHere, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
@@ -3724,6 +3724,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           }
           return out;
         };
+        /** Whether the business of this Stick keeps its books in Pulsar. */
+        const booksHereFor = async (stick: string, name: string, states: States): Promise<boolean> => {
+          const site = await pulsarSiteForStick(sql, stick);
+          const call = await stickGateway(stick, name);
+          if (!site || !call) return false;
+          return booksAreHere({ open: pluginAllowed(await readSitePlan(sql, site), "pulsar-accounts"), paused: await pausedProviders(site, call), states });
+        };
         const companyOfStick = async (stick: string): Promise<string> => {
           const [at] = (await sql(`SELECT s."organizationId" AS org, s.name FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [stick])) as Array<{ org: string; name: string }>;
           return ((at && (await companyName(sql, at.org, secret))) || at?.name || "One of your businesses").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -3783,9 +3790,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         sticksRunNotes.push(async (r) => {
           const who = await cardFor(r.botId, r.runId, false);
           if (!who) return undefined;
-          const missing = missingNeeds(await statesOf(r.botId, who.name, false));
-          if (!who.there) return missingInBrief(missing);
-          return missingNote(missing, missing.length ? await goneWithout(sql, r.botId, who.userId) : []);
+          const states = await statesOf(r.botId, who.name, false);
+          const booksHere = await booksHereFor(r.botId, who.name, states);
+          const missing = missingNeeds(states, booksHere);
+          const note = who.there ? missingNote(missing, missing.length ? await goneWithout(sql, r.botId, who.userId) : []) : missingInBrief(missing);
+          return [...(booksHere ? [BOOKS_HERE_NOTE, who.there ? BOOKS_ELSEWHERE_NOTE : ""] : []), note ?? ""].filter(Boolean).join("\n") || undefined;
         });
         // Which first numbers the business still has to choose (first-number.ts, patch 0129).
         const numbersLeft = stillOpenLook(stickGateway);

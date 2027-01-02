@@ -29,6 +29,14 @@ describe("the chief of staff adds the VAT number after onboarding (queue item 24
     expect(r).toEqual({ plugin: COMPANY_VAT_PLUGIN, method: "POST", path: VAT_NUMBER_PATH, body: { vat_number: "4123456789", stick_id: "cos", thread_id: "t1" } });
   });
 
+  it("sends the day from which it counts along, when the owner gave one (agent queue item 1292)", async () => {
+    const d = deps({ status: "success", vat: "registered", vat_number: "4123456789", vat_from: "2026-03-01", changed: true });
+    expect(await setVatNumber(d, "cos", OWNER, { vat_number: "4123456789", vat_from: "2026-03-01" })).toMatchObject({ status: 200, body: { vat_from: "2026-03-01" } });
+    expect(d.sent[0]!.payload).toEqual({ vat_number: "4123456789", vat_from: "2026-03-01" });
+    expect(await setVatNumber(d, "cos", OWNER, { vat_number: "4123456789", vat_from: "1 March" })).toMatchObject({ status: 400 });
+    expect(d.sent).toHaveLength(1);
+  });
+
   it("sends the owner's number to the business's site with the person who asked", async () => {
     const d = deps({ status: "success", vat: "registered", vat_number: "4123456789", changed: true });
     const r = await setVatNumber(d, "cos", OWNER, { vat_number: " 4123456789 " });

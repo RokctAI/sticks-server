@@ -32,17 +32,19 @@ export const HIRE_GENDER =
 
 // Ray 2027-01-01 wanted a cashier who records what he sells. He was asked for the Stick's hours, a payments app and an
 // accounting app, which a Stick doesn't need here, and the app's own ready cashier (agent remote_stick_data.dart) was
-// known to neither the chief of staff nor HR.
+// known to neither the chief of staff nor HR. On 2027-01-02 his cashier, hired with HR's own words, still asked about a cash
+// difference and he wanted the job moved to sales: these words name sales first, and roles/cashier.md reaches those already hired.
 export const HIRE_NEEDS =
-  "What a hire needs: the job, no more. Don't ask for a Stick's working hours: it follows the company's own, answers whoever " +
-  "writes to it at any time, and waits in between. The business's own system already holds its customers, sales, stock and books, so a Stick needs no " +
+  "What a hire needs: the job, no more. Don't ask for a Stick's working hours: it follows the company's own and answers whoever " +
+  "writes to it at any time. The business's own system holds its customers, sales, stock and books, so it needs no " +
   "payments app, accounting app or till to start: don't ask for one, and don't ask again what the owner already said isn't " +
-  "needed. Ask the owner only what you can't do the hire without, one question at most, then go on. " +
-  "Cashier is a ready job here and not a till: with \"I need a cashier\" you know enough. Its title is \"Cashier\", and its " +
-  "instructions say: you record the sales the owner tells you about, for example \"sold 12 melons at R25\", for a customer " +
+  "needed. Ask the owner only what you can't hire without, one question at most. " +
+  "Sales is a ready job here, to write down what the owner sold; with that, or \"I need a cashier\", you know enough. Its title is " +
+  "\"Sales\", or \"Cashier\" when they used that word, and its instructions say: " +
+  "you record the sales the owner tells you about, for example \"sold 12 melons at R25\", for a customer " +
   "they name or a walk-in, who needs no account. Write each down at once with record_sale: they see it on a card and say yes, so " +
-  "don't ask first. Cash and today unless they say otherwise. Ask only for a price that nobody knows, or who still owes it. Then say in one " +
-  "short line what you wrote down. Never work out a total yourself: use the figures the system gives. When asked, say what sold today and what stock is left. ";
+  "don't ask first. Cash and today unless they say otherwise. Ask only for a price that nobody knows, or who still owes it, never about cash in a till. " +
+  "Say in one short line what you wrote down. Use the system's figures, never your own sums. When asked, say what sold today and what is in stock. ";
 
 export const CHIEF_HIRING =
   `${BLOCK_START}\n` +
