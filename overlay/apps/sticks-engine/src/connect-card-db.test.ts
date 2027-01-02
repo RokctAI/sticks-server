@@ -305,11 +305,11 @@ describe("a Stick says that an app isn't connected, with a button that connects 
     const who = "ann@acme.co";
     const routineId = await briefOf("acme", who);
     const run = await makeRun(chief.acme!, people[who]!.id, { trigger: "routine", routineId });
-    const thread = await prisma.thread.findUniqueOrThrow({ where: { id: run.threadId } });
+    // Its number is taken first, as the engine does: a message that the engine posts meanwhile gets the next one.
+    const thread = await prisma.thread.update({ where: { id: run.threadId }, data: { nextMessageSeq: { increment: 1 } } });
     const ask = { kind: "ask", text: "What first?", actions: [{ id: "github", label: "Connect GitHub" }, { id: "work", label: "Name a project" }] };
     const at = { threadId: run.threadId, botId: run.botId, runId: run.id, role: "bot" as const };
-    const message = await prisma.message.create({ data: { ...at, seq: thread.nextMessageSeq, blocks: [{ ...ask, status: "pending" }] } as never });
-    await prisma.thread.update({ where: { id: thread.id }, data: { nextMessageSeq: { increment: 1 } } });
+    const message = await prisma.message.create({ data: { ...at, seq: thread.nextMessageSeq - 1, blocks: [{ ...ask, status: "pending" }] } as never });
     const set = (more: object) => prisma.message.update({ where: { id: message.id }, data: { blocks: [{ ...ask, ...more }] } as never });
     // Not answered yet; answered by nobody in time; put away.
     for (const more of [{ status: "pending" }, { status: "answered", answer: "work", expired: true }, { status: "answered", answer: "", dismissed: true }]) {
