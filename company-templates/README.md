@@ -13,6 +13,13 @@ How it is used (Sticks facts in RokctAI/agent `.rokct/decision_log.md`):
 - Price never changes with the number of Sticks: they all share the plan's credits.
 - Roles named in `Role:` lines are Pulsar roles with a training pack in `roles/`; any other role gets the stance only.
 
+**Templates to start a business from.** One with a `## First questions` part (today: `blog.md`) is more than a hiring plan
+(Ray 2027-01-02, "Build it"). Somebody picks it before the sign-up on usesticks.com, or the owner in the app under Set up
+this business. The roles marked `starts` are made at once, and the chief of staff gets the questions, the rules and a
+plan for Mondays (`business-template.ts`). The front matter holds what one piece of work uses in credits and how many a
+plan gets at most; the website and the app work out from it what each plan makes, so change it only after measuring.
+Never a promise of readers or income. A template without that part is a hiring plan as before.
+
 Build: `python scripts/build_company_templates.py` writes
 `overlay/apps/sticks-engine/src/company-templates.generated.ts`. `tests/test_company_templates.py` fails when it is
 out of date or a template is malformed.

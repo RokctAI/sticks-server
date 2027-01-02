@@ -138,6 +138,8 @@ import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-ov
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
 import { chatStyleNote } from "./chat-style.js";
+import { cardWaits, type OpenCardDeps, tidyCards } from "./open-cards.js";
+import { chiefBriefNote, readsOwnTeam, teammateBrief } from "./teammate-brief.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
@@ -781,9 +783,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       asSystem: (fn) => runAsSystem("sticks unanswerable waits", fn),
       log: (line) => logger.warn(line),
     }).catch((error) => logger.error("unanswerable waits check failed", error));
-  const waitsTimer = setInterval(() => void waitsCheck(), UNANSWERABLE_EVERY_MS);
+  // Cards that were put up more than once for the same step: the newest stays (open-cards.ts, agent queue item 1330).
+  const openCardDeps: OpenCardDeps = {
+    prisma: handles.prisma,
+    realtime,
+    asSystem: (fn) => runAsSystem("sticks open cards", fn),
+    log: (line) => logger.info(line),
+  };
+  const cardsCheck = () => tidyCards(openCardDeps).catch((error) => logger.error("open cards check failed", error));
+  const waitsTimer = setInterval(() => void waitsCheck().then(cardsCheck), UNANSWERABLE_EVERY_MS);
   waitsTimer.unref();
-  setTimeout(() => void waitsCheck(), 2 * 60_000).unref();
+  setTimeout(() => void waitsCheck().then(cardsCheck), 2 * 60_000).unref();
 
   // A phone login that older apps saved with our own phone server's name gets our mark instead, so the name is kept on
   // the hub alone and nobody sees it (phone-host.ts, agent queue item 482).
@@ -969,6 +979,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       r,
     ),
   );
+  // A chief of staff changes what a teammate does by itself, with one card (teammate-brief.ts, Ray 2027-01-02).
+  sticksRunNotes.push((r) => chiefBriefNote(sql, r, isConversationalRun));
   handles.app.get(CREDITS_LOOK_PATH, async (c) => {
     const secret = engineSecretFrom(dir);
     if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -4623,6 +4635,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
     return writesOne({ stick: asked.stick, thread: asked.thread, tool: asked.tool, args: asked.args, requestedBy: who?.covers(SEND_PAPER_TOOL) ? who.name : undefined });
   };
+  // A teammate's setup is read without a yes for the owner who asked, and a card that waits isn't sent again (patch 0168).
+  sticksBeforeAsk.ownTeam = (look) => readsOwnTeam({ query: sql, asker: (stick, run, someoneElse) => askerOfRun(askerDeps, stick, run, someoneElse) }, look);
+  sticksBeforeAsk.waits = (asked) => cardWaits(openCardDeps, asked);
   const pictures: PictureDeps = { prisma: handles.prisma, artifacts: handles.artifacts, asSystem: (fn) => runAsSystem("a picture in a Stick's chat", fn) };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
   // with the Stick's own reading tools, as the person who asked, so the question shows nothing they couldn't see.
@@ -4637,6 +4652,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       }
       // A picture that would go out with the step: only one that stands in this chat.
       if (tool === "chat_picture") return pictureInChat(pictures, { stick: asked.stick, threads: await chatsOf(asked), id: args.id });
+      // What a teammate does now, for the card that changes it.
+      if (tool === "teammate_brief") return teammateBrief(sql, asked.stick, args.id);
       // What a delete would take along: read with the right of the person who asked, and nothing is changed by it.
       if (tool === "projects_look") {
         const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
