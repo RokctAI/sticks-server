@@ -129,7 +129,7 @@ export function tenderAskStore(deps: Deps) {
      * it, so it opens what they connected. Without it nobody did, and it opens no mail (mailbox-check.ts callerFor).
      */
     /** `routineId`: the run is one of that scheduled task's. It opens what that task may open and may end without a message. */
-    startStick: async (lead: Lead, prompt: string, asked = false, routineId?: string) => {
+    startStick: async (lead: Lead, prompt: string, asked = false, routineId?: string, keep?: { sql: string; values: string[] }) => {
       const threadId = await threadOf(prisma, lead.id);
       if (!threadId) return;
       const runId = await prisma.$transaction(async (tx) => {
@@ -139,10 +139,18 @@ export function tenderAskStore(deps: Deps) {
           select: { id: true },
         });
         if (!asked && !routineId) await tx.$executeRawUnsafe(BY_ITSELF_SQL, run.id);
+        if (keep) await tx.$executeRawUnsafe(keep.sql, run.id, ...keep.values);
         return run.id;
       });
       await deps.enqueue(runId);
     },
+    /** Words kept as a task that no run has, encrypted as every task is: its id. */
+    keepTask: async (lead: Lead, prompt: string): Promise<string> => {
+      const threadId = await threadOf(prisma, lead.id);
+      if (!threadId) throw new Error("This Stick has no chat.");
+      return (await prisma.task.create({ data: { spaceId: lead.spaceId, botId: lead.id, threadId, userId: lead.userId, prompt, status: "completed" } })).id;
+    },
+    readTask: async (id: string): Promise<string | undefined> => (await prisma.task.findUnique({ where: { id }, select: { prompt: true } }))?.prompt,
     /** The same open card in another Stick's chat (a find belongs to its business's chief, tender-asks.ts). */
     copyAsk: async (a: PostedAsk, to: Lead): Promise<PostedAsk | undefined> => {
       const run = await prisma.run.findUnique({ where: { id: a.runId }, select: { spaceId: true } });

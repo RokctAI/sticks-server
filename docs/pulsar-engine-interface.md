@@ -343,7 +343,7 @@ the engine secret or the site's caller key.
 | Call | Body | Answer |
 |---|---|---|
 | `POST /internal/rooms/question` | `{site, question, try, stick, user, task}` | `{status}`: `woken` (that Stick has a run for it; the same `question` and `try` again starts nothing), `later` (an update, Claude is down, or the Stick is outside its hours), `nobody` (that Stick is gone or isn't that `user`'s or an owner's). Pulsar asks again every five minutes. |
-| `POST /internal/rooms/job` | `{site, job, try, user, task}` | `{status}`: `woken` (the chief of staff that belongs to `user` has a run for it, once for each `job` and `try`: a change is the next try), `later`, `nobody` (that person has no chief of staff there). |
+| `POST /internal/rooms/job`, and `/internal/rooms/limited-job` for a job that went without the owner's press | `{site, job, try, user, task, title, credits}`. `credits`: what the whole job may use before the chief of staff stops and asks (200 when left out); then the engine calls `api.rooms.job_waits` `{job, used}` as that Stick, and with `used` 0 when it goes on | `{status}`: `woken` (the chief of staff that belongs to `user` has a run for it, once for each `job` and `try`: a change is the next try), `later`, `nobody` (that person has no chief of staff there). |
 | `POST /internal/rooms/note` | `{site, note, user, text}` | `{status}`: `told` (once, in the chat of that owner's most senior Stick, with no model turn), `later`, `nobody`. |
 
 The Stick hands its answer in with `hand_in_answer` (patch 0098); the engine calls `api.rooms.hand_in {question, text, note}` as

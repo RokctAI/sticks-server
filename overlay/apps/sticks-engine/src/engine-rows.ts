@@ -52,6 +52,8 @@ export const PICKS: Array<{ table: string; keys: string[]; where: string }> = [
   { table: "sticks_guest", keys: ["user_id"], where: `user_id IN (${USERS})` },
   { table: "sticks_job_feedback_staff", keys: ["org_id"], where: `org_id = $1` },
   { table: "sticks_room_calls", keys: ["org_id", "call"], where: `org_id = $1` },
+  { table: "sticks_room_jobs", keys: ["org_id", "job"], where: `org_id = $1` },
+  { table: "sticks_room_job_runs", keys: ["run_id"], where: `org_id = $1` },
 ];
 
 async function tableExists(query: SqlQuery, table: string): Promise<boolean> {
