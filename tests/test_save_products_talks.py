@@ -48,13 +48,17 @@ def result(name, args):
     if name == "use_tool":
         return result(args.get("name"), args.get("arguments") or {})
     if name == "save_products":
+        if args.get("what") not in ("add", "change") or not args.get("products"):
+            return {"error": "Say what to do (\"what\": add or change) and with which products (\"products\": a list, each with its name). Nothing was saved. Nobody was asked either."}
         bad = [p.get("name") for p in args.get("products") or [] if args.get("what") == "add" and not p.get("price")]
         if bad:
             return {"error": "There is no price for “%s”. Ask the person what it costs, and never fill in a price yourself. Nothing was saved. Nobody was asked either." % bad[0]}
         return {"added" if args.get("what") == "add" else "changed": args.get("products"), "note": "Say so in a few words. Use these names and prices on quotes, orders and invoices."}
     if name in ("pulsar_create", "pulsar_update"):
         return {"error": RECORDS}
-    return {"data": LIST}
+    if name in ("pulsar_find", "pulsar_get"):
+        return {"data": LIST}
+    return {"error": f"There is no tool called {name}. Give its name in \"name\", as find_tool said it. Nothing was done."}
 
 
 def play(chat, name):
@@ -104,6 +108,8 @@ class Offline(unittest.TestCase):
         self.assertEqual(len(faults("no price given", "Done.", [("save_products", {"what": "add", "products": [{"name": "Ginger beer", "price": 15}]})])), 2)
         self.assertEqual(faults("only a question", "Brown bread is R18.00.", [("pulsar_find", {})]), [])
         self.assertIn("error", result("pulsar_create", {"doctype": "Item"}))
+        for call in (("save_products", {"products": [{"name": "Tea", "price": 3}]}), ("save_products", {"what": "add", "products": [{"name": "Tea"}]}), (None, {"what": "add"})):
+            self.assertIn("error", result(*call))
 
     def test_the_tool_is_the_engines_own(self):
         said = described("save_products")
