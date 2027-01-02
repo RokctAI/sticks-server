@@ -16,6 +16,7 @@
 //
 // The engine passes both on at once. Pulsar says them again within five minutes (POST /internal/chiefs/ask and /heard) until
 // they are done, so a restart loses nothing; the same message or note does one thing however often it comes.
+import { SENIOR_ASKED_SQL, SENIOR_ASKED_TABLE_SQL } from "./handed-on.js";
 import { HUB_TEAM_SPACE_TABLE_SQL, SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
@@ -97,13 +98,14 @@ export function seniorPrompt(h: ChiefHeard): string {
 export async function wakeChief(deps: RoomDeps, org: string, a: ChiefAsk): Promise<QuestionAnswer> {
   const { query } = deps;
   await ensureCalls(query);
+  await ensureTable(query, SENIOR_ASKED_TABLE_SQL);
   const call = `chief ${a.message}`;
   if (((await query(`SELECT bot_id FROM sticks_room_calls WHERE org_id = $1 AND call = $2`, [org, call])) as unknown[]).length) return { status: "woken" };
   for (const stick of await teamOf(query, org)) {
     if (!isBusinessChief(stick) || !(await isTheirs(deps, stick, a.user))) continue;
     // The owner asked, so it works outside its hours too. Sent off duty it doesn't.
     if (deps.held(org) || !(await deps.hasAccount(stick.id)) || (await deps.duty(stick.id)).state === "off_duty") return { status: "later" };
-    await once(query, org, call, stick.id, () => deps.startStick(lead(stick), chiefPrompt(a)));
+    await once(query, org, call, stick.id, () => deps.startStick(lead(stick), chiefPrompt(a), false, a.reply ? undefined : { sql: SENIOR_ASKED_SQL, values: [] }));
     return { status: "woken" };
   }
   return { status: "nobody" };

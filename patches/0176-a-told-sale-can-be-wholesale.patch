@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 17:35:53 +0000
+Subject: [PATCH] Sticks: a told sale can be wholesale, and a product has a
+ wholesale price
+
+record_sale (patch 0162) takes wholesale, for a sale that the person calls
+so, and save_products (patch 0161) takes wholesale_price (agent queue item
+1349; Ray 2027-01-02: "just say wholesale maybe in a out it field"). Only
+the fields of the two tools change; record-sale.ts and save-products.ts
+answer them. Built by Claude Duet.
+---
+ packages/adapters/src/tools/builtin-sticks.tool-definition.ts | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 2658cc1..6c5e08d 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -228,6 +228,7 @@ export const sticksTools: ConnectorTool[] = [
+             {
+               name: str("What it is called; for a change, what it is called now"),
+               price: { type: "number", description: "What the person said one costs, without VAT when the business charges VAT" },
++              wholesale_price: { type: "number", description: "Only when the person gave one: what it costs in a wholesale sale, beside its price on the same product; 0 takes it off" },
+               unit: str("Only for a new one that isn't sold by the piece: kg, litre, box, hour"),
+               new_name: str("Only to give it another name"),
+               note: str("A line about it, when the person gave one"),
+@@ -259,6 +260,7 @@ export const sticksTools: ConnectorTool[] = [
+               received: { type: "number" },
+               customer: str(),
+               new_customer: { type: "boolean" },
++              wholesale: { type: "boolean" },
+             },
+             ["items"],
+           ),
+@@ -269,6 +271,7 @@ export const sticksTools: ConnectorTool[] = [
+         everything: { type: "boolean", description: "For payment: true when it is for all that the customer owes, the oldest first" },
+         customer: str("Only when the person named one"),
+         new_customer: { type: "boolean", description: "True when it is none of the customers that the answer said come close" },
++        wholesale: { type: "boolean", description: "True only when the person called the sale wholesale: each product then goes at its wholesale price" },
+         day: str("Only when it wasn't today, like 2027-01-02"),
+         sale: str("For correct, take_back and payment: the sale's number"),
+         payment: str("For take_back: a payment's number, to take that alone back"),

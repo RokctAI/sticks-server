@@ -53,6 +53,7 @@ export const OTHER_ROWS: Array<{ table: string; where: string; by: "org" | "peop
   { table: "sticks_rhythm_paused", by: "org", where: `routine_id IN (SELECT id FROM routines WHERE "spaceId" IN (${SPACES}))` },
   { table: "sticks_reactions", by: "org", where: `event_id IN (SELECT id FROM events WHERE "spaceId" IN (${SPACES}))` },
   { table: "sticks_run_from", by: "org", where: `run_id IN (SELECT id FROM runs WHERE "spaceId" IN (${SPACES}))` },
+  { table: "sticks_senior_asked", by: "org", where: `run_id IN (SELECT id FROM runs WHERE "spaceId" IN (${SPACES}))` },
   { table: "sticks_credit_low_org", by: "org", where: `org = $1` },
   { table: "sticks_credit_renewals_org", by: "org", where: `org = $1` },
   { table: "sticks_credit_run_org", by: "org", where: `org = $1` },
