@@ -122,6 +122,7 @@ import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapte
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { groupFits, WHATSAPP } from "./phone-answer.js";
 import { chatStick } from "./website-chat-stick.js";
 import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
@@ -249,7 +250,7 @@ import { saveStickToken, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
-import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours } from "./duty.js";
+import { applyDutyChange, defaultCompanyHours, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours, withinHours } from "./duty.js";
 import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
 import { newBotHooks } from "../../../packages/adapters/src/bots/new-bot-names.ts";
 import { ticketMovedHooks } from "../../../packages/adapters/src/tasks/ticket-changes.ts";
@@ -1410,6 +1411,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const rows = (await sql(`SELECT name FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [stick, t.spaceId])) as Array<{ name: string }>;
         return rows[0]?.name;
       },
+      whatsapp: WHATSAPP,
+      // The business's own hours, which its Sticks keep too; Monday to Friday until somebody set them.
+      open: async (site, now) => {
+        const t = knownTenant(site) ?? (await tenantBySite(sql, site));
+        if (!t) return undefined;
+        const held = await new DutyStore(sql).companyHours(t.orgId);
+        return withinHours(held?.hours ?? defaultCompanyHours("Africa/Johannesburg"), now);
+      },
       model: () => {
         const tier = tierFor(chatTiers);
         return call && tier && { ask: (system, messages) => call(tier, system, messages), price: listPrice(createRuntimeModels().getModel(tier.provider, tier.id)?.cost) };
@@ -1429,6 +1438,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       });
     forPulsar("/internal/website-chat/answer", (body) => answerVisitor(chatDeps, body));
+    // A group on the owner's phone that is only read: which messages are what they want to hear of (phone-answer.ts).
+    forPulsar("/internal/website-chat/group", (body) => groupFits(chatDeps.model(), body, chatDeps.log));
     // The owner switches the chat on: who answers, made for this business when it has nobody yet (website-chat-stick.ts).
     forPulsar("/internal/website-chat/stick", async (body) => {
       const b = (body ?? {}) as { site?: unknown; stick?: unknown };
