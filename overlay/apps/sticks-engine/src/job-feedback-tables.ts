@@ -18,6 +18,15 @@ export const JOB_FEEDBACK_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_job_fee
   UNIQUE (user_id, message_id)
 )`;
 
+/**
+ * What the chat went with (agent queue item 1340): the skills its Stick went by and the model that answered; and, when the person
+ * asked for Instant support, how that stands, what kind of fault it was, what was told (encrypted) and what it cost.
+ */
+export const JOB_FEEDBACK_HELP_SQL = `ALTER TABLE sticks_job_feedback
+  ADD COLUMN IF NOT EXISTS skills jsonb, ADD COLUMN IF NOT EXISTS model text,
+  ADD COLUMN IF NOT EXISTS help_state text, ADD COLUMN IF NOT EXISTS help_at timestamptz, ADD COLUMN IF NOT EXISTS help_done_at timestamptz,
+  ADD COLUMN IF NOT EXISTS help_kind text, ADD COLUMN IF NOT EXISTS help_told text, ADD COLUMN IF NOT EXISTS help_micros bigint`;
+
 /** When a person last saw the card, over all their Sticks, businesses and phones. */
 export const JOB_FEEDBACK_ASKS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_job_feedback_asks (
   person text PRIMARY KEY,

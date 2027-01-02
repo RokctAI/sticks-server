@@ -177,7 +177,8 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
   };
 
   /** For runFinishedHooks: settles the run, and records the pause when it was refused credits or wrapped up. */
-  const finished = async (e: Finished): Promise<void> => {
+  /** `quiet`: no run of the Stick (stick-help.ts), so a refusal doesn't count as the Stick having stopped. */
+  const finished = async (e: Finished, quiet = false): Promise<void> => {
     const started = runs.get(e.runId);
     runs.delete(e.runId);
     stickOfRun.delete(e.runId);
@@ -186,7 +187,7 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
     const refusal = refused.get(e.runId);
     refused.delete(e.runId);
     const where = (userId: string): PausedRun => ({ runId: e.runId, threadId: e.threadId, spaceId: e.spaceId, userId });
-    if (refusal) await onCreditsRefused(query, e.botId, refusal.error, where(refusal.userId));
+    if (refusal && !quiet) await onCreditsRefused(query, e.botId, refusal.error, where(refusal.userId));
     const rc = await started?.catch(() => undefined);
     if (!refusal && steered.has(e.runId) && rc && userId) await recordCreditPause(query, e.botId, "credits_wrap_up", where(userId));
     if (rc) await rc.settle();

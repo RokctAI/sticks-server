@@ -13,13 +13,16 @@
 // - The chat goes as the person who tapped may read it: it is read with their own session, through the call their app uses.
 //   Only its words of the last CHAT_DAYS days, without files, and without keys, passwords, codes, and card, bank and ID numbers.
 // - It is kept encrypted for KEEP_DAYS days; then only the counts by role stay. Whoever sent it can take it back until then.
+// - The chat says which skills its Stick went by and which model answered (Ray 2027-01-02: "a chat need to let us know which skill
+//   was used"), so that the same fault can be compared over Sticks. A skill that the business wrote goes by its name alone.
+// - Whoever sent it can ask for Instant support with it (stick-help.ts), which puts that one Stick right.
 // - Only the platform's owner reads it (Pulsar's stick_feedback.py asks with the engine secret), and each opening is written down.
 import { randomUUID } from "node:crypto";
 
 import { pulsarNameFor } from "./asker.js";
 import { roleFor, wordsLock } from "./corrections.js";
 import {
-  askedSql, JOB_FEEDBACK_ASKS_TABLE_SQL, JOB_FEEDBACK_OPENED_TABLE_SQL, JOB_FEEDBACK_STAFF_TABLE_SQL, JOB_FEEDBACK_TABLE_SQL,
+  askedSql, JOB_FEEDBACK_ASKS_TABLE_SQL, JOB_FEEDBACK_HELP_SQL, JOB_FEEDBACK_OPENED_TABLE_SQL, JOB_FEEDBACK_STAFF_TABLE_SQL, JOB_FEEDBACK_TABLE_SQL,
 } from "./job-feedback-tables.js";
 import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
@@ -28,6 +31,8 @@ import { aboutPrivateMatters, withoutPrivate } from "./private-details.js";
 import { ensureTable } from "./pulsar-link.js";
 import { ownerName } from "./record-access.js";
 import { answerOf, rateReply, REPLY_FEEDBACK_TABLE_SQL } from "./reply-feedback.js";
+import { usedSkill } from "./platform-skills.js";
+import { MICROS_PER_CREDIT } from "./pulsar-credits.js";
 import { rolesIn } from "./run-examples.js";
 import { WORKED } from "./stick-v2.js";
 import { isPrivateStick } from "./private-stick-key.js";
@@ -42,6 +47,10 @@ const MOST_MESSAGES = 200;
 const MOST_IN_MESSAGE = 8_000;
 const MOST_IN_CHAT = 300_000;
 const MOST_IN_LINE = 500;
+/** What a sent chat and its line are locked with. */
+export const CHAT_LOCK = "sticks job feedback";
+export const MOST_LOCKED = 2 * MOST_IN_CHAT;
+const MOST_SKILLS = 5;
 const LISTED = 100;
 const DAY_MS = 86_400_000;
 
@@ -57,8 +66,8 @@ export class JobFeedbackError extends Error {
   }
 }
 
-async function ensureTables(query: SqlQuery): Promise<void> {
-  for (const sql of [JOB_FEEDBACK_TABLE_SQL, JOB_FEEDBACK_ASKS_TABLE_SQL, JOB_FEEDBACK_STAFF_TABLE_SQL, JOB_FEEDBACK_OPENED_TABLE_SQL, REPLY_FEEDBACK_TABLE_SQL]) {
+export async function ensureTables(query: SqlQuery): Promise<void> {
+  for (const sql of [JOB_FEEDBACK_TABLE_SQL, JOB_FEEDBACK_HELP_SQL, JOB_FEEDBACK_ASKS_TABLE_SQL, JOB_FEEDBACK_STAFF_TABLE_SQL, JOB_FEEDBACK_OPENED_TABLE_SQL, REPLY_FEEDBACK_TABLE_SQL]) {
     await ensureTable(query, sql);
   }
 }
@@ -136,18 +145,44 @@ const wordsOf = (messages: Message[]) => messages.map((m) => (m.blocks as Block[
 // ---- who is asked, and when ------------------------------------------------------------------------------------
 
 export type JobAsk = { stick: string; message: string; person: Person; read: ReadPage };
-type Job = { seq: number; role: string; chat: Message[] };
+type Job = { seq: number; role: string; chat: Message[]; runId: string | null; thread: string };
+
+/** A skill that a Stick went by. `from`: one of ours with its version, one that came with the engine, or the business's own. */
+export type UsedSkill = { name: string; version: string; from: "sticks" | "engine" | "business"; key?: string };
+
+/**
+ * What this answer went by: the skills its run read, or, when it read none, the last ones read in this chat in the days that go
+ * along, because a Stick still has those before it. And the model that wrote the answer.
+ */
+async function wentBy(query: SqlQuery, job: Job, now: Date): Promise<{ skills: UsedSkill[]; model: string | null }> {
+  const read = async (where: string, values: unknown[]) =>
+    (await query(`SELECT skill, max(version) AS version FROM sticks_skill_uses WHERE ${where} GROUP BY skill ORDER BY max(used_at) DESC LIMIT ${MOST_SKILLS}`, values)) as Array<{ skill: string; version: string }>;
+  const [there] = (await query(`SELECT to_regclass('sticks_skill_uses') IS NOT NULL AS ok`, [])) as Array<{ ok: boolean }>;
+  let rows = there?.ok && job.runId ? await read(`run_id = $1`, [job.runId]) : [];
+  if (!rows.length && there?.ok) {
+    const [at] = (await query(`SELECT "createdAt" AS at FROM messages WHERE "threadId" = $1 AND seq = $2`, [job.thread, job.seq])) as Array<{ at: Date }>;
+    const until = at ? new Date(at.at) : now;
+    rows = await read(`thread_id = $1 AND used_at > $2 AND used_at <= $3`, [job.thread, new Date(until.getTime() - CHAT_DAYS * DAY_MS), until]);
+  }
+  const [m] = job.runId
+    ? ((await query(
+        `SELECT COALESCE((SELECT u.model FROM usage_records u WHERE u."runId" = r.id AND u."operationKind" = 'answer' ORDER BY u."createdAt" DESC LIMIT 1), r."modelId") AS model FROM runs r WHERE r.id = $1`,
+        [job.runId],
+      )) as Array<{ model: string | null }>)
+    : [];
+  return { skills: rows.map((r) => usedSkill(r.skill, r.version)), model: m?.model?.replace(/^.*\//, "") ?? null };
+}
 
 /** The job under a message, when this person may be asked about it at all; undefined when they may not. */
 async function jobOf(query: SqlQuery, a: JobAsk, thumb: boolean): Promise<Job | undefined> {
   const [m] = (await query(
-    `SELECT m.seq, m.role, b.instructions, b."spawnKey", b."parentBotId", s."organizationId" AS org,
+    `SELECT m.seq, m.role, m."runId", m."threadId", b.instructions, b."spawnKey", b."parentBotId", s."organizationId" AS org,
             (r.status = 'completed' AND r.trigger IN ('user', 'follow_up') AND r."userId" = $3 AND ${WORKED}) AS job
        FROM messages m JOIN threads t ON t.id = m."threadId" JOIN bots b ON b.id = t."botId" JOIN spaces s ON s.id = b."spaceId"
        LEFT JOIN runs r ON r.id = m."runId"
       WHERE m.id = $1 AND b.id = $2 AND b."archivedAt" IS NULL`,
     [a.message, a.stick, a.person.userId],
-  )) as Array<{ seq: number; role: string; instructions: string | null; spawnKey: string | null; org: string; job: boolean | null }>;
+  )) as Array<{ seq: number; role: string; runId: string | null; threadId: string; instructions: string | null; spawnKey: string | null; org: string; job: boolean | null }>;
   if (!m || m.role !== "bot" || (!thumb && m.job !== true)) return undefined;
   if (m.spawnKey?.startsWith(ONBOARDING_SPAWN_KEY) || m.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX) || isPrivateStick(m.spawnKey)) return undefined;
   if (rolesIn(m.instructions).some((r) => /^HR\b/i.test(r))) return undefined;
@@ -156,7 +191,7 @@ async function jobOf(query: SqlQuery, a: JobAsk, thumb: boolean): Promise<Job | 
   if (!(await ownerName(query, m.org, a.person.userId)) && !(await staffAsked(query, m.org))) return undefined;
   const chat = await readChat(a.read, m.seq);
   if (!chat.length || aboutPrivateMatters(wordsOf(chat))) return undefined;
-  return { seq: m.seq, role: roleFor(m), chat };
+  return { seq: m.seq, role: roleFor(m), chat, runId: m.runId, thread: m.threadId };
 }
 
 /** The person's thumb on this answer. */
@@ -229,16 +264,17 @@ export async function answerJob(query: SqlQuery, secret: string, a: JobAsk, answ
   if (thumb && (await voteOn(query, a.message)) !== -1) throw gone();
   const job = await jobOf(query, a, thumb);
   if (!job) throw gone();
-  const chat = wordsLock(secret, "sticks job feedback", 2 * MOST_IN_CHAT).lock(JSON.stringify(chatLines(job.chat, a.person.userId)));
-  const row = [id, job.role, a.stick, a.person.userId, chat];
+  const chat = wordsLock(secret, CHAT_LOCK, MOST_LOCKED).lock(JSON.stringify(chatLines(job.chat, a.person.userId)));
+  const by = await wentBy(query, job, now);
+  const row = [id, job.role, a.stick, a.person.userId, chat, JSON.stringify(by.skills), by.model];
   const done = (await (thumb
     ? query(
-        `INSERT INTO sticks_job_feedback (id, at, role, good, bot_id, user_id, message_id, chat) VALUES ($1, $6, $2, false, $3, $4, $7, $5)
+        `INSERT INTO sticks_job_feedback (id, at, role, good, bot_id, user_id, message_id, chat, skills, model) VALUES ($1, $8, $2, false, $3, $4, $9, $5, $6::jsonb, $7)
          ON CONFLICT (user_id, message_id) DO NOTHING RETURNING 1`,
         [...row, now, a.message],
       )
     : query(
-        `${ONCE} INSERT INTO sticks_job_feedback (id, at, role, good, bot_id, user_id, message_id, chat) SELECT $4, $1, $5, false, $6, $7, $3, $8 FROM card
+        `${ONCE} INSERT INTO sticks_job_feedback (id, at, role, good, bot_id, user_id, message_id, chat, skills, model) SELECT $4, $1, $5, false, $6, $7, $3, $8, $9::jsonb, $10 FROM card
          ON CONFLICT (user_id, message_id) DO NOTHING RETURNING 1`,
         [now, person, a.message, ...row],
       ))) as unknown[];
@@ -253,12 +289,14 @@ export async function addLine(query: SqlQuery, secret: string, userId: string, i
   if (typeof id !== "string" || !words) throw new JobFeedbackError("a line is required", 400);
   await ensureTables(query);
   const done = (await query(`UPDATE sticks_job_feedback SET line = $3 WHERE id = $1 AND user_id = $2 AND chat IS NOT NULL RETURNING 1`, [
-    id, userId, wordsLock(secret, "sticks job feedback", 2 * MOST_IN_CHAT).lock(words),
+    id, userId, wordsLock(secret, CHAT_LOCK, MOST_LOCKED).lock(words),
   ])) as unknown[];
   if (!done.length) throw new JobFeedbackError("not there any more", 404);
 }
 
-const EMPTY = `chat = NULL, line = NULL, bot_id = NULL, user_id = NULL, message_id = NULL`;
+/** What goes when a chat is erased. The name of a skill that a business wrote goes too: it can say whose chat it was. */
+const EMPTY = `chat = NULL, line = NULL, bot_id = NULL, user_id = NULL, message_id = NULL, help_told = NULL,
+  skills = (SELECT jsonb_agg(s) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(skills) = 'array' THEN skills ELSE '[]'::jsonb END) s WHERE s->>'from' <> 'business')`;
 
 /** Whoever sent a chat takes it back: it is erased at once, and only the count stays. */
 export async function takeBack(query: SqlQuery, userId: string, id: unknown): Promise<void> {
@@ -304,39 +342,92 @@ export async function staffSwitch(query: SqlQuery, who: Person, on?: boolean, no
 
 // ---- what the platform's owner reads ---------------------------------------------------------------------------
 
-export type FeedbackRow = { id: string; role: string; at: string; until: string; line: string; opened: boolean };
-export type FeedbackBoard = { days: number; good: number; not_good: number; unread: number; rows: FeedbackRow[] };
+/** How support was asked for with a chat, as the owner of the platform reads it. */
+export type SentHelp = { state: string; kind: string; told: string };
+export type FeedbackRow = { id: string; role: string; at: string; until: string; line: string; opened: boolean; skills: string[]; model: string; help: SentHelp | null };
+/** One skill, or "No skill": how many chats of the last KEEP_DAYS days went with it, in how many of them support was asked for, and the most
+ *  businesses that were helped with the same kind of fault. */
+export type SkillCount = { skill: string; chats: number; helps: number; kind: string; businesses: number; look: boolean };
+export type FeedbackBoard = { days: number; good: number; not_good: number; unread: number; rows: FeedbackRow[]; skills: SkillCount[]; helps: { count: number; told: number; credits: number } };
+
+/** The same kind of fault with the same skill at this many businesses: then the skill itself may need a look (Ray 2027-01-02). */
+export const SEVERAL = 3;
+export const NO_SKILL = "No skill";
 
 const until = (at: Date | string) => new Date(new Date(at).getTime() + KEEP_DAYS * DAY_MS).toISOString();
+/** "B-BBEE 1.0.0"; the business's own by its name and nothing else. */
+const skillName = (s: UsedSkill) => (s.version ? `${s.name} ${s.version}` : s.name);
+
+type Counted = { org: string; skills: UsedSkill[] | null; help_state: string | null; help_kind: string | null };
+
+/** Counts by skill. A business's own skills are one line together, because two businesses' skills of one name are not the same. Pure; tested. */
+export function countSkills(rows: Counted[], kindName: (kind: string) => string): SkillCount[] {
+  const found = new Map<string, { chats: number; helps: number; kinds: Map<string, Set<string>> }>();
+  for (const r of rows) {
+    const names = new Set((r.skills ?? []).map((s) => (s.from === "business" ? "A business's own skill" : skillName(s))));
+    for (const name of names.size ? names : [NO_SKILL]) {
+      const c = found.get(name) ?? { chats: 0, helps: 0, kinds: new Map<string, Set<string>>() };
+      found.set(name, c);
+      c.chats += 1;
+      if (!r.help_state) continue;
+      c.helps += 1;
+      if (r.help_kind) c.kinds.set(r.help_kind, (c.kinds.get(r.help_kind) ?? new Set()).add(r.org));
+    }
+  }
+  return [...found]
+    .map(([skill, c]) => {
+      const [kind, orgs] = [...c.kinds].sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]))[0] ?? ["", new Set<string>()];
+      return { skill, chats: c.chats, helps: c.helps, kind: kind && kindName(kind), businesses: orgs.size, look: orgs.size >= SEVERAL };
+    })
+    .sort((a, b) => Number(b.look) - Number(a.look) || b.chats - a.chats || a.skill.localeCompare(b.skill));
+}
+
+type Kept = { id: string; role: string; at: Date | string; line: string | null; opened: boolean; skills: UsedSkill[] | null; model: string | null; help_state: string | null; help_kind: string | null; help_told: string | null };
+
+const shown = (r: Kept, open: (locked: string) => string | undefined, kindName: (kind: string) => string): FeedbackRow => ({
+  id: r.id, role: r.role, at: new Date(r.at).toISOString(), until: until(r.at), line: (r.line && open(r.line)) || "", opened: r.opened,
+  skills: (r.skills ?? []).map(skillName), model: r.model ?? "",
+  help: r.help_state ? { state: r.help_state, kind: r.help_kind ? kindName(r.help_kind) : "", told: (r.help_told && open(r.help_told)) || "" } : null,
+});
+
+const ROW = `id, role, at, line, skills, model, help_state, help_kind, help_told`;
+const asIs = (kind: string) => kind;
 
 /** The week's counts, and the chats that are still kept, newest first. No name of a person or a business. */
-export async function feedbackBoard(query: SqlQuery, secret: string, days: number, now: Date = new Date()): Promise<FeedbackBoard> {
+export async function feedbackBoard(query: SqlQuery, secret: string, days: number, now: Date = new Date(), kindName: (kind: string) => string = asIs): Promise<FeedbackBoard> {
   await eraseOldChats(query, now);
-  const { open } = wordsLock(secret, "sticks job feedback", 2 * MOST_IN_CHAT);
+  const { open } = wordsLock(secret, CHAT_LOCK, MOST_LOCKED);
   const [n] = (await query(
     `SELECT count(*) FILTER (WHERE good AND at > $1)::int AS good, count(*) FILTER (WHERE NOT good AND at > $1)::int AS bad,
-            count(*) FILTER (WHERE chat IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sticks_job_feedback_opened o WHERE o.feedback_id = f.id))::int AS unread
+            count(*) FILTER (WHERE chat IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sticks_job_feedback_opened o WHERE o.feedback_id = f.id))::int AS unread,
+            count(*) FILTER (WHERE help_at > $1)::int AS helps, count(*) FILTER (WHERE help_at > $1 AND help_state = 'told')::int AS told,
+            COALESCE(sum(help_micros) FILTER (WHERE help_at > $1), 0) AS micros
        FROM sticks_job_feedback f`,
     [new Date(now.getTime() - days * DAY_MS)],
-  )) as Array<{ good: number; bad: number; unread: number }>;
+  )) as Array<{ good: number; bad: number; unread: number; helps: number; told: number; micros: string | number }>;
   const rows = (await query(
-    `SELECT id, role, at, line, EXISTS (SELECT 1 FROM sticks_job_feedback_opened o WHERE o.feedback_id = f.id) AS opened
+    `SELECT ${ROW}, EXISTS (SELECT 1 FROM sticks_job_feedback_opened o WHERE o.feedback_id = f.id) AS opened
        FROM sticks_job_feedback f WHERE chat IS NOT NULL ORDER BY at DESC LIMIT ${LISTED}`,
-  )) as Array<{ id: string; role: string; at: Date | string; line: string | null; opened: boolean }>;
+  )) as Kept[];
+  const counted = (await query(
+    `SELECT s."organizationId" AS org, f.skills, f.help_state, f.help_kind FROM sticks_job_feedback f JOIN bots b ON b.id = f.bot_id JOIN spaces s ON s.id = b."spaceId" WHERE f.chat IS NOT NULL`,
+  )) as Counted[];
   return {
     days, good: n?.good ?? 0, not_good: n?.bad ?? 0, unread: n?.unread ?? 0,
-    rows: rows.map((r) => ({ id: r.id, role: r.role, at: new Date(r.at).toISOString(), until: until(r.at), line: (r.line && open(r.line)) || "", opened: r.opened })),
+    rows: rows.map((r) => shown(r, open, kindName)),
+    skills: countSkills(counted, kindName),
+    helps: { count: n?.helps ?? 0, told: n?.told ?? 0, credits: Math.ceil(Number(n?.micros ?? 0) / MICROS_PER_CREDIT) },
   };
 }
 
 /** One chat that was sent, and a note of who opened it. Undefined when it is not there any more. */
-export async function openChat(query: SqlQuery, secret: string, id: unknown, by: string, now: Date = new Date()): Promise<(FeedbackRow & { messages: ChatLine[] }) | undefined> {
+export async function openChat(query: SqlQuery, secret: string, id: unknown, by: string, now: Date = new Date(), kindName: (kind: string) => string = asIs): Promise<(FeedbackRow & { messages: ChatLine[] }) | undefined> {
   await eraseOldChats(query, now);
   if (typeof id !== "string") return undefined;
-  const { open } = wordsLock(secret, "sticks job feedback", 2 * MOST_IN_CHAT);
-  const [r] = (await query(`SELECT id, role, at, line, chat FROM sticks_job_feedback WHERE id = $1 AND chat IS NOT NULL`, [id])) as Array<{ id: string; role: string; at: Date | string; line: string | null; chat: string }>;
+  const { open } = wordsLock(secret, CHAT_LOCK, MOST_LOCKED);
+  const [r] = (await query(`SELECT ${ROW}, chat FROM sticks_job_feedback WHERE id = $1 AND chat IS NOT NULL`, [id])) as Array<Kept & { chat: string }>;
   const words = r && open(r.chat);
   if (!r || words === undefined) return undefined;
   await query(`INSERT INTO sticks_job_feedback_opened (feedback_id, by_person, at) VALUES ($1, $2, $3)`, [id, by, now]);
-  return { id: r.id, role: r.role, at: new Date(r.at).toISOString(), until: until(r.at), line: (r.line && open(r.line)) || "", opened: true, messages: JSON.parse(words) as ChatLine[] };
+  return { ...shown({ ...r, opened: true }, open, kindName), messages: JSON.parse(words) as ChatLine[] };
 }

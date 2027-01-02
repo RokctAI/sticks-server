@@ -69,7 +69,7 @@ describe("platform skills have versions", () => {
     expect(s.active("demo").version).toBe("1.1.0");
   });
 
-  it("notes the version in use with the run that read it, and nothing of other skills", async () => {
+  it("notes the version in use with the run that read it, and any other skill by its name alone", async () => {
     const db = database();
     const s = new PlatformSkills(db.sql, [], skills);
     await s.start();
@@ -78,11 +78,12 @@ describe("platform skills have versions", () => {
     await s.use("demo", "1.0.0");
     await s.used({ name: "Demo", spaceId: "sp", botId: "b", runId: "r2" });
     expect(db.uses.map((v) => v.slice(1))).toEqual([
+      ["engine/Grill Me", "", "sp", "b", "t", "r0"],
       ["demo", "1.1.0", "sp", "b", "t", "r1"],
       ["demo", "1.0.0", "sp", "b", null, "r2"],
     ]);
     await s.made("demo", "1.0.0", { spaceId: "sp", botId: "b", threadId: "t" }, "form.pdf");
-    expect(db.uses[2]!.slice(1)).toEqual(["demo", "1.0.0", "sp", "b", "t", "form.pdf"]);
+    expect(db.uses[3]!.slice(1)).toEqual(["demo", "1.0.0", "sp", "b", "t", "form.pdf"]);
   });
 
   it("a rules check is due after its days, not before", () => {

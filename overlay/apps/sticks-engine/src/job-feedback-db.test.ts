@@ -134,7 +134,7 @@ describe("how a Stick did after a job, on a real database", () => {
     expect(await answer(j, "good", owner)).toEqual({ status: 200, body: { id: null, until: null } });
     const [row, ...more] = await kept();
     expect(more).toEqual([]);
-    expect(row).toEqual({ id: expect.any(String), at: expect.any(Date), role: "Other", good: true, bot_id: null, user_id: null, message_id: null, chat: null, line: null });
+    expect(row).toEqual({ id: expect.any(String), at: expect.any(Date), role: "Other", good: true, bot_id: null, user_id: null, message_id: null, chat: null, line: null, skills: null, model: null, help_state: null, help_at: null, help_done_at: null, help_kind: null, help_told: null, help_micros: null });
     expect((await board()).body).toMatchObject({ good: 1, not_good: 0, unread: 0, rows: [] });
     // A second tap, or the same card on another phone, counts nothing more.
     expect((await answer(j, "good", owner)).status).toBe(409);
