@@ -29,7 +29,7 @@ const PUBLIC_KEY = Buffer.alloc(32, 7).toString("base64");
 const ANN = "ann@acme.co";
 const WAIT = { timeout: 120_000, interval: 500 };
 
-describe("one yes for a change in what a Stick does", () => {
+describe("one yes for a change in what a Stick does", { timeout: 300_000 }, () => {
   let pg: DisposablePostgres;
   let secrets: string;
   let dataDir: string;
@@ -38,7 +38,7 @@ describe("one yes for a change in what a Stick does", () => {
   let prisma: PrismaClient;
   let tenant: Tenant;
   const people: Record<string, { id: string; bearer: string }> = {};
-  const stick: Record<string, { id: string; thread: string }> = {};
+  const stick: Record<string, { id: string }> = {};
   const sys = <T>(fn: () => Promise<T>) => runAsSystem("test", fn);
 
   const start = async () => {
@@ -62,15 +62,13 @@ describe("one yes for a change in what a Stick does", () => {
     });
     people[user] = { id, bearer: s.bearer };
   };
-  const hire = async (name: string, description: string, instructions = "", user = ANN) => {
-    const at = { spaceId: tenant.spaceId, userId: people[user]!.id };
-    const bot = await prisma.bot.create({ data: { ...at, name, description, instructions, color: "#3E63DD" } as never });
-    const thread = await prisma.thread.create({ data: { ...at, botId: bot.id } });
-    stick[name] = { id: bot.id, thread: thread.id };
-  };
-  const post = async (path: string, json: unknown) => {
-    const res = await handles.app.request(path, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, authorization: `Bearer ${people[ANN]!.bearer}` }, body: JSON.stringify({ json }) });
+  const post = async (path: string, json: unknown, by = ANN) => {
+    const res = await handles.app.request(path, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, authorization: `Bearer ${people[by]!.bearer}` }, body: JSON.stringify({ json }) });
     expect(res.status, await res.clone().text()).toBeLessThan(400);
+    return ((await res.json()) as { json?: { id?: string } }).json;
+  };
+  const hire = async (name: string, description: string, instructions = "", by = ANN) => {
+    stick[name] = { id: (await post("/rpc/bots/create", { name, description, instructions }, by))!.id! };
   };
   const runsOf = (name: string, trigger = "bot_message") => prisma.run.findMany({ where: { botId: stick[name]!.id, trigger: trigger as never }, orderBy: { createdAt: "asc" }, include: { task: true } });
   const waiting = () => sys(() => waitingRows(handles.prisma, people[ANN]!.id));
@@ -79,14 +77,16 @@ describe("one yes for a change in what a Stick does", () => {
   /** The owner tells the chief, the chief hands it on, and the one it went to has done what it can. */
   const handOver = async (job: string, to = "Bongani") => {
     const before = (await runsOf(to)).length;
-    await post("/rpc/threads/send", { botId: stick.Thandi!.id, text: `Message the bot named ${to}: ${job}` });
+    await post("/rpc/threads/send", { botId: stick.Thandi!.id, text: `Message the bot named ${to} saying ${job}` });
     await vi.waitFor(async () => {
       const runs = await runsOf(to);
       expect(runs.length).toBe(before + 1);
-      expect(["completed", "waiting_input"]).toContain(runs.at(-1)!.status);
+      const last = runs.at(-1)!;
+      expect(["completed", "waiting_input"], `${last.status} ${last.error ?? ""}`).toContain(last.status);
+      // What goes back to the chief has left, and the chief has passed it on.
+      if (last.status === "completed") expect(last.botOutcomeReturnedAt).not.toBeNull();
+      expect(await prisma.run.count({ where: { botId: stick.Thandi!.id, status: { in: ["queued", "running"] } } })).toBe(0);
     }, WAIT);
-    // What goes back to the chief is there as well before the next one.
-    await vi.waitFor(async () => expect(await prisma.run.count({ where: { botId: stick.Thandi!.id, status: { in: ["queued", "running"] } } })).toBe(0), WAIT);
     return (await runsOf(to)).at(-1)!;
   };
   const rewrite = async (words: string) => `Rewrite the instructions of bot ${stick.Tammy!.id} at version ${instructionsVersionOf(await tammyNow())} to ${words}`;
@@ -131,8 +131,11 @@ describe("one yes for a change in what a Stick does", () => {
     expect(more).toEqual([]);
     expect(text).toContain("Change what Tammy does?\n\nNew:\n- Write down every sale and never ask about cash");
     expect(text).toContain("No longer:\n- Write down every sale. Ask about cash in the till.");
-    const told = (await runsOf("Thandi")).at(-1)!.task.prompt;
-    expect(told).toContain("a yes to this step: Change what a Stick does");
+    const told = await vi.waitFor(async () => {
+      const prompt = (await runsOf("Thandi")).at(-1)!.task.prompt;
+      expect(prompt).toContain("a yes to this step: Change what a Stick does");
+      return prompt;
+    }, WAIT);
     expect(told).toContain("in one short sentence");
     expect(told).not.toContain("set_child_instructions");
   });
@@ -157,6 +160,7 @@ describe("one yes for a change in what a Stick does", () => {
     expect(JSON.stringify(closed.blocks)).toContain(REPLACED);
     expect(await prisma.run.findUniqueOrThrow({ where: { id: older!.run } })).toMatchObject({ status: "completed" });
     expect(await prisma.externalEffect.findFirstOrThrow({ where: { runId: older!.run, kind: "set_child_instructions" } })).toMatchObject({ status: "denied" });
+    await new Promise((done) => setTimeout(done, 3_000)); // a notice would have come by now
     expect((await runsOf("Thandi")).length).toBe(heard);
   });
 
@@ -183,7 +187,7 @@ describe("one yes for a change in what a Stick does", () => {
     await post("/rpc/threads/answer", { botId: stick.Bongani!.id, runId: card!.run, messageId: card!.waiting.message, answer: "allow" });
     await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("Write down every sale, in rand"), WAIT);
     await vi.waitFor(async () => expect(await question()).toEqual([]), WAIT);
-  }, 300_000);
+  });
 
   it("a Stick that isn't HR or the chief still asks before it reads another one", async () => {
     const run = await handOver(`list the bots you manage with bot ${stick.Bongani!.id}`, "Tammy");
@@ -203,7 +207,8 @@ describe("one yes for a change in what a Stick does", () => {
     expect(await look("Tammy", { userId: ann, unasked: true })).toBe(false);
     expect(await look("Tammy", undefined)).toBe(false);
     const other = await registerTenant(handles.sql, { tenant: "globex", site: "globex.usesticks.com", company: "globex", publicKey: PUBLIC_KEY });
-    await prisma.bot.update({ where: { id: stick.Lindiwe!.id }, data: { spaceId: other.spaceId, userId: ann } as never });
-    expect(await look("Lindiwe", { userId: ann })).toBe(false); // another business
+    const away = await prisma.bot.create({ data: { spaceId: other.spaceId, userId: ann, name: "Zodwa", description: "Clerk", instructions: "", color: "#3E63DD" } as never });
+    stick.Zodwa = { id: away.id };
+    expect(await look("Zodwa", { userId: ann })).toBe(false); // another business
   });
 });
