@@ -52,6 +52,7 @@ export function saveProductsPluginDocument(engineUrl: string): unknown {
                         properties: {
                           name: { type: "string", description: "What it is called; for a change, what it is called now" },
                           price: { type: "number", description: "What the person said one costs" },
+                          wholesale_price: { type: "number", description: "What one costs in a wholesale sale, when the person said so; 0 takes it off" },
                           unit: { type: "string", description: "Only for a new one that isn't sold by the piece: kg, litre, box, hour" },
                           new_name: { type: "string", description: "Only to give it another name" },
                           note: { type: "string", description: "A line about it, when the person gave one" },
@@ -73,7 +74,7 @@ export function saveProductsPluginDocument(engineUrl: string): unknown {
 const text = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v).replace(/\s+/g, " ").trim() : "");
 const NOTHING = "Nothing was saved.";
 
-export type ProductAsked = { name: string; price?: number; unit?: string; new_name?: string; note?: string };
+export type ProductAsked = { name: string; price?: number; wholesale_price?: number; unit?: string; new_name?: string; note?: string };
 export type ProductsAsked = { what: What; products: ProductAsked[] };
 
 /** What the call names, or a sentence on what is wrong with it. A price is a plain number: "1,200" can be read two ways. */
@@ -87,11 +88,12 @@ export function productsAsked(body: Record<string, unknown>): ProductsAsked | st
     const p = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
     const name = text(p.name);
     if (!name || name.length > 140 || text(p.new_name).length > 140) return "Each product needs its name, of 140 characters at most.";
-    const given = text(p.price);
-    if (given && !/^\d+(\.\d{1,2})?$/.test(given)) return `The price of "${name}" has to be a plain number, like 1200 or 12.50.`;
+    const [given, cheaper] = [text(p.price), text(p.wholesale_price)];
+    for (const [what, amount] of [["price", given], ["wholesale price", cheaper]] as const) if (amount && !/^\d+(\.\d{1,2})?$/.test(amount)) return `The ${what} of "${name}" has to be a plain number, like 1200 or 12.50.`;
     products.push({
       name,
       ...(given ? { price: Number(given) } : {}),
+      ...(cheaper ? { wholesale_price: Number(cheaper) } : {}),
       ...(text(p.unit) ? { unit: text(p.unit).slice(0, 30) } : {}),
       ...(what === "change" && text(p.new_name) ? { new_name: text(p.new_name) } : {}),
       ...(text(p.note) ? { note: text(p.note).slice(0, LONGEST_NOTE) } : {}),
@@ -100,7 +102,8 @@ export function productsAsked(body: Record<string, unknown>): ProductsAsked | st
   return { what, products };
 }
 
-export type ProductLook = { title: string; price: number; unit: string; note: string; was?: { title: string; price: number; note: string } };
+type Facts = { title: string; price: number; wholesale?: number; note: string };
+export type ProductLook = Facts & { unit: string; was?: Facts };
 export type ProductsLook = { what: What; business: string; currency: string; beforeVat: boolean; products: ProductLook[] };
 export type SaveProductsDeps = {
   gateway: (stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>;
@@ -113,7 +116,7 @@ export type SaveProductsReply = { status: 200 | 400 | 403 | 503; body: Record<st
 function readLook(what: What, said: unknown): ProductsLook | undefined {
   const a = (said && typeof said === "object" ? said : {}) as Record<string, unknown>;
   const rows = Array.isArray(a.products) ? (a.products as Array<Record<string, unknown>>) : [];
-  const fact = (r: Record<string, unknown>) => ({ title: text(r.title), price: Number(r.price), note: text(r.note) });
+  const fact = (r: Record<string, unknown>): Facts => ({ title: text(r.title), price: Number(r.price), ...(Number(r.wholesale) > 0 ? { wholesale: Number(r.wholesale) } : {}), note: text(r.note) });
   const products = rows.map((r) => ({ ...fact(r), unit: text(r.unit), ...(r.was && typeof r.was === "object" ? { was: fact(r.was as Record<string, unknown>) } : {}) }));
   if (!products.length || !products.every((p) => p.title && Number.isFinite(p.price) && !!p.was === (what === "change"))) return undefined;
   return { what, business: text(a.business), currency: text(a.currency), beforeVat: a.before_vat === true, products };
@@ -147,7 +150,7 @@ async function ask(deps: SaveProductsDeps, stick: string, requestedBy: string | 
 export async function saveProducts(deps: SaveProductsDeps, stick: string, requestedBy: string | undefined, body: Record<string, unknown>): Promise<SaveProductsReply> {
   const r = await ask(deps, stick, requestedBy, body, false);
   if (!r.ok) return { status: r.status, body: { error: `${r.error} ${NOTHING} Tell the person in plain words.` } };
-  const products = r.look.products.map((p) => ({ name: p.title, price: p.price, unit: p.unit }));
+  const products = r.look.products.map((p) => ({ name: p.title, price: p.price, ...(p.wholesale ? { wholesale_price: p.wholesale } : {}), unit: p.unit }));
   return { status: 200, body: { [r.look.what === "add" ? "added" : "changed"]: products, note: "Say so in a few words. Use these names and prices on quotes, orders and invoices." } };
 }
 

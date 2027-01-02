@@ -32,6 +32,11 @@ describe("a Stick adds and changes products (agent queue item 1278)", () => {
     expect(await saveProducts(deps(about([RUSKS])), "tanya", RAY, CHANGE)).toMatchObject({ status: 200, body: { changed: [{ name: "Rusks", price: 49.9 }] } });
   });
 
+  it("tells the wholesale price too, where there is one", async () => {
+    const r = await saveProducts(deps(about([{ ...WATER, wholesale: 10 }, { ...WATER, title: "Ice", wholesale: null }])), "tanya", RAY, { what: "add", products: [{ name: "a", price: 1 }, { name: "b", price: 1 }] });
+    expect(r.body.added).toEqual([{ name: WATER.title, price: 12.5, wholesale_price: 10, unit: "Nos" }, { name: "Ice", price: 12.5, unit: "Nos" }]);
+  });
+
   it("says plainly when nothing was saved", async () => {
     const all = [
       await saveProducts(deps({ problem: "There is no product called “Tea” here." }), "tanya", RAY, CHANGE),
@@ -52,6 +57,8 @@ describe("a Stick adds and changes products (agent queue item 1278)", () => {
     expect(productsAsked({ what: "change", products: [{ name: " Rusks ", price: "49.90", new_name: "Rye rusks", cost: 3 }] })).toEqual({ what: "change", products: [{ name: "Rusks", price: 49.9, new_name: "Rye rusks" }] });
     expect(productsAsked({ what: "add", products: [{ name: "Ice", unit: "kg", new_name: "x", note: "In  bags" }] })).toEqual({ what: "add", products: [{ name: "Ice", unit: "kg", note: "In bags" }] });
     for (const price of ["1,200", "R12", -3, 1.005, "twelve"]) expect(productsAsked({ what: "add", products: [{ name: "Ice", price }] })).toContain("plain number");
+    expect(productsAsked({ what: "change", products: [{ name: "Ice", wholesale_price: "18.5" }, { name: "Tea", wholesale_price: 0 }] })).toEqual({ what: "change", products: [{ name: "Ice", wholesale_price: 18.5 }, { name: "Tea", wholesale_price: 0 }] });
+    expect(productsAsked({ what: "add", products: [{ name: "Ice", price: 3, wholesale_price: "1,200" }] })).toContain("wholesale price");
     for (const body of [{}, { what: "remove", products: [{ name: "Ice" }] }, { what: "add", products: [] }, { what: "add", products: "Ice" }]) expect(typeof productsAsked(body)).toBe("string");
     expect(productsAsked({ what: "add", products: [{ price: 3 }] })).toContain("needs its name");
     expect(productsAsked({ what: "add", products: Array.from({ length: PRODUCTS_AT_ONCE + 1 }, (_, n) => ({ name: `P${n}`, price: 1 })) })).toContain("in parts");
@@ -82,6 +89,17 @@ describe("a Stick adds and changes products (agent queue item 1278)", () => {
       expect((await card(CHANGE, about([renamed], { before_vat: true }))).text).toBe("Rename the product “Rusks” to “Rye rusks”?\n\nFor Helios Foundry.\nQuotes and invoices you have already stay as they are.");
       expect((await card(CHANGE, about([{ ...renamed, price: 50 }]))).text).toContain("from R45.50 to R50.00 each?\n\nIts new name: “Rye rusks”.");
       expect((await card(CHANGE, about([{ ...RUSKS, price: 45.5, note: "Half a kilo" }]))).text).toContain("Change the note of the product “Rusks”?\n\nIts note: Half a kilo");
+    });
+
+    it("shows a wholesale price that is given, changed or taken off", async () => {
+      const crate = { title: "Crate", price: 85, wholesale: 80, unit: "Nos", note: "" };
+      const was = { title: "Crate", price: 85, note: "" };
+      expect((await card(ADD, about([crate]))).text).toBe("Add the product “Crate” at R85.00 each?\n\nIts wholesale price: R80.00 each.\nFor Helios Foundry.");
+      expect((await card(CHANGE, about([{ ...crate, was }], { before_vat: true }))).text).toBe("Give “Crate” a wholesale price of R80.00 each?\n\nFor Helios Foundry.\nVAT comes on top of these prices.\nQuotes and invoices you have already stay as they are.");
+      expect((await card(CHANGE, about([{ ...crate, was: { ...was, wholesale: 78 } }]))).text).toContain("Change the wholesale price of “Crate” from R78.00 to R80.00 each?");
+      expect((await card(CHANGE, about([{ ...crate, wholesale: null, was: { ...was, wholesale: 78 } }]))).text).toContain("Take the wholesale price off “Crate”?");
+      expect((await card(CHANGE, about([{ ...crate, was: { ...was, price: 90, wholesale: 78 } }]))).text).toContain("from R90.00 to R85.00 each?\n\nIts wholesale price: R80.00 each (now R78.00).");
+      expect((await card(CHANGE, about([{ ...crate, was }, RUSKS]))).text).toContain("- Crate: wholesale R80.00 each\n- Rusks: R49.90 each (now R45.50)");
     });
 
     it("lists several, each on a line of its own", async () => {
