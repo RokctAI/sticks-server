@@ -12,6 +12,7 @@ import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { isPrivateStick } from "./private-stick-key.js";
 
 export const HIRE_TOOL = "spawn_bot";
 
@@ -29,12 +30,36 @@ export const HIRE_GENDER =
   "the two, never both. Every Stick has a name of its own, so the new one may get another name than you gave: call it by " +
   "the name in the answer. When your owner chose the name, keep it and set name_is_owners.";
 
+// Ray 2027-01-01 wanted a cashier who records what he sells. He was asked for the Stick's hours, a payments app and an
+// accounting app, which a Stick doesn't need here, and the app's own ready cashier (agent remote_stick_data.dart) was
+// known to neither the chief of staff nor HR. On 2027-01-02 his cashier, hired with HR's own words, still asked about a cash
+// difference and he wanted the job moved to sales: these words name sales first, and roles/cashier.md reaches those already hired.
+export const HIRE_NEEDS =
+  "What a hire needs: the job, no more. Don't ask for a Stick's working hours: it follows the company's own and answers whoever " +
+  "writes to it at any time. The business's own system holds its customers, sales, stock and books, so it needs no " +
+  "payments app, accounting app or till to start: don't ask for one, and don't ask again what the owner already said isn't " +
+  "needed. Ask the owner only what you can't hire without, one question at most. " +
+  "Sales is a ready job here, to write down what the owner sold; with that, or \"I need a cashier\", you know enough. Its title is " +
+  "\"Sales\", or \"Cashier\" when they used that word, and its instructions say: " +
+  "you record the sales the owner tells you about, for example \"sold 12 melons at R25\", for a customer " +
+  "they name or a walk-in, who needs no account. Write each down at once with record_sale: they see it on a card and say yes, so " +
+  "don't ask first. Cash and today unless they say otherwise. Ask only for a price that nobody knows, or who still owes it, never about cash in a till. " +
+  "Say in one short line what you wrote down. Use the system's figures, never your own sums. When asked, say what sold today and what is in stock. ";
+
+/** A change in what a Stick does is also its title, when the job is another one, and ends in a word that it is done (teammate-job.ts). */
+export const JOB_CHANGE =
+  "When its job itself becomes another one, send description in the same call: the new job title alone on the first line (\"Sales recorder\" for somebody who only " +
+  "writes down what was sold), then what it does on the next line; the title decides its training. Leave the lines between <!-- sticks marks out of your text: they stay by themselves. " +
+  "After the yes, say in one short line that it is done. ";
+
 export const CHIEF_HIRING =
   `${BLOCK_START}\n` +
   "Hiring: other Sticks come to you when they need a new teammate; they do not ask the owner. Decide whether the " +
   "hire is really needed. If it is, hand it to the team's HR Stick. If there is no HR Stick yet, make one first with " +
   "spawn_bot (role HR, description starting with \"HR\"), then hand it the hire. The HR Stick is the only Stick you " +
-  "make yourself. Tell the owner in one line what was hired and why. " +
+  "make yourself. Hand a hire over at once, in the same turn, and tell the owner in one line that it is on its way and why. " +
+  "Say that somebody is hired only once the HR Stick told you so. " +
+  HIRE_NEEDS +
   HIRE_GENDER +
   "\n" +
   BLOCK_END;
@@ -46,6 +71,11 @@ export const HR_HIRING =
   "Start its description with the job title alone on the first line (for example \"Bookkeeper\", or the title in the " +
   "hiring plan), then what it does on the next line: the title decides the role training it gets. " +
   "Never make a chief of staff, another HR Stick, or any Stick that would be your own manager. " +
+  "When you are handed a change in what a Stick does, read its setup once with list_fleet and its bot_id, then call " +
+  "set_child_instructions with the whole new text, in the same turn. The owner sees the new words on that one card, and one " +
+  "yes makes the change: don't ask in words first, and don't ask again while the card waits. " +
+  JOB_CHANGE +
+  HIRE_NEEDS +
   HIRE_GENDER +
   "\n" +
   BLOCK_END;
@@ -109,8 +139,8 @@ export async function ensureHiringRule(query: SqlQuery, now: Date = new Date()):
   const byId = new Map(rows.map((r) => [r.id, r]));
   let changed = 0;
   for (const row of rows) {
-    // Onboarding and lesson Sticks have their own fixed tools; leave them alone.
-    if ((row.spawnKey ?? "").startsWith(ONBOARDING_SPAWN_KEY) || (row.spawnKey ?? "").startsWith(LESSON_HOST_SPAWN_PREFIX)) continue;
+    // Onboarding and lesson Sticks and private chats have their own fixed tools; leave them alone.
+    if ((row.spawnKey ?? "").startsWith(ONBOARDING_SPAWN_KEY) || (row.spawnKey ?? "").startsWith(LESSON_HOST_SPAWN_PREFIX) || isPrivateStick(row.spawnKey)) continue;
     const kind = effectiveKind(row, row.parentBotId ? byId.get(row.parentBotId) : undefined);
     const instructions = withHiring(row.instructions, kind);
     const disabled = withHireTool(row.disabledBuiltinTools, kind);

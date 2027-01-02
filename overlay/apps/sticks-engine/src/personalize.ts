@@ -6,16 +6,14 @@
 //
 // The invite is a one-shot routine (like the morning brief in lead-stick.ts), so the Stick writes it in its own
 // words, in the owner's language. The guide block in its instructions says how to run the questions later.
-import { randomUUID } from "node:crypto";
-
+import { STILL_ASKING_SQL } from "./first-hello.js";
+import { giveRoutine, type Zone, zoneFor } from "./given-routines.js";
 import { LEAD_SPAWN_KEY } from "./hub-lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
-/** The routine's name; also how it is found again, so the invite is offered once per Stick, ever. */
+/** The name the invite is given under, once per Stick, ever (given-routines.ts). */
 export const PERSONALIZE_NAME = "Personalise me";
 export const ONCE_CRON = "@once";
-/** A short wait, so a Stick just made (or just finished onboarding) is ready first. */
-const DELAY_MS = 30_000;
 
 const GUIDE_START = "<!-- sticks-personalize:start -->";
 const GUIDE_END = "<!-- sticks-personalize:end -->";
@@ -47,22 +45,23 @@ export function withGuide(instructions: string | null | undefined): string {
   return text.trim() ? `${text.trimEnd()}\n\n${PERSONALIZE_GUIDE}` : PERSONALIZE_GUIDE;
 }
 
-/** The Sticks made for an owner: the hub's Lead and each tenant's chief of staff, while not archived. */
+/** The Sticks made for an owner: the hub's Lead and each tenant's chief of staff, while not archived. Not one that is new and
+ * still asks the owner about the business (first-hello.ts): two things at once from somebody they just met is one too many. */
 async function firstSticks(query: SqlQuery): Promise<Array<{ id: string; spaceId: string; userId: string; instructions: string | null }>> {
   return (await query(
-    `SELECT id, "spaceId", "userId", instructions FROM bots
-     WHERE "archivedAt" IS NULL AND ("spawnKey" = $1 OR "spawnKey" LIKE 'chief-of-staff:%')`,
+    `SELECT b.id, b."spaceId", b."userId", b.instructions FROM bots b
+     WHERE b."archivedAt" IS NULL AND (b."spawnKey" = $1 OR b."spawnKey" LIKE 'chief-of-staff:%') AND NOT ${STILL_ASKING_SQL}`,
     [LEAD_SPAWN_KEY],
   )) as Array<{ id: string; spaceId: string; userId: string; instructions: string | null }>;
 }
 
 /**
  * Gives each Stick made for an owner the personalise guide and, once ever, the invite. Returns how many invites were
- * queued. A routine of that name (run, paused or renamed back) means it was offered, so it never comes again.
+ * queued. That it was offered is written down, because upstream deletes a one-time routine once it has run.
  */
 export async function ensurePersonalizeOffer(
   query: SqlQuery,
-  timezone: string,
+  zone: Zone,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
 ): Promise<number> {
@@ -72,17 +71,8 @@ export async function ensurePersonalizeOffer(
     if (guided !== (stick.instructions ?? "")) {
       await query(`UPDATE bots SET instructions = $2, "updatedAt" = $3 WHERE id = $1`, [stick.id, guided, now]);
     }
-    const offered = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [stick.id, PERSONALIZE_NAME])) as unknown[];
-    if (offered.length) continue;
-    const id = randomUUID();
-    const at = new Date(now.getTime() + DELAY_MS);
-    await query(
-      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-      [id, stick.spaceId, stick.id, stick.userId, PERSONALIZE_NAME, PERSONALIZE_PROMPT, [ONCE_CRON], timezone, at, now],
-    );
-    await wake(id, at);
-    queued++;
+    const invite = { name: PERSONALIZE_NAME, prompt: PERSONALIZE_PROMPT, cron: ONCE_CRON, timezone: await zoneFor(zone, stick.id), notify: true, leads: false };
+    if ((await giveRoutine(query, stick, invite, wake, now)).made) queued++;
   }
   return queued;
 }

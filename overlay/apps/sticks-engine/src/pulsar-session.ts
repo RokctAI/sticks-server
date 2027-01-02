@@ -34,6 +34,18 @@ export function userIdentity(
   return { email: placeholderEmail(user, label), name: user };
 }
 
+/**
+ * The name a Stick's person goes by (pulsarNameSql) for a person that Pulsar names in a call of its own. In Sticks Platforms
+ * Pulsar still calls the platform's administrator "Administrator" (core engine_registration._engine_person), but here that
+ * person goes by their email, so the two never matched: until 30 December 2026 the senior chief of staff counted as not
+ * there, and every chief went on giving its own morning brief. Pure; tested.
+ */
+export function askedName(user: string, platform: boolean, env: NodeJS.ProcessEnv = process.env): string {
+  const name = user.trim();
+  const { email } = userIdentity(name.toLowerCase() === "administrator" ? "Administrator" : name, "", platform, env);
+  return email.endsWith(".sticks.invalid") ? name : email;
+}
+
 export function placeholderEmail(user: string, tenant: string): string {
   const safe = (s: string) => s.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
   return `${safe(user)}@${safe(tenant)}.sticks.invalid`;
@@ -101,13 +113,19 @@ export async function openPulsarSession(
   const identity = tenant
     ? userIdentity(token.user, tenant.userPrefix ?? token.tenant, tenant.platform === true)
     : userIdentity(token.user, token.tenant, token.tenant === HUB_TENANT);
-  await query(
+  const save = () => query(
     `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, true, $4, $4)
      ON CONFLICT (id) DO UPDATE SET "updatedAt" = EXCLUDED."updatedAt", email = EXCLUDED.email,
        name = CASE WHEN "user".name = "user".id THEN EXCLUDED.name ELSE "user".name END`,
     [userId, identity.name, identity.email, now],
   );
+  // Two first sign-ins of one person at the same moment: ON CONFLICT (id) doesn't cover the email's own unique index, so
+  // PostgreSQL can refuse one of them. The person stands by then, and the second try finds them by id.
+  await save().catch((error: unknown) => {
+    if (!String(error).includes("user_email_key")) throw error;
+    return save();
+  });
 
   const orgs = tenant ? [{ id: tenant.orgId }] : ((await query(`SELECT id FROM organization ORDER BY "createdAt" ASC LIMIT 1`, [])) as Array<{ id: string }>);
   const orgId = orgs[0]?.id;

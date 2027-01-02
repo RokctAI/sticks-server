@@ -9,7 +9,7 @@ function fakeDb() {
   const query = async (sql: string, v: unknown[] = []) => {
     if (sql.includes("FROM events e JOIN threads")) {
       const t = events.get(v[0] as string);
-      return t ? [{ threadId: t, botId: threads.get(t) }] : [];
+      return t ? [{ id: v[0], threadId: t, botId: threads.get(t) }] : [];
     }
     if (sql.trimStart().startsWith("INSERT")) {
       rows.set(v[0] as string, { bot_id: v[2] as string, vote: v[3] as number, reason: v[4] as string | null, language: v[5] as string });

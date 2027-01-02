@@ -97,6 +97,9 @@ jobs:
         name: Enable corepack (uses the pnpm version upstream pins in package.json)
         run: corepack enable
       - if: steps.has.outputs.run == 'true'
+        name: What the engine image reads a PDF with (tender-pack.test.ts looks at real pages)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends poppler-utils
+      - if: steps.has.outputs.run == 'true'
         name: Build the pinned engine with our patches and overlay
         run: python scripts/build_engine.py --workdir "$RUNNER_TEMP/engine"
       - if: steps.has.outputs.run != 'true'

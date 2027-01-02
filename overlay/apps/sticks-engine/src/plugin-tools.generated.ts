@@ -2,6 +2,7 @@
 import { tools as gmail } from "./plugins/gmail.js";
 import { tools as googleCalendar } from "./plugins/google_calendar.js";
 import { tools as googleDrive } from "./plugins/google_drive.js";
+import { tools as linkedin } from "./plugins/linkedin.js";
 import { tools as m365 } from "./plugins/m365.js";
 import { tools as quickbooks } from "./plugins/quickbooks.js";
 import { tools as sage } from "./plugins/sage.js";
@@ -16,6 +17,7 @@ export const PLUGIN_TOOLS: Readonly<Record<string, readonly PluginTool[]>> = {
   "gmail": gmail as unknown as PluginTool[],
   "google_calendar": googleCalendar as unknown as PluginTool[],
   "google_drive": googleDrive as unknown as PluginTool[],
+  "linkedin": linkedin as unknown as PluginTool[],
   "m365": m365 as unknown as PluginTool[],
   "quickbooks": quickbooks as unknown as PluginTool[],
   "sage": sage as unknown as PluginTool[],

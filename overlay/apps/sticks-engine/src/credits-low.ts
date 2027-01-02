@@ -1,12 +1,13 @@
-// Ray, 2026-12-01: when credits go low, run the end-of-day summary into Engram early for the active chats, once per
+// Ray, 2026-12-01: when credits go low, the summary of the day's chats is made early and written away, once per
 // low event, so nothing is lost when the limit hits. The credits are the business's: its own balance is asked for, only
 // its own chats are summarised, and it has its own marker (sticks_credit_low_org), which its own renewal clears so the
 // next low event fires again. The chats go on: the summary is only written away, so a Stick that is in the middle of
-// something still reads the last messages word for word (the end of the day does close them, end-of-day.ts).
-import type { EndOfDayDeps } from "./end-of-day.js";
+// something still reads the last messages word for word (the night does close them, end-of-day.ts).
+import { dayIn } from "./day-limit.js";
 import type { CreditsTransport } from "./pulsar-credits.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable, schoolOfLessonOrg } from "./pulsar-link.js";
+import { PRIVATE_SPACE_PREFIX } from "./private-stick-key.js";
 
 export const CREDIT_LOW_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_low_org (
   org text PRIMARY KEY,
@@ -54,34 +55,54 @@ export async function clearLowMarker(query: SqlQuery, org?: string): Promise<voi
   else await query(`DELETE FROM sticks_credit_low_org WHERE org = $1`, [org]);
 }
 
+/** A business's chats with a message of today, on its own clock. A member's private chat with a Stick isn't among them. */
+export async function chatsOfToday(query: SqlQuery, org: string, clock: (stickId: string) => Promise<string>, now = new Date()): Promise<string[]> {
+  const chats = `FROM threads t JOIN spaces s ON s.id = t."spaceId" WHERE s."organizationId" = $1 AND t."botId" IS NOT NULL
+    AND NOT starts_with(s.id, '${PRIVATE_SPACE_PREFIX}')`;
+  const [first] = (await query(`SELECT t."botId" AS bot ${chats} LIMIT 1`, [org])) as Array<{ bot: string }>;
+  if (!first) return [];
+  const { start } = dayIn(await clock(first.bot), now);
+  const rows = (await query(
+    `SELECT t.id ${chats} AND EXISTS (SELECT 1 FROM messages m WHERE m."threadId" = t.id AND m."createdAt" >= $2::timestamp(3)) ORDER BY t.id`,
+    [org, start.toISOString()],
+  )) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
 /** How far a chat's messages are left out of what its Stick reads, and which round of the chat that is about. */
 export type ChatWindow = { upToSeq: number | null; generation: number };
+export type EarlyDeps = {
+  /** The chat's summary with every message in it. */
+  summarise: (chatId: string) => Promise<string>;
+  remember: (input: { chatId: string; day: string; facts: string }) => Promise<void>;
+  window: (chatId: string) => Promise<ChatWindow>;
+  /** Puts the cursor back from `now` to `before`; nothing when either has changed since. */
+  putBack: (chatId: string, now: ChatWindow, before: ChatWindow) => Promise<unknown>;
+};
+export type EarlyResult = { remembered: string[]; failed: { chatId: string; message: string }[] };
 
 /**
- * The end-of-day steps for a business whose day goes on: the same summary, for its own chats, and each chat keeps the
- * messages its Stick reads. Upstream's summariser moves the cursor past them, so it is put back afterwards, unless the
- * chat was cleared meanwhile (a new generation).
+ * The summaries for a business whose day goes on: each chat keeps the messages its Stick reads. Upstream's summariser moves
+ * the cursor past them, so it is put back afterwards, unless the chat was cleared meanwhile (a new generation). A chat that
+ * fails doesn't stop the others.
  */
-export function earlySummaryDeps(
-  endOfDay: EndOfDayDeps,
-  chats: {
-    active: (day: string) => ReturnType<EndOfDayDeps["activeChats"]>;
-    window: (chatId: string) => Promise<ChatWindow>;
-    /** Puts the cursor back from `now` to `before`; nothing when either has changed since. */
-    putBack: (chatId: string, now: ChatWindow, before: ChatWindow) => Promise<unknown>;
-  },
-): EndOfDayDeps {
-  return {
-    ...endOfDay,
-    activeChats: chats.active,
-    summarise: async (chatId, day) => {
-      const before = await chats.window(chatId);
+export async function summariseEarly(chats: readonly string[], day: string, d: EarlyDeps): Promise<EarlyResult> {
+  const result: EarlyResult = { remembered: [], failed: [] };
+  for (const chatId of chats) {
+    try {
+      const before = await d.window(chatId);
+      let facts: string;
       try {
-        return await endOfDay.summarise(chatId, day);
+        facts = await d.summarise(chatId);
       } finally {
-        const now = await chats.window(chatId);
-        if (now.generation === before.generation && now.upToSeq !== before.upToSeq) await chats.putBack(chatId, now, before);
+        const now = await d.window(chatId);
+        if (now.generation === before.generation && now.upToSeq !== before.upToSeq) await d.putBack(chatId, now, before);
       }
-    },
-  };
+      await d.remember({ chatId, day, facts });
+      result.remembered.push(chatId);
+    } catch (error) {
+      result.failed.push({ chatId, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return result;
 }

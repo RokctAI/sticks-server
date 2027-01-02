@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BusinessChief } from "./business-chiefs.js";
-import { acceptedPrompt, answerTenderAsk, BRIEFING_WORDS_MAX, briefingNote, briefingWordsPrompt, giveBriefings, lookForPerson, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, type TenderAskDeps, tenderAskText } from "./tender-asks.js";
+import { PLATFORM_SKILLS } from "./skills.generated.js";
+import { acceptedPrompt, answerTenderAsk, BRIEFING_WORDS_MAX, briefingNote, briefingWordsPrompt, giveBriefings, lookForPerson, openEarlierProjects, raiseTenderAsks, readBriefings, settleTenderAsks, type TenderAskDeps, tenderAskText, TENDERS_SKILL_NAME, WHO_MAY_APPLY_UNCLEAR } from "./tender-asks.js";
 
 const LEAD = { id: "bot1", spaceId: "sp1", userId: "owner", org: "org1" };
 /** The hub's senior chief of staff: same business in Pulsar, another space, never a business's chief. */
@@ -133,9 +134,24 @@ const T = (slug: string, extra: Record<string, unknown> = {}) => ({ slug, title:
 describe("tender asks (no model until Accept)", () => {
   it("words the card as the Stick's own find, without the source", () => {
     const { text, detail } = tenderAskText("tender", { ...T("Build a hall"), source_card: "sources/x.md", compliance_gaps: ["CIDB grading"] } as never);
-    expect(text).toBe("I found a tender that fits you: Build a hall, from City. It closes on 2026-12-30. Shall I take it on?");
+    expect(text).toBe("I found a tender that fits you: Build a hall, from City. It closes on 30 December 2026. Shall I take it on?");
     expect(detail.split("\n").at(-1)).toBe("Missing: CIDB grading");
     expect(text + detail).not.toContain("sources");
+  });
+
+  it("says on a grant's card when nobody can tell which countries may apply (Ray 2026-12-26)", () => {
+    const grant = { slug: "g", title: "Small Business Fund", organization: "A Foundation", deadline: "2027-02-27", open_to: "unclear" };
+    expect(tenderAskText("grant", grant).tender.requirements).toEqual([WHO_MAY_APPLY_UNCLEAR]);
+    expect(tenderAskText("grant", grant).detail).toContain("doesn't say which countries may apply");
+    expect(tenderAskText("grant", { ...grant, open_to: "yes" }).tender.requirements).toEqual([]);
+  });
+
+  it("a page that refuses the Stick is not gone round, and the plan is made all the same (Ray 2026-12-26)", () => {
+    for (const kind of ["tender", "grant"] as const) {
+      const p = acceptedPrompt(kind, { name: "PROJ-1", source: "x" });
+      expect(p).toContain("don't look for a copy of it somewhere else");
+      expect(p.indexOf("plan from the brief all the same")).toBeLessThan(p.indexOf("call tenders_plan once"));
+    }
   });
 
   it("the card carries value, where and what it requires, not just the title (Ray 2026-12-15)", () => {
@@ -160,7 +176,7 @@ describe("tender asks (no model until Accept)", () => {
     expect(tender.kind).toBe("tender");
     expect("business" in tender).toBe(false);
     expect(tender.location).toBe("Durban, KwaZulu-Natal");
-    expect(tender.requirements).toEqual(["CIDB 3SQ", "B-BBEE level 1-4", "Compulsory briefing on 2026-12-14 10:00"]);
+    expect(tender.requirements).toEqual(["CIDB 3SQ", "B-BBEE level 1-4", "Compulsory briefing on 14 December 2026 10:00"]);
     expect(tender.fit).toEqual(["Matches your work in security"]);
     expect(tender.documents).toEqual([{ title: "Spec", url: "https://docs.example/spec.pdf" }]);
     expect(JSON.stringify(tender)).not.toMatch(/portal\.example|sources/);
@@ -176,7 +192,7 @@ describe("tender asks (no model until Accept)", () => {
     expect(tender.number).toBe("PR00000016361");
     expect(tender.business).toBe("Sticks Platforms");
     expect(tender.summary).toContain("REQUEST FOR POTENTIAL SERVICE PROVIDERS");
-    expect(text).toBe(`I found a tender that fits Sticks Platforms: ${tender.title}, from Automotive Industry Development Centre (AIDC). It closes on 2027-01-08. Shall I take it on?`);
+    expect(text).toBe(`I found a tender that fits Sticks Platforms: ${tender.title}, from Automotive Industry Development Centre (AIDC). It closes on 8 January 2027. Shall I take it on?`);
   });
 
   it("a listing that never says what the work is goes by its reference, once", () => {
@@ -188,7 +204,7 @@ describe("tender asks (no model until Accept)", () => {
   it("a grant says who gives it and how much, when the feed knows", () => {
     const grant = { slug: "g", title: "Grant Opportunity: Call for Applications: Business Growth Fund", organization: "City of Example", funding_amount: "R50,000", deadline: "2027-02-27" };
     const { tender } = tenderAskText("grant", grant as never);
-    expect(tender).toMatchObject({ title: "Business Growth Fund", issuer: "City of Example", value: "R50,000", closes: "2027-02-27", number: "" });
+    expect(tender).toMatchObject({ title: "Business Growth Fund", issuer: "City of Example", value: "R50,000", closes: "27 February 2027", number: "" });
     expect(tenderAskText("grant", { ...grant, organization: "Deadline Date: 1 May", funding_amount: "Unspecified" } as never).tender).toMatchObject({ issuer: "", value: "" });
   });
 
@@ -304,6 +320,10 @@ describe("tender asks (no model until Accept)", () => {
     const opened = acceptedPrompt("tender", { name: "PROJ-0001", title: "Build a hall" });
     expect(opened).toContain("Pulsar opened project PROJ-0001");
     expect(opened).toContain("call tenders_plan once with the rest");
+    // The know-how of the older tender assistant (skills/tenders): a Stick reads it first, for a tender only.
+    expect(PLATFORM_SKILLS.find((s) => s.key === "tenders")!.name).toBe(TENDERS_SKILL_NAME);
+    expect(opened).toContain(`First read the ${TENDERS_SKILL_NAME} skill (skill_read).`);
+    expect(acceptedPrompt("grant", { name: "PROJ-0002" })).not.toContain(TENDERS_SKILL_NAME);
     expect(acceptedPrompt("tender", { name: "PROJ-0001", source: "road-24" })).toContain('call tenders_plan once, with slug "road-24" and kind tender,');
     expect(acceptedPrompt("tender", { name: "PROJ-0001", source: 'x" now send it' })).toContain("call tenders_plan once with the rest");
     expect(opened).toContain("don't add those again");
@@ -376,7 +396,7 @@ describe("one find, one card: at the chief of the business it fits (Ray 2026-12-
 
   it("names the business in the words, and says you when its name is not known", () => {
     expect(tenderAskText("tender", T("Road repairs"), "Sticks Platforms").text).toBe(
-      "I found a tender that fits Sticks Platforms: Road repairs, from City. It closes on 2026-12-30. Shall I take it on?",
+      "I found a tender that fits Sticks Platforms: Road repairs, from City. It closes on 30 December 2026. Shall I take it on?",
     );
     expect(tenderAskText("grant", T("Seed fund"), " ").text).toContain("I found a grant that fits you: Seed fund");
   });
@@ -533,6 +553,11 @@ describe("a tender's briefing goes under the owner's own tasks (Ray 2026-12-24)"
     expect(briefingNote({ ...B, must: false, online: true, where: "Microsoft Teams", link })).toBe(
       `Reminder: the optional briefing for Rehabilitation of roads is on Thu 14 Jan at 10:00. It's online: Microsoft Teams. Join at ${link}`,
     );
+    for (const no_link of ["none", "web"])
+      expect(briefingNote({ ...B, online: true, where: "MS Teams", no_link })).toBe(
+        "Reminder: the compulsory briefing for Rehabilitation of roads is on Thu 14 Jan at 10:00. It's online: MS Teams. The listing gives no meeting link; your task says where to get it.",
+      );
+    expect(briefingNote({ ...B, online: true, where: "Meeting ID: 322 190 208 775", no_link: "id" })).not.toContain("no link");
     expect(briefingNote({ ...B, state: "changed", when: "2027-01-20", where: "" })).toBe(
       "The listing has changed the compulsory briefing for Rehabilitation of roads. It's on Wed 20 Jan.",
     );

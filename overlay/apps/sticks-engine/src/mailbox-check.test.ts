@@ -20,7 +20,7 @@ describe("what a check of an owner's mailbox may do (agent queue item 402)", () 
   });
 
   it("sets up nothing that would go on after it is off", () => {
-    expect(NEW_WORK_TOOLS).toEqual(["schedule_create", "schedule_update", "track_email"]);
+    expect(NEW_WORK_TOOLS).toEqual(["schedule_create", "schedule_update", "track_email", "ask_chief", "archive_project", "delete_project", "send_paper", "save_products", "record_sale"]);
   });
 
   it("the Stick is told it only reads there, and sends nothing without the owner's yes", () => {

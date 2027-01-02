@@ -9,6 +9,10 @@ import { builtinAgentTools } from "../../../packages/adapters/src/tools/builtin.
 import { isDeferredTool } from "../../../packages/adapters/src/tools/builtin-tool-bridge.ts";
 import { outsideRunToolRequiresApproval, toolAllowsStandingApproval, toolAsksInEveryMode, toolRequiresApproval, toolResultTaintsRun } from "../../../packages/core/src/runs/action-approval.ts";
 import { calculate } from "./calculator.js";
+import { PICTURE_READING_TOOLS } from "../../../packages/adapters/src/media/tool-result-image.ts";
+import { PAGE_READING_TOOLS } from "../../../packages/adapters/src/runs/tools/run-tools-file-pictures.ts";
+import { FACT_FIELDS } from "./tender-forms.js";
+import { CHECK_KINDS, MOST_ITEMS } from "./tender-pack.js";
 import { MAX_PLAN_TASKS } from "./tenders-plugin.js";
 import {
   ALL_STICK_TOOL_NAMES,
@@ -78,7 +82,7 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
   it("every tool that our words tell a Stick to use is one that a Stick can call", () => {
     const can = new Set<string>(builtinAgentTools.map((t) => t.name));
     // Named the same way in our words, but no tools: a function of the calculator, and fields of a call.
-    const notTools = new Set(["add_working_days", "which_one", "read_id", "make_form", "week_of", "get_branch"]);
+    const notTools = new Set(["add_working_days", "which_one", "read_id", "make_form", "week_of", "get_branch", "weekend_brief", "weather_town"]);
     const here = dirname(fileURLToPath(import.meta.url));
     const files = readdirSync(here).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
     const missing: string[] = [];
@@ -92,6 +96,11 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     }
     expect(missing).toEqual([]);
     expect(seen).toBeGreaterThan(20); // it does find them
+  });
+
+  it("work for Claude Code asks no approval of its own: connecting it was the yes, and it only drafts (claude-team.ts)", () => {
+    expect(toolRequiresApproval("claude_code_job", false)).toBe(false);
+    expect(toolResultTaintsRun("claude_code_job")).toBe(false);
   });
 
   it("another mailbox sends, unsubscribes and moves only with a person's yes, whatever the approval mode; reading asks nothing", () => {
@@ -118,6 +127,21 @@ describe("Stick tools: the built-in plugins reach Stick runs", () => {
     expect(toolRequiresApproval("tenders_plan", false)).toBe(false);
     expect(toolAsksInEveryMode("tenders_submit")).toBe(true);
     expect(toolAllowsStandingApproval("tenders_submit")).toBe(false);
+  });
+
+  it("a tender is read, listed and packed without a card, for nothing leaves the business; what its papers say taints the run", () => {
+    const on = new Set(["tenders"]);
+    expect(stickToolRequest("tenders_read", { slug: "road", file: "2", page: 4 }, ids, on)).toEqual({ plugin: "tenders", method: "GET", path: "/internal/tenders/read?slug=road&file=2&page=4&stick=stick_1&thread=thread_1" });
+    for (const name of ["tenders_read", "tenders_checklist", "tenders_pack"]) expect(toolRequiresApproval(name, false), name).toBe(false);
+    expect(toolResultTaintsRun("tenders_read")).toBe(true);
+    expect(PICTURE_READING_TOOLS.has("tenders_read")).toBe(true);
+    expect(PAGE_READING_TOOLS).toContain("tenders_read");
+    const checklist = definitions.find((d) => d.name === "tenders_checklist")!.inputSchema as { properties: { items: { maxItems: number; items: { properties: { kind: { enum: string[] } } } } } };
+    expect(checklist.properties.items.maxItems).toBe(MOST_ITEMS);
+    expect(checklist.properties.items.items.properties.kind.enum).toEqual([...CHECK_KINDS]);
+    // Only plain facts can be told for a form: never a price, a PIN or who signs.
+    const pack = definitions.find((d) => d.name === "tenders_pack")!.inputSchema as { properties: { facts: { properties: object } } };
+    expect(Object.keys(pack.properties.facts.properties).sort()).toEqual([...FACT_FIELDS].sort());
   });
 
   it("the calculator truly reaches a Stick run: always listed, free, not tainting, always on", () => {

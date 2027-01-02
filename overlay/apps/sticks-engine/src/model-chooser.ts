@@ -4,15 +4,30 @@
 // run then goes to that model with the full chat. One choice per task: the same task text in the same chat keeps
 // its choice, so a task does not jump between models half way. Any failure keeps the cheap model.
 //
+// Regular work goes by itself, not by the chat it runs in (agent queue item 752): one hard question used to leave every
+// brief and every mail check on the strongest model until the person wrote again. The engine's own routines (the
+// brief, the mail check and so on, OWN_ROUTINES) stay on the cheapest model; one that a person set up is chosen for from
+// its own prompt, once.
+//
 // Upstream calls `sticksModelChoosers` (patch 0031) just before a run's model starts.
+import { currentModelId } from "../../../packages/adapters/src/models/sticks-model-versions.ts";
 
-/** One model on the Auto ladder, cheapest first. */
+import { FOLLOW_UP_NAME } from "./follow-up-watch.js";
+import { BRIEF_NAME, INBOX_WATCH_NAME } from "./lead-stick.js";
+import { PERSONALIZE_NAME } from "./personalize.js";
+import type { SqlQuery } from "./plugin-draft-store.js";
+import { REVIEW_NAME } from "./weekly-review.js";
+
+/** One model on the Auto ladder, cheapest first. `id` is read when it is used: a followed family's version may move on (model-follow.ts), so never copy a tier. */
 export type AutoTier = { provider: string; id: string; family: string };
 
 export type ChooseInput = { runId: string; threadId: string; provider: string; id: string };
 export type Chosen = { provider: string; id: string };
 
-/** Parses STICKS_AUTO_MODELS: comma-separated `provider/id`, cheapest first. Families are derived. */
+/**
+ * Parses STICKS_AUTO_MODELS: comma-separated `provider/id`, cheapest first. Families are derived. An entry without a
+ * version ("anthropic/opus") is that family's version of the moment.
+ */
 export function parseAutoTiers(raw: string | undefined): AutoTier[] {
   const items = (raw ?? "")
     .split(",")
@@ -21,14 +36,15 @@ export function parseAutoTiers(raw: string | undefined): AutoTier[] {
     .map((s) => {
       const slash = s.indexOf("/");
       if (slash <= 0 || slash === s.length - 1) throw new Error(`STICKS_AUTO_MODELS entry needs provider/id: ${s}`);
-      return { provider: s.slice(0, slash), id: s.slice(slash + 1) };
+      const [provider, named] = [s.slice(0, slash), s.slice(slash + 1)];
+      return /\d/.test(named) ? { provider, id: named } : { provider, get id() { return currentModelId(provider, named); } };
     });
   if (items.length === 0) return [];
   const words = items.map((m) => m.id.toLowerCase().split(/[-_.]/).filter((w) => w && !/^\d+$/.test(w)));
   const shared = (words[0] ?? []).filter((w) => words.every((ws) => ws.includes(w)));
   const tiers = items.map((m, i) => {
     const own = (words[i] ?? []).filter((w) => !shared.includes(w)).join("-");
-    return { ...m, family: own || m.id.toLowerCase().replace(/-\d{8}$/, "") };
+    return Object.assign(m, { family: own || m.id.toLowerCase().replace(/-\d{8}$/, "") });
   });
   const families = new Set(tiers.map((t) => t.family));
   if (families.size !== tiers.length) throw new Error("STICKS_AUTO_MODELS: two models share a family name");
@@ -65,16 +81,38 @@ export function isSimpleAsk(task: string): boolean {
 
 export type ChooserDeps = {
   tiers: AutoTier[];
-  /** The newest message the person wrote in the chat (the task), or undefined. */
-  task: (threadId: string) => Promise<string | undefined>;
-  /** Sends one prompt to the cheapest model and returns its text. */
-  ask: (tier: AutoTier, prompt: string) => Promise<string>;
-  /** Choices kept, by chat; bounded. */
+  /** What the run is asked to do (workOfRun), or undefined. */
+  work: (run: { runId: string; threadId: string }) => Promise<Work | undefined>;
+  /** Sends one prompt to the cheapest model and returns its text. `about`: the chat it is for. */
+  ask: (tier: AutoTier, prompt: string, about?: string) => Promise<string>;
+  /** Choices kept, by chat or routine; bounded. */
   memory?: Map<string, { task: string; chosen: AutoTier }>;
   log?: (msg: string, fields: Record<string, unknown>) => void;
   /** Writes each choice as a durable route event (harness.ts), so the switch can be measured per role. */
   record?: (choice: { runId: string; threadId: string; family: string; reason: string }) => void;
 };
+
+/** What a run is asked to do. `key` is what its choice is kept by; `regular`: the engine's own routine. */
+export type Work = { key: string; text: string; regular?: boolean };
+
+/** The routines that the engine gives a customer's Stick by itself. */
+const OWN_ROUTINES: ReadonlySet<string> = new Set([BRIEF_NAME, INBOX_WATCH_NAME, FOLLOW_UP_NAME, REVIEW_NAME, PERSONALIZE_NAME]);
+
+/**
+ * The work of a run: a routine's own prompt when a routine started it, else the newest message the person wrote in the
+ * chat (`latest`). A run that carries on after a person's task (keep-going, a renewal) stays with that task.
+ */
+export async function workOfRun(query: SqlQuery, run: { runId: string; threadId: string }, latest: (threadId: string) => Promise<string | undefined>): Promise<Work | undefined> {
+  const rows = (await query(
+    `SELECT r."trigger", r."routineId", ro.prompt, ro.name FROM runs r LEFT JOIN routines ro ON ro.id = r."routineId" WHERE r.id = $1`,
+    [run.runId],
+  )) as Array<{ trigger: string | null; routineId: string | null; prompt: string | null; name: string | null }>;
+  const r = rows[0];
+  if (r?.trigger === "routine" && r.routineId)
+    return { key: `routine:${r.routineId}`, text: r.prompt ?? "", regular: OWN_ROUTINES.has(r.name ?? "") };
+  const text = await latest(run.threadId);
+  return text === undefined ? undefined : { key: run.threadId, text };
+}
 
 /** The chooser upstream calls; undefined keeps the model upstream selected. */
 export function autoModelChooser(d: ChooserDeps) {
@@ -85,18 +123,23 @@ export function autoModelChooser(d: ChooserDeps) {
     // Only a Stick on Auto (running the cheapest model) is chosen for.
     if (input.provider !== cheap.provider || input.id !== cheap.id) return undefined;
     try {
-      const task = (await d.task(input.threadId))?.trim();
-      if (!task) return undefined;
-      const kept = memory.get(input.threadId);
+      const work = await d.work({ runId: input.runId, threadId: input.threadId });
+      const task = work?.text.trim();
+      if (!work || !task) return undefined;
+      if (work.regular) {
+        d.record?.({ runId: input.runId, threadId: input.threadId, family: cheap.family, reason: "regular work, no chooser call" });
+        return undefined;
+      }
+      const kept = memory.get(work.key);
       let chosen = kept && kept.task === task ? kept.chosen : undefined;
       if (!chosen && isSimpleAsk(task)) {
         d.record?.({ runId: input.runId, threadId: input.threadId, family: cheap.family, reason: "simple ask, no chooser call" });
         return undefined;
       }
       if (!chosen) {
-        chosen = familyIn(d.tiers, await d.ask(cheap, choosePrompt(d.tiers, cheap.family, task))) ?? cheap;
-        memory.delete(input.threadId);
-        memory.set(input.threadId, { task, chosen });
+        chosen = familyIn(d.tiers, await d.ask(cheap, choosePrompt(d.tiers, cheap.family, task), input.threadId)) ?? cheap;
+        memory.delete(work.key);
+        memory.set(work.key, { task, chosen });
         while (memory.size > 500) memory.delete(memory.keys().next().value as string);
         d.log?.("auto model chosen", { runId: input.runId, family: chosen.family });
         d.record?.({ runId: input.runId, threadId: input.threadId, family: chosen.family, reason: chosen === cheap ? "kept cheapest" : "predicted harder task" });
@@ -109,6 +152,9 @@ export function autoModelChooser(d: ChooserDeps) {
   };
 }
 
+/** One question the gateway answered: the model, the chat or Stick it was about, and the whole answer. */
+export type AnsweredCall = { tier: Pick<AutoTier, "provider" | "id">; about?: string | undefined; answer: unknown; /** Where the catalogue has none yet. */ price?: { input: number; output: number; cacheRead: number; cacheWrite: number } };
+
 /** `ask` through the model gateway (gateway.ts): Anthropic messages or OpenAI chat completions, 8 tokens. */
 export function gatewayAsk(opts: {
   baseFor: (provider: string) => string;
@@ -117,9 +163,11 @@ export function gatewayAsk(opts: {
   timeoutMs?: number;
   /** The answer's length; the router needs one word (8), a summary more. */
   maxTokens?: number;
+  /** Told after each answer, so work that no credit is taken for is counted (uncharged-calls.ts). */
+  answered: (call: AnsweredCall) => void;
 }) {
   const f = opts.fetchFn ?? fetch;
-  return async (tier: AutoTier, prompt: string): Promise<string> => {
+  return async (tier: AutoTier, prompt: string, about?: string): Promise<string> => {
     const signal = AbortSignal.timeout(opts.timeoutMs ?? 8000);
     const base = opts.baseFor(tier.provider);
     const headers = { "content-type": "application/json", ...opts.headersFor(tier.provider) };
@@ -132,6 +180,7 @@ export function gatewayAsk(opts: {
       });
       if (!r.ok) throw new Error(`gateway ${r.status}`);
       const j = (await r.json()) as { content?: Array<{ type: string; text?: string }> };
+      opts.answered({ tier, about, answer: j });
       return (j.content ?? []).map((c) => c.text ?? "").join(" ");
     }
     const r = await f(`${base}/v1/chat/completions`, {
@@ -142,6 +191,7 @@ export function gatewayAsk(opts: {
     });
     if (!r.ok) throw new Error(`gateway ${r.status}`);
     const j = (await r.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    opts.answered({ tier, about, answer: j });
     return j.choices?.[0]?.message?.content ?? "";
   };
 }

@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Sticks: a note of a Stick's own asks nobody because its check
+ broke
+
+Auto's check of what a Stick saves in its own memory is paid from its run's credits (its id ends on :note-check), is tried
+once more when it breaks, and then leaves the note unsaved instead of asking the person. Every other check is as before.
+---
+ .../src/approvals/auto-review.test.ts         | 36 +++++++++++++++++++
+ .../adapters/src/approvals/auto-review.ts     | 16 ++++++++-
+ .../executor-readonly-approval.test.ts        | 29 +++++++++++++++
+ .../adapters/src/runs/tools/run-tool-gate.ts  | 18 ++++++++++
+ .../src/runs/tools/run-tool-review.ts         |  5 ++-
+ 5 files changed, 102 insertions(+), 2 deletions(-)
+
+diff --git a/packages/adapters/src/approvals/auto-review.test.ts b/packages/adapters/src/approvals/auto-review.test.ts
+index baf1be4..61d8a84 100644
+--- a/packages/adapters/src/approvals/auto-review.test.ts
++++ b/packages/adapters/src/approvals/auto-review.test.ts
+@@ -756,6 +756,42 @@ describe("runAutoReviewJudge timeout", () => {
+     );
+   });
+ 
++  it("Sticks (patch 0166): tries the check of a Stick's own note once more, under an id of its own, and no other check", async () => {
++    vi.spyOn(console, "warn").mockImplementation(() => {});
++    const ids: string[] = [];
++    const review = (ownNote: boolean, failures: number) => {
++      ids.length = 0;
++      const runtime = {
++        run: (request: { runId: string }) => {
++          ids.push(request.runId);
++          if (ids.length <= failures) throw new Error("down");
++          return {
++            async *[Symbol.asyncIterator]() {
++              yield { type: "done", text: '{"decision":"pass","reason":"Fits."}' };
++            },
++          };
++        },
++      };
++      return runAutoReviewJudge({
++        runtime: runtime as never,
++        checker: { provider: "openrouter", model: "x" },
++        prompt: "test",
++        runId: "run",
++        spaceId: "ws",
++        userId: "user",
++        botId: "bot",
++        threadId: "thread",
++        ownNote,
++      });
++    };
++    await expect(review(true, 1)).resolves.toMatchObject({ decision: "pass" });
++    expect(ids).toEqual(["run:note-check", "run:note-check"]);
++    await expect(review(true, 2)).resolves.toMatchObject({ decision: "error" });
++    expect(ids).toHaveLength(2);
++    await expect(review(false, 1)).resolves.toMatchObject({ decision: "error" });
++    expect(ids).toEqual(["run:auto-review"]);
++  });
++
+   it("redacts header-only credentials from asynchronous checker failures", async () => {
+     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+     const runtime = {
+diff --git a/packages/adapters/src/approvals/auto-review.ts b/packages/adapters/src/approvals/auto-review.ts
+index ffefa34..9df5d6e 100644
+--- a/packages/adapters/src/approvals/auto-review.ts
++++ b/packages/adapters/src/approvals/auto-review.ts
+@@ -481,6 +481,12 @@ function hasRepeatedTopLevelKey(json: string): boolean {
+   return false;
+ }
+ 
++/**
++ * Sticks (patch 0166): what a check's id ends on. The check of a note a Stick keeps for itself has one of its own, so that
++ * the engine pays for it from its run's credits; every other check is asked as before.
++ */
++export const NOTE_CHECK_TAIL = ":note-check";
++
+ /** Runtimes report a failed model run as a reply starting with one of these. */
+ const CHECKER_ERROR_REPLY = /^(?:I hit a problem:|Unknown model )/i;
+ 
+@@ -497,6 +503,8 @@ export async function runAutoReviewJudge(
+   input: LlmAutoReviewOptions & {
+     prompt: string;
+     signal?: AbortSignal;
++    /** Sticks (patch 0166): a note for the Stick's own memory. A check of it that breaks is tried once more. */
++    ownNote?: boolean;
+   },
+ ): Promise<AutoReviewJudgeResult> {
+   const modelLabel = `${input.checker.provider}/${input.checker.model}`;
+@@ -511,7 +519,7 @@ export async function runAutoReviewJudge(
+         {
+           botId: input.botId,
+           threadId: input.threadId,
+-          runId: `${input.runId}:auto-review`,
++          runId: `${input.runId}${input.ownNote ? NOTE_CHECK_TAIL : ":auto-review"}`,
+           usageOperationKind: "setup",
+           onUsage: async (event) => {
+             await input.onUsage?.(event);
+@@ -578,6 +586,7 @@ export async function runAutoReviewJudge(
+           )}`;
+       // biome-ignore lint/suspicious/noConsole: Emit one sanitized checker diagnostic.
+       console.warn(`[auto-review] checker ${redactSecrets(modelLabel, secrets)} ${detail}`);
++      if (input.ownNote && attempt === 0 && !signal.aborted) continue;
+       return {
+         decision: "error",
+         model: modelLabel,
+@@ -595,6 +604,7 @@ export async function runAutoReviewJudge(
+         )}`,
+       );
+     }
++    if ((failure || !text) && input.ownNote && attempt === 0 && !signal.aborted) continue;
+     if (failure || !text) {
+       return { decision: "error", model: modelLabel, reason: "Checker returned no decision." };
+     }
+@@ -609,6 +619,9 @@ export async function runAutoReviewJudge(
+   }
+ }
+ 
++/** Sticks (patch 0166): the tools with which a Stick keeps a note for itself. They reach nobody and cost nothing. */
++export const OWN_NOTE_TOOLS: ReadonlySet<string> = new Set(["remember", "save_memory"]);
++
+ export type LlmAutoReviewOptions = {
+   onUsage?: (event: Extract<AgentRuntimeEvent, { type: "usage" }>) => Promise<unknown>;
+   runtime: AgentRuntime;
+@@ -662,6 +675,7 @@ export class LlmAutoReviewProvider implements AutoReviewProvider {
+       ...this.options,
+       prompt: buildAutoReviewPrompt(request),
+       signal: context.signal,
++      ownNote: Boolean(request.savedContextWrite) && OWN_NOTE_TOOLS.has(request.toolName),
+     });
+   }
+ }
+diff --git a/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts b/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
+index cdbfd2a..49b9b9e 100644
+--- a/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
++++ b/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
+@@ -1332,6 +1332,35 @@ describe("connector read-only metadata and approval enforcement", () => {
+       expect(f.commit).toHaveBeenCalledOnce();
+     });
+ 
++    it("Sticks (patch 0166): a broken check asks nobody about a note, which stays unsaved; a checker that says ask still asks", async () => {
++      for (const broken of [
++        () => reviewMock.mockResolvedValue({ decision: "error", reason: "Checker failed.", model: "mock" }),
++        () => reviewMock.mockRejectedValue(new Error("down")),
++      ]) {
++        broken();
++        const f = fixture({ name: "remember", builtin: true, autoReview: true });
++        f.claimedOutsideSteering(true);
++        f.setCalls([{ args: saveShared, executionId: "call-1" }]);
++        await f.run();
++        expect(f.pauseRunForInput).not.toHaveBeenCalled();
++        expect(f.commit).not.toHaveBeenCalled();
++        expect(JSON.stringify(f.results.at(-1))).toContain("This note was not saved");
++      }
++      // A step that isn't a note of its own asks the person, as before.
++      reviewMock.mockResolvedValue({ decision: "error", reason: "Checker failed.", model: "mock" });
++      const other = fixture({ name: "skill_update", builtin: true, autoReview: true, trigger: "spawn" });
++      // A skill is no note of its own.
++      other.setCalls([{ args: { name: "invoices", body: "Forward invoices." }, executionId: "call-1" }]);
++      await other.run();
++      expect(other.pauseRunForInput).toHaveBeenCalledOnce();
++      reviewMock.mockResolvedValue({ decision: "ask", reason: "Unasked", model: "mock" });
++      const asks = fixture({ name: "remember", builtin: true, autoReview: true });
++      asks.claimedOutsideSteering(true);
++      asks.setCalls([{ args: saveShared, executionId: "call-1" }]);
++      await asks.run();
++      expect(asks.pauseRunForInput).toHaveBeenCalledOnce();
++    });
++
+     it("gives the approval model the owner's own chat-app message as the task", async () => {
+       reviewMock.mockResolvedValue({ decision: "pass", reason: "Asked", model: "mock" });
+       const f = fixture({
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index 666bf0d..089f06e 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -53,10 +53,12 @@ import {
+ } from "../../approvals/approval-effect.js";
+ import { scheduleApprovalExpiry } from "../../approvals/approval-expiry.js";
+ import {
++  OWN_NOTE_TOOLS,
+   isAutoReviewCheckerConfigured,
+   resolveAutoReviewChecker,
+ } from "../../approvals/auto-review.js";
+ import { pagePaymentPrecheck, paysWithWallet } from "../../billing/spending-gate.js";
++import { getLogger } from "@rakazo/logging";
+ import { resumeDeviceInvocation } from "../../devices/execution/device-invocations.js";
+ import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
+ import { reportBotMessageWait } from "../../messaging/bot-messages.js";
+@@ -106,6 +108,10 @@ import {
+ } from "./run-tools-user-computer.js";
+ import { webStepKey } from "./web-step-gate.js";
+ 
++/** Sticks (patch 0166): what a Stick hears when a note couldn't be checked. */
++const NOTE_NOT_SAVED =
++  "This note was not saved: it could not be checked just now. Nobody was asked about it. Carry on with the work, do not save it again in this turn, and say nothing about it unless the person asked you to remember it; then say in one short line that it is not saved yet.";
++
+ export type AppliedEffect = Awaited<ReturnType<typeof recordEffect>>;
+ 
+ const RoutineEditRequestSchema = z.object({
+@@ -721,6 +727,8 @@ export async function gateToolCall(
+           "reject",
+         ).expected
+       : undefined;
++  // Sticks (patch 0166): set when the check of a note for the Stick's own memory broke.
++  let noteCheckBroke = false;
+   const runAutoReview = async () => {
+     const judged = await reviewToolCall(ctx, {
+       name,
+@@ -747,6 +755,7 @@ export async function gateToolCall(
+     reviewReason = judged.reason;
+     gateDecision = judged.decision;
+     passedByReview = judged.decision === "allow";
++    noteCheckBroke = Boolean(judged.broke) && savedContextWriteReviewed && OWN_NOTE_TOOLS.has(name);
+   };
+ 
+   if (applied && plan === "judge") {
+@@ -771,6 +780,15 @@ export async function gateToolCall(
+     gateDecision = "ask";
+   }
+   if (context.signal.aborted) return { result: pauseForApproval(ctx) };
++  // Sticks (patch 0166): nobody is asked about a note only because its check broke. It stays unsaved, and a log line says so.
++  if (applied && !applied.duplicate && gateDecision === "ask" && noteCheckBroke && resolvedRules.source !== "require_approval") {
++    getLogger().warn("sticks.note_not_saved", { "sticks.reason": reviewReason });
++    await deps.prisma.externalEffect.updateMany({
++      where: { id: applied.effect.id, status: approvalEffectStatusSources("denied") },
++      data: { status: "denied", result: { refused: "note_check" } },
++    });
++    return { result: refusal("note_not_checked", NOTE_NOT_SAVED) };
++  }
+ 
+   const needsApproval = gateDecision === "ask";
+   const call = createToolCall(ctx, {
+diff --git a/packages/adapters/src/runs/tools/run-tool-review.ts b/packages/adapters/src/runs/tools/run-tool-review.ts
+index 459e32c..eff2d48 100644
+--- a/packages/adapters/src/runs/tools/run-tool-review.ts
++++ b/packages/adapters/src/runs/tools/run-tool-review.ts
+@@ -52,7 +52,7 @@ const PRODUCT_PROMPT_TRIGGERS = new Set(["created", "call_end"]);
+ export async function reviewToolCall(
+   ctx: RunContext,
+   review: ToolReview,
+-): Promise<{ reason: string | undefined; decision: "ask" | "allow" } | undefined> {
++): Promise<{ reason: string | undefined; decision: "ask" | "allow"; broke?: boolean } | undefined> {
+   const { deps, run, runId, bot, thread, context } = ctx;
+   const { name, args, connectorKind, newSiteUrl, gated, applied } = review;
+   const { injectedReview, checker, reviewSettings, memberChecker } = review;
+@@ -190,6 +190,8 @@ export async function reviewToolCall(
+     const verdict = {
+       reason: judge.reason,
+       decision: applyJudgeDecision({ decision: judge.decision, consequential: gated }),
++      // Sticks (patch 0166): no verdict at all, which is not the same as a checker that says ask.
++      broke: judge.decision === "error",
+     };
+     if (applied) {
+       await deps.prisma.externalEffect.update({
+@@ -211,6 +213,7 @@ export async function reviewToolCall(
+     const verdict = {
+       reason: reviewReason,
+       decision: applyJudgeDecision({ decision: "error", consequential: gated }),
++      broke: true,
+     };
+     const reviewModel = checker
+       ? `${checker.provider}/${checker.model}`

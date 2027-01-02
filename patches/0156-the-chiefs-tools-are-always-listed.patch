@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Thu, 31 Dec 2026 17:00:00 +0000
+Subject: [PATCH] Sticks: the chiefs' own tools are always listed
+
+ask_chief, answer_senior_chief and answer_chief (patch 0154) were reached
+through find_tool. The hub's senior chief of staff searched, found the older
+business_job and answered from that: it reached one company only. They are now
+listed with their full schema for the few chiefs that are offered them, as
+patch 0130 did for the board. business_job says that it is no list of the
+owner's companies. Built by Claude Duet.
+---
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 5a76669..c1bb995 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -80,7 +80,7 @@ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "business_job",
+     description:
+-      'Chief of staff only: work between this business and another one of the same owner. do "brief" writes a brief for the other business (to, title, text, needed); the owner reads it in the app and sends it, nothing goes over from this call. Put in it what is wanted, for whom, the facts that may be used and what must not be said, and no customer\'s details. do "hand_in" is only for a task that gives you a job from the other business: it gives the whole work back (job, text). With both, files names what goes along from your computer: pictures, PDF, Word, Excel, PowerPoint or text, five at most, 7 MB each. do "files" (job) puts the files that came with a job on your computer. do "list" and "read" (job) show the jobs and what was said in one, only when the owner asks you. Never use it for a business that somebody else owns.',
++      'Chief of staff, or the Stick for the brand: work between this business and another one of the same owner. do "brief" writes a brief for the other business (to, title, text, needed); the owner reads it in the app and sends it, unless they let this business\'s jobs go by themselves; the answer says which. Put in it what is wanted, for whom, the facts that may be used and what must not be said, and no customer\'s details. do "hand_in" is only for a task that gives you a job from the other business: it gives the whole work back (job, text). With both, files names what goes along from your computer: pictures, PDF, Word, Excel, PowerPoint or text, five at most, 7 MB each. do "files" (job) puts the files that came with a job on your computer. do "list" and "read" (job) show the jobs and what was said in one, only when the owner asks you. Never use it for a business that somebody else owns. It doesn\'t tell which companies the owner has or which chiefs of staff you reach.',
+     inputSchema: obj(
+       {
+         do: { type: "string", enum: ["list", "read", "brief", "hand_in", "files"] },
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index 67a107a..39e3b90 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -75,6 +75,12 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+   "task_catalog",
+   "scratchpad_list",
+   "board_tickets",
++  // Sticks (patch 0156): how the chiefs of staff of one owner talk (chief-talk.ts). Every task that uses one names it. Behind
++  // find_tool the hub's senior one took business_job, which it knew from before, and said that it reached one company (Ray
++  // 2026-12-31). Only the chiefs they are for are offered them at all.
++  "ask_chief",
++  "answer_senior_chief",
++  "answer_chief",
+ ]);
+ 
+ const FLEET_NAMES: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
+-- 
+2.43.0
+

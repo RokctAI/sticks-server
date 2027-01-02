@@ -12,6 +12,7 @@ RokctAI/shared-workflows `scripts/house_rules/RULES.md`.
 - No secrets in code; use MONOREPO_PAT for GitHub access rather than a new secret.
 - PR body says what changed, why, and how it was tested.
 - Engine versions: bump `VERSION` (semver) in the PR that should become a release; on merge the
-  Release workflow tags it `v<VERSION>`. PlatformStack pins both the tag and its commit. Never expose
+  Release workflow tags it `v<VERSION>`. v1.26.1 was made beside main on 2026-12-26 (1.26.0 plus patch 0125 only), so
+  main's next release has a number above it. PlatformStack pins both the tag and its commit. Never expose
   the upstream base version or commit publicly (headers, API fields, pages, release notes); it stays
   in `upstream.pin`, internal and hub-admin only.

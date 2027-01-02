@@ -11,6 +11,9 @@ export const MESSAGE_EDITS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_messag
   PRIMARY KEY (message_id, edited_at)
 )`;
 
+/** Looked at after every run (corrections.ts). */
+export const MESSAGE_EDITS_INDEX_SQL = `CREATE INDEX IF NOT EXISTS sticks_message_edits_thread ON sticks_message_edits (thread_id, edited_at)`;
+
 export const MESSAGE_EDITS_GRANT_SQL = `GRANT SELECT, INSERT ON sticks_message_edits TO rakazo_app`;
 
 /** Grants the runtime role on the audit table only when that role exists, so a boot never fails on a cluster without it. */

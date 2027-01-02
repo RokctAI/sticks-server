@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 02:00:00 +0000
+Subject: [PATCH] Sticks: a Stick adds products and changes their prices, after
+ a yes
+
+A new Sticks built-in tool, save_products (save-products.ts, agent queue item
+1278). Ray wanted Helios' products in the books so that its cashier can record
+what is sold (2027-01-02), and no Stick could make one or reach a price. The
+Stick names the product and what the person said it costs; Pulsar looks at it
+before the card and writes it after the yes. It asks a person on a card each
+time, in every approval mode and never as a rule. Built by Claude Duet.
+---
+ .../tools/builtin-sticks.tool-definition.ts   | 26 +++++++++++++++++++
+ .../adapters/src/tools/builtin-tool-bridge.ts |  2 ++
+ packages/contracts/src/bots/builtin-tools.ts  |  2 ++
+ packages/core/src/runs/action-approval.ts     |  4 +++
+ .../src/runs/save-products-approval.test.ts   | 22 ++++++++++++++++
+ 5 files changed, 56 insertions(+)
+ create mode 100644 packages/core/src/runs/save-products-approval.test.ts
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index c407c3d..c3aba11 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -196,6 +196,32 @@ export const sticksTools: ConnectorTool[] = [
+       ["paper", "number"],
+     ),
+   },
++  {
++    name: "save_products",
++    description:
++      "Add products or services that this business sells, or give one a new price, name or note, when a person here asks. This is the only way to do that; pulsar_create and pulsar_update can't. They see each product and its price on a card and say yes each time, so call this straight away. The price comes from the person, never from you: when they gave none, ask what it costs, and never use a market price, a guess or 0. Put the size in the name (Spring water 1.5 L). To see what there is, use pulsar_find in the area stock, doctype Item. Don't use it for what a customer pays this once: that price goes on the quote or the sale itself. It deletes nothing. A long price list goes with bring_lists_over.",
++    inputSchema: obj(
++      {
++        what: { type: "string", enum: ["add", "change"] },
++        products: {
++          type: "array",
++          minItems: 1,
++          maxItems: 10,
++          items: obj(
++            {
++              name: str("What it is called; for a change, what it is called now"),
++              price: { type: "number", description: "What the person said one costs, without VAT when the business charges VAT" },
++              unit: str("Only for a new one that isn't sold by the piece: kg, litre, box, hour"),
++              new_name: str("Only to give it another name"),
++              note: str("A line about it, when the person gave one"),
++            },
++            ["name"],
++          ),
++        },
++      },
++      ["what", "products"],
++    ),
++  },
+   {
+     name: "set_vat_number",
+     description:
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index 917c59a..56eac07 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -117,6 +117,8 @@ const AREAS: Array<[area: string, matches: (name: string) => boolean]> = [
+   ],
+   // Sticks (patch 0157)
+   ["Pulsar records", (name) => name === "archive_project" || name === "delete_project"],
++  // Sticks (patch 0161)
++  ["Pulsar records", (name) => name === "save_products"],
+   // Sticks (patch 0109): the B-BBEE affidavit is mostly a tender's paper.
+   ["tenders", (name) => name.startsWith("tenders_") || name === "bbbee_affidavit"],
+   // Sticks (patch 0032)
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 22e8098..9aa129a 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -75,6 +75,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "archive_project",
+   "delete_project",
+   "send_paper",
++  "save_products",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+@@ -282,6 +283,7 @@ export const STICKS_TOOL_NAMES = [
+   "archive_project",
+   "delete_project",
+   "send_paper",
++  "save_products",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 210c12d..b6960a2 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -155,6 +155,8 @@ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set([
+   "delete_project",
+   // Sticks (patch 0158): a quote or an invoice goes to a customer, and a draft becomes final by it: a yes each time.
+   "send_paper",
++  // Sticks (patch 0161): what the business sells and for how much: a yes to each, never a rule.
++  "save_products",
+ ]);
+ // Sticks (patch 0093): switch_on_automation raises no card. The app doesn't draw the words under a card's question, and a
+ // phone's widget shows only its first lines, so the owner says yes in the app's own page, beside the whole words. The
+@@ -436,6 +438,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "delete_project",
+   // Sticks (patch 0158): says where the PDF went, or why not.
+   "send_paper",
++  // Sticks (patch 0161): says the products as the person agreed to them, or why not.
++  "save_products",
+   // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
+   "bbbee_affidavit",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+diff --git a/packages/core/src/runs/save-products-approval.test.ts b/packages/core/src/runs/save-products-approval.test.ts
+new file mode 100644
+index 0000000..b108661
+--- /dev/null
++++ b/packages/core/src/runs/save-products-approval.test.ts
+@@ -0,0 +1,22 @@
++// Sticks (patch 0161): a product, its name or its price changes only after a person's yes on a card, each time.
++import { describe, expect, it } from "vitest";
++import { planActionGate, toolAllowsStandingApproval, toolAsksInEveryMode, toolRequiresApproval } from "./action-approval.js";
++
++describe("adding a product or changing its price", () => {
++  it("asks in every mode, also after an Always allow, and never offers one", () => {
++    for (const mode of ["ask", "auto", "never"] as const) {
++      expect(
++        planActionGate({
++          resolved: { decision: "allow", source: "always_allow", matchingRules: [] } as never,
++          mode,
++          everyMode: toolAsksInEveryMode("save_products"),
++          consequential: true,
++          checkerConfigured: true,
++        }),
++        mode,
++      ).toBe("ask");
++    }
++    expect(toolAllowsStandingApproval("save_products")).toBe(false);
++    expect(toolRequiresApproval("save_products", false)).toBe(true);
++  });
++});
+-- 
+2.43.0
+

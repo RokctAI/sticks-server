@@ -8,9 +8,13 @@ import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { openPulsarSession } from "./pulsar-session.js";
+import { stickUserName } from "./pulsar-signing.js";
+import { pulsarNameOf } from "./stick-access.js";
+import { sticksWithDirectors } from "./stick-account-ensure.js";
+import { saveStickToken } from "./stick-pulsar-accounts.js";
 import { ensureStickSetup } from "./stick-setup.js";
 import { mintTeachLink } from "./teach-link.js";
-import { engineUserId, registerTenant, type Tenant } from "./tenants.js";
+import { engineUserId, loadTenants, registerTenant, type Tenant } from "./tenants.js";
 
 // Agent queue item 403 on a real Postgres with the engine's own tables and route: a deleted account takes the app
 // sign-ins the engine keeps for it, and nobody else's. Item 454: somebody who leaves a business is out of its Sticks at
@@ -29,10 +33,10 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
   let prisma: PrismaClient;
   const tenants: Record<string, Tenant> = {};
 
-  const signIn = async (tenant: string, user: string) => {
+  const signIn = async (tenant: string, user: string, role: "owner" | "member" = "owner") => {
     const t = tenants[tenant]!;
     return (
-      await openPulsarSession(handles.sql, { user, role: "owner", tenant, guest: false }, AUTH_SECRET, new Date(), {
+      await openPulsarSession(handles.sql, { user, role, tenant, guest: false }, AUTH_SECRET, new Date(), {
         orgId: t.orgId, spaceId: t.spaceId, userId: engineUserId(t, user), userPrefix: t.userPrefix, platform: t.platform,
       })
     ).bearer;
@@ -177,6 +181,71 @@ describe("a deleted account's app sign-ins, on a real database (agent queue item
     expect((await leave("acme.usesticks.com", "cleo@x.co", true)).status).toBe(200);
     expect(await kept(cleo)).toEqual({ user: 1, connections: 0, signIns: 0, secrets: 0 });
     expect(await kept(elsewhere)).toEqual({ user: 1, connections: 1, signIns: 1, secrets: 1 });
+  });
+
+  // Agent queue item 1130: Pulsar adds whoever is named here to the people a Stick takes orders from, every 15 minutes.
+  it("somebody who made a Stick may direct it only while they are in the business", async () => {
+    const dudu = engineUserId(tenants.acme!, "dudu@x.co");
+    await signIn("acme", "dudu@x.co");
+    await signIn("acme", "ben@acme.co");
+    const stick = randomUUID();
+    await handles.sql(
+      `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "createdAt", "updatedAt") VALUES ($1, $2, $3, 'Lindi', 'Works', '', '#A97EFE', now(), now())`,
+      [stick, tenants.acme!.spaceId, dudu],
+    );
+    await saveStickToken(handles.sql, stick, stickUserName(stick), `stk_${stick}`, ENGINE_SECRET);
+    const directors = async () => (await sticksWithDirectors(handles.sql)).find((s) => s.id === stick)?.people ?? [];
+    expect(await directors()).toEqual(expect.arrayContaining(["ben@acme.co", "dudu@x.co"]));
+
+    expect((await leave("acme.usesticks.com", "dudu@x.co", true)).status).toBe(200);
+    expect(await directors()).not.toContain("dudu@x.co");
+    expect(await directors()).toContain("ben@acme.co");
+
+    await signIn("acme", "dudu@x.co"); // let in again
+    expect(await directors()).toContain("dudu@x.co");
+
+    await deleteAccount("acme.usesticks.com", "dudu@x.co");
+    expect(await directors()).toEqual(expect.not.arrayContaining(["dudu@x.co"]));
+  });
+
+  it("who signs up next with a deleted account's email is somebody else: its Sticks and chats don't become theirs (agent queue item 1130)", async () => {
+    const DINA = "dina@x.co";
+    const { spaceId } = tenants.acme!;
+    /** A Stick of theirs with one chat. */
+    const hire = async (userId: string) => {
+      const stick = randomUUID();
+      await handles.sql(
+        `INSERT INTO bots (id, "spaceId", "userId", name, description, instructions, color, "createdAt", "updatedAt") VALUES ($1, $2, $3, 'Musa', 'Works', '', '#A97EFE', now(), now())`,
+        [stick, spaceId, userId],
+      );
+      await ensureStickSetup(handles.sql, { id: stick, spaceId, userId });
+      await saveStickToken(handles.sql, stick, `${stick}@sticks.local`, `stk_${stick}`, ENGINE_SECRET);
+      return stick;
+    };
+    const directors = async (stick: string) => (await sticksWithDirectors(handles.sql)).find((s) => s.id === stick)?.people.includes(DINA);
+    const chats = (userId: string) => prisma.thread.count({ where: { userId } });
+    const first = await personWithApps("acme", DINA);
+    const elsewhere = await personWithApps("globex", DINA);
+    const stick = await hire(first);
+    expect([await directors(stick), await chats(first)]).toEqual([true, 1]);
+
+    await deleteAccount("acme.usesticks.com", DINA);
+    expect([await directors(stick), await chats(first)]).toEqual([false, 1]); // what they made stays with the business
+    const bearer = await signIn("acme", DINA, "member"); // an owner directs every Stick
+    const next = engineUserId(tenants.acme!, DINA);
+    // Signed in (401 otherwise), and a member whom nobody has given a Stick yet is told so with 403.
+    expect([next === first, pulsarNameOf(next), await asks(bearer)]).toEqual([false, DINA, 403]);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: next } })).name).toBe(DINA);
+    const own = await hire(next);
+    expect([await directors(stick), await directors(own), await chats(next)]).toEqual([false, true, 1]);
+
+    // The same after a restart, for the third one too, and in another business nothing changed.
+    await loadTenants(handles.sql);
+    expect(engineUserId(tenants.acme!, DINA)).toBe(next);
+    await deleteAccount("acme.usesticks.com", DINA);
+    await loadTenants(handles.sql);
+    expect(new Set([first, next, engineUserId(tenants.acme!, DINA)]).size).toBe(3);
+    expect([engineUserId(tenants.globex!, DINA), (await kept(elsewhere)).user]).toEqual([elsewhere, 1]);
   });
 
   it("the platform's own administrator, Ray, is never put out of Sticks Platforms", async () => {

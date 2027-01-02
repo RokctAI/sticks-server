@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { VmQueue, firecrackerConfig, jobsAtOnceForPlan, vmSettingsFromEnv } from "./microvm.js";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { VmQueue, firecrackerConfig, runInMicroVm, jobsAtOnceForPlan, vmSettingsFromEnv } from "./microvm.js";
 
 describe("Firecracker jobs", () => {
   it("is off unless STICKS_VM=firecracker", () => {
@@ -101,5 +104,37 @@ describe("Default reach", () => {
   it("'*' allows any public host name but never a bare IP", () => {
     expect(hostAllowed("pypi.org", ["*"])).toBe(true);
     expect(hostAllowed("10.0.0.1", ["*"])).toBe(false);
+  });
+});
+
+describe("the Stick's folder after a job", () => {
+  it("is written back from a job that ended, and left as it was when the VM was killed", async () => {
+    const work = await mkdtemp(join(tmpdir(), "sticks-vm-test-"));
+    const home = join(work, "home");
+    await mkdir(home);
+    await writeFile(join(home, "a.txt"), "before");
+    const { execFileSync } = await import("node:child_process");
+    const settings = { ...vmSettingsFromEnv({ STICKS_VM: "firecracker", STICKS_VM_WORK: join(work, "vm") })! };
+    /** Stands in for the VM and its drive: what debugfs would bring out of it. */
+    const ending = (code: string | undefined, file: string) => async (argv: string[]) => {
+      const out = argv[2]?.split(" ")[2];
+      if (argv[0] === "debugfs" && argv[2]!.startsWith("rdump /job ")) {
+        await mkdir(join(out!, "job"), { recursive: true });
+        if (code !== undefined) await writeFile(join(out!, "job", "code"), code);
+      } else if (argv[0] === "debugfs") {
+        await mkdir(join(out!, "work"), { recursive: true });
+        await writeFile(join(out!, "work", file), "after");
+      } else if (argv[0] === "find" || argv[0] === "cp") execFileSync(argv[0], argv.slice(1));
+      return { code: 0, timedOut: code === undefined };
+    };
+    try {
+      expect(await runInMicroVm(settings, home, "true", 1000, undefined, ending(undefined, "half.txt"))).toMatchObject({ code: null, timedOut: true });
+      expect(await readFile(join(home, "a.txt"), "utf8")).toBe("before");
+      await runInMicroVm(settings, home, "true", 1000, undefined, ending("0", "b.txt"));
+      expect(await readFile(join(home, "b.txt"), "utf8")).toBe("after");
+      await expect(readFile(join(home, "a.txt"))).rejects.toThrow();
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 });

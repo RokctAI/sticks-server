@@ -13,9 +13,37 @@ export const PULSAR_AREAS: Readonly<Record<string, { title: string; doctypes: re
   manufacturing: { title: "Manufacturing", doctypes: ["BOM", "Work Order", "Job Card", "Subcontracting Order", "Asset"] },
   maintenance: { title: "Maintenance", doctypes: ["Maintenance Schedule", "Maintenance Visit", "Warranty Claim"] },
   quality: { title: "Quality", doctypes: ["Quality Inspection", "Quality Goal", "Non Conformance"] },
+  // A school's lessons and a lender's loans (Ray 2026-12-25, for Supacharge's and Polaris's teams). Read only. Left out on
+  // purpose: every record about a pupil (they are children) and Loan Application (income, phone, the quote's secret link).
+  lms: { title: "Lessons", doctypes: ["LMS Course", "Course Chapter", "Course Lesson", "LMS Announcement", "LMS Plan", "LMS Tutor Catalog"] },
+  lending: { title: "Loans", doctypes: ["Loan", "Loan Product", "Loan Disbursement", "Loan Repayment", "Loan Demand"] },
   // The company's Plan On A Page (Ray 2026-12-10): every Stick reads it; only the top Stick changes it (plan-editor.ts).
   plan: { title: "Plan On A Page", doctypes: ["Plan On A Page", "Vision", "Pillar", "Strategic Objective", "KPI"] },
 };
+
+/** Record types a Stick reads and never writes, whatever the owner opened for it. Pulsar holds the same (core stick_access.py LOOK_ONLY). */
+export const LOOK_ONLY: ReadonlySet<string> = new Set([...PULSAR_AREAS.lms!.doctypes, ...PULSAR_AREAS.lending!.doctypes]);
+
+/** The one way to add a product or to change its price or name (save-products.ts): the person's yes on a card, each time. */
+export const SAVE_PRODUCTS_TOOL = "save_products";
+const PRODUCT = "Item";
+/** What of a product's record is its name or its price. */
+const PRODUCT_WORDS: readonly string[] = ["item_code", "item_name", "standard_rate"];
+
+/**
+ * Why a write through the general tools for records is turned back: it makes a product, or changes one's name or price.
+ * `tool` is the tool or the plugin operation (pulsar_create, stock_create, create). Undefined: it is something else.
+ */
+export function productByRecord(tool: string, args: Record<string, unknown>): string | undefined {
+  const verb = /(?:^|_)(create|update)$/.exec(tool)?.[1];
+  if (!verb || args.doctype !== PRODUCT) return undefined;
+  const fields = args.fields && typeof args.fields === "object" ? Object.keys(args.fields) : [];
+  if (verb === "update" && !fields.some((f) => PRODUCT_WORDS.includes(f))) return undefined;
+  return `Nothing was saved. Products are added with ${SAVE_PRODUCTS_TOOL}, and their names and prices are changed with it: the person sees them on a card and says yes.`;
+}
+
+/** Areas the plan's list of plugins doesn't name: Pulsar itself opens them only to a business that has that SDK (sdk_access.py). */
+export const PULSAR_GATED_AREAS: ReadonlySet<string> = new Set(["lms", "lending"]);
 
 export const OPS = ["find", "get", "create", "update", "submit"] as const;
 export type Op = (typeof OPS)[number];
@@ -123,7 +151,7 @@ export function areaPluginDocument(area: string, engineUrl: string): unknown {
         get: {
           operationId: `${area}_find`,
           summary: `Find ${a.title} records (${a.doctypes.join(", ")}) with optional filters`,
-          parameters: [doctype, { name: "filters", in: "query", schema: { type: "string", description: "JSON list of [field, op, value]" } }, { name: "limit", in: "query", schema: { type: "integer" } }],
+          parameters: [doctype, { name: "filters", in: "query", schema: { type: "string", description: "JSON list of [field, op, value]" } }, { name: "limit", in: "query", schema: { type: "integer" } }, { name: "start", in: "query", schema: { type: "integer" }, description: "How many records to pass over" }, { name: "order_by", in: "query", schema: { type: "string" }, description: "Such as posting_date desc" }],
           responses: { "200": { description: "Matching records" } },
         },
       },
@@ -148,6 +176,12 @@ export class PulsarProxyError extends Error {
 }
 
 /** Maps one plugin call to a Pulsar /api/resource request. Refuses record types outside the area. */
+/** Which records of a find are asked for: from `start` on, `limit` at most. */
+export function findPage(q: URLSearchParams): { start: number; limit: number } {
+  const limit = Math.floor(Number(q.get("limit")));
+  return { start: Math.max(0, Math.floor(Number(q.get("start"))) || 0), limit: limit > 0 ? Math.min(limit, 100) : 20 };
+}
+
 export function pulsarRequest(area: string, op: string, q: URLSearchParams, body: Record<string, unknown>): { method: string; path: string; body?: unknown } {
   if (area === DOCUMENTS_AREA) return documentsRequest(op, body, q);
   const a = PULSAR_AREAS[area];
@@ -155,13 +189,23 @@ export function pulsarRequest(area: string, op: string, q: URLSearchParams, body
   if (!(OPS as readonly string[]).includes(op)) throw new PulsarProxyError("unknown operation", 404);
   const doctype = String((op === "find" || op === "get" ? q.get("doctype") : body.doctype) ?? "");
   if (!a.doctypes.includes(doctype)) throw new PulsarProxyError(`${doctype || "that record type"} is not in ${a.title}`, 403);
+  if (LOOK_ONLY.has(doctype) && op !== "find" && op !== "get") throw new PulsarProxyError(`A Stick may read a ${doctype} but never change one. Nothing was changed.`, 403);
+  const product = productByRecord(op, body);
+  if (product) throw new PulsarProxyError(product, 403);
   const dt = encodeURIComponent(doctype);
   const name = String((op === "get" ? q.get("name") : body.name) ?? "");
   if ((op === "get" || op === "update" || op === "submit") && !name) throw new PulsarProxyError("name is required", 400);
   const nm = encodeURIComponent(name);
   switch (op as Op) {
     case "find": {
-      const p = new URLSearchParams({ fields: JSON.stringify(["*"]), limit_page_length: String(Math.min(Number(q.get("limit") ?? 20) || 20, 100)) });
+      const p = new URLSearchParams({ fields: JSON.stringify(["*"]), limit_page_length: String(findPage(q).limit) });
+      const { start } = findPage(q);
+      if (start) p.set("limit_start", String(start));
+      const order = (q.get("order_by") ?? "").trim();
+      if (order) {
+        if (!/^[a-z][a-z0-9_]{0,80}( (asc|desc))?$/i.test(order)) throw new PulsarProxyError("order_by is one field, such as posting_date desc", 400);
+        p.set("order_by", order);
+      }
       const f = q.get("filters");
       if (f) {
         try {

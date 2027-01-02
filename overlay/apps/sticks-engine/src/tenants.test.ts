@@ -15,6 +15,7 @@ function db() {
   const q = async (sql: string, p: unknown[] = []): Promise<unknown[]> => {
     if (sql.startsWith("CREATE") || sql.startsWith("ALTER") || sql.startsWith("DO ")) return [];
     if (sql.startsWith("UPDATE sticks_tenants SET user_prefix")) return [];
+    if (sql.includes("FROM sticks_former_people")) return [];
     if (sql.includes("FROM sticks_tenants_renamed")) return t.renamed.filter((r) => r.tenant === p[0] || r.site === p[1]);
     if (sql.includes("WHERE user_prefix = $1 AND tenant <> $1")) return t.tenants.filter((r) => r.user_prefix === p[0] && r.tenant !== p[0]);
     if (sql.includes("FROM sticks_tenants WHERE platform")) return t.tenants.filter((r) => r.platform === true);

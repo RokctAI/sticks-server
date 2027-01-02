@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 21:00:00 +0000
+Subject: [PATCH] Sticks: claude_code_job tool
+
+A new Sticks built-in tool for the hub's dev lead and security reviewer
+only (claude-team.ts): the one hands an item of the work queue to Claude
+Code by its number, the other gives a verdict on the drafted change. The
+platform's administrator connects their own task at Anthropic first; until
+then no Stick is offered it. It merges nothing and puts nothing live.
+Built by Claude Duet.
+---
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index ddb67c6..06cf12c 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -109,6 +109,21 @@ export const sticksTools: ConnectorTool[] = [
+       ["do"],
+     ),
+   },
++  {
++    name: "claude_code_job",
++    description:
++      'The hub\'s dev lead and security reviewer only, and only for a task that asks for it. do "start" (item) is the dev lead\'s: hands one free item of the work queue to Claude Code by its number. do "verdict" (job, ok, notes) is the security reviewer\'s: whether the drafted change may go to the owner, and if not, what must be mended. It drafts only; nothing is merged or goes live.',
++    inputSchema: obj(
++      {
++        do: { type: "string", enum: ["start", "verdict"] },
++        item: { type: "integer", description: "start: the queue item's number, as your task lists it" },
++        job: str("verdict: the job, exactly as your task gives it"),
++        ok: { type: "boolean", description: "verdict: true when the change may go to the owner" },
++        notes: str("verdict: what must be mended, in plain sentences with the file's name"),
++      },
++      ["do"],
++    ),
++  },
+   {
+     name: "set_vat_number",
+     description:
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index ada0b0e..3a2ba94 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -68,6 +68,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "hand_in_answer",
+   "business_job",
+   "weekly_brief",
++  "claude_code_job",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+@@ -262,6 +263,7 @@ export const STICKS_TOOL_NAMES = [
+   "hand_in_answer",
+   "business_job",
+   "weekly_brief",
++  "claude_code_job",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 20ab84e..8a88ddf 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -419,6 +419,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "bring_lists_over",
+   // Sticks (patch 0118): hands three short lists to the owner's own senior chief of staff; nothing from outside comes back.
+   "weekly_brief",
++  // Sticks (patch 0146): takes an item's number or a verdict; the engine answers in its own words.
++  "claude_code_job",
+   // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
+   "bbbee_affidavit",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+-- 
+2.43.0

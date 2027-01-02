@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canConnect, connectCard, missingNeeds, missingNote, needOf, standing, type States } from "./connect-card.js";
+import { booksAreHere, BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, canConnect, connectCard, missingInBrief, missingNeeds, missingNote, needOf, standing, type States } from "./connect-card.js";
 import { answerCard } from "./waiting.js";
 
 const off = { connected: false };
@@ -13,6 +13,7 @@ describe("what a Stick asked to connect", () => {
     expect(needOf("Microsoft 365")).toBe("m365");
     expect(needOf("Outlook")).toBe("m365");
     expect(needOf("GitHub")).toBe("github");
+    expect(needOf("LinkedIn")).toBe("linkedin");
     for (const said of ["", "  ", 7, undefined, "Pagesnap", "slack"]) expect(needOf(said), String(said)).toBeUndefined();
   });
 });
@@ -33,7 +34,32 @@ describe("whether something is missing", () => {
     expect(canConnect({ ...nothing, gmail: { connected: false, ready: false } }, "mailbox")).toEqual(["email"]);
     expect(canConnect({ ...nothing, gmail: { connected: false, paused: true } }, "mailbox")).toEqual(["email"]);
     expect(missingNeeds(nothing)).toEqual(["mailbox", "sage"]);
+    // LinkedIn stays away until this server has its key there (Ray 2026-12-28).
+    for (const linkedin of [off, { connected: false, ready: false }]) expect(missingNeeds({ ...nothing, linkedin })).toEqual(["mailbox", "sage"]);
+    expect(missingNeeds({ ...nothing, linkedin: { connected: false, ready: true } })).toEqual(["mailbox", "linkedin", "sage"]);
     expect(missingNeeds({ ...nothing, xero: { connected: false, ready: true } })).toEqual(["mailbox", "xero", "sage"]);
+  });
+});
+
+describe("a business's books are here (Ray 2027-01-02)", () => {
+  it("no accounting program is missing then, and the rest still is", () => {
+    const ready: States = { ...nothing, xero: { connected: false, ready: true }, quickbooks: { connected: false, ready: true } };
+    expect(missingNeeds(ready)).toEqual(["mailbox", "quickbooks", "xero", "sage"]);
+    expect(missingNeeds(ready, true)).toEqual(["mailbox"]);
+  });
+  it("unless the part is off, the company picked another home for them, or somebody connected their own program", () => {
+    const here = { open: true, paused: [], states: nothing };
+    expect(booksAreHere(here)).toBe(true);
+    expect(booksAreHere({ ...here, open: false })).toBe(false);
+    expect(booksAreHere({ ...here, paused: ["pulsar-accounts"] })).toBe(false);
+    expect(booksAreHere({ ...here, paused: ["pulsar-crm"] })).toBe(true);
+    expect(booksAreHere({ ...here, states: { ...nothing, xero: { connected: true } } })).toBe(false);
+  });
+  it("the note goes before what a Stick was hired with or wrote down, and an owner who uses another program can say so", () => {
+    expect(BOOKS_HERE_NOTE).toMatch(/Never ask or write down which accounting program .* whatever your instructions, a brief or your notes say/);
+    expect(BOOKS_HERE_NOTE).toContain("no cash-up, float or cash difference belongs to it");
+    expect(BOOKS_ELSEWHERE_NOTE).toMatch(/Only when the person themselves says .* connect_app/);
+    for (const app of ["quickbooks", "xero", "sage"]) expect(needOf(app)).toBe(app);
   });
 });
 
@@ -45,7 +71,14 @@ describe("the line a Stick starts its work with", () => {
     expect(note).toMatch(/call connect_app .* FIRST, before you write, draft/);
     expect(note).not.toContain("go on without");
   });
-  it("is not there when nothing is missing", () => expect(missingNote([])).toBeUndefined());
+  it("is not there when nothing is missing", () => {
+    expect(missingNote([])).toBeUndefined();
+    expect(missingInBrief([])).toBeUndefined();
+  });
+  it("offers to connect with the card alone, never as a choice of a question", () => {
+    expect(missingNote(["github"])).toContain("never make that a choice in ask_user");
+    expect(missingInBrief(["mailbox", "github"])).toMatch(/a mailbox, GitHub\. Do not offer to connect any of these/);
+  });
   it("shows no card again today to somebody who chose to go on without it", () => {
     expect(missingNote(["mailbox", "sage"], ["mailbox"])).toContain("go on without a mailbox");
     expect(missingNote(["sage"], ["mailbox"])).not.toContain("go on without");

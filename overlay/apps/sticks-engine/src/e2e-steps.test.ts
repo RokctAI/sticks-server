@@ -140,7 +140,7 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
 
   it("credits over HTTP: signed-out is refused, a signed-in owner sees ok, Continue clears nothing, renewal needs the engine secret", async () => {
     // Real Pulsar has the wallet on, so the strip also shows the balance (credits); the stand-in has it off.
-    const creditsOk = REAL_PULSAR ? { state: "ok", balance: expect.any(Number) } : { state: "ok" };
+    const creditsOk = REAL_PULSAR ? { state: "ok", balance: expect.any(Number), owner: true } : { state: "ok", owner: true };
     const refused = await handles.app.request("/internal/credits");
     expect(refused.status).toBe(401);
 
@@ -226,7 +226,7 @@ describe("end-to-end steps on one engine (shared Postgres, scripted model)", () 
 
     // Balance is off on the stand-in, so the strip keeps its old state.
     const read = await handles.app.request("/internal/credits", { headers: { cookie, origin: ORIGIN } });
-    expect(await read.json()).toEqual({ state: "ok" });
+    expect(await read.json()).toEqual({ state: "ok", owner: true });
   }, 300_000);
 
   // Platform test only: real Pulsar and the real hub (PlatformStack platform/tests). The hub sells PACK on the web; the

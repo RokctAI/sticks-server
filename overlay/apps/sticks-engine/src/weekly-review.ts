@@ -5,9 +5,7 @@
 // note with at most three decisions. When no goals cover today it proposes the next quarter's three goals as an ask.
 // The Goals page in the app reads what this keeps (productivity tenant.api.get_goals_board). Plan records are written
 // only by the chief of staff and each write still asks the owner (plan-editor.ts).
-import { randomUUID } from "node:crypto";
-
-import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
+import { followLead, giveRoutine, type Zone, zoneFor } from "./given-routines.js";
 import { leadSticks } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 
@@ -59,32 +57,24 @@ const PULSAR_ONLY_PROMPT = [
 ].join(" ");
 
 /**
- * Gives each space's lead Stick the weekly review once. Returns how many routines were added. A Stick that already has
- * a routine of that name (active or paused by the owner) keeps it, so turning it off sticks; only an unedited review
- * on the old Pulsar-only wording is brought up to date.
+ * Gives each space's lead Stick the weekly review, once ever (given-routines.ts). Returns how many were added. One the
+ * owner paused, renamed or deleted stays that way; only an unedited review on the old Pulsar-only wording is brought up
+ * to date.
  */
 export async function ensureWeeklyReview(
   query: SqlQuery,
-  timezone: string,
+  zone: Zone,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
 ): Promise<number> {
   let added = 0;
-  for (const lead of await leadSticks(query)) {
-    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, REVIEW_NAME])) as Array<{ id: string }>;
-    if (existing.length) {
-      await query(`UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt = $3`, [existing[0]!.id, REVIEW_PROMPT, PULSAR_ONLY_PROMPT]);
-      continue;
-    }
-    const next = nextCronDate(REVIEW_CRON, now, timezone);
-    const id = randomUUID();
-    await query(
-      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-      [id, lead.spaceId, lead.id, lead.userId, REVIEW_NAME, REVIEW_PROMPT, [REVIEW_CRON], timezone, next, now],
-    );
-    await wake(id, next);
-    added++;
+  const leads = await leadSticks(query);
+  await followLead(query, leads, [REVIEW_NAME], wake, now);
+  for (const lead of leads) {
+    const timezone = await zoneFor(zone, lead.id);
+    const given = await giveRoutine(query, lead, { name: REVIEW_NAME, prompt: REVIEW_PROMPT, cron: REVIEW_CRON, timezone, notify: true, leads: true }, wake, now);
+    if (given.made) added++;
+    else if (given.id) await query(`UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt = $3`, [given.id, REVIEW_PROMPT, PULSAR_ONLY_PROMPT]);
   }
   return added;
 }

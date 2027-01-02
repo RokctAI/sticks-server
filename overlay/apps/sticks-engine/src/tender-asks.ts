@@ -15,6 +15,7 @@
 import type { BusinessChief } from "./business-chiefs.js";
 import { EQUITY, equityPrompt } from "./equity-asks.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { plainDates } from "./plain-answer.js";
 import { workTitle } from "./tender-words.js";
 
 export const TENDER_ASK_KINDS = ["tender", "grant"] as const;
@@ -56,6 +57,20 @@ export const TENDER_ROUNDS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender
   urgent_day text
 )`;
 
+/**
+ * The finds whose card was taken off the Asks list because the business's picks no longer fit them (withdrawUnfitAsks),
+ * so that the card comes back while the find is open and the picks fit it again. Per business, like the cards.
+ */
+export const TENDER_UNFIT_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender_unfit (
+  org_id text NOT NULL,
+  kind text NOT NULL,
+  slug text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, kind, slug)
+)`;
+/** A find taken off is remembered this long; every tender and grant on the list has closed well before. */
+export const TENDER_UNFIT_KEEP_DAYS = 180;
+
 export type TenderMatch = {
   slug?: unknown;
   title?: unknown;
@@ -95,6 +110,12 @@ export type TenderDetails = {
 /** A rough credit range for the work after Accept: reading the documents, drafting, filling forms. */
 export const TENDER_ACCEPT_CREDITS = "about 20 to 60 credits";
 
+/** On the card of a grant whose listing names no country (places.py in Pulsar's tenders plugin). */
+export const WHO_MAY_APPLY_UNCLEAR = "The listing doesn't say which countries may apply; I check that first";
+
+/** A listing's "2026-12-14 10:00" as a person writes it. */
+const cardDate = (s: string) => plainDates(s.replace(/(\d{4}-\d{2}-\d{2})T(?=\d{2}:)/g, "$1 "));
+
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 /** A grant's field as the feed has it; empty when the feed put "Unspecified" or another field's words there. */
 const said = (v: unknown) => (/^(?:unspecified|n\/a|none|unknown|deadline date\b)/i.test(str(v)) ? "" : str(v));
@@ -122,6 +143,8 @@ export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetail
   }
   if (yes(m.esubmission)) reqs.push("Submitted online");
   if (yes(m.two_envelope_submission)) reqs.push("Two-envelope submission");
+  // Pulsar leaves out what is only for other countries; what the listing doesn't tell, the owner reads here (Ray 2026-12-26).
+  if (m.open_to === "unclear") reqs.unshift(WHO_MAY_APPLY_UNCLEAR);
   const fit = Array.isArray(m.fit_reasons) ? m.fit_reasons.map(str).filter(Boolean) : [];
   if (!fit.length && str(m.category)) fit.push(`Matches your work in ${str(m.category).toLowerCase()}`);
   // Document links only. Never the source portal or where we got it (Ray's funding-page rule).
@@ -136,13 +159,13 @@ export function tenderDetails(kind: TenderAskKind, m: TenderMatch): TenderDetail
     title: title || (number ? `${kind === "grant" ? "Grant" : "Tender"} ${number}` : "Untitled"),
     number: title ? number : "",
     issuer,
-    closes: (str(m.closing_date) || str(m.deadline)).slice(0, 10),
+    closes: plainDates((str(m.closing_date) || str(m.deadline)).slice(0, 10)),
     daysLeft: Number.isFinite(days) && str(m.days_left) !== "" ? days : null,
-    summary: clip(about, 280),
+    summary: clip(plainDates(about), 280),
     value: str(m.estimated_value) || str(m.value) || clip(said(m.funding_amount), 80),
     location: [str(m.place_required), str(m.province)].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).join(", "),
     category: str(m.category),
-    requirements: reqs.slice(0, 6).map((r) => clip(r, 120)),
+    requirements: reqs.slice(0, 6).map((r) => clip(cardDate(r), 120)),
     missing: Array.isArray(m.compliance_gaps) ? m.compliance_gaps.map(str).filter(Boolean) : [],
     fit,
     onAccept: `I read the documents, list what we must send, draft the ${kind === "grant" ? "application" : "bid"} and ask you before anything is submitted.`,
@@ -180,7 +203,8 @@ export type TenderAskDeps = {
   /** Takes an open card out of its chat, unanswered, and ends its waiting run. */
   withdrawAsk: (a: PostedAsk) => Promise<void>;
   /** Starts the Stick (a normal queued run) with this prompt. */
-  startStick: (lead: Lead, prompt: string) => Promise<void>;
+  /** Starts a run of a Stick. `asked`: on a person's own yes (tender-ask-store.ts). */
+  startStick: (lead: Lead, prompt: string, asked?: boolean) => Promise<void>;
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
@@ -288,6 +312,78 @@ export async function settleTenderAsks(deps: TenderAskDeps): Promise<number> {
   return taken;
 }
 
+/**
+ * Takes off the Asks list each open card whose find its business's picks no longer fit, and brings one back once the
+ * picks fit it again while it is open (Ray 2026-12-28: "Il need the app now as now il get flooded with tenders for one
+ * business"; coordinator: narrowing or clearing the picks takes the open asks that no longer fit off by themselves).
+ * Only open cards at a business's chief, only by that business's own picks: Pulsar says which (tender_matches with
+ * among). A card that was answered is never touched, and neither is one that Pulsar names in neither list (closed,
+ * gone from the list, answered there). With a Pulsar that doesn't know among, or a list that didn't load, nothing
+ * changes. A card that comes back counts in no round: it was shown before. Returns how many went and came back.
+ */
+export async function withdrawUnfitAsks(deps: TenderAskDeps): Promise<{ taken: number; back: number }> {
+  await deps.query(TENDER_ASKS_TABLE_SQL, []);
+  await deps.query(TENDER_UNFIT_TABLE_SQL, []);
+  await deps.query(`DELETE FROM sticks_tender_unfit WHERE created_at < now() - make_interval(days => $1)`, [TENDER_UNFIT_KEEP_DAYS]);
+  let taken = 0;
+  let back = 0;
+  for (const lead of await deps.chiefs()) {
+    if (!(await deps.allowed(lead.id).catch(() => false))) continue;
+    for (const kind of TENDER_ASK_KINDS) {
+      try {
+        const open = (await deps.query(`SELECT slug, run_id, message_id FROM sticks_tender_asks WHERE bot_id = $1 AND kind = $2 AND answer IS NULL ORDER BY created_at, slug`, [
+          lead.id,
+          kind,
+        ])) as Array<{ slug: string; run_id: string; message_id: string }>;
+        const gone = ((await deps.query(`SELECT slug FROM sticks_tender_unfit WHERE org_id = $1 AND kind = $2 ORDER BY created_at, slug`, [lead.org, kind])) as Array<{ slug: string }>).map(
+          (r) => r.slug,
+        );
+        if (!open.length && !gone.length) continue;
+        const got = (await deps.pulsar(lead.id, "api.sticks.tenders.matches", { kind, among: [...open.map((o) => o.slug), ...gone] }).catch(() => undefined)) as
+          | { fit?: unknown; unfit?: unknown }
+          | undefined;
+        if (!got || !Array.isArray(got.fit) || !Array.isArray(got.unfit)) continue;
+        const unfit = new Set(got.unfit.map(str));
+        for (const card of open) {
+          if (!unfit.has(card.slug)) continue;
+          const old: PostedAsk = { runId: card.run_id, messageId: card.message_id };
+          // Claimed first: an answer given at this moment wins, and the card stays.
+          const claimed = (await deps.query(`DELETE FROM sticks_tender_asks WHERE run_id = $1 AND message_id = $2 AND answer IS NULL RETURNING 1`, [old.runId, old.messageId])) as unknown[];
+          if (!claimed.length) continue;
+          try {
+            await deps.withdrawAsk(old);
+          } catch (error) {
+            await keepAsk(deps.query, lead.id, kind, card.slug, old);
+            throw error;
+          }
+          await deps.query(`INSERT INTO sticks_tender_unfit (org_id, kind, slug) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [lead.org, kind, card.slug]);
+          taken++;
+        }
+        const fits = (got.fit as TenderMatch[]).filter((m) => gone.includes(str(m.slug)));
+        const business = fits.length ? await deps.businessName(lead).catch(() => "") : "";
+        for (const m of fits) {
+          const slug = str(m.slug);
+          const forget = () => deps.query(`DELETE FROM sticks_tender_unfit WHERE org_id = $1 AND kind = $2 AND slug = $3`, [lead.org, kind, slug]);
+          // Raised again some other way meanwhile: it needs no second card.
+          if ((await cardsOf(deps.query, { org: lead.org, kind, slug })).length) {
+            await forget();
+            continue;
+          }
+          const { text, detail, tender } = tenderAskText(kind, m, business);
+          const ask = await deps.postAsk(lead, text, detail, tender);
+          if (!ask) continue;
+          await keepAsk(deps.query, lead.id, kind, slug, ask);
+          await forget();
+          back++;
+        }
+      } catch (error) {
+        console.error("tender finds: cards that no longer fit could not be settled", { bot: lead.id, kind, error: String(error) });
+      }
+    }
+  }
+  return { taken, back };
+}
+
 export async function keepAsk(query: SqlQuery, botId: string, kind: string, slug: string, ask: PostedAsk): Promise<void> {
   await query(`INSERT INTO sticks_tender_asks (bot_id, kind, slug, run_id, message_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [
     botId,
@@ -359,6 +455,15 @@ async function markRound(deps: TenderAskDeps, botId: string, day: string, column
   );
 }
 
+/** The know-how for a bid, as a Stick finds it (skills/tenders/skill.json); tender-asks.test.ts holds the two together. */
+export const TENDERS_SKILL_NAME = "South African tenders";
+
+/** A page that turns the Stick away is left alone, and doesn't stop the plan (Ray 2026-12-26). */
+const PAGE_REFUSES =
+  "If the page doesn't open or refuses you, leave it at that: don't look for a copy of it somewhere else, and plan from the " +
+  "brief all the same, with reading the page as the first task. Then ask the owner in one line to open the page and send you " +
+  "its text or its file.";
+
 /**
  * What the Stick is told after the owner accepts. It says a project exists only when Pulsar's answer names one
  * (2026-12-18: the Stick was told "Pulsar made the project" even when none was made). With a project, the Stick
@@ -371,20 +476,24 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
   const grant = kind === "grant";
   // Pulsar finds the project by the find's own slug and kind; a grant planned as a tender is refused.
   const slug = typeof brief === "object" && brief !== null ? str((brief as { source?: unknown }).source) : "";
+  const readSlug = /^[\w.:-]{1,200}$/.test(slug) ? ` (slug "${slug}")` : "";
   const planCall = `call tenders_plan once${/^[\w.:-]{1,200}$/.test(slug) ? `, with slug "${slug}" and kind ${kind},` : ""}`;
   const plan = grant
     ? [
         `First open the grant's own page (its link in the brief) and read who may apply, what the application asks`,
-        `for and the closing date. Then ${planCall} with the tasks that application needs: the eligibility`,
+        `for and the closing date. ${PAGE_REFUSES} Then ${planCall} with the tasks that application needs: the eligibility`,
         `check, the documents and forms the funder asks for, the budget, the proposal or application text and the final`,
         `submission. Each gets a due date counting back from the closing date and the tasks it waits for. Add no tender`,
         `papers (tax clearance, CSD, B-BBEE, CIDB) unless the grant's own page asks for them. Then`,
       ]
     : [
-        `First read the ${kind} and its documents, then ${planCall} with the rest of the tasks: forms,`,
-        `pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
+        `First read the ${TENDERS_SKILL_NAME} skill (skill_read). Then read the ${kind}'s own documents with tenders_read${readSlug}: it lists the buyer's files, their forms and`,
+        `the lines that matter, with pages; read on where a rule, a paper, the briefing, the closing time or the way to`,
+        `hand in needs it. If a file isn't given or can't be read, don't look for a copy of it somewhere else: plan from`,
+        `the brief all the same, and ask the owner in one line to open it and send it to you. Then hand in what the`,
+        `${kind} asks for with tenders_checklist, and put right what it gives back: without a checklist there is no pack. Then ${planCall} with the rest of the tasks: forms, pricing, method statements, the final pack and anything else the documents ask for. Each gets a due date`,
         `counting back from the closing date and the tasks it waits for. The project already has the briefing (it is in`,
-        `the owner's own tasks, because a person must be there) and a "Get ... ready" task for each document still`,
+        `the owner's own tasks, because a person must be there; that doesn't mean that it was held) and a "Get ... ready" task for each document still`,
         `missing, so don't add those again. Then`,
       ];
   const project =
@@ -406,10 +515,14 @@ export function acceptedPrompt(kind: TenderAskKind, brief: unknown): string {
         `Right after it went in, record it with tenders_submitted (how=email for one sent by email).`,
       ]
     : [
-        `work the bid in this order: 1) bid or no-bid, with your reason; 2) a compliance checklist from the brief`,
-        `(tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
-        `must still get; 3) the returnable forms (SBD/MBD) filled from what you know; 4) the pricing schedule; 5) the`,
-        `final pack, ready to send. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
+        `work the bid in this order: 1) bid or no-bid, with your reason from the documents; 2) what is on the checklist`,
+        `and nothing that the documents don't ask for (often tax clearance, CSD number, B-BBEE certificate, CIDB grade, briefing session), naming each document the owner`,
+        `must still get; 3) the pack with tenders_pack, before you ask the owner for anything: it takes the business's name, numbers and`,
+        `addresses from its records and writes them on the buyer's forms (SBD/MBD)`,
+        `and says what is missing; then ask the owner for only the facts it left open, in one message, and make it again; 4) the`,
+        `pricing schedule, which the owner decides; 5) the final pack, attached in the chat, with what the owner still`,
+        `does: check it, sign it, date it, fill in the prices, answer the declarations. You never sign, declare or price`,
+        `for them, and never say a bid is handed in when it is not. Submit only by email from the owner's own connected mailbox, or on the portal after the`,
         `owner approves the Submit card. Never from your own address or any platform email.`,
         `Right after it went in, record it with tenders_submitted (how=email for one sent by email).`,
       ];
@@ -485,7 +598,7 @@ export async function answerTenderAsk(deps: TenderAskDeps, input: AnswerInput): 
   // or the app drops the "You accepted this opportunity" card and the owner cannot tell which offer the Stick is answering.
   if (answer === "accept") {
     try {
-      await deps.startStick(lead, acceptedPrompt(ask.kind, got.project ?? got));
+      await deps.startStick(lead, acceptedPrompt(ask.kind, got.project ?? got), true);
     } catch (error) {
       console.error("tender accept: the Stick did not start after the answer was saved", { bot: ask.bot_id, kind: ask.kind, error: String(error) });
     }
@@ -532,7 +645,7 @@ async function answerEquity(deps: TenderAskDeps, ask: { bot_id: string; slug: st
   if (answer !== "accept") return;
   try {
     // Switched off since, or Pulsar could not say: then nothing starts, and the owner reads why.
-    if (got?.status === "accepted") await deps.startStick(lead, equityPrompt(got.project));
+    if (got?.status === "accepted") await deps.startStick(lead, equityPrompt(got.project), true);
     else await deps.postNote(lead, "I haven't started on investors: \"Open to investors\" is off, or I couldn't check it. Switch it on in Tenders and grants if you want me to.");
   } catch (error) {
     console.error("investor yes: the Stick did not start after the answer was saved", { bot: ask.bot_id, error: String(error) });
@@ -586,7 +699,67 @@ export async function openEarlierProjects(deps: TenderAskDeps): Promise<number> 
   return opened;
 }
 
-type Briefing = { state?: unknown; title?: unknown; when?: unknown; where?: unknown; link?: unknown; online?: unknown; must?: unknown };
+export const TENDER_PLANNED_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_tender_planned (
+  org_id text NOT NULL,
+  kind text NOT NULL,
+  slug text NOT NULL,
+  seen_at timestamptz NOT NULL DEFAULT now(),
+  started_at timestamptz,
+  PRIMARY KEY (org_id, kind, slug)
+)`;
+
+/** An accept from just now is still being planned by the run it started. */
+const PLAN_AFTER = "50 minutes";
+
+/**
+ * Has an accepted tender or grant planned when its project still has no plan (Ray 2026-12-26: "I couldn't make the task
+ * plan, because the tenders_plan tool isn't available to me"; the Sticks of engine 1.26 had no such tool, so what the
+ * owner accepted stayed an empty project). Pulsar says which ones (api.sticks.tenders.unplanned: only those that can
+ * still be applied for). Each is started once, never twice: seen at one look, started at a later one if it still has no
+ * plan, and at most one per business per look, so that an owner with many isn't flooded. Returns how many were started.
+ */
+export async function planAccepted(deps: TenderAskDeps): Promise<number> {
+  await deps.query(TENDER_PLANNED_TABLE_SQL, []);
+  let started = 0;
+  for (const chief of await deps.chiefs()) {
+    try {
+      if (!(await deps.allowed(chief.id).catch(() => false))) continue;
+      // An older Pulsar doesn't know the call: nothing to do.
+      const got = (await deps.pulsar(chief.id, "api.sticks.tenders.unplanned", {}).catch(() => undefined)) as { unplanned?: Array<Record<string, unknown>> } | undefined;
+      let one = false;
+      for (const brief of got?.unplanned ?? []) {
+        const [kind, slug] = [str(brief.kind) as TenderAskKind, str(brief.source)];
+        if (!slug || !TENDER_ASK_KINDS.includes(kind)) continue;
+        const key = [chief.org, kind, slug];
+        await deps.query(`INSERT INTO sticks_tender_planned (org_id, kind, slug) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, key);
+        if (one) continue;
+        const mine = (await deps.query(
+          `UPDATE sticks_tender_planned SET started_at = now() WHERE org_id = $1 AND kind = $2 AND slug = $3 AND started_at IS NULL
+             AND seen_at < now() - interval '${PLAN_AFTER}' RETURNING 1`,
+          key,
+        )) as unknown[];
+        if (!mine.length) continue;
+        one = true;
+        try {
+          await deps.startStick(chief, `${NOT_PLANNED_YET} ${acceptedPrompt(kind, brief)}`, true);
+          started++;
+        } catch (error) {
+          await deps.query(`UPDATE sticks_tender_planned SET started_at = NULL WHERE org_id = $1 AND kind = $2 AND slug = $3`, key);
+          throw error;
+        }
+      }
+    } catch (error) {
+      console.error("accepted tenders: a business's plan was not started", { bot: chief.id, error: String(error) });
+    }
+  }
+  return started;
+}
+
+const NOT_PLANNED_YET =
+  "The owner accepted what follows some time ago, but its project never got a plan. Make the plan now. If work on it stands in this " +
+  "chat already, go on from there, and don't do it twice.";
+
+type Briefing = { state?: unknown; title?: unknown; when?: unknown; where?: unknown; link?: unknown; online?: unknown; must?: unknown; no_link?: unknown };
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -605,7 +778,9 @@ export function briefingNote(b: Briefing): string {
   if (!day || (b.state !== "reminder" && b.state !== "changed")) return "";
   const what = `the ${b.must === true ? "compulsory" : "optional"} briefing for ${str(b.title) || "your tender"}`;
   const where = [b.online === true ? "It's online" : "", str(b.where)].filter(Boolean).join(": ");
-  const place = `${where ? ` ${where.replace(/\.$/, "")}.` : ""}${str(b.link) ? ` Join at ${str(b.link)}` : ""}`;
+  // "none" or "web": online, and the listing has no link to join with. The task says where to get it (Pulsar's briefing_task).
+  const missing = str(b.no_link) === "none" || str(b.no_link) === "web" ? " The listing gives no meeting link; your task says where to get it." : "";
+  const place = `${where ? ` ${where.replace(/\.$/, "")}.` : ""}${str(b.link) ? ` Join at ${str(b.link)}` : missing}`;
   return b.state === "changed" ? `The listing has changed ${what}. It's on ${day}.${place}` : `Reminder: ${what} is on ${day}.${place}`;
 }
 

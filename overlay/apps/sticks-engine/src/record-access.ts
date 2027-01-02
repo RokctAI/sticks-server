@@ -4,7 +4,7 @@
 // HR Stick, or kept as chief of staff from sign-up. Until then it can talk, plan and read the company's Plan On A Page.
 //
 // - The job title decides what is asked for (JOBS below, by the same roles as the training, stick-training.ts). A job
-//   we do not know asks for nothing; when its work needs a group of records, the owner is asked for that group.
+//   we do not know asks for nothing (a school's lessons and a lender's loans come only with a planned team, preset-teams.ts); when its work needs a group of records, the owner is asked for that group.
 // - The question is one card in the new Stick's own chat, posted by plain code like the refund cards. The app's setup
 //   screen shows the same list, so an owner who hires there has said yes there and gets no card (allowAtHire).
 // - Only the business's owner answers. Pulsar checks that again and holds the rights (core pulsar/stick_access.py);
@@ -20,7 +20,8 @@ import { effectiveKind } from "./hiring.js";
 import { HUB_TEAM_SPACE_TABLE_SQL } from "./hub-team.js";
 import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { PULSAR_AREAS, pluginName } from "./pulsar-plugin-docs.js";
+import { presetAccess } from "./preset-team-list.js";
+import { PULSAR_AREAS, PULSAR_GATED_AREAS, pluginName } from "./pulsar-plugin-docs.js";
 import { ensureTable, pulsarCall, targetForOrg } from "./pulsar-link.js";
 import { holdsOrgAdminRole, pulsarNameOf } from "./stick-access.js";
 import type { AccountCall } from "./stick-account-ensure.js";
@@ -39,6 +40,8 @@ const GROUP_AREAS = {
   making: { area: "manufacturing", name: "production and equipment" },
   maintenance: { area: "maintenance", name: "maintenance and warranty claims" },
   quality: { area: "quality", name: "quality checks" },
+  lessons: { area: "lms", name: "courses, lessons and announcements" },
+  loans: { area: "lending", name: "loans, payouts and repayments" },
 } as const;
 export type Group = keyof typeof GROUP_AREAS;
 export type Access = Partial<Record<Group, Level>>;
@@ -68,6 +71,10 @@ export const JOBS: Readonly<Record<string, Access>> = {
   "Accounts Manager": { ...BOOKS, stock: "look", projects: "look" },
   Auditor: { invoices: "look", sales: "look", customers: "look", stock: "look" },
   "Sales User": SALES,
+  // A cashier opens what the sales job opens, as before it had training of its own (2027-01-02).
+  Cashier: SALES,
+  // One that only writes sales down needs the same four, so a cashier who becomes one is asked for nothing and loses nothing.
+  "Sales recorder": SALES,
   "Sales Manager": SALES,
   "Sales Master Manager": SALES,
   Seller: SHOP,
@@ -134,6 +141,9 @@ const byTitle = (title: string): Access | undefined => {
 
 /** What a Stick's job needs; undefined for a job we do not know. Pure; tested. */
 export function jobAccess(job: Job): Access | undefined {
+  // A Stick of a planned team opens what its plan says (preset-teams.ts).
+  const planned = presetAccess(job);
+  if (planned) return readAccess(planned);
   const kind = effectiveKind(job, job.parent);
   if (kind === "hr") return PEOPLE;
   if (kind !== "chief") return byTitle(jobTitle(job.description));
@@ -152,7 +162,7 @@ export function ownSetUp(stick: { spawnKey: string | null; parentBotId: string |
 
 /** Leaves out the groups the business's plan has no part for. */
 export function inPlan(access: Access, allowed: (plugin: string) => boolean): Access {
-  const on = (g: Group) => allowed(pluginName(GROUP_AREAS[g].area)) || (g === "customers" && allowed(pluginName("selling")));
+  const on = (g: Group) => PULSAR_GATED_AREAS.has(GROUP_AREAS[g].area) || allowed(pluginName(GROUP_AREAS[g].area)) || (g === "customers" && allowed(pluginName("selling")));
   return build((g) => (access[g] && on(g) ? access[g] : undefined));
 }
 
@@ -289,6 +299,13 @@ export const waitsForOwner = async (query: SqlQuery, stick: string): Promise<boo
 /** What the Stick may open now: the owner's yes, as far as its job (or, with no known job, its work) still needs it. */
 const openNow = (r: AccessRow): Access => meet(r.granted, jobAccess(r) ?? join(r.wanted, r.granted));
 
+/** Whether the owner lets this Stick look at this record type now. Only looks: it notes nothing and asks nobody. */
+export async function maySee(query: SqlQuery, stick: string, doctype: string): Promise<boolean> {
+  const group = groupOf(doctype);
+  const row = group ? (await newSticks(query, stick))[0] : undefined;
+  return !row || rank(openNow(row)[group!]) >= RANK.look;
+}
+
 export type Verdict = { ok: true } | { ok: false; message: string };
 
 /** Whether a Stick may use this record type for this operation, before Pulsar is asked. Notes what it still needs. */
@@ -311,12 +328,15 @@ export async function mayOpen(query: SqlQuery, stick: string, doctype: string, o
   return { ok: false, message: refusals.waiting(group) };
 }
 
+/** The person the sign-up conversation ran as (onboarding-sessions.ts). The Sticks it leaves a business stay under it. */
+export const isSignUpStandIn = (userId: string): boolean => userId.startsWith("onboarding-");
+
 /** The person's name in Pulsar when they own the Stick's business. With no owner on record its admins count as such. */
 export async function ownerName(query: SqlQuery, org: string, userId: string): Promise<string | undefined> {
   const rows = (await query(`SELECT "userId", role FROM member WHERE "organizationId" = $1`, [org])) as Array<{ userId: string; role: string | null }>;
   const owns = (role: string | null) => (role ?? "").split(",").some((r) => r.trim() === "owner");
   // The sign-up conversation runs as a person of its own (onboarding-sessions.ts), who owns nothing afterwards.
-  const people = rows.filter((r) => !r.userId.startsWith("onboarding-"));
+  const people = rows.filter((r) => !isSignUpStandIn(r.userId));
   const me = people.find((r) => r.userId === userId);
   if (!me) return undefined;
   if (owns(me.role) || (!people.some((r) => owns(r.role)) && holdsOrgAdminRole(me.role))) return pulsarNameOf(userId);

@@ -63,7 +63,7 @@ const SPACES = `SELECT id FROM spaces WHERE "organizationId" = $1`;
 const BOTS = `SELECT b.id FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE s."organizationId" = $1`;
 const THREADS = `SELECT t.id FROM threads t JOIN spaces s ON s.id = t."spaceId" WHERE s."organizationId" = $1`;
 /** How a column ties a row to one organization ($1) or to the tenant's users ($2 = user prefix). */
-const SCOPES: Record<string, string> = {
+export const SCOPES: Record<string, string> = {
   organizationId: `= $1`,
   org_id: `= $1`,
   spaceId: `IN (${SPACES})`,

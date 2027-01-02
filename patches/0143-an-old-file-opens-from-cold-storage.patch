@@ -1,0 +1,171 @@
+From a30276902ed8b575f6247dc14c6f51f35cefde51 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 15:04:55 +0000
+Subject: [PATCH] Sticks: an old photo or file opens from cold storage
+
+When the server's disk gets full, the oldest files of the chats move to a storage bucket (PlatformStack platform/room,
+Ray 2026-12-27: "You might not be there when server fill up"). A file that is not in its folder and has a marker is
+fetched; when that can't be done it is "not available just now", never gone. Deleting it hands its marker over to be
+erased there. Files that never moved are read as before.
+Built by Claude Duet.
+---
+ packages/adapters/src/storage/artifacts.ts    | 17 +++-
+ .../adapters/src/storage/cold-artifacts.ts    | 82 +++++++++++++++++++
+ 2 files changed, 95 insertions(+), 4 deletions(-)
+ create mode 100644 packages/adapters/src/storage/cold-artifacts.ts
+
+diff --git a/packages/adapters/src/storage/artifacts.ts b/packages/adapters/src/storage/artifacts.ts
+index 98353cb..f107e6b 100644
+--- a/packages/adapters/src/storage/artifacts.ts
++++ b/packages/adapters/src/storage/artifacts.ts
+@@ -19,6 +19,7 @@ import {
+   openArtifact,
+   sealArtifact,
+ } from "@rakazo/db";
++import { dropCold, openKept } from "./cold-artifacts.js";
+ 
+ const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+ const CREATE_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW;
+@@ -113,6 +114,11 @@ export class LocalArtifactStore implements ArtifactStore {
+     return this.putStream({ ...artifact, bytes: once(artifact.bytes) }, context);
+   }
+ 
++  /** The file here, or its old copy from cold storage (cold-artifacts.ts). */
++  private kept(spaceId: string, id: string, flags: number, signal: AbortSignal) {
++    return openKept(this.root, spaceId, id, flags, signal);
++  }
++
+   async putStream(artifact: ArtifactStreamPut, context: AdapterContext) {
+     context.signal.throwIfAborted();
+     const id = randomUUID();
+@@ -142,7 +148,7 @@ export class LocalArtifactStore implements ArtifactStore {
+ 
+   async *getStream(id: string, context: AdapterContext): AsyncGenerator<Uint8Array> {
+     context.signal.throwIfAborted();
+-    const handle = await open(this.file(context.spaceId, id), constants.O_RDONLY | O_NOFOLLOW);
++    const handle = await this.kept(context.spaceId, id, constants.O_RDONLY | O_NOFOLLOW, context.signal);
+     try {
+       const sealed = isSealedArtifact(await readHead(handle));
+       context.signal.throwIfAborted();
+@@ -170,7 +176,7 @@ export class LocalArtifactStore implements ArtifactStore {
+   }
+ 
+   async get(id: string, context: AdapterContext) {
+-    const handle = await open(this.file(context.spaceId, id), constants.O_RDONLY | O_NOFOLLOW);
++    const handle = await this.kept(context.spaceId, id, constants.O_RDONLY | O_NOFOLLOW, context.signal);
+     try {
+       if (!isSealedArtifact(await readHead(handle))) return new Uint8Array(await handle.readFile());
+       if (!this.keys) throw new Error("Artifact is encrypted but no content keys are configured");
+@@ -199,9 +205,11 @@ export class LocalArtifactStore implements ArtifactStore {
+     )
+       throw new Error("Invalid local artifact location");
+     signal.throwIfAborted();
+-    const handle = await open(
+-      this.file(spaceId, id),
++    const handle = await this.kept(
++      spaceId,
++      id,
+       constants.O_RDONLY | O_NOFOLLOW | (constants.O_NONBLOCK ?? 0),
++      signal,
+     );
+     try {
+       const info = await handle.stat();
+@@ -239,6 +247,7 @@ export class LocalArtifactStore implements ArtifactStore {
+ 
+   async remove(id: string, context: AdapterContext) {
+     await rm(this.file(context.spaceId, id), { force: true });
++    await dropCold(this.root, context.spaceId, id);
+   }
+ 
+   /** False when the artifact directory is missing, for example when the volume is not mounted. */
+diff --git a/packages/adapters/src/storage/cold-artifacts.ts b/packages/adapters/src/storage/cold-artifacts.ts
+new file mode 100644
+index 0000000..c9cb376
+--- /dev/null
++++ b/packages/adapters/src/storage/cold-artifacts.ts
+@@ -0,0 +1,82 @@
++import { randomUUID } from "node:crypto";
++import type { FileHandle } from "node:fs/promises";
++import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
++import os from "node:os";
++import path from "node:path";
++import { ClientError } from "@rakazo/core";
++
++/**
++ * Old photos and files in cold storage (Ray 2026-12-27: "You might not be there when server fill up"). When the server's
++ * disk gets full, PlatformStack platform/room/cold.py moves the oldest files of `artifacts/<space>/` to a storage bucket and
++ * leaves a small marker at `cold/<space>/<id>` that holds what opens the file. The file is as it was here, sealed with its
++ * space's own key. No row changes, so an old message, its size and its name stay as they are.
++ *
++ * STICKS_COLD_URL is the service that turns a marker into the file. When it or the bucket does not answer, that is
++ * SERVICE_UNAVAILABLE: not available just now, never gone.
++ */
++const WAIT_MS = 30_000;
++const MARKER_MAX = 4096;
++export const NOT_NOW = "This older file isn't available just now. Try again in a few minutes.";
++
++const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
++const markerOf = (root: string, spaceId: string, id: string) => path.join(root, "cold", spaceId, id);
++
++async function fetched(marker: Buffer, signal: AbortSignal): Promise<Uint8Array> {
++  const url = process.env.STICKS_COLD_URL?.trim().replace(/\/+$/, "");
++  if (!url || marker.byteLength > MARKER_MAX) throw new Error("cold storage is not set up");
++  const answer = await fetch(`${url}/read`, {
++    method: "POST",
++    body: new Uint8Array(marker),
++    signal: AbortSignal.any([signal, AbortSignal.timeout(WAIT_MS)]),
++  });
++  if (!answer.ok) throw new Error(`cold storage answered ${answer.status}`);
++  return new Uint8Array(await answer.arrayBuffer());
++}
++
++/** Opens the file, from cold storage when it is there. Throws what `open` throws when it is in neither place. */
++export async function openKept(
++  root: string,
++  spaceId: string,
++  id: string,
++  flags: number,
++  signal: AbortSignal,
++): Promise<FileHandle> {
++  const file = path.join(root, "artifacts", spaceId, id);
++  let marker: Buffer;
++  try {
++    return await open(file, flags);
++  } catch (error) {
++    if (!missing(error)) throw error;
++    try {
++      marker = await readFile(markerOf(root, spaceId, id));
++    } catch {
++      return await open(file, flags); // never moved, or it came home between the two looks
++    }
++  }
++  const copy = path.join(os.tmpdir(), `cold-${randomUUID()}`);
++  try {
++    await writeFile(copy, await fetched(marker, signal), { mode: 0o600, flag: "wx" });
++    return await open(copy, flags);
++  } catch (error) {
++    signal.throwIfAborted();
++    throw new ClientError("SERVICE_UNAVAILABLE", NOT_NOW, undefined, { cause: error });
++  } finally {
++    await rm(copy, { force: true }); // the open handle still reads it
++  }
++}
++
++/** A deleted file's marker goes where cold.py erases the object. Needs no network, and nobody can open it from then on. */
++export async function dropCold(root: string, spaceId: string, id: string): Promise<void> {
++  const drops = path.join(root, "cold-drop");
++  const marker = markerOf(root, spaceId, id);
++  try {
++    await rename(marker, path.join(drops, randomUUID()));
++  } catch (error) {
++    if (!missing(error)) throw error;
++    const there = await open(marker).catch(() => undefined);
++    if (!there) return;
++    await there.close();
++    await mkdir(drops, { recursive: true, mode: 0o700 });
++    await rename(marker, path.join(drops, randomUUID()));
++  }
++}
+-- 
+2.43.0
+

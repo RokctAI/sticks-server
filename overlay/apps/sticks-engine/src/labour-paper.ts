@@ -61,7 +61,7 @@ const oneOf = (values: readonly string[], description?: string) => (description 
 export const LABOUR_TOOL = {
   name: "labour_paper",
   description:
-    "South African businesses: checks the facts and fills in a paper for an employee, never signed. Read the South African labour law skill (skill_read) first. Send only what the owner or a record says; leave out what nobody told you and it says what to ask. It answers ask, refused, advice or paper. With paper, the file is on your computer: attach it with attach_file.",
+    "South African businesses: checks the facts and fills in a paper for an employee, never signed. Read the SA labour law skill (skill_read) first. Send only what the owner or a record says; leave out what nobody told you and it says what to ask. It answers ask, refused, advice or paper. With paper, the file is on your computer: attach it with attach_file.",
   inputSchema: obj(
     {
       kind: oneOf(KINDS),

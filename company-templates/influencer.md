@@ -11,7 +11,7 @@ Turns what a creator already does into a proper business: content calendar, post
 - Community | reports to: chief of staff | Role: Sales User | sorts DMs and comments, flags the ones the creator should answer
 - Bookkeeper | reports to: chief of staff | Role: Accounts User | invoices brands, chases late payments, keeps the books
 ## Plugins
-Social accounts, Email, Calendar, Documents, Payments, Accounting (Sage or Xero)
+Social accounts, Email, Calendar, Documents, Payments
 ## Routines
 - Sundays: content manager sends next week's calendar for approval
 - Daily: community lists messages that need the creator

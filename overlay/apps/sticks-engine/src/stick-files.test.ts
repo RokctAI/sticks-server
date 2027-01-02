@@ -57,6 +57,29 @@ describe("a Stick's tool that names files on its own computer", () => {
     expect(sent!.file).toBe("bots/stick_1/attachments/r1.pdf");
   });
 
+  it("files of a job from another business go in the Stick's own folder, on its computer (patch 0098)", async () => {
+    await use("business_job", { do: "files", job: "J-1", into: "elsewhere" }, { mode: "team" });
+    expect(order).toEqual(["computer", "engine"]);
+    expect(sent).toEqual({ do: "files", job: "J-1", into: "bots/stick_1/from-other-businesses" });
+    order = [];
+    await use("business_job", { do: "hand_in", job: "J-1", text: "x", files: ["work/a.png"] }, { mode: "team" });
+    expect(order).toEqual(["computer", "engine"]);
+    expect(sent!.files).toEqual(["bots/stick_1/work/a.png"]);
+    order = [];
+    await use("business_job", { do: "hand_in", job: "J-1", text: "x" });
+    expect(order).toEqual(["engine"]);
+    expect(await use("business_job", { do: "files", job: "J-1" }, { available: false })).toMatchObject({ error: expect.stringContaining("no computer") });
+  });
+
+  it("a list from the business's old system is read there too (patch 0145)", async () => {
+    await use("bring_lists_over", { do: "file", list: "customers", file: "attachments/customers.xlsx" }, { mode: "team" });
+    expect(order).toEqual(["computer", "engine"]);
+    expect(sent!.file).toBe("bots/stick_1/attachments/customers.xlsx");
+    order = [];
+    await use("bring_lists_over", { do: "answer", answer: "no" });
+    expect(order).toEqual(["engine"]);
+  });
+
   it("a call without a file starts no computer, and without a computer a file is refused", async () => {
     await use("documents_parse", { type: "receipt", text: "Total R 10" });
     await use("email_send", { to: "a@b.co", subject: "s", body: "b" });

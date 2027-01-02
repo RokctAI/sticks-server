@@ -29,6 +29,7 @@ const twoOrgs = (): Record<string, Row[]> => ({
     { org: "A", stick_id: "a1", pulsar_user: "a1@sticks.local", sealed: seal("stk_plain_A", SECRET) },
     { org: "B", stick_id: "b1", pulsar_user: "b1@sticks.local", sealed: seal("stk_plain_B", SECRET) },
   ],
+  sticks_former_people: [{ org: "A", first_id: "acme/jo", times: 1 }, { org: "B", first_id: "beta/jo", times: 1 }],
   sticks_guest: [{ org: "A", user_id: "acme/g" }, { org: "B", user_id: "beta/g" }],
 });
 
@@ -38,9 +39,10 @@ describe("engine rows for one tenant", () => {
     expect(out.rows.sticks_tenants!.map((r) => r.tenant)).toEqual(["acme"]);
     expect(out.rows.sticks_pulsar_tokens!.map((r) => r.stick_id)).toEqual(["a1"]);
     expect(out.rows.sticks_guest!.map((r) => r.user_id)).toEqual(["acme/g"]);
+    expect(out.rows.sticks_former_people!.map((r) => r.first_id)).toEqual(["acme/jo"]);
     const text = JSON.stringify(out);
     // Quoted values only: sealed tokens are base64 and can contain "b1" by chance.
-    expect(text).not.toMatch(/"(beta|beta\.shared|beta\/g|b1|b1@sticks\.local|B)"|stk_plain_B/);
+    expect(text).not.toMatch(/"(beta|beta\.shared|beta\/g|beta\/jo|b1|b1@sticks\.local|B)"|stk_plain_B/);
     expect(text).not.toContain("stk_plain_A");
     // The token is sealed under the move key, not the source engine secret, and opens to the original.
     const sealed = String(out.rows.sticks_pulsar_tokens![0]!.sealed);

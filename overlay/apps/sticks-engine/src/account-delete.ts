@@ -8,14 +8,19 @@
 // is then asked to end the access by upstream's own cleanup job, which tries again while the provider is down and
 // never holds up the delete. Connections a business shares have no user and are not touched. What a person connects
 // through Pulsar (Gmail, Xero and the rest) is kept there and goes with the Pulsar account (core plugin_connections.py).
+// A chat they sent to Sticks Platforms (job-feedback.ts) is erased.
+// The Sticks they made stay with the business, and with them the chats and routines, all under the old id. Whoever signs
+// up next with their email gets an id of their own (tenants.ts nameIsFree; agent queue item 1130), so none of it becomes
+// theirs and no Stick takes their word for the old person's.
 // The hub admin is never deleted (Ray 2026-12-12).
 // Leaving a business (agent queue item 454; POST /internal/users/leave {site, user, apps}): Pulsar posts it when somebody
 // is taken off the business, or their account there is switched off or holds a weaker Sticks role. It ends their sessions,
 // open chats, place and teach links there. Their user row stays, and with it the Sticks they made for the business and the
 // chats, so somebody who is let in again finds them. With apps, what they connected goes too, as with a deleted account.
 import { type BackgroundJob, connectionCleanupJob } from "../../../packages/adapter-kit/src/index.ts";
+import { forgetSender } from "./job-feedback.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
-import { engineUserId, type Tenant } from "./tenants.js";
+import { engineUserId, nameIsFree, ownsPlatform, type Tenant } from "./tenants.js";
 
 export class AccountDeleteRefused extends Error {}
 
@@ -27,10 +32,11 @@ const LINKED_SIGN_INS = ["mcp_servers", "messaging_installations", "vault_creden
 type ConnectionRow = { spaceId: string; connectorId: string; provider: string; providerRef: string };
 
 /** The engine's id for a person who may be put out; refuses the hub admin and another tenant's ids. */
-function leaverId(tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">, pulsarUser: string): string {
+export function leaverId(tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">, pulsarUser: string): string {
   if (!pulsarUser || pulsarUser.includes("/")) throw new AccountDeleteRefused("bad user");
-  if (tenant.platform && pulsarUser === "Administrator") throw new AccountDeleteRefused("hub_admin_cannot_delete");
-  return engineUserId(tenant, pulsarUser);
+  const id = engineUserId(tenant, pulsarUser);
+  if (ownsPlatform(tenant, id)) throw new AccountDeleteRefused("hub_admin_cannot_delete");
+  return id;
 }
 
 /** Their sessions, place and the links that work without a session. */
@@ -80,11 +86,18 @@ export async function deleteEngineAccount(
 ): Promise<{ deleted: boolean; emptied: boolean }> {
   const id = leaverId(tenant, pulsarUser);
   const found = (await query(`SELECT 1 FROM "user" WHERE id = $1`, [id])) as unknown[];
-  if (found.length === 0) return { deleted: false, emptied: false };
+  if (found.length === 0) {
+    // Asked again after a try that stopped half way: the row is gone, what they made is still under the name.
+    const made = (await query(`SELECT 1 FROM bots WHERE "userId" = $1 UNION ALL SELECT 1 FROM threads WHERE "userId" = $1 LIMIT 1`, [id])) as unknown[];
+    if (made.length) await nameIsFree(query, tenant, pulsarUser);
+    return { deleted: false, emptied: false };
+  }
   const connected = await dropSignIns(query, id);
   await endPlace(query, id);
+  await forgetSender(query, id);
   await query(`DELETE FROM account WHERE "userId" = $1`, [id]);
   const result = await dropUserRow(query, id);
+  await nameIsFree(query, tenant, pulsarUser);
   if (enqueue) await endAccess(connected, id, enqueue);
   return result;
 }

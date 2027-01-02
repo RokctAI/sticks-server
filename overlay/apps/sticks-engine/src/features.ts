@@ -2,7 +2,9 @@
 // them on get_subscription_status (agent#687). Pulsar keeps the latest and posts them here whenever they change
 // (core#1630). If none ever arrived, everything is on, so older tenants keep working. Callers: Pulsar posts;
 // the Sticks app and engine checks read GET /internal/features.
+import { hubSite } from "./operator.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { ensureTable } from "./pulsar-link.js";
 
 // operator: Team and Ultra plans may make a Stick the company's operator (Ray 2026-12-09); off until the hub says so.
 // assign_people: Team and Ultra plans may assign a Stick to a staff member as a junior or PA (Ray 2026-12-06); off
@@ -68,9 +70,19 @@ export function parseAllowedPlugins(v: unknown): string[] | null | undefined {
   return [...new Set(v.filter((x): x is string => typeof x === "string" && PLUGIN_NAME.test(x)))].sort();
 }
 
+/** The hub's own business is no customer and has no plan row: what comes with Team and Ultra is on there (Ray 2026-12-10:
+ * "always allow feature for hub"; 2026-12-19: Sticks Platforms is on Ultra). The rest stays as its switches say. */
+function hubsOwn(plan: SitePlan, site: string): SitePlan {
+  return site && site.toLowerCase() === hubSite() ? { ...plan, features: { ...plan.features, operator: true, assign_people: true } } : plan;
+}
+
 /** The plan for a site: its own row, else the default site's row, else the old one-row switches. */
 export async function readSitePlan(query: SqlQuery, site = ""): Promise<SitePlan> {
-  await query(SITE_FEATURES_TABLE_SQL, []);
+  return hubsOwn(await storedSitePlan(query, site), site);
+}
+
+async function storedSitePlan(query: SqlQuery, site = ""): Promise<SitePlan> {
+  await ensureTable(query, SITE_FEATURES_TABLE_SQL); // several turns can be the first to ask
   for (const s of site ? [site, ""] : [""]) {
     const rows = (await query(`SELECT features, allowed_plugins FROM sticks_site_features WHERE site = $1`, [s])) as Array<{ features: unknown; allowed_plugins: unknown }>;
     if (rows[0]) return { features: mergeFeatures(ALL_ON, rows[0].features), allowedPlugins: parseAllowedPlugins(rows[0].allowed_plugins) ?? null };
@@ -80,7 +92,7 @@ export async function readSitePlan(query: SqlQuery, site = ""): Promise<SitePlan
 
 /** Saves a site's switches and allowed list. A missing key or list keeps its current value. */
 export async function saveSitePlan(query: SqlQuery, site: string, incoming: unknown): Promise<SitePlan> {
-  const current = await readSitePlan(query, site);
+  const current = await storedSitePlan(query, site);
   const raw = incoming && typeof incoming === "object" ? (incoming as Record<string, unknown>).allowed_plugins : undefined;
   const parsed = parseAllowedPlugins(raw);
   const next: SitePlan = { features: mergeFeatures(current.features, incoming), allowedPlugins: parsed === undefined ? current.allowedPlugins : parsed };
@@ -92,10 +104,23 @@ export async function saveSitePlan(query: SqlQuery, site: string, incoming: unkn
   return next;
 }
 
-/** True when the plan lets this plugin run. No list means every plugin is allowed. */
+/** What the hub's list speaks of (agent subscriptions SDK_PLUGINS): Pulsar's areas, tenders and email. */
+const inPlansList = (plugin: string): boolean => plugin.startsWith("pulsar-") || plugin === "tenders" || plugin === "email";
+
+/**
+ * True when the plan lets this plugin run. No list means every plugin is allowed. An app that a person connects with their
+ * own account (Gmail, Calendar, Drive, GitHub, LinkedIn, ...) comes with every plan and is never in the list: a list
+ * without it says nothing about it (Connect app failed on every business with a list, 2026-12-31).
+ */
 export function pluginAllowed(plan: SitePlan, plugin: string): boolean {
-  return plan.allowedPlugins === null || plan.allowedPlugins.includes(plugin);
+  return plan.allowedPlugins === null || !inPlansList(plugin) || plan.allowedPlugins.includes(plugin);
 }
 
-/** What a Stick hears when its plan leaves a plugin out, so it offers the upgrade instead of another way round. */
+/** What a Stick hears about something a higher plan brings, so it offers the upgrade instead of another way round. */
 export const NOT_IN_PLAN = "This is not in your plan. Tell the person it needs a plan upgrade; do not try another way to do it.";
+
+/** What it hears about any other part that is off. Every plan keeps those (Ray 2026-12-19), so an upgrade opens nothing. */
+export const NOT_OPEN = "Nothing was done. This part is switched off for this business, and not because of its plan: never tell the person to upgrade. Say in one line what you could not do and that Sticks Platforms has to look at it; do not try another way to do it.";
+
+/** Why pluginAllowed said no to this plugin: only tenders come with a higher plan. */
+export const planRefusal = (plugin: string): string => (plugin === "tenders" ? NOT_IN_PLAN : NOT_OPEN);

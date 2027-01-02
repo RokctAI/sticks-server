@@ -1,0 +1,452 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Sticks: one yes changes a teammate's job too, holds, and is
+ said when it is done
+
+An instruction edit by another bot wrote the instructions alone, so a bot given another job kept its old title. set_child_instructions
+takes a description as well, shown on the same card and saved in the same step, and written only while the one it replaces still
+stands. An edit that changes nothing asks nobody, and an approved one holds while the words it replaces stand, whatever the engine
+wrote since. The engine (sticksTeammateJob, teammate-job.ts) says what the description becomes or why it can't, keeps its own marked
+lines in the new text, and answers what the bot that made the change tells its person. sticksBeforeAsk.waits is asked in a run that the
+owner started too, so a yes typed under a waiting card doesn't bring the same card again (open-cards.ts). Without the engine only the
+edit that changes nothing behaves differently.
+---
+ packages/adapters/src/approvals/approval-ask.ts |   3 +-
+ .../executor/executor-readonly-approval.test.ts |   4 +-
+ .../adapters/src/runs/tools/run-tool-gate.ts    |   2 +-
+ .../pi/tools/pi-runtime-tool-parameters.ts      |   6 ++
+ .../pi/tools/pi-runtime-tool-schema.test.ts     |   1 +
+ .../adapters/src/runtime/scripted-runtime.ts    |   5 +-
+ .../src/tools/builtin-fleet.tool-definition.ts  |   7 +-
+ packages/adapters/src/tools/fleet-tools.test.ts |  91 ++++++++++++++++
+ packages/adapters/src/tools/fleet-tools.ts      | 105 ++++++++++++++++---
+ 9 files changed, 203 insertions(+), 21 deletions(-)
+
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index ee2c28f..4332541 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -155,9 +155,10 @@ export const sticksBeforeAsk: {
+   /**
+    * Sticks (patch 0168): looks for the same question on a card that still waits (open-cards.ts). `told`: what the Stick hears in
+    * place of a second card. `replaced`: the older card is closed, and the new one takes its place without a second notice.
++   * Patch 0174: also asked in a run that the owner started (`ownerStarted`), where a typed yes may answer the card that waits.
+    */
+   waits?: (
+-    asked: Pick<SticksAsked, "stick" | "thread" | "run"> & { kind: string; request: unknown },
++    asked: Pick<SticksAsked, "stick" | "thread" | "run"> & { kind: string; request: unknown; ownerStarted: boolean },
+   ) => Promise<{ told: string } | { replaced: true } | undefined>;
+ } = {};
+ 
+diff --git a/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts b/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
+index de7ed8b..e9245a4 100644
+--- a/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
++++ b/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
+@@ -3415,7 +3415,9 @@ describe("bot management tool gating", () => {
+       f.setCalls([{ args: { name: "Crew", bot_ids: ["bot-a", "bot-b"] }, executionId: "call-1" }]);
+       await f.run();
+       expect(f.pauseRunForInput).not.toHaveBeenCalled();
+-      expect(waits).toHaveBeenCalledWith(expect.objectContaining({ kind: "create_group" }));
++      expect(waits).toHaveBeenCalledWith(
++        expect.objectContaining({ kind: "create_group", ownerStarted: false }),
++      );
+       expect(f.results).toEqual([expect.objectContaining({ error: "It waits already." })]);
+       expect(f.effects).toEqual([
+         expect.objectContaining({ status: "denied", result: { refused: "waits" } }),
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index d69e9c9..1ca6bd8 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -797,7 +797,6 @@ export async function gateToolCall(
+     applied &&
+     !applied.duplicate &&
+     gateDecision === "ask" &&
+-    !ctx.source.ownerStartedRun &&
+     nextApprovedTool !== name &&
+     !approvedEffectKey
+   ) {
+@@ -808,6 +807,7 @@ export async function gateToolCall(
+         run: runId,
+         kind: replayEffectToolName,
+         request: effectRequest,
++        ownerStarted: ctx.source.ownerStartedRun,
+       })
+       .catch(() => undefined);
+     if (waits && "told" in waits) {
+diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
+index 7adec19..68b0e14 100644
+--- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
++++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-parameters.ts
+@@ -171,6 +171,12 @@ function builtinParameters(tool: ConnectorTool) {
+       bot_id: Type.Optional(Type.String()),
+       bot_name: Type.Optional(Type.String()),
+       instructions: Type.String({ minLength: 1, maxLength: BOT_INSTRUCTIONS_MAX_LENGTH }),
++      description: Type.Optional(
++        Type.String({
++          description:
++            "Only when its job changes: the new job title alone on the first line, then what it does on the next.",
++        }),
++      ),
+       expected_version: Type.String(),
+     });
+   }
+diff --git a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-schema.test.ts b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-schema.test.ts
+index dd99a0a..80effc7 100644
+--- a/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-schema.test.ts
++++ b/packages/adapters/src/runtime/pi/tools/pi-runtime-tool-schema.test.ts
+@@ -792,6 +792,7 @@ describe("bot management tool parameters", () => {
+     expect(Object.keys(wireFor("set_child_instructions").properties as object).sort()).toEqual([
+       "bot_id",
+       "bot_name",
++      "description",
+       "expected_version",
+       "instructions",
+     ]);
+diff --git a/packages/adapters/src/runtime/scripted-runtime.ts b/packages/adapters/src/runtime/scripted-runtime.ts
+index fc15495..ca0921d 100644
+--- a/packages/adapters/src/runtime/scripted-runtime.ts
++++ b/packages/adapters/src/runtime/scripted-runtime.ts
+@@ -992,15 +992,16 @@ function childEditCalls(
+   prompt: string,
+ ): Array<{ name: string; args: Record<string, unknown> }> | undefined {
+   const edit =
+-    /rewrite the instructions of bot\s+([A-Za-z0-9_-]+)(?:\s+at version\s+([A-Za-z0-9_-]+))?\s+to\s+([^\n<&]+)/i.exec(
++    /rewrite the instructions of bot\s+([A-Za-z0-9_-]+)(?:\s+at version\s+([A-Za-z0-9_-]+))?(?:\s+for the job\s+([A-Za-z ]+?))?\s+to\s+([^\n<&]+)/i.exec(
+       prompt,
+     );
+   if (edit) {
+-    return edit[3]!.split(/\s+and then to\s+/i).map((instructions) => ({
++    return edit[4]!.split(/\s+and then to\s+/i).map((instructions) => ({
+       name: "set_child_instructions",
+       args: {
+         bot_id: edit[1],
+         ...(edit[2] ? { expected_version: edit[2] } : {}),
++        ...(edit[3] ? { description: edit[3] } : {}),
+         instructions: clean(instructions),
+       },
+     }));
+diff --git a/packages/adapters/src/tools/builtin-fleet.tool-definition.ts b/packages/adapters/src/tools/builtin-fleet.tool-definition.ts
+index b521ed9..b78a946 100644
+--- a/packages/adapters/src/tools/builtin-fleet.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-fleet.tool-definition.ts
+@@ -352,12 +352,17 @@ export const fleetTools: ConnectorTool[] = [
+   {
+     name: "set_child_instructions",
+     description:
+-      "Replace the instructions of a bot in this space. Identify it by bot_id or bot_name (exact). Pass expected_version from list_fleet with that bot_id. One instruction edit per bot per run. Needs the owner's approval.",
++      "Replace the instructions of a bot in this space. Identify it by bot_id or bot_name (exact). Pass expected_version from list_fleet with that bot_id. When its job changes too, pass description as well. One instruction edit per bot per run. Needs the owner's approval.",
+     inputSchema: {
+       type: "object",
+       properties: {
+         ...fleetBotTargetProperties,
+         instructions: { type: "string", minLength: 1, maxLength: BOT_INSTRUCTIONS_MAX_LENGTH },
++        description: {
++          type: "string",
++          description:
++            "Only when its job changes: the new job title alone on the first line, then what it does on the next.",
++        },
+         expected_version: {
+           type: "string",
+           description: "instructionsVersion from list_fleet for that bot.",
+diff --git a/packages/adapters/src/tools/fleet-tools.test.ts b/packages/adapters/src/tools/fleet-tools.test.ts
+index 5dc1cd9..40326b5 100644
+--- a/packages/adapters/src/tools/fleet-tools.test.ts
++++ b/packages/adapters/src/tools/fleet-tools.test.ts
+@@ -22,6 +22,7 @@ import {
+   prepareFleetRequest,
+   setChildBotModel,
+   setChildInstructions,
++  sticksTeammateJob,
+ } from "./fleet-tools.js";
+ 
+ type FakeBot = {
+@@ -1577,6 +1578,56 @@ describe("prepareFleetRequest set_child_instructions", () => {
+     });
+   });
+ 
++  it("takes a new job onto the same card, as the engine words it, and only when it is new", async () => {
++    const { deps } = fakeFleet({ bots: bots.map((bot) => ({ ...bot, description: "Cashier" })) });
++    const ask = (description: string) =>
++      prepareFleetRequest(deps, run, "set_child_instructions", { ...edit, description });
++    expect(await ask("Sales\nSells.")).toMatchObject({
++      ok: true,
++      canonical: { description: "Sales\nSells.", previousDescription: "Cashier" },
++      summary: { lines: expect.arrayContaining(["Description: Sales Sells."]) },
++    });
++    const same = await ask("Cashier");
++    expect(same).toMatchObject({ ok: true });
++    expect("canonical" in same && same.canonical).not.toHaveProperty("description");
++    sticksTeammateJob.job = async ({ now, said }) =>
++      said === "HR" ? { error: "Not that one." } : { description: `${said} (was ${now})` };
++    try {
++      expect(await ask("HR")).toEqual({ ok: false, error: "Not that one." });
++      expect(await ask("Sales")).toMatchObject({
++        canonical: { description: "Sales (was Cashier)" },
++      });
++    } finally {
++      delete sticksTeammateJob.job;
++    }
++    expect(await ask("x".repeat(4_001))).toEqual({
++      ok: false,
++      error: "description must be at most 4000 characters.",
++    });
++  });
++
++  it("asks nobody when the bot works by these words already", async () => {
++    const { deps } = fakeFleet({ bots });
++    expect(
++      await prepareFleetRequest(deps, run, "set_child_instructions", {
++        ...edit,
++        instructions: "Research venues. ",
++      }),
++    ).toMatchObject({ ok: false, error: expect.stringContaining("already") });
++  });
++
++  it("puts the engine's own lines back into the text that the card shows", async () => {
++    const { deps } = fakeFleet({ bots });
++    sticksTeammateJob.keep = (now, next) => `${next} [${now}]`;
++    try {
++      expect(await prepareFleetRequest(deps, run, "set_child_instructions", edit)).toMatchObject({
++        canonical: { instructions: "Plan the offsite. [Research venues.]", length: 36 },
++      });
++    } finally {
++      delete sticksTeammateJob.keep;
++    }
++  });
++
+   it("refuses an edit made against an older version", async () => {
+     const { deps } = fakeFleet({ bots });
+     expect(
+@@ -1704,6 +1755,46 @@ describe("setChildInstructions", () => {
+     expect(prisma.$transaction).not.toHaveBeenCalled();
+   });
+ 
++  it("holds after a yes while the words it replaces still stand", async () => {
++    const { prisma } = fakeFleet({
++      bots: [
++        { id: "bot-self", name: "Designer" },
++        { ...child, instructionHistory: [{ id: "v3" }] },
++      ],
++    });
++    sticksTeammateJob.own = (now) => `own:${now}`;
++    try {
++      const edit = (own: string) =>
++        setChildInstructions(writeDeps(prisma), run, { ...canonical, own }).catch(() => "went on");
++      expect(await edit("own:Other words.")).toEqual({
++        error: "child changed; read it again with list_fleet",
++      });
++      expect(await edit("own:Research venues.")).not.toEqual({
++        error: "child changed; read it again with list_fleet",
++      });
++      expect(prisma.$transaction).toHaveBeenCalled();
++    } finally {
++      delete sticksTeammateJob.own;
++    }
++  });
++
++  it("writes nothing when the job moved since the card", async () => {
++    const { prisma } = fakeFleet({
++      bots: [
++        { id: "bot-self", name: "Designer" },
++        { ...child, description: "Clerk" },
++      ],
++    });
++    expect(
++      await setChildInstructions(writeDeps(prisma), run, {
++        ...canonical,
++        description: "Sales",
++        previousDescription: "Cashier",
++      }),
++    ).toEqual({ error: "child changed; read it again with list_fleet" });
++    expect(prisma.$transaction).not.toHaveBeenCalled();
++  });
++
+   it("checks ownership again at execution", async () => {
+     const { prisma } = fakeFleet({
+       bots: [
+diff --git a/packages/adapters/src/tools/fleet-tools.ts b/packages/adapters/src/tools/fleet-tools.ts
+index 9aba030..ce5ff0b 100644
+--- a/packages/adapters/src/tools/fleet-tools.ts
++++ b/packages/adapters/src/tools/fleet-tools.ts
+@@ -1,5 +1,6 @@
+ import type { AdapterContext, JobPublisher } from "@rakazo/adapter-kit";
+ import {
++  BOT_DESCRIPTION_MAX_LENGTH,
+   BOT_INSTRUCTIONS_MAX_LENGTH,
+   CreateRoutineInput,
+   FLEET_WRITE_TOOL_NAMES,
+@@ -348,22 +349,48 @@ async function prepareChildRoutine(
+   };
+ }
+ 
++/**
++ * Sticks (patch 0174): a bot's job stands in its description, so an instruction edit may change that too, on the same card
++ * (teammate-job.ts). `keep`: the new text with the engine's own marked lines as they stand now, whatever the bot did to them.
++ * `own`: a short mark of the words that are not the engine's; an edit still holds while they stand, whatever else was written since.
++ * `job`: the description to save, or why not. `changed`: runs once the edit is saved, and answers what the bot that made it is told.
++ */
++export const sticksTeammateJob: {
++  keep?: (now: string, next: string) => string;
++  own?: (now: string) => string;
++  job?: (asked: {
++    botId: string;
++    now: string;
++    said: string;
++  }) => Promise<{ description: string } | { error: string }>;
++  changed?: (done: {
++    botId: string;
++    name: string;
++    before: { instructions: string; description: string };
++    description: string;
++  }) => Promise<string | undefined>;
++} = {};
++
+ async function prepareChildInstructions(
+   deps: FleetPrepareDeps,
+   run: FleetRun,
+   args: Record<string, unknown>,
+   secrets: readonly string[],
+ ): Promise<FleetPrepared> {
+-  const instructions = text(args.instructions) ? (args.instructions as string) : undefined;
++  const sent = text(args.instructions) ? (args.instructions as string) : undefined;
+   const expectedVersion = text(args.expected_version);
+-  if (instructions === undefined) return refuse("instructions is required.");
++  if (sent === undefined) return refuse("instructions is required.");
+   if (!expectedVersion) return refuse("Pass expected_version from list_fleet.");
+-  if (instructions.length > BOT_INSTRUCTIONS_MAX_LENGTH) {
+-    return refuse(`instructions must be at most ${BOT_INSTRUCTIONS_MAX_LENGTH} characters.`);
++  const tooLong = `instructions must be at most ${BOT_INSTRUCTIONS_MAX_LENGTH} characters.`;
++  if (sent.length > BOT_INSTRUCTIONS_MAX_LENGTH) return refuse(tooLong);
++  const said = text(args.description);
++  if (said && said.length > BOT_DESCRIPTION_MAX_LENGTH) {
++    return refuse(`description must be at most ${BOT_DESCRIPTION_MAX_LENGTH} characters.`);
+   }
+-  const credential = credentialField({ instructions }, secrets);
++  const fields = { instructions: sent, ...(said ? { description: said } : {}) };
++  const credential = credentialField(fields, secrets);
+   if (credential) return refuse(credential);
+-  const hidden = invisibleField({ instructions });
++  const hidden = invisibleField(fields);
+   if (hidden) return refuse(hidden);
+   const child = await resolveBot(deps.prisma, run, args);
+   if ("error" in child) return child;
+@@ -372,9 +399,22 @@ async function prepareChildInstructions(
+   if (unmanaged) return refuse(unmanaged.error);
+   const current = await deps.prisma.bot.findUniqueOrThrow({
+     where: { id: child.id },
+-    select: { instructions: true, instructionHistory: true },
++    select: { instructions: true, instructionHistory: true, description: true },
+   });
+   if (instructionsVersionOf(current) !== expectedVersion) return refuse(CHILD_CHANGED);
++  const instructions = sticksTeammateJob.keep?.(current.instructions, sent) ?? sent;
++  if (instructions.length > BOT_INSTRUCTIONS_MAX_LENGTH) return refuse(tooLong);
++  const now = current.description ?? "";
++  const job = said
++    ? ((await sticksTeammateJob.job?.({ botId: child.id, now, said })) ?? { description: said })
++    : undefined;
++  if (job && "error" in job) return refuse(job.error);
++  const description = job && job.description !== now ? job.description : undefined;
++  if (description === undefined && instructions.trim() === current.instructions.trim()) {
++    return refuse(
++      `${cardName(child.name)} works by exactly these words already, so nothing changes and nobody is asked. Say in one short line that it is done.`,
++    );
++  }
+   return {
+     ok: true,
+     canonical: {
+@@ -384,10 +424,13 @@ async function prepareChildInstructions(
+       expectedVersion,
+       previousLength: current.instructions.length,
+       length: instructions.length,
++      ...(sticksTeammateJob.own ? { own: sticksTeammateJob.own(current.instructions) } : {}),
++      ...(description === undefined ? {} : { description, previousDescription: now }),
+     },
+     summary: {
+       title: `Replace the instructions of ${cardName(child.name)}?`,
+       lines: [
++        ...(description === undefined ? [] : [`Description: ${singleLine(description)}`]),
+         `Old length: ${current.instructions.length} characters`,
+         `New length: ${instructions.length} characters`,
+         "",
+@@ -404,11 +447,12 @@ export async function setChildInstructions(
+   deps: Pick<FleetDeps, "prisma" | "events">,
+   run: FleetRun,
+   canonical: Record<string, unknown>,
+-): Promise<{ ok: true; botId: string; name: string; length: number } | { error: string }> {
+-  const instructions =
+-    typeof canonical.instructions === "string" ? canonical.instructions : undefined;
++): Promise<
++  { ok: true; botId: string; name: string; length: number; tell?: string } | { error: string }
++> {
++  const approved = typeof canonical.instructions === "string" ? canonical.instructions : undefined;
+   const expectedVersion = text(canonical.expectedVersion);
+-  if (!instructions || !expectedVersion) return { error: "The approved change is incomplete." };
++  if (!approved || !expectedVersion) return { error: "The approved change is incomplete." };
+   const child = await resolveBot(deps.prisma, run, { bot_id: canonical.botId });
+   if ("error" in child) return { error: child.error };
+   if (!child.thread) return { error: NOT_FOUND };
+@@ -416,9 +460,21 @@ export async function setChildInstructions(
+   if (unmanaged) return unmanaged;
+   const current = await deps.prisma.bot.findUniqueOrThrow({
+     where: { id: child.id },
+-    select: { instructions: true, instructionHistory: true },
++    select: { instructions: true, instructionHistory: true, description: true },
+   });
+-  if (instructionsVersionOf(current) !== expectedVersion) return { error: CHILD_CHANGED };
++  const sameWords =
++    canonical.own !== undefined && sticksTeammateJob.own?.(current.instructions) === canonical.own;
++  if (instructionsVersionOf(current) !== expectedVersion && !sameWords) {
++    return { error: CHILD_CHANGED };
++  }
++  // The engine's own lines may have moved on while the card waited.
++  const instructions = sticksTeammateJob.keep?.(current.instructions, approved) ?? approved;
++  const before = { instructions: current.instructions, description: current.description ?? "" };
++  const description = text(canonical.description);
++  // What was approved named the description that it replaces.
++  if (description && before.description !== canonical.previousDescription) {
++    return { error: CHILD_CHANGED };
++  }
+   const caller = await deps.prisma.bot.findUnique({
+     where: { id: run.botId },
+     select: { name: true },
+@@ -432,7 +488,7 @@ export async function setChildInstructions(
+       botId: child.id,
+       emitBotUpdated: true,
+       actor: actorOf(run),
+-      data: { instructions },
++      data: { instructions, ...(description ? { description } : {}) },
+       expectedInstructions: current.instructions,
+       reason: `Updated by ${singleLine(caller?.name ?? "a bot")}`,
+     });
+@@ -441,7 +497,26 @@ export async function setChildInstructions(
+     if (error instanceof ClientError) return { error: error.message };
+     throw error;
+   }
+-  return { ok: true, botId: child.id, name: singleLine(child.name), length: instructions.length };
++  const name = singleLine(child.name);
++  const tell = await sticksTeammateJob
++    .changed?.({
++      botId: child.id,
++      name,
++      before,
++      description: description ?? before.description,
++    })
++    .catch((error: unknown) => {
++      // The edit is saved; what follows it is caught up later.
++      getLogger().error("after an instruction edit", error);
++      return undefined;
++    });
++  return {
++    ok: true,
++    botId: child.id,
++    name,
++    length: instructions.length,
++    ...(tell ? { tell } : {}),
++  };
+ }
+ 
+ /** Under a Space lock only a level is checked, against the locked model, as a bot's own edit is. */
+-- 
+2.43.0
+

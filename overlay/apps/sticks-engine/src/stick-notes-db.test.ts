@@ -180,9 +180,11 @@ describe("what Sticks write to their notes, on a real database (queue item 338)"
       startStick: async (stick, prompt) => void started.push({ id: stick.id, prompt }),
       postNote: async (_stick, text) => void posted.push(text),
       onboarding: async () => "done",
-      opportunities: async () => true,
+      business: async () => true,
+      knowledge: async () => () => "",
+      accounts: async () => {},
       investors: async () => false,
-      timezone: "Africa/Johannesburg",
+      timezone: async () => "Africa/Johannesburg",
     };
     await save(chief, BOARD_CALLS_PATH, "directors: buy a second truck");
     expect((await boardsPass(deps, new Date(start))).opened).toBe(1);

@@ -1,0 +1,360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude Duet <claude@usesticks.com>
+Date: Fri, 1 Jan 2027 22:45:54 +0000
+Subject: [PATCH] Sticks: a question typed in the chat closes no card, and a
+ handed-over card waits three days
+
+A person who typed a question of their own under a Stick's card closed that card with it. Now the card stays open and the
+question starts a turn of its own; a thank-you closes nothing either. Other words typed under a card with choices still
+answer it, and the run is told that none of them was pressed. Cards that only a press answers can say so
+(pressOnlyCards), and a copy of a company's card is marked relayed (relayed-asks.ts). An approval card of work that
+another Stick handed over stays open for three days in place of half an hour.
+---
+ .../src/threads/typed-reply.postgres.test.ts  | 39 +++++++++++++++
+ .../src/approvals/approval-expiry.test.ts     | 25 +++++++++-
+ .../adapters/src/approvals/approval-expiry.ts | 19 +++++++-
+ .../contracts/src/threads/message-blocks.ts   |  2 +
+ packages/core/src/asks/answerable-ask.test.ts | 47 +++++++++++++++++++
+ packages/core/src/asks/answerable-ask.ts      | 41 ++++++++++++++++
+ packages/db/src/threads/thread-ask.ts         | 39 ++++++++++++++-
+ 7 files changed, 209 insertions(+), 3 deletions(-)
+
+diff --git a/apps/api/src/threads/typed-reply.postgres.test.ts b/apps/api/src/threads/typed-reply.postgres.test.ts
+index 7da474f..e37d959 100644
+--- a/apps/api/src/threads/typed-reply.postgres.test.ts
++++ b/apps/api/src/threads/typed-reply.postgres.test.ts
+@@ -1060,6 +1060,45 @@ describe.skipIf(!enabled)("typed replies to waiting cards (PostgreSQL)", () => {
+     },
+   );
+ 
++  it.each(["bot", "group"] as const)(
++    "Sticks: a question typed in a %s chat leaves the card open and starts its own run",
++    async (kind) => {
++      const target = kind === "bot" ? privateTarget() : groupTarget;
++      const fixture = await waitingCard(question, target.threadId);
++      const asked = await send(target, "Can you book the train as well?");
++      expect(asked.runId).not.toBe(fixture.run.id);
++      await expectPending(fixture);
++      // The bot has answered since; neither a second question nor a thank-you closes the card.
++      await system.run.updateMany({
++        where: { threadId: target.threadId, status: "queued" },
++        data: { status: "completed" },
++      });
++      await createThreadMessage(system, {
++        threadId: target.threadId,
++        botId,
++        role: "bot",
++        blocks: [{ kind: "text", text: "Yes, I can." }],
++      });
++      await send(target, "what does it cost");
++      await send(target, "Ok thanks");
++      await expectPending(fixture);
++    },
++  );
++
++  it("Sticks: other words typed under a card's choices still answer it, and the run is told so", async () => {
++    const fixture = await waitingCard();
++    const result = await send(privateTarget(), "Somewhere warm");
++    expect(result.runId).toBe(fixture.run.id);
++    const task = await system.task.findUniqueOrThrow({ where: { id: fixture.task.id } });
++    expect(task.prompt).toContain("Somewhere warm\n\n[Note from Sticks:");
++  });
++
++  it("Sticks: a question is the answer to a bot's hello", async () => {
++    const fixture = await waitingCard(question, threadId, botId, "created");
++    const result = await send(privateTarget(), "Can you write my invoices?");
++    expect(result.runId).toBe(fixture.run.id);
++  });
++
+   it("retires a question while steering live work for the same bot", async () => {
+     const fixture = await waitingCard();
+     await createThreadMessage(system, {
+diff --git a/packages/adapters/src/approvals/approval-expiry.test.ts b/packages/adapters/src/approvals/approval-expiry.test.ts
+index f79e565..50d9c8d 100644
+--- a/packages/adapters/src/approvals/approval-expiry.test.ts
++++ b/packages/adapters/src/approvals/approval-expiry.test.ts
+@@ -1,6 +1,10 @@
+ import { UNATTENDED_APPROVAL_EXPIRE_AFTER_MS } from "@rakazo/core";
+ import { describe, expect, it, vi } from "vitest";
+-import { expireApprovalCard, scheduleApprovalExpiry } from "./approval-expiry.js";
++import {
++  expireApprovalCard,
++  HANDED_OVER_APPROVAL_EXPIRE_AFTER_MS,
++  scheduleApprovalExpiry,
++} from "./approval-expiry.js";
+ 
+ const card = (status: "pending" | "answered" = "pending") => ({
+   id: "message-1",
+@@ -59,6 +63,25 @@ describe("scheduleApprovalExpiry", () => {
+     });
+   });
+ 
++  it.each(["bot_message", "spawn"])(
++    "Sticks: keeps a card open for three days when another Stick handed the work over (%s)",
++    async (trigger) => {
++      const enqueueIn = vi.fn(async () => undefined);
++      await scheduleApprovalExpiry(
++        { enqueueIn } as never,
++        "tx" as never,
++        { trigger, runId: "run-1", effectId: "effect-1" },
++        1_000,
++      );
++      expect(enqueueIn).toHaveBeenCalledExactlyOnceWith(
++        "tx",
++        expect.objectContaining({
++          availableAt: new Date(1_000 + HANDED_OVER_APPROVAL_EXPIRE_AFTER_MS),
++        }),
++      );
++    },
++  );
++
+   it("waits as long as the deployment configures", async () => {
+     vi.stubEnv("UNATTENDED_APPROVAL_EXPIRE_AFTER_MS", "7200000");
+     const enqueueIn = vi.fn(async () => undefined);
+diff --git a/packages/adapters/src/approvals/approval-expiry.ts b/packages/adapters/src/approvals/approval-expiry.ts
+index bf00e9e..643a7b3 100644
+--- a/packages/adapters/src/approvals/approval-expiry.ts
++++ b/packages/adapters/src/approvals/approval-expiry.ts
+@@ -5,6 +5,13 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
+ import { storedMessageBlocks } from "@rakazo/db";
+ import { wakeRun } from "../runs/wakeups/wake-run.js";
+ 
++/**
++ * Sticks: a card of work that another Stick handed over, such as a hire. Its person was not there when it was asked, and
++ * half an hour later it was gone unseen. A scheduled task keeps the short span: its next round asks again.
++ */
++export const HANDED_OVER_APPROVAL_EXPIRE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
++const HANDED_OVER_TRIGGERS = new Set(["bot_message", "spawn"]);
++
+ /**
+  * Schedules the end of an approval card an unattended run posts, in the transaction that pauses
+  * the run for it. A run someone is watching keeps its card open until answered.
+@@ -18,7 +25,17 @@ export async function scheduleApprovalExpiry(
+   if (!approvalCardExpires(card.trigger)) return;
+   await jobs.enqueueIn(
+     tx,
+-    approvalExpireJob(card.runId, card.effectId, new Date(now + unattendedApprovalExpireAfterMs())),
++    approvalExpireJob(
++      card.runId,
++      card.effectId,
++      new Date(
++        now +
++          Math.max(
++            unattendedApprovalExpireAfterMs(),
++            HANDED_OVER_TRIGGERS.has(card.trigger) ? HANDED_OVER_APPROVAL_EXPIRE_AFTER_MS : 0,
++          ),
++      ),
++    ),
+   );
+ }
+ 
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index 4689dbf..0e615e3 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -179,6 +179,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     picture: z.object({ artifactId: Id, name: z.string().max(200) }).optional(),
+     /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
+     displayOnly: z.literal(true).optional(),
++    /** Sticks: a copy of a card from one of the owner's companies, in their senior chief of staff's chat. */
++    relayed: z.literal(true).optional(),
+     /** Sticks: when it was answered, so the answer stands there in the chat on every phone (Ray 2026-12-26). */
+     answeredAt: z.string().datetime().optional(),
+     /** Sticks: what a tender or grant find is, so the owner can decide before Accept (Ray 2026-12-12). */
+diff --git a/packages/core/src/asks/answerable-ask.test.ts b/packages/core/src/asks/answerable-ask.test.ts
+index 71fcb3e..bb6d2cf 100644
+--- a/packages/core/src/asks/answerable-ask.test.ts
++++ b/packages/core/src/asks/answerable-ask.test.ts
+@@ -1,7 +1,9 @@
+ import { describe, expect, it } from "vitest";
+ import {
+   answerableAskMessageIds,
++  asksBack,
+   dismissableAskMessageIds,
++  isAcknowledgement,
+   resolveAskChoice,
+   selectedAskActionLabel,
+ } from "./answerable-ask.js";
+@@ -203,3 +205,48 @@ it("keeps another member's waiting approval disabled", () => {
+   expect(answerableAskMessageIds(snapshot, "owner")).toEqual(new Set(["approval"]));
+   expect(answerableAskMessageIds(snapshot, "other")).toEqual(new Set());
+ });
++
++describe("Sticks: a question typed under a card", () => {
++  const actions = [
++    { id: "choice-1", label: "Monday to Friday" },
++    { id: "choice-2", label: "Every day" },
++    { id: "choice-3", label: "Is that needed?" },
++  ];
++  it.each([
++    "can it work at any time",
++    "Can she add products to my shop?",
++    "what does it cost",
++    "Why?",
++    "why",
++    "Ok. But who pays for it?",
++    "where do I see the sales",
++    "do I need an accounting app",
++    "Kan sy ook produkte by my winkel voeg?",
++  ])("asks back: %s", (text) => {
++    expect(asksBack(text, actions)).toBe(true);
++  });
++  it.each([
++    "Every day",
++    "choice-2",
++    "Is that needed?",
++    "Friday?",
++    "How about Friday?",
++    "Maybe Friday at ten in the morning?",
++    "do it",
++    "do the first one",
++    "when you like",
++    "is fine",
++    "Any time. Does it cost more?",
++    "No, it is not needed",
++    "👍",
++    "",
++  ])("answers: %s", (text) => {
++    expect(asksBack(text, actions)).toBe(false);
++  });
++  it("knows a bare thank-you", () => {
++    for (const text of ["ok thanks", "Thanks 👍", "👍", "Noted."])
++      expect(isAcknowledgement(text)).toBe(true);
++    for (const text of ["ok do it", "good morning", "Paris"])
++      expect(isAcknowledgement(text)).toBe(false);
++  });
++});
+diff --git a/packages/core/src/asks/answerable-ask.ts b/packages/core/src/asks/answerable-ask.ts
+index ec76df7..8a32ae5 100644
+--- a/packages/core/src/asks/answerable-ask.ts
++++ b/packages/core/src/asks/answerable-ask.ts
+@@ -103,3 +103,44 @@ export function inlineCustomAskAnswer(
+   if (resolveAskChoice(trimmed, actions)) return undefined;
+   return trimmed;
+ }
++
++const ASKING =
++  /\b(what|why|how|who|whose|where|when|which|can|could|do|does|did|is|are|am|was|were|will|would|should|shall|may|must|have|has|what's|who's|where's|how's|isn't|aren't|don't|doesn't|didn't|can't|couldn't|won't|wouldn't|shouldn't)\b/i;
++/** A question written without its mark, as people do on a phone. "do it" or "when you like" is an answer. */
++const OPENS_A_QUESTION =
++  /^(what|why|how|who|where|when|which)('s| (is|are|am|was|were|do|does|did|can|could|will|would|should|must|has|have|if|come|much|many|long|far|often))\b|^why$|^(can|could|does|did|is|are|am|was|were|will|would|should|has|have|don't|doesn't|didn't|can't|isn't|aren't|won't) (i|you|we|he|she|it|they|this|that|these|those|the|there|a|an|my|your|our|his|her|their)\b|^do (i|you|we|they|these|those)\b/i;
++/** "How about Friday?" or "Maybe Friday?" answers the question it follows. */
++const PROPOSES = /^((how|what) about|maybe|perhaps)\b/i;
++const LEAD_IN = /^((ok|okay|hi|hey|hello|but|and|so|wait|sorry|please|no|well|hmm+)[,.!]*\s+)+/i;
++
++/**
++ * Sticks: true when a typed message asks something itself and holds no answer, so a card it was typed under stays open.
++ * One of the card's own choices, a proposal, or a message that also says something is an answer as before.
++ */
++export function asksBack(
++  text: string,
++  actions?: readonly { id: string; label: string }[],
++): boolean {
++  const said = text.replace(/[\u2018\u2019]/g, "'").trim();
++  if (!said || resolveAskChoice(said, actions)) return false;
++  const sentences = said
++    .split(/(?<=[.!?])\s+|\n+/)
++    .map((sentence) => sentence.trim().replace(LEAD_IN, ""))
++    .filter((sentence) => /[\p{L}\p{N}]/u.test(sentence) && !isAcknowledgement(sentence));
++  return (
++    sentences.length > 0 &&
++    sentences.every((sentence) => {
++      if (PROPOSES.test(sentence)) return false;
++      if (OPENS_A_QUESTION.test(sentence)) return true;
++      const words = sentence.split(/\s+/).length;
++      return /\?[\s"')\]]*$/.test(sentence) && (words > 4 || ASKING.test(sentence));
++    })
++  );
++}
++
++/** Sticks: a bare thank-you or okay, which moves no conversation past an open card. */
++export function isAcknowledgement(text: string): boolean {
++  return /^((ok|okay|oky|k|thanks|thank you|thx|great|good|nice|cool|perfect|got it|i see|noted|alright|all right|sharp|so much|very much|a lot)[\s,.!]*)*$/i.test(
++    text.replace(/\p{Extended_Pictographic}|\uFE0F/gu, "").trim(),
++  );
++}
+diff --git a/packages/db/src/threads/thread-ask.ts b/packages/db/src/threads/thread-ask.ts
+index ee5e7eb..b156a97 100644
+--- a/packages/db/src/threads/thread-ask.ts
++++ b/packages/db/src/threads/thread-ask.ts
+@@ -18,10 +18,12 @@ import {
+ import {
+   ACTIVE_RUN_STATUSES,
+   approvalEffectStatusSources,
++  asksBack,
+   BACKGROUND_HELPER_TRIGGER,
+   ClientError,
+   callIdFromClientNonce,
+   instructionUpdateDiff,
++  isAcknowledgement,
+   isApprovalAskBlock,
+   isConversationalRun,
+   isSecretAskBlock,
+@@ -572,7 +574,11 @@ async function commitAnswerRunInput(
+         prompt: resumePrompt(
+           { ...run, trigger: resumedTrigger },
+           pendingAsk.text,
+-          selectedChoice ? `Selected choice ${selectedChoice.id}: ${resumeLabel}` : input.answer,
++          selectedChoice
++            ? `Selected choice ${selectedChoice.id}: ${resumeLabel}`
++            : choiceAsk && input.answerMessageId
++              ? `${input.answer}\n\n${TYPED_UNDER_CHOICES}`
++              : input.answer,
+         ),
+       },
+       select: { id: true },
+@@ -678,6 +684,35 @@ export async function answerRunInput(
+   return true;
+ }
+ 
++/** Sticks: what the resumed run reads with words typed in the chat under a card that offered choices. */
++export const TYPED_UNDER_CHOICES =
++  "[Note from Sticks: this was typed in the chat, and none of your question's choices was pressed. If it does not settle your question, answer or do what it says first, then ask your question again.]";
++
++/** Sticks: cards that only a press answers (true for such a run), though they look like a question. */
++export const pressOnlyCards: Array<(runId: string) => Promise<boolean>> = [];
++
++/**
++ * Sticks: true when the person asks something of their own under an open card. The card stays as it is and their message
++ * starts a turn of its own. Under a bot's hello or its daily check-in a question is the answer: that is what it is for.
++ */
++async function leavesCardOpen(
++  tx: Prisma.TransactionClient,
++  runId: string,
++  text: string,
++  actions?: Parameters<typeof asksBack>[1],
++): Promise<boolean> {
++  for (const pressOnly of pressOnlyCards) if (await pressOnly(runId)) return true;
++  if (!asksBack(text, actions)) return false;
++  const run = await tx.run.findFirst({
++    where: { id: runId },
++    select: { trigger: true, clientNonce: true },
++  });
++  return !(
++    run?.trigger === "created" ||
++    run?.clientNonce?.startsWith(`${STRATEGIC_INITIATIVE_NONCE_PREFIX}:`)
++  );
++}
++
+ /** The caller holds the thread row lock acquired while accepting the new user message. */
+ export async function retireWaitingQuestionInTransaction(
+   tx: Prisma.TransactionClient,
+@@ -692,6 +727,7 @@ export async function retireWaitingQuestionInTransaction(
+ ): Promise<boolean> {
+   const answer = input.answer.trim();
+   if (!answer) return false;
++  if (isAcknowledgement(answer) || (await leavesCardOpen(tx, input.runId, answer))) return false;
+   const where = {
+     id: input.runId,
+     spaceId: input.spaceId,
+@@ -840,6 +876,7 @@ export async function eligibleWaitingTextAnswer(
+   if (!input.answer.trim()) return null;
+   const found = await findTextAnswerableAsk(tx, input);
+   if (!found) return null;
++  if (await leavesCardOpen(tx, input.runId, input.answer, found.pendingAsk.actions)) return null;
+   if (input.messageId !== undefined) {
+     if (input.messageId !== found.messageId) return null;
+   } else if (input.replyToMessageId !== found.messageId) {
+-- 
+2.43.0
+

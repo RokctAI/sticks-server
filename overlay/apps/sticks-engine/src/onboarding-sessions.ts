@@ -44,7 +44,7 @@ const SESSIONS_COLUMNS_SQL = [
   `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS tenant text`,
   `ALTER TABLE sticks_onboarding_sessions ADD COLUMN IF NOT EXISTS ai_enabled boolean NOT NULL DEFAULT true`,
 ];
-async function ensureTable(query: SqlQuery): Promise<void> {
+export async function ensureOnboardingTable(query: SqlQuery): Promise<void> {
   await query(ONBOARDING_SESSIONS_TABLE_SQL, []);
   for (const sql of SESSIONS_COLUMNS_SQL) await query(sql, []);
 }
@@ -54,7 +54,7 @@ export const validSessionKey = (s: unknown): s is string => typeof s === "string
 /** Starts (or, for a token seen before, finds) an onboarding session. Returns its key. */
 export async function openOnboardingSession(query: SqlQuery, token: unknown): Promise<string> {
   if (typeof token !== "string" || !token.trim() || token.length > 512) throw new OnboardingError("onboarding_token must be a string", 400);
-  await ensureTable(query);
+  await ensureOnboardingTable(query);
   const found = (await query(`SELECT key FROM sticks_onboarding_sessions WHERE token = $1`, [token.trim()])) as Array<{ key: string }>;
   if (found[0]) return found[0].key;
   const key = randomBytes(24).toString("base64url");
@@ -68,7 +68,7 @@ export async function setSessionStick(query: SqlQuery, key: string, stickId: str
 
 export async function sessionByKey(query: SqlQuery, key: unknown): Promise<{ token: string; stickId?: string } | undefined> {
   if (!validSessionKey(key)) return undefined;
-  await ensureTable(query);
+  await ensureOnboardingTable(query);
   const rows = (await query(`SELECT token, stick_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{ token: string; stick_id: string | null }>;
   return rows[0] ? { token: rows[0].token, stickId: rows[0].stick_id ?? undefined } : undefined;
 }
@@ -126,7 +126,7 @@ export async function startOnboardingSession(
 /** The session of an onboarding Stick, found by the Stick's own id. */
 export async function sessionByStick(query: SqlQuery, stickId: unknown): Promise<{ key: string; token: string } | undefined> {
   if (typeof stickId !== "string" || !stickId) return undefined;
-  await ensureTable(query);
+  await ensureOnboardingTable(query);
   const rows = (await query(`SELECT key, token FROM sticks_onboarding_sessions WHERE stick_id = $1`, [stickId])) as Array<{ key: string; token: string }>;
   return rows[0];
 }
@@ -136,7 +136,7 @@ export async function sessionByStick(query: SqlQuery, stickId: unknown): Promise
  * it) and its user (cascading sign-ins and memberships), and forgets the session.
  */
 export async function endOnboardingSession(query: SqlQuery, key: string, summary?: OnboardingSummary): Promise<void> {
-  await ensureTable(query);
+  await ensureOnboardingTable(query);
   const rows = (await query(`SELECT org_id, user_id, tenant, ai_enabled, stick_id FROM sticks_onboarding_sessions WHERE key = $1`, [key])) as Array<{
     org_id: string | null;
     user_id: string | null;
@@ -158,20 +158,20 @@ export async function endOnboardingSession(query: SqlQuery, key: string, summary
 
 /** Records that a signup finished, so its cleanup survives an engine restart (sweepFinishedSessions). */
 export async function markSessionFinished(query: SqlQuery, key: string): Promise<void> {
-  await ensureTable(query);
+  await ensureOnboardingTable(query);
   await query(`UPDATE sticks_onboarding_sessions SET finished_at = now() WHERE key = $1 AND finished_at IS NULL`, [key]);
 }
 
 /** Ends every signup that finished before `olderThan` but was never cleaned up (the engine stopped first). */
 export async function sweepFinishedSessions(query: SqlQuery, olderThan: Date, summary?: OnboardingSummary): Promise<number> {
-  await ensureTable(query);
+  await ensureOnboardingTable(query);
   const rows = (await query(`SELECT key FROM sticks_onboarding_sessions WHERE finished_at IS NOT NULL AND finished_at < $1`, [olderThan])) as Array<{ key: string }>;
   for (const { key } of rows) await endOnboardingSession(query, key, summary);
   return rows.length;
 }
 
-/** One cheap model call (the cheapest tier): the prompt in, the text out. */
-export type Summarise = (prompt: string) => Promise<string>;
+/** One cheap model call (the cheapest tier): the prompt and the Stick it is for in, the text out. */
+export type Summarise = (prompt: string, stickId: string) => Promise<string>;
 /** The onboarding chat of a Stick, oldest first, its words readable. */
 export type ChatReader = (stickId: string) => Promise<Array<{ role: string; blocks: unknown }>>;
 /** What the summary at finish needs: the model call and a way to read the chat. */
@@ -209,25 +209,33 @@ export const VAT_REGISTRATION_ASK =
 /** Messages that go to customers by themselves (queue item 468): the owner may ask for one here. */
 export const AUTOMATIONS_ASK =
   "Messages to customers: Pulsar can send ready-made ones by itself, such as booking confirmations and reminders. All " +
-  "are off until the owner switches them on, in the app (Profile, More, Automations) or by asking you. When they ask, " +
-  "read list_automations, then use switch_on_automation with the whole subject and message; the owner reads those exact " +
-  "words on a card and says yes there. Use switch_off_automation as soon as they want one off, and " +
-  "leave_out_of_automations when one invoice or booking must get no more, such as a disputed invoice. Never set up a routine " +
+  "are off until the owner switches them on in the app (Profile, More, Automations), where they read the exact words " +
+  "first. When they ask you, read list_automations, say what it sends and when, and tell them that way; if they want " +
+  "other words, write them out for them to put in there. You can't switch one on yourself. Use switch_off_automation as " +
+  "soon as they want one off, and leave_out_of_automations when one invoice or booking must get no more, such as a " +
+  "disputed invoice. Never set up a routine " +
   "that writes to customers over and over in their place.";
 export const ONBOARDING_SUMMARY_PATH = "onboarding-summary.md";
-/** Replaces the onboarding instructions at finish: those name tools the chief of staff no longer has. */
-export const CHIEF_OF_STAFF_INSTRUCTIONS =
-  "You are this business's chief of staff, its first Stick. You helped the owner set up the business and you know " +
-  "it from that chat (onboarding-summary.md in your memory). You work with the owner: keep the team and the work " +
+/** What every chief of staff is told, after how it came to know the business. */
+/** `ownHours`: the team came with hours of its own (preset-teams.ts), so there are none to ask for. */
+export const chiefInstructions = (knows: string, ownHours = false): string =>
+  `You are this business's chief of staff, its first Stick. ${knows} You work with the owner: keep the team and the work ` +
   "on track, plan, follow up and help with whatever they need. Ask before any change that cannot be undone. You " +
   "are a Stick, never a bot, and you never name the engine.\n\n" +
-  WORKING_HOURS_ASK +
-  "\n\n" +
+  (ownHours ? "" : WORKING_HOURS_ASK + "\n\n") +
   VAT_REGISTRATION_ASK +
   "\n\n" +
   AUTOMATIONS_ASK +
   "\n\n" +
   companyOfferText();
+/** Replaces the onboarding instructions at finish: those name tools the chief of staff no longer has. */
+export const CHIEF_OF_STAFF_INSTRUCTIONS = chiefInstructions(
+  "You helped the owner set up the business and you know it from that chat (onboarding-summary.md in your memory).",
+);
+/** For the chief that an owner's first sign-in makes (new-business-chief.ts). What it asks first: first-hello.ts. */
+export const NEW_BUSINESS_CHIEF_INSTRUCTIONS = chiefInstructions(
+  "You are new to it: read what Pulsar holds, learn the rest from the owner, keep what you learn in your memory and never guess it.",
+);
 const MAX_TRANSCRIPT = 40_000;
 
 /**
@@ -251,6 +259,7 @@ export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEna
               ONBOARDING_HEALTH_CHECK +
               "\n\n" +
               transcript,
+            stickId,
           )
         ).trim();
         if (text) {
@@ -266,21 +275,28 @@ export async function keepAsChiefOfStaff(query: SqlQuery, stickId: string, aiEna
       }
     }
   }
-  if (aiEnabled) {
-    await query(
-      `INSERT INTO memory_documents (id, "spaceId", "userId", "botId", scope, path, content, revision, "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, 'bot', $5, $6, 1, $7, $7)
-       ON CONFLICT ("spaceId", scope, "botId", path) DO UPDATE SET content = EXCLUDED.content, "updatedAt" = EXCLUDED."updatedAt"`,
-      [randomBytes(12).toString("hex"), bot[0].spaceId, bot[0].userId, stickId, COMPANY_TEMPLATES_PATH, companyTemplatesDocument(), now],
-    );
-  }
+  if (aiEnabled) await giveCompanyTemplates(query, { id: stickId, ...bot[0] }, now);
   await query(
     `UPDATE bots SET "spawnKey" = $2, "disabledBuiltinTools" = $3, "archivedAt" = $4, instructions = $6, "updatedAt" = $5 WHERE id = $1`,
     [stickId, `${CHIEF_OF_STAFF_SPAWN_KEY}:${stickId}`, [], aiEnabled ? null : now, now, CHIEF_OF_STAFF_INSTRUCTIONS],
   );
-  // The business's default working week, until the owner gives theirs (duty.ts). A failure never stops the handover.
+  await giveDefaultHours(query, stickId);
+}
+
+/** The ready-made teams a chief of staff can offer the owner, in its own memory. */
+export async function giveCompanyTemplates(query: SqlQuery, bot: { id: string; spaceId: string; userId: string }, now: Date): Promise<void> {
+  await query(
+    `INSERT INTO memory_documents (id, "spaceId", "userId", "botId", scope, path, content, revision, "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $4, 'bot', $5, $6, 1, $7, $7)
+     ON CONFLICT ("spaceId", scope, "botId", path) DO UPDATE SET content = EXCLUDED.content, "updatedAt" = EXCLUDED."updatedAt"`,
+    [randomBytes(12).toString("hex"), bot.spaceId, bot.userId, bot.id, COMPANY_TEMPLATES_PATH, companyTemplatesDocument(), now],
+  );
+}
+
+/** The business's default working week, until the owner gives theirs (duty.ts). A failure never stops the chief. */
+export async function giveDefaultHours(query: SqlQuery, chiefId: string): Promise<void> {
   try {
-    await fillDefaultCompanyHours(query, stickId);
+    await fillDefaultCompanyHours(query, chiefId);
   } catch (error) {
     console.error(JSON.stringify({ level: "warn", event: "company_hours_default_failed", error: String(error) }));
   }

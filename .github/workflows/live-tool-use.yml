@@ -5,6 +5,37 @@ name: Live tool-use (Groq)
 
 on:
   workflow_dispatch:
+    inputs:
+      website_talks:
+        description: "Instead: visitors talk to the websites' chat (tests/test_website_chat_talks.py). all, or a comma list such as cortex,polaris:borrow"
+        required: false
+      tender_pack:
+        description: "Instead: a Stick takes a made-up tender from Accept to its pack (tests/test_tender_pack_talks.py). Any word"
+        required: false
+      coupon_form:
+        description: "Instead: a Stick fills the coupon form in (tests/test_coupon_form_talks.py). Any word"
+        required: false
+      task_card:
+        description: "Instead: a Stick gives its owner a task card, never a schedule or a ticket (tests/test_task_card_talks.py). Any word"
+        required: false
+      chat_style:
+        description: "Instead: how long a Stick's chat answers are, and that they keep their facts (tests/test_chat_style_talks.py). all, or a comma list such as warning,list; without: leaves the style out"
+        required: false
+      chief_reach:
+        description: "Instead: the senior chief of staff and the companies' chiefs take their own tools (tests/test_chief_reach_talks.py). now, or before for the way it was on 31 December 2026. cashier, or cashier-before: a cashier is hired without needless questions (tests/test_cashier_hire_talks.py)"
+        required: false
+      project_clearing:
+        description: "Instead: a Stick archives or deletes a project when a person tells it to (tests/test_project_clearing_talks.py). Any word"
+        required: false
+      send_paper:
+        description: "Instead: a Stick sends a quote or an invoice as its PDF and types none out (tests/test_send_paper_talks.py). Any word; products: a Stick adds products and changes prices (tests/test_save_products_talks.py); sales: a Stick writes down a told sale (tests/test_record_sale_talks.py); no-cash-questions: and never asks about a cash difference (tests/test_no_cash_questions_talks.py)"
+        required: false
+      places:
+        description: "Instead: a Stick looks a place up and shows the map card (tests/test_places_talks.py). Any word"
+        required: false
+      plan_suggestions:
+        description: "Instead: suggested answers for a business's plan, from a few facts (tests/test_plan_suggestions_talks.py). Any word; support: what Instant support tells a Stick (tests/test_instant_support_talks.py)"
+        required: false
 
 permissions:
   contents: read
@@ -13,17 +44,105 @@ jobs:
   groq-tool-use:
     name: Groq tool call (manual)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # The talks run the engine's own website-chat.ts.
+      - uses: actions/setup-node@v5
+        if: inputs.website_talks != '' || inputs.tender_pack != '' || inputs.chat_style != '' || inputs.plan_suggestions != ''
+        with:
+          node-version: "24.24"
+      - if: inputs.tender_pack != ''
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends poppler-utils
       - name: Run the live check
         env:
+          WEBSITE_TALKS: ${{ inputs.website_talks }}
+          TENDER_PACK: ${{ inputs.tender_pack }}
+          TENDER_PACK_OUT: tender-pack
+          COUPON_FORM: ${{ inputs.coupon_form }}
+          TASK_CARD: ${{ inputs.task_card }}
+          CHAT_STYLE: ${{ inputs.chat_style }}
+          CHIEF_REACH: ${{ inputs.chief_reach }}
+          PROJECT_CLEARING: ${{ inputs.project_clearing }}
+          SEND_PAPER: ${{ inputs.send_paper }}
+          PLACES: ${{ inputs.places }}
+          PLAN_SUGGESTIONS: ${{ inputs.plan_suggestions }}
+          PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY || secrets.GROQ_API }}
         run: |
           if [ -z "$GROQ_API_KEY" ]; then
             echo "GROQ_API_KEY is not set; the live check is skipped." >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ -n "$WEBSITE_TALKS" ]; then
+            set -o pipefail
+            code=0; python -m unittest tests.test_website_chat_talks.LiveTalks -v 2>&1 | tee talks.txt || code=$?
+            { echo '```'; grep -E '^(RESULT|FAIL|     WRONG|NEXT)' talks.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit "$code"
+          fi
+          if [ -n "$TENDER_PACK" ]; then
+            python -m unittest tests.test_tender_pack_talks.LiveTender -v
+            exit
+          fi
+          if [ -n "$COUPON_FORM" ]; then
+            python -m unittest tests.test_coupon_form_talks.LiveForms -v
+            exit
+          fi
+          if [ "${CHIEF_REACH#cashier}" != "$CHIEF_REACH" ]; then
+            python -m unittest tests.test_cashier_hire_talks.LiveHire -v
+            exit
+          fi
+          if [ -n "$CHIEF_REACH" ]; then
+            python -m unittest tests.test_chief_reach_talks.LiveReach -v
+            exit
+          fi
+          if [ -n "$PROJECT_CLEARING" ]; then
+            python -m unittest tests.test_project_clearing_talks.LiveClearing -v
+            exit
+          fi
+          if [ "$SEND_PAPER" = "products" ]; then
+            python -m unittest tests.test_save_products_talks.LiveProducts -v
+            exit
+          fi
+          if [ "$SEND_PAPER" = "sales" ]; then
+            python -m unittest tests.test_record_sale_talks.LiveSales -v
+            exit
+          fi
+          if [ "$SEND_PAPER" = "no-cash-questions" ]; then
+            python -m unittest tests.test_no_cash_questions_talks.LiveNoCash -v
+            exit
+          fi
+          if [ -n "$SEND_PAPER" ]; then
+            python -m unittest tests.test_send_paper_talks.LiveSending -v
+            exit
+          fi
+          if [ -n "$PLACES" ]; then
+            python -m unittest tests.test_places_talks.LivePlaces -v
+            exit
+          fi
+          if [ -n "$TASK_CARD" ]; then
+            python -m unittest tests.test_task_card_talks.LiveCards -v
+            exit
+          fi
+          if [ -n "$CHAT_STYLE" ]; then
+            python -m unittest tests.test_chat_style_talks.LiveChats -v
+            exit
+          fi
+          if [ "$PLAN_SUGGESTIONS" = "support" ]; then
+            python -m unittest tests.test_instant_support_talks.LiveSupport -v
+            exit
+          fi
+          if [ -n "$PLAN_SUGGESTIONS" ]; then
+            python -m unittest tests.test_plan_suggestions_talks.LiveSuggestions -v
+            exit
+          fi
           python -m unittest tests.test_live_groq_tool_use -v
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.tender_pack != ''
+        with:
+          name: tender-pack
+          path: tender-pack
+          if-no-files-found: ignore
+          retention-days: 14

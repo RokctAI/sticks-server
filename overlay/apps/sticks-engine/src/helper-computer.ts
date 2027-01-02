@@ -95,6 +95,29 @@ export function refusedSitesNote(sites: readonly string[]): string {
   return `Blocked: ${sites.join(", ")} ${sites.length === 1 ? "is" : "are"} not on this Stick's allowed websites, so the job could not reach ${these}. Only your owner can allow a website (a card in your chat asks them); do not try another way around it.\n`;
 }
 
+/** The names a Stick's own folder has inside its jobs (platform sticks-init), on the server and in upstream's wording. */
+const homeNames = (stickId: string): string[] => ["mnt/job/work", `data/home/sticks/${stickId}`, "home/rakazo"];
+
+/**
+ * Where a path of a computer really is: the folder (by Stick id) and the path in it. Sticks of one space are given one
+ * shared ("team") computer, and upstream names a Stick's files there `bots/<stick id>/...`. Here every Stick has a folder
+ * and a uid of its own, so that prefix picks the folder, and a Stick never opens another Stick's. Only `shared/` is one
+ * folder for all of them. `caller` is the Stick the call is for. Pure; tested.
+ */
+export function placeOf(homeKey: string, stored: string, caller?: string): { stickId: string; path: string } {
+  let parts = stored.replace(/\\/g, "/").split("/").filter((part) => part && part !== ".");
+  let stickId = homeKey;
+  if (homeKey.startsWith("team-") && parts[0] !== "shared") {
+    const named = parts[0] === "bots" ? parts[1] : undefined;
+    if (named && caller && named !== caller) throw new Error("that folder belongs to another Stick");
+    stickId = named ?? caller ?? homeKey;
+    if (named) parts = parts.slice(2);
+  }
+  const path = parts.join("/");
+  const home = homeNames(stickId).find((name) => path === name || path.startsWith(`${name}/`));
+  return { stickId, path: home ? path.slice(home.length + 1) : path };
+}
+
 export class HelperComputerProvider extends DesktopSandboxProvider {
   /** Set by the engine once its database is up; without it jobs queue per Stick with the lower-plan limit. */
   jobInfo?: (stickId: string) => Promise<JobInfo>;
@@ -118,9 +141,15 @@ export class HelperComputerProvider extends DesktopSandboxProvider {
       yield { type: "exit", code: 1 };
       return;
     }
-    // The helper runs a command from the Stick's own folder; it takes no working directory.
-    if (request.cwd && request.cwd !== "." && request.cwd !== "./") {
-      yield { type: "stderr", data: "cwd is not supported by the sandbox helper; commands run from the computer's home\n" };
+    // A command runs as the Stick, in the Stick's own folder; cwd names a folder inside it.
+    let place: ReturnType<typeof placeOf>;
+    try {
+      const cwd = request.cwd ?? "";
+      place = placeOf(computer.botId, cwd, context.botId);
+      const outside = cwd.startsWith("/") && /[^/.]/.test(cwd) && !homeNames(place.stickId).some((name) => `${cwd}/`.startsWith(`/${name}/`));
+      if (outside || place.path.split("/").includes("..")) throw new Error("cwd must be a folder in your own home, such as work. Without cwd a command starts in your home");
+    } catch (error) {
+      yield { type: "stderr", data: `${error instanceof Error ? error.message : String(error)}\n` };
       yield { type: "exit", code: 1 };
       return;
     }
@@ -129,13 +158,14 @@ export class HelperComputerProvider extends DesktopSandboxProvider {
       yield { type: "exit", code: 1 };
       return;
     }
-    const command = request.argv.length ? request.argv.map(shellQuote).join(" ") : "echo ready";
+    const words = request.argv.length ? request.argv.map(shellQuote).join(" ") : "echo ready";
+    const command = place.path ? `cd ${shellQuote(`./${place.path}`)} && ${words}` : words;
     let result: CommandResult;
     try {
-      const info = this.jobInfo ? await this.jobInfo(computer.botId).catch(() => ({})) : {};
+      const info = this.jobInfo ? await this.jobInfo(place.stickId).catch(() => ({})) : {};
       result = (await sendToHelper(this.socketPath, {
         op: "exec",
-        stickId: computer.botId,
+        stickId: place.stickId,
         command,
         timeoutMs: request.timeoutMs,
         ...info,
@@ -150,7 +180,7 @@ export class HelperComputerProvider extends DesktopSandboxProvider {
     if (result.timedOut) yield { type: "stderr", data: "command timed out\n" };
     const refused = Array.isArray(result.refusedSites) ? result.refusedSites.filter((s) => typeof s === "string") : [];
     if (refused.length) {
-      await this.onRefusedSites?.(computer.botId, refused).catch(() => undefined);
+      await this.onRefusedSites?.(place.stickId, refused).catch(() => undefined);
       yield { type: "stderr", data: refusedSitesNote(refused) };
     }
     yield { type: "exit", code: result.code ?? 1 };
@@ -162,13 +192,14 @@ export class HelperComputerProvider extends DesktopSandboxProvider {
   override async listFiles(
     computer: ComputerRef,
     directory: string,
-    _context: AdapterContext,
+    context: AdapterContext,
   ): Promise<ComputerFileEntry[]> {
     const relative = directory.replace(/^\/+|\/+$/g, "");
+    const place = placeOf(computer.botId, relative, context?.botId);
     const result = (await sendToHelper(this.socketPath, {
       op: "list",
-      stickId: computer.botId,
-      path: relative || undefined,
+      stickId: place.stickId,
+      path: place.path || undefined,
     })) as { entries: { name: string; dir: boolean; size: number }[] };
     return result.entries.map((entry) => ({
       path: relative ? `${relative}/${entry.name}` : entry.name,
@@ -180,13 +211,12 @@ export class HelperComputerProvider extends DesktopSandboxProvider {
   override async readFile(
     computer: ComputerRef,
     filePath: string,
-    _context?: AdapterContext,
+    context?: AdapterContext,
     options?: { maxBytes?: number },
   ) {
     const result = (await sendToHelper(this.socketPath, {
       op: "readBytes",
-      stickId: computer.botId,
-      path: filePath,
+      ...placeOf(computer.botId, filePath, context?.botId),
     })) as { base64: string };
     const bytes = new Uint8Array(Buffer.from(result.base64, "base64"));
     if (options?.maxBytes !== undefined && bytes.byteLength > options.maxBytes) {
@@ -195,15 +225,14 @@ export class HelperComputerProvider extends DesktopSandboxProvider {
     return bytes;
   }
 
-  override async writeFile(computer: ComputerRef, file: PortableFile): Promise<void> {
+  override async writeFile(computer: ComputerRef, file: PortableFile, context?: AdapterContext): Promise<void> {
     // The helper cannot set an executable bit; refuse rather than write a file that is not executable.
     if (file.executable) {
       throw new Error("executable files cannot be written through the sandbox helper yet");
     }
     await sendToHelper(this.socketPath, {
       op: "writeBytes",
-      stickId: computer.botId,
-      path: file.path,
+      ...placeOf(computer.botId, file.path, context?.botId),
       base64: Buffer.from(file.content).toString("base64"),
     });
   }

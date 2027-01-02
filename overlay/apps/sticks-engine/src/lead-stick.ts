@@ -1,25 +1,30 @@
 // The lead Stick's morning brief (owner's ruling of 27 Nov: "the highest role is the one that need to be
-// proactive ... not every time a user will create a secretary"). The lead Stick is the top of the team: the
-// Stick that reports to the owner. Reporting lines are not in the engine yet (docs/reporting-lines-and-templates.md),
-// so until they are, every Stick reports to the owner and the lead is the one created first in its tenant's space (owner's ruling:
-// "first created leads"). When reporting lines land, leadSticks() narrows to Sticks with no manager.
+// proactive ... not every time a user will create a secretary"). The lead Stick is the top of the team: its chief of
+// staff, or, where there is none, the first Stick that somebody made ("first created leads"). A Stick that the platform
+// made for another job never leads, and neither does that of a sign-up chat that isn't finished, so a space can be without
+// a lead, and then it gets no brief (business-chiefs.ts).
 //
-// The brief is an ordinary upstream routine on the lead Stick: weekday mornings, in the tenant's zone, posting to
-// the owner. Its prompt tells the Stick to stay short, to ask before anything leaves (Sticks ask, never take),
-// and to take money totals from Pulsar, never to work them out. The routine gate (duty.ts) still skips it when the
-// Stick is off duty. Nothing here polls: it runs with the 15-minute defaults pass in engine.ts, after the boot pass.
+// The brief is an ordinary upstream routine on the lead Stick: every morning, weekends too (Ray 2026-12-27: "Yes, weekends
+// too"), on the business's own clock, posting to the owner. Its prompt tells the Stick to stay short, to ask before anything
+// leaves (Sticks ask, never take), and to take money totals from Pulsar, never to work them out. When it is skipped, and the
+// question on Friday whether the owner wants it that weekend: weekend-brief.ts. Nothing here polls: it runs with the
+// 15-minute defaults pass in engine.ts, after the boot pass.
 
 import { boardCallRule } from "./boards.js";
-import { randomUUID } from "node:crypto";
 
-import { nextCronDate } from "../../../packages/core/src/routines/schedule.ts";
+import { leadAmong, type Rank } from "./business-chiefs.js";
+import { followLead, giveRoutine, type Zone, zoneFor } from "./given-routines.js";
+import { hubTeamSpace } from "./hub-team.js";
 import type { App } from "./mail-tracking.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { notPrivateSql } from "./private-stick-key.js";
 
-/** The routine's name; also how we find it again, so the owner may rename it to stop us re-adding it. */
+/** The name the brief is given under; the owner may give it another one (given-routines.ts). */
 export const BRIEF_NAME = "Morning brief";
-/** Weekdays, 07:30 local. */
-export const BRIEF_CRON = "30 7 * * 1-5";
+/** Every day, 07:30 local. */
+export const BRIEF_CRON = "30 7 * * *";
+/** Until 27 Dec 2026: weekdays only. */
+export const OLD_BRIEF_CRONS = ["30 7 * * 1-5"] as const;
 /**
  * Who the brief is for. Every plan briefs the owner, and every brief says how the business is doing (Ray 2026-12-09:
  * "the owner wants to know how they are performing"). When a Stick runs the company as operator, there is no owner
@@ -30,9 +35,11 @@ export type BriefAudience = "owner" | "shareholders";
 
 /** The business performance part, the same on every plan. Numbers only from Pulsar, never worked out by the Stick. */
 const PERFORMANCE = [
-  "How the business is doing (from Pulsar only, never worked out yourself: revenue for yesterday, this month so far",
-  "and the same point last month, money owed to us and overdue, money we owe that is due this week, and cash in the",
-  "bank; one line on what moved and why, if Pulsar shows it). If Pulsar is not connected, leave this part out without comment.",
+  "How the business is doing (from Pulsar only, never worked out yourself: revenue for yesterday, called by the name of that",
+  "day, this month so far and the same point last month, money owed to us and overdue, money we owe that is due in the next",
+  "seven days, and cash in the bank; one line on what moved and why, if Pulsar shows it). When nothing came in yesterday",
+  "because the business was closed, say so in a few words and give the last day it was open instead, by name. After days without",
+  "a brief, give each of those days in the same line. If Pulsar is not connected, leave this part out without comment.",
   // Revenue per person (Ray 2026-12-12, "ok"): leverage, so the owner sees growth that does not just add headcount.
   "Then one line on revenue per person: this month's revenue so far divided by the people on payroll in Pulsar HR",
   "(use the calculator, never work it out yourself), the number of Sticks working, and the share of finished work on",
@@ -40,20 +47,26 @@ const PERFORMANCE = [
   "finished work)'. Leave the line out if Pulsar HR has no payroll.",
 ].join(" ");
 
-export function briefPrompt(audience: BriefAudience): string {
+/** How a brief for shareholders starts, in every wording of it. */
+export const SHAREHOLDER_BRIEF_START = "Morning brief for the shareholders.";
+
+/** `boards`: whether the brief carries the rule about calling a board; not in the hub team's space, which has none. */
+export function briefPrompt(audience: BriefAudience, boards = true): string {
+  const rule = boards ? [boardCallRule()] : [];
   if (audience === "shareholders") {
     return [
-      "Morning brief for the shareholders. You run the company as its operator; this brief is how the shareholders",
+      `${SHAREHOLDER_BRIEF_START} You run the company as its operator; this brief is how the shareholders`,
       "know how the business is performing. Write one short message with three parts:",
       PERFORMANCE,
       "What you did since the last brief (decisions made and work finished, one line each), and Risks and asks",
       "(anything that needs a shareholder's yes, each one line, with what you propose). If nothing needs them, say so",
       "in one line. Never send, pay, sign or delete anything from this brief: ask first.",
-      boardCallRule(),
+      ...rule,
     ].join(" ");
   }
   return [
-    "Morning brief for the owner. Look at what changed since the last brief: the team board, your inbox and the",
+    "Morning brief for the owner. If you already gave the owner this brief today because they asked for it, write only what is",
+    "new since then, in one or two lines, and nothing else. Look at what changed since the last brief: the team board, your inbox and the",
     "team's asks, and any connected plugins (Pulsar, email, calendar). Skip a plugin that is not connected, without comment. Write one short message with four parts, leaving out a",
     "part that has nothing except the first:",
     PERFORMANCE,
@@ -61,67 +74,60 @@ export function briefPrompt(audience: BriefAudience): string {
     "Calendar (today's meetings and any clash, with a proposed fix). End with one line on what you will keep",
     "watching. If nothing needs the owner, say so in one line. Never send, pay, sign or delete anything from this",
     "brief: ask first.",
-    boardCallRule(),
+    ...rule,
   ].join(" ");
 }
 
-/** IANA zone for the tenant: STICKS_TIMEZONE when set, else a fixed zone from the whole-hour offset. Pure; tested. */
-export function tenantTimezone(env: NodeJS.ProcessEnv, offsetMinutes: number): string {
-  const named = env.STICKS_TIMEZONE?.trim();
-  if (named) return named;
-  if (offsetMinutes === 0 || offsetMinutes % 60 !== 0) return "UTC";
-  const h = offsetMinutes / 60;
-  // Etc/GMT zones have the sign inverted: UTC+2 is Etc/GMT-2.
-  return `Etc/GMT${h > 0 ? "-" : "+"}${Math.abs(h)}`;
-}
-
 /**
- * The lead Stick of each space: the active Stick created first there. The engine serves many tenants in one
- * process (tenants.ts: one organization and default space per tenant), so the lead is picked per space.
+ * The lead Stick of each space that has one (leadAmong). The engine serves many tenants in one process (tenants.ts: one
+ * organization and default space per tenant), so the lead is picked per space.
  */
 export async function leadSticks(query: SqlQuery): Promise<Array<{ id: string; spaceId: string; userId: string }>> {
-  return (await query(
-    `SELECT DISTINCT ON ("spaceId") id, "spaceId", "userId" FROM bots WHERE "archivedAt" IS NULL ORDER BY "spaceId", "createdAt" ASC, id ASC`,
+  const rows = (await query(
+    `SELECT id, "spaceId", "userId", "spawnKey", description, "parentBotId" FROM bots WHERE "archivedAt" IS NULL AND ${notPrivateSql('"spawnKey"')} ORDER BY "createdAt" ASC, id ASC`,
     [],
-  )) as Array<{ id: string; spaceId: string; userId: string }>;
+  )) as Array<{ id: string; spaceId: string; userId: string } & Rank>;
+  const bySpace = new Map<string, typeof rows>();
+  for (const r of rows) {
+    const team = bySpace.get(r.spaceId);
+    if (team) team.push(r);
+    else bySpace.set(r.spaceId, [r]);
+  }
+  return [...bySpace.values()].flatMap((team) => {
+    const lead = leadAmong(team);
+    return lead ? [{ id: lead.id, spaceId: lead.spaceId, userId: lead.userId }] : [];
+  });
 }
 
 /**
- * Gives each space's lead Stick its morning brief once. Returns how many routines were added. A Stick that already has a
- * routine of that name (active or paused by the owner) is left alone, so turning it off sticks.
+ * Gives each space's lead Stick its morning brief, once ever (given-routines.ts). Returns how many were added. One the
+ * owner paused, renamed or deleted stays that way.
  */
 export async function ensureMorningBrief(
   query: SqlQuery,
-  timezone: string,
+  zone: Zone,
   wake: (routineId: string, at: Date) => Promise<unknown>,
   now: Date = new Date(),
   audience: BriefAudience = "owner",
 ): Promise<number> {
   let added = 0;
-  for (const lead of await leadSticks(query)) {
-    const existing = (await query(`SELECT id FROM routines WHERE "botId" = $1 AND name = $2 LIMIT 1`, [lead.id, BRIEF_NAME])) as Array<{ id: string }>;
-    if (existing.length) {
-      // An unedited owner brief gets the current wording (the old one reported tender cards, which the platform posts
-      // itself now); one the owner edited is left alone.
-      if (audience === "owner") {
-        await query(
-          `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%'
-             AND prompt LIKE '%End with one line on what you will keep watching.%'`,
-          [existing[0]!.id, briefPrompt(audience)],
-        );
-      }
-      continue;
+  const hub = await hubTeamSpace(query);
+  const leads = await leadSticks(query);
+  await followLead(query, leads, [BRIEF_NAME], wake, now);
+  for (const lead of leads) {
+    const prompt = briefPrompt(audience, lead.spaceId !== hub);
+    const timezone = await zoneFor(zone, lead.id);
+    const given = await giveRoutine(query, lead, { name: BRIEF_NAME, prompt, cron: BRIEF_CRON, was: OLD_BRIEF_CRONS, timezone, notify: true, leads: true }, wake, now);
+    if (given.made) added++;
+    // An unedited owner brief gets the current wording (the old one reported tender cards, which the platform posts
+    // itself now); one the owner edited is left alone.
+    else if (given.id && audience === "owner") {
+      await query(
+        `UPDATE routines SET prompt = $2 WHERE id = $1 AND prompt LIKE 'Morning brief for the owner.%'
+           AND prompt LIKE '%End with one line on what you will keep watching.%'`,
+        [given.id, prompt],
+      );
     }
-    const next = nextCronDate(BRIEF_CRON, now, timezone);
-    const id = randomUUID();
-    await query(
-      `INSERT INTO routines (id, "spaceId", "botId", "userId", name, prompt, crons, timezone, active, notify, "nextRunAt", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true, true, $9, $10, $10)`,
-      [id, lead.spaceId, lead.id, lead.userId, BRIEF_NAME, briefPrompt(audience), [BRIEF_CRON], timezone, next, now],
-    );
-    // Same as upstream's routine create: queue its first wake-up, so it runs without waiting for a restart.
-    await wake(id, next);
-    added++;
   }
   return added;
 }

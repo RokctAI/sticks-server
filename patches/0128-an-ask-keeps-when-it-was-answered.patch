@@ -1,0 +1,28 @@
+From 437684dea0f2cd5fb93408c45042f633d62b497a Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 26 Dec 2026 13:24:06 +0000
+Subject: [PATCH] Sticks: an ask keeps when it was answered
+
+An answer to an opportunity card stands in the chat at the moment it was given, on every phone. The message keeps only
+when the question was written, so the block says when the answer came (Ray 2026-12-26: his answers stayed at the end of
+the chat and new messages landed above them). Built by Claude Duet.
+---
+ packages/contracts/src/threads/message-blocks.ts | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/packages/contracts/src/threads/message-blocks.ts b/packages/contracts/src/threads/message-blocks.ts
+index 3fa2f73..e14c615 100644
+--- a/packages/contracts/src/threads/message-blocks.ts
++++ b/packages/contracts/src/threads/message-blocks.ts
+@@ -169,6 +169,8 @@ export const MessageBlock = z.discriminatedUnion("kind", [
+     print: z.object({ doc_type: z.string().max(140), name: z.string().max(140).optional() }).optional(),
+     /** Sticks: shown to the person only, never sent to the model (Ray 2026-12-15: tender finds). */
+     displayOnly: z.literal(true).optional(),
++    /** Sticks: when it was answered, so the answer stands there in the chat on every phone (Ray 2026-12-26). */
++    answeredAt: z.string().datetime().optional(),
+     /** Sticks: what a tender or grant find is, so the owner can decide before Accept (Ray 2026-12-12). */
+     tender: z
+       .object({
+-- 
+2.43.0
+

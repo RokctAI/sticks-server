@@ -11,6 +11,7 @@ import { contentEncryptionOf } from "../../../packages/db/src/encryption/content
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { QUESTION_SCAN } from "./unanswerable-waits.js";
 import { genderIn } from "./stick-names.js";
+import { notCharged, unchargedMicros } from "./uncharged-calls.js";
 
 /** 10,000 micro-dollars make one credit (docs/pulsar-engine-interface.md, section 5). */
 export const MICROS_PER_CREDIT = 10_000;
@@ -77,7 +78,12 @@ export type Waiting = OpenQuestion & {
 };
 
 /** A question with where its answer goes; `team` is the team chat it was asked in. Only inside the engine. */
-export type WaitingRow = { waiting: Waiting; space: string; run: string; team: { id: string; name: string } | null; block: Block; blocks: unknown[] };
+export type WaitingRow = { waiting: Waiting; space: string; run: string; thread: string; team: { id: string; name: string } | null; block: Block; blocks: unknown[] };
+
+/** A copy in a chief of staff's chat of a question that waits for the same person in the same business (relayed-asks.ts). */
+export const isCopyHere = (b: Block): boolean => b.relayed === true && b.displayOnly === true;
+/** What waits for a person, each question once: without the copies of those that stand in the same list. */
+export const eachOnce = (rows: WaitingRow[]): WaitingRow[] => rows.filter((r) => !isCopyHere(r.block));
 
 /** Every question that waits for this person, the oldest first. One that cannot be read is left out. */
 export async function waitingRows(prisma: PrismaClient, userId: string): Promise<WaitingRow[]> {
@@ -85,7 +91,7 @@ export async function waitingRows(prisma: PrismaClient, userId: string): Promise
     where: { userId, status: "waiting_input" },
     orderBy: { updatedAt: "asc" },
     take: MAX_WAITS,
-    select: { id: true, spaceId: true, botId: true, thread: { select: { group: { select: { id: true, name: true, archivedAt: true } } } } },
+    select: { id: true, spaceId: true, botId: true, threadId: true, thread: { select: { group: { select: { id: true, name: true, archivedAt: true } } } } },
   });
   if (!runs.length) return [];
   const bots = await prisma.bot.findMany({
@@ -120,7 +126,7 @@ export async function waitingRows(prisma: PrismaClient, userId: string): Promise
         message: m.id,
         asked_at: m.createdAt.toISOString(),
       };
-      out.push({ waiting, space: run.spaceId, run: run.id, team: group ? { id: group.id, name: group.name } : null, block: found.block, blocks: m.blocks as unknown[] });
+      out.push({ waiting, space: run.spaceId, run: run.id, thread: run.threadId, team: group ? { id: group.id, name: group.name } : null, block: found.block, blocks: m.blocks as unknown[] });
       break;
     }
   }
@@ -168,14 +174,14 @@ export async function creditDays(query: SqlQuery, scope: Scope, zone: string, no
   return fillDays(rows, zone, now);
 }
 
-/** What runs on a Claude model cost since `since`, in micro-dollars, over every business. */
+/** What Claude models cost since `since`, in micro-dollars, over every business: its runs, and the work no credit is taken for. */
 export async function claudeSpentMicros(query: SqlQuery, since: Date): Promise<number> {
   const rows = (await query(
     `SELECT COALESCE(SUM(c.used_micros), 0) AS used FROM sticks_credit_runs c JOIN runs ru ON ru.id = c.run_id
       WHERE c.created_at >= $1 AND ru."modelId" ILIKE '%claude%'`,
     [since],
   )) as Array<{ used: number | string }>;
-  return Number(rows[0]?.used ?? 0);
+  return Number(rows[0]?.used ?? 0) + (await unchargedMicros(query, since, "claude"));
 }
 
 /** Open tickets in these spaces, and how many a Stick is busy with. */
@@ -190,6 +196,7 @@ export async function openTasks(prisma: PrismaClient, spaceIds: string[]): Promi
   return { open: rows.reduce((sum, r) => sum + r._count._all, 0), doing: count("doing") };
 }
 
+/** `platform`: this is the platform's own owner (tenants.ts ownsPlatform). */
 export type HomePerson = { userId: string; org: string; role: string | null; platform: boolean };
 export type HomeDeps = { prisma: PrismaClient; query: SqlQuery; metered: boolean; asSystem: <T>(fn: () => Promise<T>) => Promise<T> };
 
@@ -207,17 +214,18 @@ export async function homeView(deps: HomeDeps, who: HomePerson, ask: { zone?: st
         AND EXISTS (SELECT 1 FROM space_members m WHERE m."spaceId" = s.id AND m."userId" = $2)`,
     [who.org, who.userId],
   )) as Array<{ id: string }>;
-  const [waiting, credits, tasks, all, spent] = await Promise.all([
-    asSystem(() => waitingRows(prisma, who.userId)),
+  const [waiting, credits, tasks, all, spent, onUs] = await Promise.all([
+    asSystem(async () => eachOnce(await waitingRows(prisma, who.userId))),
     deps.metered ? creditDays(query, runsIt ? { org: who.org } : { userId: who.userId }, zone, now) : null,
     asSystem(() => openTasks(prisma, spaces.map((s) => s.id))),
     everyone && deps.metered ? creditDays(query, { everyone: true }, zone, now) : null,
     everyone && deps.metered && since && !Number.isNaN(since.getTime()) ? claudeSpentMicros(query, since) : null,
+    everyone && deps.metered ? notCharged(query, new Date(now.getTime() - HOME_DAYS * 86_400_000)) : null,
   ]);
   return {
     waiting: { count: waiting.length, first: waiting[0]?.waiting ?? null },
     credits,
     tasks,
-    ...(everyone ? { platform: { credits: all, claude_spent_usd: spent === null ? null : Math.round(spent / 10_000) / 100 } } : {}),
+    ...(everyone ? { platform: { credits: all, claude_spent_usd: spent === null ? null : Math.round(spent / 10_000) / 100, not_charged: onUs } } : {}),
   };
 }

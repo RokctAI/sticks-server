@@ -30,7 +30,7 @@ describe("hub feature switches", () => {
   });
 });
 
-import { parseAllowedPlugins, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
+import { NOT_IN_PLAN, NOT_OPEN, parseAllowedPlugins, planRefusal, pluginAllowed, readSitePlan, saveSitePlan } from "./features.js";
 
 function siteDb() {
   const rows = new Map<string, { features: unknown; allowed_plugins: unknown }>();
@@ -60,6 +60,18 @@ describe("plan gating per site", () => {
     expect(pluginAllowed(a, "email")).toBe(true);
     expect(pluginAllowed(await readSitePlan(q, "b.example"), "pulsar-crm")).toBe(true);
   });
+  it("an app that a person connects comes with every plan, whatever the list says", async () => {
+    const q = siteDb();
+    await saveSitePlan(q, "a.example", { allowed_plugins: ["pulsar-crm"] });
+    const plan = await readSitePlan(q, "a.example");
+    for (const app of ["gmail", "google_calendar", "google_drive", "github", "linkedin", "m365"]) expect(pluginAllowed(plan, app)).toBe(true);
+    for (const sold of ["tenders", "email", "pulsar-projects", "pulsar-documents"]) expect(pluginAllowed(plan, sold)).toBe(false);
+  });
+  it("only what a higher plan brings is called an upgrade", () => {
+    expect(planRefusal("tenders")).toBe(NOT_IN_PLAN);
+    for (const part of ["pulsar-projects", "pulsar-hr", "email"]) expect(planRefusal(part)).toBe(NOT_OPEN);
+    expect(NOT_OPEN).toContain("never tell the person to upgrade");
+  });
   it("a site with no row falls back to the default site", async () => {
     const q = siteDb();
     await saveSitePlan(q, "", { allowed_plugins: ["email"] });
@@ -74,5 +86,23 @@ describe("plan gating per site", () => {
   it("bad names are dropped", () => {
     expect(parseAllowedPlugins(["email", "bad name", 3, "email"])).toEqual(["email"]);
     expect(parseAllowedPlugins("email")).toBeUndefined();
+  });
+  it("the hub's own business has what comes with Team and Ultra, and nobody else gets it from that", async () => {
+    const was = process.env.STICKS_HUB_SITE;
+    process.env.STICKS_HUB_SITE = "sp.example";
+    try {
+      const q = siteDb();
+      await saveSitePlan(q, "SP.example", { voice_calls: false });
+      const hub = await readSitePlan(q, "SP.example");
+      expect([hub.features.operator, hub.features.assign_people, hub.features.voice_calls]).toEqual([true, true, false]);
+      expect((await readSitePlan(q, "sp.example")).features.assign_people).toBe(true);
+      for (const site of ["", "acme.example"]) {
+        const f = (await readSitePlan(q, site)).features;
+        expect([f.operator, f.assign_people]).toEqual([false, false]);
+      }
+    } finally {
+      if (was === undefined) delete process.env.STICKS_HUB_SITE;
+      else process.env.STICKS_HUB_SITE = was;
+    }
   });
 });

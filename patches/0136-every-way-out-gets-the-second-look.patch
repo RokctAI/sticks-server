@@ -1,0 +1,104 @@
+From ac81c5d23229c849cbff074327b87c585c6d18bd Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sun, 27 Dec 2026 06:12:05 +0000
+Subject: [PATCH] Sticks: every email gets the same second look, whichever way
+ it leaves
+
+The engine looks once more at a step that can't be taken back, but only at the tools it answers itself. An email from a bot's
+own address, a phone call, and a step of a connected app or tool server went past it. Now each call that passed its gate comes
+by the engine's look before it runs (second-look.ts, agent queue item 1155). It only holds steps; the person's own yes is asked
+as before. Built by Claude Duet.
+---
+ packages/adapters/src/runs/tools/run-tools.ts | 51 ++++++++++++++++++-
+ 1 file changed, 50 insertions(+), 1 deletion(-)
+
+diff --git a/packages/adapters/src/runs/tools/run-tools.ts b/packages/adapters/src/runs/tools/run-tools.ts
+index 13cbe8e2d..570918768 100644
+--- a/packages/adapters/src/runs/tools/run-tools.ts
++++ b/packages/adapters/src/runs/tools/run-tools.ts
+@@ -1,9 +1,11 @@
+ import type { AgentToolExecutionObserver } from "@rakazo/adapter-kit";
++import { STICKS_TOOL_NAMES } from "@rakazo/contracts";
+ import {
+   addSenderChecks,
+   blockAttachments,
+   blockedAttachmentCall,
+   BACKGROUND_HELPER_TRIGGER,
++  batchActions,
+   dropSpamMessages,
+   linksIn,
+   mailCallTargetsSpam,
+@@ -53,8 +55,9 @@ import { noteComputerTaskStep } from "../lifecycle/run-progress.js";
+ import { logToolRefusal } from "../turn/tool-completion-audit.js";
+ import { locationInputRefusal, refusal, refusalCode } from "../turn/tool-refusal.js";
+ import { auditToolCall } from "./run-tool-audit.js";
+-import type { ToolHandler } from "./run-tool-gate.js";
++import type { ToolCall, ToolHandler } from "./run-tool-gate.js";
+ import { gateToolCall } from "./run-tool-gate.js";
++import type { ToolRequest } from "./run-tool-request.js";
+ import { prepareToolRequest, resolveToolRequest } from "./run-tool-request.js";
+ import {
+   BUILTIN_AGENT_TOOL_NAMES,
+@@ -167,6 +170,50 @@ function toolHandler(name: string): ToolHandler {
+   );
+ }
+ 
++/** Sticks (patch 0136): one step as the engine's second look sees it. `app`: a step of a connected app or tool server. */
++export type SticksStep = {
++  stick: string;
++  thread: string;
++  tool: string;
++  args: Record<string, unknown>;
++  app?: { steps: string[]; readOnly?: boolean };
++};
++
++/**
++ * Sticks (patch 0136): asked about each call that passed its gate, before it runs. Each answers why the step is held, or
++ * nothing. The engine looks itself at the tools it answers (STICKS_TOOL_NAMES); every other call comes by here, so an
++ * email gets the same look whichever way it leaves. Empty means upstream behaviour.
++ */
++export const sticksStepLooks: Array<(step: SticksStep) => Promise<string | undefined>> = [];
++
++async function sticksHeld(
++  ctx: RunContext,
++  request: ToolRequest,
++  call: ToolCall,
++): Promise<string | undefined> {
++  if (!sticksStepLooks.length || (STICKS_TOOL_NAMES as readonly string[]).includes(call.name))
++    return undefined;
++  const step: SticksStep = {
++    stick: ctx.bot.id,
++    thread: ctx.thread.id,
++    tool: call.name,
++    args: call.args,
++  };
++  if (!BUILTIN_AGENT_TOOL_NAMES.has(call.name)) {
++    const tool = request.resolvedTool ?? ctx.tools.connector.get(call.name);
++    const inBatch = tool?.batch ? batchActions(tool.batch, call.args).actions : [];
++    step.app = {
++      steps: [call.connectorCall.route?.toolName ?? call.name, ...inBatch],
++      readOnly: tool?.readOnly,
++    };
++  }
++  for (const look of sticksStepLooks) {
++    const why = await look(step);
++    if (why) return why;
++  }
++  return undefined;
++}
++
+ /** Run one tool call of this run's model: gate it, then hand it to its tool family. */
+ export async function applyTool(
+   ctx: RunContext,
+@@ -467,6 +514,8 @@ async function dispatchTool(
+   // Editing its own profile returns only what this run wrote; a child's profile is another bot's.
+   const outside = toolResultTaintsRun(name) && !(name === "update_bot" && !argumentGiven(args.bot_id));
+   const runHandler = async () => {
++    const held = await sticksHeld(ctx, request, gate.call);
++    if (held) return gate.call.finish({ error: held });
+     let result: unknown;
+     try {
+       result = await toolHandler(gate.call.name)(ctx, gate.call);
+-- 
+2.43.0
+

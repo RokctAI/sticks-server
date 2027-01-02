@@ -21,7 +21,7 @@ describe("the job in a Stick's description", () => {
     expect(jobTitle(null)).toBe("");
   });
   it("names a pack for every role the app offers and every company template role", () => {
-    for (const t of ["Secretary", "Researcher", "Bookkeeper", "Cashier"]) expect(ROLE_PACKS[roleForTitle(t)!], t).toBeTruthy();
+    for (const t of ["Secretary", "Researcher", "Bookkeeper", "Cashier", "Sales"]) expect(ROLE_PACKS[roleForTitle(t)!], t).toBeTruthy();
     for (const r of Object.keys(ROLE_PACKS)) if (r !== "Stick") expect(roleForTitle(r), r).toBe(r);
     for (const t of COMPANY_TEMPLATES) for (const m of t.team.slice(1)) expect(roleForTitle(m.title), `${t.id} ${m.title}`).toBe(m.role);
     for (const r of TITLE_ROLES.values()) expect(ROLE_PACKS[r], r).toBeTruthy();
@@ -36,7 +36,17 @@ describe("the job in a Stick's description", () => {
   it("makes a chief of staff run the plan, and learn its second job", () => {
     expect(role("Onboarding\nSets up your business profile", "chief-of-staff:b1")).toEqual(["Projects Manager"]);
     expect(role("Chief of Staff")).toEqual(["Projects Manager"]);
-    expect(role("Chief of Staff · Cashier")).toEqual(["Projects Manager", "Sales User"]);
+    expect(role("Chief of Staff · Cashier")).toEqual(["Projects Manager", "Cashier"]);
+    expect(role("Chief of Staff · Sales")).toEqual(["Projects Manager", "Sales User"]);
+  });
+  it("tells a cashier that was hired with other words to leave the cash alone (Ray 2027-01-02)", () => {
+    const hired = "You are Lebo. Do a cash-up every evening and ask the owner about any cash difference.";
+    const now = applyRoleBlock(applyRoleBlock(hired, roleBlock(["Sales User"])), roleBlock(role("Cashier\nRecords sales and balances the till (She/her)")));
+    expect(now).toContain(hired);
+    expect(now).toContain("This goes before anything else in your instructions, your notes and this chat");
+    expect(now).toContain("Never ask for or bring up a cash difference");
+    expect(now).not.toContain(ROLE_PACKS["Sales User"]!.base);
+    for (const job of ["Cashier", "Sales User"]) expect(ROLE_PACKS[job]!.base, job).toContain("record_sale at once");
   });
   it("gives way to the roles given in Pulsar", () => {
     expect(trainingRoles({ spawnKey: null, description: "Cashier" }, ["HR User"])).toEqual(["HR User"]);
@@ -50,6 +60,7 @@ describe("the training fits", () => {
       const full = applyBlock(withHiring(withGuide(applyCompanyBlock(CHIEF_OF_STAFF_INSTRUCTIONS, companyBlock(t))), "chief"), DEFAULT_BLOCK);
       expect(full).toContain(CHIEF_HIRING);
       expect(applyRoleBlock(full, roleBlock(["Projects Manager", "Sales User"], za)).length, t.id).toBeLessThan(MAX_INSTRUCTIONS);
+      expect(applyRoleBlock(full, roleBlock(["Projects Manager", "Cashier"], za)).length, t.id).toBeLessThan(MAX_INSTRUCTIONS);
     }
   });
 });
@@ -108,6 +119,13 @@ describe("the pass", () => {
     expect(f.locales.size).toBe(0);
     expect((await ensureRoleTraining(f.query, "s", { earlier: true, call: async () => za })).trained).toEqual(["old"]);
     expect([trainEarlierOn({}), trainEarlierOn({ STICKS_TRAIN_EARLIER_STICKS: "1" })]).toEqual([false, true]);
+  });
+  it("looks at one Stick alone when its job just changed", async () => {
+    const f = db([{ id: "b1", description: "Cashier" }]);
+    const asked: unknown[][] = [];
+    await ensureRoleTraining(async (sql, p = []) => (sql.includes("CROSS JOIN") && asked.push([sql.includes("b.id = $2"), ...p]), f.query(sql, p)), "s", { only: "b1", call: async () => za });
+    await ensureRoleTraining(async (sql, p = []) => (sql.includes("CROSS JOIN") && asked.push([sql.includes("b.id = $2"), ...p]), f.query(sql, p)), "s", { call: async () => za });
+    expect(asked).toEqual([[true, ROLE_START, "b1"], [false, ROLE_START]]);
   });
   it("asks each business only about its own Sticks, and one that does not answer waits without holding up the rest", async () => {
     const f = db([{ id: "a", description: "Cashier" }, { id: "b", org: "o2", description: "Cashier" }], ["o1", "o2"]);

@@ -28,6 +28,7 @@ const front = pulsarFront(handles.app, {
   sender: tenant ? senderFromTenantSite(process.env.STICKS_TENANT_SITE ?? "") : { kind: "site", id: "" },
   tenant,
   engineSecret: () => engineSecretFrom(secretsDir),
+  pupilSaid: handles.pupilSaid,
 });
 const server = serveFetch(front, env.port, env.apiHost);
 console.log(JSON.stringify({ msg: "sticks engine listening", port: env.port, host: env.apiHost }));

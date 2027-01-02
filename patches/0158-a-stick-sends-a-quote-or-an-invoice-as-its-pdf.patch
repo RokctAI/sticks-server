@@ -1,0 +1,268 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Fri, 1 Jan 2027 18:30:00 +0000
+Subject: [PATCH] Sticks: a Stick sends a quote or an invoice as its PDF
+
+A new Sticks built-in tool, send_paper (send-paper.ts). Ray 2027-01-01: "it
+just tap send and system attach and send", "I rather not have quote or invoice
+typed unless chasing balance". The Stick names the quote or invoice; Pulsar
+makes the PDF and mails it. It asks a person on a card each time, in every
+approval mode, and the card names the paper so that the app asks for its print
+template. The engine looks at a step before anybody is asked about it
+(sticksBeforeAsk) and turns a message back that writes one out. Built by Claude
+Duet.
+---
+ .../src/approvals/approval-ask.test.ts        |  5 +++++
+ .../adapters/src/approvals/approval-ask.ts    | 13 +++++++++++
+ .../src/runs/tools/run-tool-gate.test.ts      | 22 +++++++++++++++++++
+ .../adapters/src/runs/tools/run-tool-gate.ts  | 18 +++++++++++++++
+ .../tools/builtin-sticks.tool-definition.ts   | 15 ++++++++++++-
+ .../adapters/src/tools/builtin-tool-bridge.ts |  2 ++
+ packages/contracts/src/bots/builtin-tools.ts  |  2 ++
+ packages/core/src/runs/action-approval.ts     |  4 ++++
+ .../core/src/runs/send-paper-approval.test.ts | 22 +++++++++++++++++++
+ 9 files changed, 102 insertions(+), 1 deletion(-)
+ create mode 100644 packages/core/src/runs/send-paper-approval.test.ts
+
+diff --git a/packages/adapters/src/approvals/approval-ask.test.ts b/packages/adapters/src/approvals/approval-ask.test.ts
+index 7565e78..d9c0892 100644
+--- a/packages/adapters/src/approvals/approval-ask.test.ts
++++ b/packages/adapters/src/approvals/approval-ask.test.ts
+@@ -855,6 +855,11 @@ describe("Sticks print template on ERP sends", () => {
+     const block = buildApprovalAskBlock("e1", "pulsar_submit", { area: "erp", doctype: "Sales Invoice", name: "ACC-SINV-1" }, []);
+     expect(block).toMatchObject({ kind: "ask", print: { doc_type: "Sales Invoice", name: "ACC-SINV-1" } });
+   });
++  it("names the quote or invoice that send_paper sends (patch 0158)", () => {
++    const print = (args: Record<string, unknown>) => buildApprovalAskBlock("e1", "send_paper", args, []);
++    expect(print({ paper: "quote", number: "SAL-QTN-1" })).toMatchObject({ print: { doc_type: "Quotation", name: "SAL-QTN-1" } });
++    expect(print({ paper: "invoice", number: "SINV-1" })).toMatchObject({ print: { doc_type: "Sales Invoice", name: "SINV-1" } });
++  });
+   it("leaves other documents and tools alone", () => {
+     expect(buildApprovalAskBlock("e1", "pulsar_submit", { area: "hr", doctype: "Leave Application", name: "L1" }, [])).not.toHaveProperty("print");
+     expect(buildApprovalAskBlock("e1", "pulsar_update", { area: "erp", doctype: "Sales Invoice", name: "x", fields: {} }, [])).not.toHaveProperty("print");
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index 8ffbeae..2946644 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -98,6 +98,11 @@ const PRINTED_DOCTYPES = new Set(["Sales Invoice", "POS Invoice", "Quotation", "
+  * send of that type, asks which one (Ray 2026-12-08). Other tools get none.
+  */
+ export function sticksPrintDoc(toolName: string, args: Record<string, unknown>): { doc_type: string; name?: string } | undefined {
++  // Sticks (patch 0158): send_paper names the paper in plain words.
++  if (toolName === "send_paper") {
++    const number = String(args.number ?? "").slice(0, 140);
++    return number ? { doc_type: args.paper === "quote" ? "Quotation" : "Sales Invoice", name: number } : undefined;
++  }
+   if (toolName !== "pulsar_submit") return undefined;
+   const docType = String(args.doctype ?? "");
+   if (!PRINTED_DOCTYPES.has(docType)) return undefined;
+@@ -136,6 +141,14 @@ export const sticksAskWords: {
+   >;
+ } = {};
+ 
++/**
++ * Sticks (patch 0158): the engine looks at a step before anybody is asked about it (its send-paper.ts). What it answers is
++ * told to the Stick in place of the step; undefined lets the step go on.
++ */
++export const sticksBeforeAsk: {
++  refuse?: (asked: Pick<SticksAsked, "tool" | "args" | "stick" | "thread" | "run" | "someoneElse">) => Promise<string | undefined>;
++} = {};
++
+ /**
+  * Sticks (patch 0094): apps draw a card's question and not the lines under it, so everything a yes is for stands in the
+  * question itself. A card with a drawing of its own (a drafted message, a tender's final Submit) stays as it is. `yes`
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.test.ts b/packages/adapters/src/runs/tools/run-tool-gate.test.ts
+index b6218bd..3295169 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.test.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.test.ts
+@@ -2,6 +2,7 @@ import type * as Core from "@rakazo/core";
+ import { locationSecrets } from "@rakazo/core";
+ import type * as Db from "@rakazo/db";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
++import { sticksBeforeAsk } from "../../approvals/approval-ask.js";
+ import { approvalPausedToolResult } from "../../approvals/approval-effect.js";
+ import { gateToolCall } from "./run-tool-gate.js";
+ import type { ToolRequest } from "./run-tool-request.js";
+@@ -106,6 +107,27 @@ it("refuses a one-time coordinate before the approval effect can be recorded", a
+   });
+ });
+ 
++it("Sticks (patch 0158): what the engine turns back never becomes a question, and other steps go on", async () => {
++  const seen: unknown[] = [];
++  try {
++    sticksBeforeAsk.refuse = async (asked) => {
++      seen.push(asked);
++      return "It goes out as its PDF.";
++    };
++    expect(await gate({})).toEqual({ result: { error: "It goes out as its PDF." } });
++    expect(seen).toEqual([expect.objectContaining({ tool: "browser_act", stick: "bot-1", thread: "thread-1", run: "run-1" })]);
++    sticksBeforeAsk.refuse = async () => undefined;
++    expect(await gate({})).toBe("asks the user");
++    // An engine that can't look holds nothing up: the person is asked as before.
++    sticksBeforeAsk.refuse = async () => {
++      throw new Error("down");
++    };
++    expect(await gate({})).toBe("asks the user");
++  } finally {
++    sticksBeforeAsk.refuse = undefined;
++  }
++});
++
+ describe("gateToolCall: a login that asks first", () => {
+   beforeEach(() => {
+     plans.length = 0;
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index de82ae7..666bf0d 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -39,6 +39,7 @@ import {
+   approvalActionName,
+   buildApprovalAskBlock,
+   MAX_FETCH_URL_LENGTH,
++  sticksBeforeAsk,
+   sticksPlainAsk,
+ } from "../../approvals/approval-ask.js";
+ import {
+@@ -533,6 +534,23 @@ export async function gateToolCall(
+       return { result: refusal(rejected.reason, rejected.message) };
+     }
+   }
++  // Sticks (patch 0158): a message that writes out a quote or an invoice is turned back before its card.
++  if (sticksBeforeAsk.refuse && nextApprovedTool !== name && !approvedEffectKey) {
++    const refused = await sticksBeforeAsk
++      .refuse({
++        tool: name,
++        args,
++        stick: ctx.bot.id,
++        thread: ctx.thread.id,
++        run: runId,
++        someoneElse: ctx.source.messagingChannelRun,
++      })
++      .catch(() => undefined);
++    if (refused) {
++      await auditToolCall(ctx, name, "denied", { reason: "sticks_before_ask" });
++      return { result: refusal("sticks_before_ask", refused) };
++    }
++  }
+   // A pay click counts against the user's spending limit, unless it pays with a wallet purchase,
+   // which was counted when it was requested. One the limit refuses is refused before the card; the
+   // handler counts it for good just before the press.
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 4e9384f..939a5ef 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -183,6 +183,19 @@ export const sticksTools: ConnectorTool[] = [
+       ["projects"],
+     ),
+   },
++  {
++    name: "send_paper",
++    description:
++      "Send a quote or an invoice of this business to its customer as the PDF, when a person here asks. Only name it: the system makes the PDF from the books and mails it. They see on a card whom it goes to and for how much and say yes each time, so call this straight away; a draft becomes final by it. No record yet: make it first. Always send one this way. Never write a quote or an invoice out in an email, a WhatsApp or another message, and never make or attach a file of it yourself. The one exception is chasing money: then write what is still owed, on which invoice and since when. When it can't be sent, tell the person why; don't write it out instead.",
++    inputSchema: obj(
++      {
++        paper: { type: "string", enum: ["quote", "invoice"] },
++        number: str("Its number, as the record has it (SAL-QTN-2026-00012)"),
++        email: str("Only when the person gave another address than the customer's own"),
++      },
++      ["paper", "number"],
++    ),
++  },
+   {
+     name: "set_vat_number",
+     description:
+@@ -474,7 +487,7 @@ export const sticksTools: ConnectorTool[] = [
+     name: "email_send",
+     description:
+       "Send an email from the person's mailbox. Skill 'draft a reply in my style': first read a few of the person's own emails in the Sent folder (email_folders, email_search, email_read) and write the reply in the same tone, length and sign-off; show the draft, then send (asks for approval).",
+-    inputSchema: obj({ to: str(), subject: str(), body: str(), cc: str(), in_reply_to: str("message_id of the email being answered"), attachments: { type: "array", items: str(), description: "Files on your computer to attach (a quote, an invoice, a tender bid pack): their paths, at most 10 files and 20 MB in all" } }, ["to", "subject", "body"]),
++    inputSchema: obj({ to: str(), subject: str(), body: str(), cc: str(), in_reply_to: str("message_id of the email being answered"), attachments: { type: "array", items: str(), description: "Files on your computer to attach (a report, a tender bid pack; a quote or an invoice goes with send_paper): their paths, at most 10 files and 20 MB in all" } }, ["to", "subject", "body"]),
+   },
+   {
+     name: "tenders_prefs",
+diff --git a/packages/adapters/src/tools/builtin-tool-bridge.ts b/packages/adapters/src/tools/builtin-tool-bridge.ts
+index 574c32a..eaa86dd 100644
+--- a/packages/adapters/src/tools/builtin-tool-bridge.ts
++++ b/packages/adapters/src/tools/builtin-tool-bridge.ts
+@@ -81,6 +81,8 @@ export const CORE_BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
+   "ask_chief",
+   "answer_senior_chief",
+   "answer_chief",
++  // Sticks (patch 0158): it also says that a quote or an invoice is never written out in a message, so it is always listed.
++  "send_paper",
+ ]);
+ 
+ const FLEET_NAMES: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index 3f166e7..cfc8213 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -74,6 +74,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "answer_chief",
+   "archive_project",
+   "delete_project",
++  "send_paper",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+@@ -279,6 +280,7 @@ export const STICKS_TOOL_NAMES = [
+   "answer_chief",
+   "archive_project",
+   "delete_project",
++  "send_paper",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 6112905..210c12d 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -153,6 +153,8 @@ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set([
+   "linkedin_post",
+   // Sticks (patch 0157): a project goes for good, with its tasks and files: a yes to each delete, never a rule.
+   "delete_project",
++  // Sticks (patch 0158): a quote or an invoice goes to a customer, and a draft becomes final by it: a yes each time.
++  "send_paper",
+ ]);
+ // Sticks (patch 0093): switch_on_automation raises no card. The app doesn't draw the words under a card's question, and a
+ // phone's widget shows only its first lines, so the owner says yes in the app's own page, beside the whole words. The
+@@ -432,6 +434,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   // Sticks (patch 0157): say which of the named projects were put away or deleted, by their titles.
+   "archive_project",
+   "delete_project",
++  // Sticks (patch 0158): says where the PDF went, or why not.
++  "send_paper",
+   // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
+   "bbbee_affidavit",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+diff --git a/packages/core/src/runs/send-paper-approval.test.ts b/packages/core/src/runs/send-paper-approval.test.ts
+new file mode 100644
+index 0000000..81b9658
+--- /dev/null
++++ b/packages/core/src/runs/send-paper-approval.test.ts
+@@ -0,0 +1,22 @@
++// Sticks (patch 0158): a quote or an invoice goes to a customer only after a person's yes on a card, each time.
++import { describe, expect, it } from "vitest";
++import { planActionGate, toolAllowsStandingApproval, toolAsksInEveryMode, toolRequiresApproval } from "./action-approval.js";
++
++describe("sending a quote or an invoice", () => {
++  it("asks in every mode, also after an Always allow, and never offers one", () => {
++    for (const mode of ["ask", "auto", "never"] as const) {
++      expect(
++        planActionGate({
++          resolved: { decision: "allow", source: "always_allow", matchingRules: [] } as never,
++          mode,
++          everyMode: toolAsksInEveryMode("send_paper"),
++          consequential: true,
++          checkerConfigured: true,
++        }),
++        mode,
++      ).toBe("ask");
++    }
++    expect(toolAllowsStandingApproval("send_paper")).toBe(false);
++    expect(toolRequiresApproval("send_paper", false)).toBe(true);
++  });
++});
+-- 
+2.43.0
+
