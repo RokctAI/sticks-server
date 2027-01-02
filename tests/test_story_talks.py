@@ -122,7 +122,7 @@ class Counted:
     """The free model, with what it read and wrote."""
 
     def __init__(self):
-        self.models, self.log = groq.pick_models(), []
+        self.models, self.log = [*groq.pick_models(), "qwen/qwen3.8-27b"], []  # the last has a day's limit of its own
 
     def __call__(self, messages, tools=None, part=""):
         while self.models:
