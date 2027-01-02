@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 05:30:00 +0000
+Subject: [PATCH] Sticks: a Stick writes down money for a sale that was owed
+
+record_sale (patch 0162) gets what "payment", and received on a sale that
+was paid in part (record-sale.ts, agent queue item 1283). "Sam paid me for
+Friday's water" could only be written down by a person, on the invoice's
+page. Pulsar says which sale it is for, and the person's yes stays a card
+of its own each time. Built by Claude Duet.
+---
+ .../src/tools/builtin-sticks.tool-definition.ts        | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 05e37b1..d601cb1 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -225,10 +225,10 @@ export const sticksTools: ConnectorTool[] = [
+   {
+     name: "record_sale",
+     description:
+-      "Write down a sale that was made, with its money, when a person here says what they sold (\"I sold 3 bottles\"). Call it straight away: they see it on a card and say yes, so don't ask first. It goes in the business's books as a sale that was paid; a Sales Order is only for what still has to be delivered. It was cash and today unless they said otherwise: paid is bank for a card or an EFT, and later only when they said that the customer still owes it, which needs the customer's name. Nobody named: leave the customer out. No price said: leave it out, the product's own price counts; never guess one or work one out. Use the product's name as the business has it: when yours isn't one, the answer says which there are, and you take the right one yourself. To change one (\"it was 4\"): what is correct, with its number and the whole sale as it should be. When it never happened or the money went back: take_back, with its number. Nothing is deleted.",
++      "Write down a sale that was made, with its money, when a person here says what they sold (\"I sold 3 bottles\"), or money for one that was still owed (\"Sam paid me for Friday's water\"). Call it straight away: they see it on a card and say yes, so don't ask first. It goes in the business's books as a sale that was paid; a Sales Order is only for what still has to be delivered. It was cash and today unless they said otherwise: paid is bank for a card or an EFT, and later only when they said that the customer still owes it, which needs the customer's name. When they paid a part at once, received is that part and the customer owes the rest. Nobody named: leave the customer out. No price said: leave it out, the product's own price counts; never guess one or work one out. Use the product's name as the business has it: when yours isn't one, the answer says which there are, and you take the right one yourself. To change one (\"it was 4\"): what is correct, with its number and the whole sale as it should be. When it never happened or the money went back: take_back, with its number. For money that was owed: what is payment, with the customer, or the sale's number when you know it, and the amount only when they said one; when the answer says they owe on several, take the one that fits the person's words, or everything when it was for all of it. A payment that was wrong: take_back, with payment as its number. Nothing is deleted.",
+     inputSchema: obj(
+       {
+-        what: { type: "string", enum: ["add", "correct", "take_back"] },
++        what: { type: "string", enum: ["add", "payment", "correct", "take_back"] },
+         items: {
+           type: "array",
+           minItems: 1,
+@@ -245,10 +245,14 @@ export const sticksTools: ConnectorTool[] = [
+           ),
+         },
+         paid: { type: "string", enum: ["cash", "bank", "later"] },
++        received: { type: "number", description: "What was paid at once, when a named customer still owes the rest" },
++        amount: { type: "number", description: "For payment: what the person said they got" },
++        everything: { type: "boolean", description: "For payment: true when it is for all that the customer owes, the oldest first" },
+         customer: str("Only when the person named one"),
+         new_customer: { type: "boolean", description: "True when it is none of the customers that the answer said come close" },
+         day: str("Only when it wasn't today, like 2027-01-02"),
+-        sale: str("For correct and take_back: the sale's number"),
++        sale: str("For correct, take_back and payment: the sale's number"),
++        payment: str("For take_back: a payment's number, to take that alone back"),
+       },
+       ["what"],
+     ),
+-- 
+2.43.0
+

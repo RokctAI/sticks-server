@@ -5,17 +5,21 @@ import { askWords, type Look } from "./ask-words.js";
 import { NEW_WORK_TOOLS } from "./mailbox-check.js";
 import type { GatewayCall } from "./plugin-tools.js";
 import { problemOf } from "./pulsar-answer.js";
-import { lookAtSale, PRODUCTS_IN_A_SALE, RECORD_SALE_CMD, RECORD_SALE_PATH, recordSale, type RecordSaleDeps, saleAsked, saleGuard } from "./record-sale.js";
+import { lookAtSale, type Money, PRODUCTS_IN_A_SALE, RECORD_SALE_CMD, RECORD_SALE_PATH, recordSale, type RecordSaleDeps, saleAsked, saleGuard } from "./record-sale.js";
 import { hiddenStickTools, stickToolRequest } from "./stick-tools.js";
 
 const RAY = "ray@hub.test";
 const WATER = "Spring water 1.5 L";
 const TOLD = { what: "add", items: [{ product: WATER, qty: 3 }] };
 const SALE = {
-  sale: "ACC-SINV-2027-00001", customer: "", day: "2027-01-02", paid: "cash", total: 30, vat: 0, stock: [], new_customer: false, stock_left_alone: false,
+  sale: "ACC-SINV-2027-00001", customer: "", day: "2027-01-02", paid: "cash", total: 30, owed: 0, vat: 0, stock: [], new_customer: false, stock_left_alone: false,
   lines: [{ title: WATER, qty: 3, unit: "Nos", amount: 30 }],
 };
 const four = { ...SALE, sale: "ACC-SINV-2027-00000", total: 40, lines: [{ ...SALE.lines[0], qty: 4, amount: 40 }] };
+const PAID: Money = {
+  customer: "Sam", day: "2027-01-02", paid: "cash", amount: 70, payments: ["ACC-PAY-2027-00003"], left: 20,
+  for: [{ sale: "ACC-SINV-2026-00091", day: "2026-12-30", what: "9 x Spring water 1.5 L", amount: 70, left: 20 }],
+};
 const books = (more: Record<string, unknown>) => ({ business: "Helios Foundry", currency: "ZAR", today: "2027-01-02", ...more });
 
 const asked: Array<{ stick: string; who: string | undefined; cmd: string; payload: Record<string, unknown> }> = [];
@@ -47,6 +51,28 @@ describe("a Stick writes down a sale that it is told (agent queue item 1281)", (
     expect(asked.at(-1)!.payload).toMatchObject({ what: "correct", sale: { sale: four.sale, items: TOLD.items } });
     expect(await recordSale(deps(books({ was: four })), "tanya", RAY, { what: "take_back", sale: four.sale, items: [] })).toMatchObject({ status: 200, body: { taken_back: { sale: four.sale, total: 40 } } });
     expect(asked.at(-1)!.payload).toMatchObject({ what: "take_back", sale: { sale: four.sale } });
+  });
+
+  it("writes down money for what was owed, and takes that alone back", async () => {
+    const r = await recordSale(deps(books({ payment: PAID })), "tanya", RAY, { what: "payment", customer: "Sam", amount: 70 });
+    expect(r).toMatchObject({ status: 200, body: { payment: { customer: "Sam", amount: 70, currency: "ZAR", paid: "cash", payments: PAID.payments, still_owed_by_them: 20, for: [{ sale: "ACC-SINV-2026-00091", amount: 70, still_owed: 20 }] } } });
+    expect(r.body.note).toContain("under 140 characters");
+    expect(asked.at(-1)!.payload).toMatchObject({ what: "payment", sale: { customer: "Sam", amount: 70, paid: "cash" } });
+    expect(await recordSale(deps(books({ payment_was: { ...PAID, left: 90 } })), "tanya", RAY, { what: "take_back", payment: "ACC-PAY-2027-00003" })).toMatchObject({ status: 200, body: { payment_taken_back: { amount: 70, still_owed_by_them: 90 } } });
+    expect(asked.at(-1)!.payload).toMatchObject({ what: "take_back", sale: { payment: "ACC-PAY-2027-00003" } });
+    // an answer about something else, or a half one, is no answer
+    for (const said of [{ sold: SALE }, { payment: { ...PAID, for: [] } }, { payment: { ...PAID, amount: "much" } }]) expect((await recordSale(deps(books(said)), "tanya", RAY, { what: "payment", customer: "Sam" })).status).toBe(503);
+    expect((await recordSale(deps(books({ sold: { ...SALE, total: 120, owed: 70 } })), "tanya", RAY, { ...TOLD, received: 50, customer: "Sam" })).body).toMatchObject({ total: 120, still_owed: 70, paid: "cash" });
+    expect(asked.at(-1)!.payload).toMatchObject({ sale: { received: 50, customer: "Sam" } });
+  });
+
+  it("reads what the call says of a payment", () => {
+    expect(saleAsked({ what: "payment", customer: "Sam", amount: "70", paid: "bank", day: "2027-01-01", items: [{}] })).toEqual({ what: "payment", sale: { customer: "Sam", amount: 70, paid: "bank", day: "2027-01-01" } });
+    expect(saleAsked({ what: "payment", sale: "INV-1", everything: "true" })).toEqual({ what: "payment", sale: { sale: "INV-1", everything: true, paid: "cash" } });
+    expect(saleAsked({ what: "take_back", payment: "PAY-1", sale: "INV-1" })).toEqual({ what: "take_back", sale: { payment: "PAY-1" } });
+    for (const amount of ["1,200", -3, 0, 1.005]) expect(saleAsked({ what: "payment", customer: "Sam", amount })).toContain("plain number");
+    expect(saleAsked({ what: "payment", customer: "Sam", paid: "later" })).toContain("how it was paid");
+    expect(saleAsked({ ...TOLD, received: "half" })).toContain("plain number");
   });
 
   it("asks again under the same name when no answer came, so that it is written once", async () => {
@@ -133,6 +159,26 @@ describe("a Stick writes down a sale that it is told (agent queue item 1281)", (
       );
       expect((await card({ what: "take_back", sale: four.sale }, books({ was: four }))).text).toBe(
         "Take back the sale of 4 x Spring water 1.5 L, R40.00 cash?\n\nThe money comes off what you received. It stays in your books as cancelled.\nIn the books of Helios Foundry.",
+      );
+    });
+
+    it("says who paid, for what, and what they owe after it", async () => {
+      const c = await card({ what: "payment", customer: "Sam", amount: 70 }, books({ payment: PAID }));
+      expect(c.text).toBe("Write down that Sam paid R70.00 cash?\n\nFor 9 x Spring water 1.5 L, sold on 30 December 2026.\nSam still owes R20.00 after this.\nIn the books of Helios Foundry.");
+      expect(c).toMatchObject({ yes: true, about: "Write down that Sam paid R70.00 cash" });
+      const all = { ...PAID, paid: "bank", day: "2027-01-01", amount: 270, left: 0, for: [{ sale: "", day: "", what: "", amount: 200, left: 0 }, { ...PAID.for[0]!, left: 0 }] };
+      expect((await card({ what: "payment", customer: "Sam", everything: true }, books({ payment: all }))).text).toBe(
+        "Write down that Sam paid R270.00 by card or EFT?\n\n- R200.00 for what they owed before Sticks\n- R70.00 for 9 x Spring water 1.5 L, sold on 30 December 2026\nPaid on 1 January 2027.\nSam owes nothing after this.\nIn the books of Helios Foundry.",
+      );
+      expect((await card({ what: "take_back", payment: PAID.payments[0] }, books({ payment_was: PAID }))).text).toBe(
+        "Take back the payment of R70.00 cash from Sam?\n\nFor 9 x Spring water 1.5 L, sold on 30 December 2026.\nIt is owed again. The payment stays in your books as cancelled.\nIn the books of Helios Foundry.",
+      );
+    });
+
+    it("says what is paid now and what is still owed", async () => {
+      const part = { ...SALE, customer: "Sam", total: 120, owed: 70, lines: [{ ...SALE.lines[0], qty: 12, amount: 120 }] };
+      expect((await card({ ...TOLD, received: 50, customer: "Sam" }, books({ sold: part }))).text).toBe(
+        "Write down 12 x Spring water 1.5 L to Sam, R120.00 with R50.00 of it paid cash?\n\nSam still owes R70.00.\nIn the books of Helios Foundry.",
       );
     });
 
