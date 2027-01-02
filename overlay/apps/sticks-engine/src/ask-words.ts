@@ -93,7 +93,7 @@ function value(v: unknown): string {
   if (Array.isArray(v)) return v.every((x) => !x || typeof x !== "object") ? v.map(value).join(", ") : `\n${v.map((x) => `- ${isMap(x) ? row(x) : value(x)}`).join("\n")}`;
   return row(v as Args);
 }
-const row = (r: Args) =>
+const row = (r: Args): string =>
   Object.entries(r)
     .filter(([k]) => k !== "doctype")
     .map(([k, v]) => `${label(k)} ${Array.isArray(v) ? v.map((x) => (isMap(x) ? row(x) : value(x))).join("; ") : value(v)}`)
