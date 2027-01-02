@@ -66,12 +66,13 @@ export function supportPrompt(d: { role: string; lines: HelpLine[]; line: string
     ...(ours ? ["", `What the skill ${ours.name} says, for you to check the answer against:`, clip(ours.text!, MOST_SKILL)] : []),
     "",
     "Answer with one JSON object and nothing else:",
-    `{"kind": one of ${Object.keys(HELP_KINDS).map((k) => `"${k}"`).join(", ")},`,
+    '{"kind": the one word below that fits best,',
     '"meant": what the person meant, one short sentence that starts with "They wanted",',
     '"wrong": what the assistant got wrong, one short sentence,',
     '"now": what the assistant must do now, one to three short sentences. No links, and no figure or name that isn\'t in the chat,',
     '"always": only when the person plainly wants this to hold from now on, one short rule in plain words; else ""}',
-    'kind "broken" is for a tool or the app itself that failed. Plain English, no praise.',
+    "Plain English, no praise. The words for kind:",
+    ...Object.entries(HELP_KINDS).map(([k, name]) => `- "${k}": ${name.charAt(0).toLowerCase()}${name.slice(1)}`),
   ].join("\n");
 }
 
