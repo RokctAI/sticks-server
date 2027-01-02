@@ -2,7 +2,8 @@
 // digital marketing for our businesses"). Pulsar (core pulsar/business_jobs.py) holds the room, the brief and the work.
 // This is the Sticks' part:
 //
-//   1. POST /internal/rooms/job {site, job, try, user, task}. The owner sent this business a brief, or asked for a change to
+//   0. Each job has credits, and stops at them to ask its owner (room-job-credits.ts).
+//   1. POST /internal/rooms/job {site, job, try, user, task, title, credits}. The owner sent this business a brief, or asked for a change to
 //      the work it handed in. The chief of staff that belongs to that person gets one run with that task, once for each job
 //      and try: {status: "woken" | "later" | "nobody"}.
 //   2. The chiefs of staff use business_job (patch 0098): to write a brief that the owner reads and sends, to hand work in,
@@ -12,18 +13,21 @@
 import type { SqlQuery } from "./plugin-draft-store.js";
 import type { GatewayCall } from "./plugin-tools.js";
 import { presetMember } from "./preset-team-list.js";
+import { jobCredits, type RoomJobCredits } from "./room-job-credits.js";
 import { ensureCalls, kindOf, lead, NAME, once, teamOf, type HandInReply, type QuestionAnswer, type RoomDeps } from "./rooms.js";
 import { cleanOutgoing } from "./swear-filter.js";
 import { isSenior } from "./weekly-briefing.js";
 
 export const BUSINESS_JOBS_PLUGIN = "business-jobs";
 export const ROOM_JOB_PATH = "/internal/rooms/job";
+/** The same for a job that came without the owner's press: Pulsar sends it only here, so only an engine that keeps it to its credits gets it. */
+export const LIMITED_JOB_PATH = "/internal/rooms/limited-job";
 export const BUSINESS_JOB_PATH = "/internal/rooms/business-job";
 
 /** The brief, the last work and the change asked for, in full (pulsar.business_jobs' own limits). */
 const MAX_TASK = 20_000;
 
-export type RoomJob = { job: string; try: number; user: string; task: string };
+export type RoomJob = { job: string; try: number; user: string; task: string; title: string; credits: number };
 
 /** Pulsar's job, checked; undefined when it is not one. Pure; tested. */
 export function readJob(body: Record<string, unknown>): RoomJob | undefined {
@@ -33,7 +37,8 @@ export function readJob(body: Record<string, unknown>): RoomJob | undefined {
   if (typeof user !== "string" || !user.trim()) return undefined;
   if (typeof attempt !== "number" || !Number.isInteger(attempt) || attempt < 1 || attempt > 100) return undefined;
   if (typeof task !== "string" || !task.trim() || task.length > MAX_TASK) return undefined;
-  return { job, user: user.trim().toLowerCase(), try: attempt, task: task.trim() };
+  const title = typeof body.title === "string" ? body.title.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+  return { job, user: user.trim().toLowerCase(), try: attempt, task: task.trim(), title, credits: jobCredits(body.credits) };
 }
 
 /** The chief of staff's whole task. Pure; tested. */
@@ -47,12 +52,13 @@ export function jobPrompt(j: RoomJob): string {
       "along when they are on your own computer: name their paths in files, five at most.",
     `Then call business_job once with do "hand_in", job "${j.job}", the whole work as text and its files, because the other business sees only ` +
       "what you pass there. The owner reads it there and says yes or asks for a change; a change comes to you as a new task.",
+    `The whole job may use about ${j.credits} AI credits, your team's work included. Keep to what the brief asks for.`,
     "End with one short line to the owner that the work went back, without repeating it.",
   ].join("\n\n");
 }
 
 /** Starts the chief of staff of that person in this business, once for each job and try. */
-export async function askChief(deps: RoomDeps, org: string, j: RoomJob): Promise<QuestionAnswer> {
+export async function askChief(deps: RoomDeps, org: string, j: RoomJob, limits?: Pick<RoomJobCredits, "begin">): Promise<QuestionAnswer> {
   const { query } = deps;
   await ensureCalls(query);
   const call = `job ${j.job} ${j.try}`;
@@ -60,7 +66,7 @@ export async function askChief(deps: RoomDeps, org: string, j: RoomJob): Promise
   for (const stick of await teamOf(query, org)) {
     if (kindOf(stick) !== "chief" || isSenior(stick) || (await deps.personName(stick.id, stick.userId))?.trim().toLowerCase() !== j.user) continue;
     if (deps.held(org) || !(await deps.hasAccount(stick.id)) || !(await deps.duty(stick.id)).on_duty) return { status: "later" };
-    await once(query, org, call, stick.id, () => deps.startStick(lead(stick), jobPrompt(j), true));
+    await once(query, org, call, stick.id, () => limits ? limits.begin(org, lead(stick), j.job, j.title, j.credits, jobPrompt(j)) : deps.startStick(lead(stick), jobPrompt(j), true));
     return { status: "woken" };
   }
   return { status: "nobody" };
@@ -132,6 +138,8 @@ export type BusinessJobDeps = {
   /** A planned Stick that briefs the owner's other businesses (preset-team-list.ts briefs). */
   mayBrief: (stick: string) => Promise<boolean>;
   gateway: (stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>;
+  /** The work of a job went back. */
+  handedIn?: (stick: string, job: string) => Promise<void>;
 };
 
 /** Puts the files the chief named ready in Pulsar: their names there, or why not. */
@@ -214,6 +222,7 @@ export async function businessJob(deps: BusinessJobDeps, stick: string, requeste
     return { status: 200, body: { written: true, note: "The owner reads it in the app, under Other businesses, and sends it from there. Tell them in one line that it waits. Nothing went over yet." } };
   }
   if (what === "hand_in" && str(said.job)) {
+    await deps.handedIn?.(stick, job).catch(() => undefined);
     return { status: 200, body: { handed_in: true, note: "The owner now reads it on the other business's side. You do nothing more for it until a change comes." } };
   }
   // Only the businesses with an open room: it read as all that the owner has (Ray 2026-12-31).
