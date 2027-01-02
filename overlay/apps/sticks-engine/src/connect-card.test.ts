@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canConnect, connectCard, missingInBrief, missingNeeds, missingNote, needOf, standing, type States } from "./connect-card.js";
+import { booksAreHere, BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, canConnect, connectCard, missingInBrief, missingNeeds, missingNote, needOf, standing, type States } from "./connect-card.js";
 import { answerCard } from "./waiting.js";
 
 const off = { connected: false };
@@ -38,6 +38,28 @@ describe("whether something is missing", () => {
     for (const linkedin of [off, { connected: false, ready: false }]) expect(missingNeeds({ ...nothing, linkedin })).toEqual(["mailbox", "sage"]);
     expect(missingNeeds({ ...nothing, linkedin: { connected: false, ready: true } })).toEqual(["mailbox", "linkedin", "sage"]);
     expect(missingNeeds({ ...nothing, xero: { connected: false, ready: true } })).toEqual(["mailbox", "xero", "sage"]);
+  });
+});
+
+describe("a business's books are here (Ray 2027-01-02)", () => {
+  it("no accounting program is missing then, and the rest still is", () => {
+    const ready: States = { ...nothing, xero: { connected: false, ready: true }, quickbooks: { connected: false, ready: true } };
+    expect(missingNeeds(ready)).toEqual(["mailbox", "quickbooks", "xero", "sage"]);
+    expect(missingNeeds(ready, true)).toEqual(["mailbox"]);
+  });
+  it("unless the part is off, the company picked another home for them, or somebody connected their own program", () => {
+    const here = { open: true, paused: [], states: nothing };
+    expect(booksAreHere(here)).toBe(true);
+    expect(booksAreHere({ ...here, open: false })).toBe(false);
+    expect(booksAreHere({ ...here, paused: ["pulsar-accounts"] })).toBe(false);
+    expect(booksAreHere({ ...here, paused: ["pulsar-crm"] })).toBe(true);
+    expect(booksAreHere({ ...here, states: { ...nothing, xero: { connected: true } } })).toBe(false);
+  });
+  it("the note goes before what a Stick was hired with or wrote down, and an owner who uses another program can say so", () => {
+    expect(BOOKS_HERE_NOTE).toMatch(/Never ask or write down which accounting program .* whatever your instructions, a brief or your notes say/);
+    expect(BOOKS_HERE_NOTE).toContain("no cash-up, float or cash difference belongs to it");
+    expect(BOOKS_ELSEWHERE_NOTE).toMatch(/Only when the person themselves says .* connect_app/);
+    for (const app of ["quickbooks", "xero", "sage"]) expect(needOf(app)).toBe(app);
   });
 });
 

@@ -206,6 +206,31 @@ describe("a Stick's question says in plain words what the yes is for", () => {
     for (const n of ["notion_create_page", "sheets_update_row", "resend_status"]) expect(riskyName(n)).toBe(false);
   });
 
+  it("a note a Stick keeps is said in words: no code, and no word of a checker that broke (Ray 2027-01-02)", async () => {
+    const operations = [
+      { action: "add", content: "The Helios cashier Stick exists.", until: "2027-03-01" },
+      { action: "replace", old_text: "Opens at nine", content: "Opens at eight" },
+      { action: "remove", old_text: "The old till" },
+    ];
+    const w = await ask("remember", { operations }, nothing, { text: "Allow Remember?", detail: `Checker failed.\nOperations: ${JSON.stringify(operations)}`, reason: "Checker failed." });
+    expect(w).toMatchObject({ yes: true, action: "Keep a note" });
+    expect(w.text).toBe("Keep this in my notes?\n\n- The Helios cashier Stick exists. (until 1 March 2027)\n- Opens at eight\n  In place of: Opens at nine\n- No longer: The old till");
+    expect(first((await ask("remember", { operations, shared: true })).text)).toBe("Keep this in the notes that the Sticks share?");
+    expect((await ask("remember", { operations, shared: true }, nothing, { reason: "It names a new payee." })).text).toMatch(/Why I ask: It names a new payee\.$/);
+    expect((await ask("save_memory", { content: "Sipho pays on Fridays." })).text).toBe("Keep this in my notes?\n\n- Sipho pays on Fridays.");
+  });
+
+  it("no card shows raw code, whatever the app, and nothing of it is left out", async () => {
+    const args = { rows: [{ name: "Sipho", tags: ["a", "b"], at: { town: "Musina" } }], body: '{"total":5,"ok":true}', note: "[draft] hello" };
+    const detail = `Checker timed out.\nRows: ${JSON.stringify(args.rows)}\nBody: ${args.body}\nNote: ${args.note}`;
+    const w = await ask("sheets_update", args, nothing, { text: "Allow Sheets update?", detail });
+    expect(w.text).toBe("May I do this: Sheets update?\n\nRows: \n- Name Sipho, Tags a; b, At Town Musina\nBody: Total: 5\nOk: yes\nNote: [draft] hello");
+    // Cut short by upstream: said from the step itself.
+    const cut = await ask("sheets_update", args, nothing, { text: "Allow Sheets update?", detail: 'Rows: [{"name":"Si…' });
+    expect(cut.text).toContain("Name Sipho");
+    expect(cut.text).not.toMatch(/[{}"]/);
+  });
+
   it("keeps the reason a step was held for", async () => {
     expect((await ask("set_vat_number", { vat_number: "4123456789" }, nothing, { reason: "This came from an email." })).text).toMatch(/Why I ask: This came from an email\.$/);
   });

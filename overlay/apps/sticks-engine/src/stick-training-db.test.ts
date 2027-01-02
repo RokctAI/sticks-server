@@ -190,10 +190,10 @@ describe("role training on a real database (queue item 328)", () => {
   });
 
   it("a Stick hired in the app is trained for the role picked, and never by another country's law", async () => {
-    expect(await training("appCashier")).toContain(ROLE_PACKS["Sales User"]!.base);
+    expect(await training("appCashier")).toContain(ROLE_PACKS.Cashier!.base);
     expect(await training("appStock")).toContain(ROLE_PACKS["Stock Manager"]!.base);
     expect(await training("appCashier")).toMatch(/Your company is in Kenya/);
-    expect(await training("appCashier")).not.toContain(ROLE_PACKS["Sales User"]!.countries.ZA);
+    expect(await training("appCashier")).not.toContain(ROLE_PACKS.Cashier!.countries.ZA);
   });
 
   it("the role a business gives a Stick in Pulsar wins over its title", async () => {
