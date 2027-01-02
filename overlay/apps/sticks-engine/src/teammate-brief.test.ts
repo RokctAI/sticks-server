@@ -7,12 +7,12 @@ describe("what a new text changes", () => {
   const SHORT = "<!-- sticks:short-replies -->\nBe brief.\n<!-- /sticks:short-replies -->";
 
   it("is told line by line, without the platform's own lines", () => {
-    expect(briefChange(`A.\nB.\n${SHORT}`, `A.\n  C.\n${SHORT}`)).toEqual({ added: ["C."], gone: ["B."], platform: [] });
-    expect(briefChange(`A.\n${SHORT}`, "A.")).toEqual({ added: [], gone: [], platform: ["short replies"] });
+    expect(briefChange(`A.\nB.\n${SHORT}`, `A.\n  C.\n${SHORT}`)).toEqual({ added: ["C."], gone: ["B."] });
+    expect(briefChange(`A.\n${SHORT}`, "A.")).toEqual({ added: [], gone: [] });
   });
 
   it("is never told as nothing", () => {
-    expect(briefLines("A.\nB.", "B.\nA.")).toEqual(["Only the order or the spacing of the words changes."]);
+    expect(briefLines("A.\nB.", "B.\nA.")).toEqual(["The words stay the same."]);
     expect(briefLines("", "* A.\n- B.")).toEqual(["New:", "- A.", "- B.", "\nEverything else stays as it is."]);
     expect(briefLines(undefined, "A.")).toEqual(["The new words, in full:", "- A."]);
   });

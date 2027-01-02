@@ -13,8 +13,9 @@ import { askAnswerHooks, pressOnlyCards } from "../../../packages/db/src/threads
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { waitingRows } from "./home.js";
-import { REPLACED, tidyCards } from "./open-cards.js";
+import { DONE_MEANWHILE, REPLACED, tidyCards, YES_TAKEN } from "./open-cards.js";
 import { openPulsarSession } from "./pulsar-session.js";
+import { ROLE_START, roleBlock } from "./role-training.js";
 import { readsOwnTeam } from "./teammate-brief.js";
 import { engineUserId, registerTenant, type Tenant } from "./tenants.js";
 
@@ -89,7 +90,7 @@ describe("one yes for a change in what a Stick does", { timeout: 300_000 }, () =
     }, WAIT);
     return (await runsOf(to)).at(-1)!;
   };
-  const rewrite = async (words: string) => `Rewrite the instructions of bot ${stick.Tammy!.id} at version ${instructionsVersionOf(await tammyNow())} to ${words}`;
+  const rewrite = async (words: string, job = "") => `Rewrite the instructions of bot ${stick.Tammy!.id} at version ${instructionsVersionOf(await tammyNow())}${job && ` for the job ${job}`} to ${words}`;
 
   beforeAll(async () => {
     pg = await startPostgres();
@@ -170,7 +171,7 @@ describe("one yes for a change in what a Stick does", { timeout: 300_000 }, () =
     const run = await handOver(await rewrite("Write down every sale, in rand"));
     sticksBeforeAsk.waits = waits;
     expect(await waiting()).toHaveLength(2);
-    const deps = { prisma: handles.prisma, realtime: new InMemoryRealtimeFanout(), asSystem: sys };
+    const deps = { prisma: handles.prisma, realtime: new InMemoryRealtimeFanout(), asSystem: sys, answer: async () => false };
     expect(await tidyCards(deps)).toBe(1);
     expect(await tidyCards(deps)).toBe(0);
     expect((await waiting()).map((w) => w.run)).toEqual([run.id]);
@@ -187,6 +188,99 @@ describe("one yes for a change in what a Stick does", { timeout: 300_000 }, () =
     await post("/rpc/threads/answer", { botId: stick.Bongani!.id, runId: card!.run, messageId: card!.waiting.message, answer: "allow" });
     await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("Write down every sale, in rand"), WAIT);
     await vi.waitFor(async () => expect(await question()).toEqual([]), WAIT);
+  });
+
+  it("another job is on the same card, and after the yes its title and its training are the new ones, and it is said", async () => {
+    const cashier = roleBlock(["Cashier"]);
+    await prisma.bot.update({ where: { id: stick.Tammy!.id }, data: { description: "Cashier (She/her)", instructions: `Write down every sale, in rand\n\n${cashier}` } });
+    const heard = (await runsOf("Thandi")).length;
+    const run = await handOver(await rewrite("Write down what the owner sold", "Sales recorder"));
+    expect(run.status).toBe("waiting_input");
+    const [card, ...more] = await waiting();
+    expect(more).toEqual([]);
+    expect(String(card!.block.text)).toContain("Change what Tammy does?\n\nJob: Cashier becomes Sales recorder.\n\nNew:\n- Write down what the owner sold");
+    expect(String(card!.block.text)).not.toContain("platform");
+    expect(await tammyNow()).toMatchObject({ description: "Cashier (She/her)" });
+    await post("/rpc/threads/answer", { botId: stick.Bongani!.id, runId: card!.run, messageId: card!.waiting.message, answer: "allow" });
+    await vi.waitFor(async () => expect(await tammyNow()).toMatchObject({ description: "Sales recorder (She/her)" }), WAIT);
+    await vi.waitFor(async () => {
+      const { instructions } = await tammyNow();
+      expect(instructions).toContain("Write down what the owner sold");
+      expect(instructions).toContain("Your role: Sales recorder.");
+      expect(instructions).not.toContain("Your role: Cashier.");
+      expect(instructions.split(ROLE_START)).toHaveLength(2);
+    }, WAIT);
+    const done = await vi.waitFor(async () => {
+      const effect = await prisma.externalEffect.findFirstOrThrow({ where: { runId: card!.run, kind: "set_child_instructions" } });
+      expect(effect.status).toBe("completed");
+      return effect;
+    }, WAIT);
+    expect(JSON.stringify(done.result)).toContain("Tammy's job is Sales recorder now");
+    // HR's answer goes back to the chief, who is in the owner's chat.
+    await vi.waitFor(async () => expect((await runsOf("Thandi")).length).toBeGreaterThan(heard + 1), WAIT);
+  });
+
+  /** The owner writes to the chief in its own chat, and the chief has done what it can. */
+  const tell = async (text: string) => {
+    const before = (await runsOf("Thandi", "user")).length;
+    await post("/rpc/threads/send", { botId: stick.Thandi!.id, text });
+    await vi.waitFor(async () => {
+      const runs = await runsOf("Thandi", "user");
+      expect(runs.length).toBe(before + 1);
+      expect(["completed", "waiting_input"], `${runs.at(-1)!.status} ${runs.at(-1)!.error ?? ""}`).toContain(runs.at(-1)!.status);
+    }, WAIT);
+    return (await runsOf("Thandi", "user")).at(-1)!;
+  };
+  const allow = (who: string, card: { run: string; waiting: { message: string } }) =>
+    post("/rpc/threads/answer", { botId: stick[who]!.id, runId: card.run, messageId: card.waiting.message, answer: "allow" });
+
+  it("the chief's card and HR's for the same Stick are one: HR hears that the owner's own waits, and after the yes nothing is left", async () => {
+    const run = await tell(await rewrite("Write down what the owner sold, in rand", ""));
+    expect(run.status).toBe("waiting_input");
+    const other = await handOver(await rewrite("Write down what the owner sold, in rand and cents"));
+    expect(other.status).toBe("completed");
+    const cards = await waiting();
+    expect(cards.map((c) => c.run)).toEqual([run.id]);
+    await allow("Thandi", cards[0]!);
+    await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("Write down what the owner sold, in rand"), WAIT);
+    await vi.waitFor(async () => expect(await question()).toEqual([]), WAIT);
+  });
+
+  it("a card that was up before the other one had its yes is closed by it", async () => {
+    const waits = sticksBeforeAsk.waits;
+    delete sticksBeforeAsk.waits;
+    const run = await tell(await rewrite("Write down every sale of the day"));
+    await handOver(await rewrite("Write down every sale of the day, please"));
+    sticksBeforeAsk.waits = waits;
+    const cards = await waiting();
+    expect(cards).toHaveLength(2);
+    await allow("Thandi", cards.find((c) => c.run === run.id)!);
+    await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("Write down every sale of the day"), WAIT);
+    await vi.waitFor(async () => expect(await question()).toEqual([]), WAIT);
+    const closed = await prisma.message.findUniqueOrThrow({ where: { id: cards.find((c) => c.run !== run.id)!.waiting.message } });
+    expect(JSON.stringify(closed.blocks)).toContain(DONE_MEANWHILE);
+  });
+
+  it("a yes typed under the card is the yes: the change is made, and no second card comes", async () => {
+    const words = await rewrite("Write down every sale, and say thank you");
+    const run = await tell(words);
+    expect(run.status).toBe("waiting_input");
+    // What the Stick does with that yes: it starts afresh in the same chat and wants to make the same change again.
+    const { spaceId, botId, threadId, userId } = await prisma.run.findUniqueOrThrow({ where: { id: run.id } });
+    const yes = await prisma.message.create({ data: { threadId, role: "user", blocks: [{ kind: "text", text: "Yes" }], authorUserId: userId, seq: 1_000_000 } as never });
+    const task = await prisma.task.create({ data: { spaceId, botId, threadId, userId, prompt: "Yes", status: "completed" } as never });
+    const next = await prisma.run.create({ data: { spaceId, botId, threadId, userId, taskId: task.id, status: "completed", trigger: "user", sourceMessageId: yes.id } as never });
+    const request = { botId: stick.Tammy!.id, instructions: "Write down every sale and say thanks", expectedVersion: "x" };
+    expect(await sticksBeforeAsk.waits!({ stick: stick.Thandi!.id, thread: threadId, run: next.id, kind: "set_child_instructions", request, ownerStarted: true })).toEqual({ told: YES_TAKEN });
+    await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("Write down every sale, and say thank you"), WAIT);
+    await vi.waitFor(async () => expect(await question()).toEqual([]), WAIT);
+  });
+
+  it("no change of job makes an HR Stick", async () => {
+    const run = await handOver(await rewrite("Hire people", "HR"));
+    expect(run.status).toBe("completed");
+    expect(await question()).toEqual([]);
+    expect((await tammyNow()).description).toBe("Sales recorder (She/her)");
   });
 
   it("a Stick that isn't HR or the chief still asks before it reads another one", async () => {
