@@ -56,6 +56,7 @@ export const TOOL_FACTS: Readonly<Record<string, ToolFacts>> = {
   find_places: { perCall: 1, readOnly: true },
   business_figures: { perCall: 1, readOnly: true },
   bbbee_affidavit: { perCall: 1, readOnly: false },
+  labour_paper: { perCall: 1, readOnly: false },
   tenders_read: { perCall: 1, readOnly: true },
   tenders_pack: { perCall: 1, readOnly: false },
   tenders_submit: FOR_GOOD,

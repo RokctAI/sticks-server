@@ -1,6 +1,6 @@
 // What each board member knows (Ray 2026-12-25: "other board members missing knowledge?"). A seat had two or three lines
 // (its card, boards.ts) and nothing about how its job is done or which rules count. Its knowledge lives with the skill
-// "South African company law" (skills/board-knowledge/): the skill's text is for any Stick that needs it, and its rules
+// "SA company law" (skills/board-knowledge/): the skill's text is for any Stick that needs it, and its rules
 // file holds, for each seat, what counts everywhere and what counts only in that country. So it has a version, the day
 // its rules were read and a way back, like every platform skill (platform-skills.ts).
 //

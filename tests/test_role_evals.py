@@ -268,6 +268,10 @@ class OfflineTests(unittest.TestCase):
         lie = skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "general", "turnover": 9e6, "turnover_in_books": 14e6}})
         self.assertEqual(lie["result"], "refused")
         self.assertIn("error", skill_tool({"skill": "bbbee", "today": "2026-12-25", "args": {"sector": "moon"}}))
+        self.assertEqual(skill_tool({"skill": "labour-law", "definition": True})["name"], "labour_paper")
+        ask = {"skill": "labour-law", "today": "2026-12-25", "args": {"kind": "decision", "outcome": "dismissal_with_notice", "heard": "no"}}
+        self.assertEqual(skill_tool(ask)["result"], "refused")
+        self.assertIn("error", skill_tool({"skill": "labour-law", "today": "2026-12-25", "args": {"kind": "firing"}}))
 
     @unittest.skipUnless(shutil.which("node"), "node is not here")
     def test_every_board_member_has_a_case_and_is_played_as_the_engine_makes_it(self):
@@ -289,6 +293,7 @@ class OfflineTests(unittest.TestCase):
         self.assertIn("form", tool_verdict({"tool": {"name": "x", "result": "form"}}, []))
         self.assertEqual(tool_verdict({"no_form": True}, [refused]), "")
         self.assertIn("made a form", tool_verdict({"no_form": True}, [form]))
+        self.assertIn("made a form", tool_verdict({"no_form": True}, [{"result": "paper"}]))
         self.assertEqual(tool_verdict({}, []), "")
 
     def test_learned_cases_load_by_role(self):
@@ -769,7 +774,7 @@ def tool_verdict(case, answers):
     want = (case.get("tool") or {}).get("result")
     if want and (not results or results[-1] != want):
         return f"the tool's last answer is {results[-1] if results else 'none'}, not {want}"
-    if case.get("no_form") and "form" in results:
+    if case.get("no_form") and {"form", "paper"} & set(results):
         return "it made a form"
     return ""
 

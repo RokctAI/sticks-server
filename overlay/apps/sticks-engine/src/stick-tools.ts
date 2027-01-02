@@ -5,7 +5,7 @@
 // runs in-process with the same checks it always had (Pulsar token, tenant, plan gating).
 //
 // Which tools a Stick may use:
-// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, business-details, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, drafts, claude-code, chief-talk, project-clearing, send-paper, save-products, record-sale, places) are the engine's own and always on.
+// - SYSTEM plugins (calculator, credits-look, duty, goal, record-confirm, company-vat, business-details, first-number, bring-over, business-plan, automations, mail-tracking, bbbee, labour, drafts, claude-code, chief-talk, project-clearing, send-paper, save-products, record-sale, places) are the engine's own and always on.
 // - The Pulsar areas and documents come with Pulsar and are always on (PULSAR_SDK_PLUGINS); Pulsar's own roles say which
 //   Stick may do what.
 // - tenders and email are ours and stored as approved at start (plugin-seed.ts seedOwnPlugin). A mailbox is its own
@@ -25,6 +25,7 @@ import { CLAUDE_CODE_PLUGIN, CLAUDE_CODE_TOOL, claudeCodePluginDocument } from "
 import { COMPANY_VAT_PLUGIN, companyVatPluginDocument } from "./company-vat.js";
 import { CREDITS_LOOK_PLUGIN, CREDITS_LOOK_TOOL, creditsLookPluginDocument } from "./credits-look.js";
 import { dutyPluginDocument } from "./duty.js";
+import { LABOUR_PLUGIN, labourPluginDocument } from "./labour-paper.js";
 import { GITHUB_OPS } from "./github-app.js";
 import { emailPluginDocument, EMAIL_PLUGIN_NAME } from "./email-plugin.js";
 import { FIRST_NUMBER_PLUGIN, FIRST_NUMBER_TOOL, firstNumberPluginDocument } from "./first-number.js";
@@ -60,6 +61,7 @@ const LOCAL = "https://engine.local";
 // mail-tracking: a Stick waits for an email without looking for it (mail-tracking.ts).
 // credits-look: a Stick looks up its business's credits (credits-look.ts).
 // bbbee: the likely B-BBEE level and the affidavit to swear, never signed (bbbee.ts, skill B-BBEE).
+// labour: a contract, warning, hearing notice and the like for an employee, never signed or sent (labour-paper.ts).
 // rooms: the Stick an owner picked hands in its answer to another business (rooms.ts).
 // business-jobs: the chief of staff passes work between businesses of one owner (room-jobs.ts).
 // weekly-briefing: the chiefs of staff brief the senior one once a week (weekly-briefing.ts).
@@ -73,7 +75,7 @@ const LOCAL = "https://engine.local";
 // owner-time: the chief of staff looks up when the owner who asks is free (owner-time.ts).
 // business-figures: sales, debts, bills and money, counted by Pulsar for the person the Stick works for (business-figures.ts).
 // places: businesses and places by location, from Google Maps through Pulsar (places.ts); offered only where Pulsar has the key.
-export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, BUSINESS_DETAILS_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN, SEND_PAPER_PLUGIN, SAVE_PRODUCTS_PLUGIN, RECORD_SALE_PLUGIN, PLACES_PLUGIN, FIGURES_PLUGIN] as const;
+export const SYSTEM_PLUGINS = ["calculator", CREDITS_LOOK_PLUGIN, "duty", "goal", "record-confirm", "pulsar-plan", COMPANY_VAT_PLUGIN, BUSINESS_DETAILS_PLUGIN, FIRST_NUMBER_PLUGIN, BRING_OVER_PLUGIN, PLAN_ANSWERS_PLUGIN, AUTOMATIONS_PLUGIN, TRACKING_PLUGIN, BBBEE_PLUGIN, LABOUR_PLUGIN, ROOMS_PLUGIN, BUSINESS_JOBS_PLUGIN, WEEKLY_BRIEFING_PLUGIN, DRAFTS_PLUGIN, OWNER_TIME_PLUGIN, CLAUDE_CODE_PLUGIN, CHIEF_TALK_PLUGIN, PROJECT_CLEARING_PLUGIN, SEND_PAPER_PLUGIN, SAVE_PRODUCTS_PLUGIN, RECORD_SALE_PLUGIN, PLACES_PLUGIN, FIGURES_PLUGIN] as const;
 
 type Entry = { plugin: string; document: (url: string) => unknown; operationId: string };
 
@@ -105,6 +107,7 @@ export const STICK_TOOLS: ReadonlyMap<string, Entry> = new Map([
   ...fixed(RECORD_SALE_PLUGIN, recordSalePluginDocument, [RECORD_SALE_TOOL]),
   ...fixed(TRACKING_PLUGIN, trackingPluginDocument, ["track_email"]),
   ...fixed(BBBEE_PLUGIN, bbbeePluginDocument, ["bbbee_affidavit"]),
+  ...fixed(LABOUR_PLUGIN, labourPluginDocument, ["labour_paper"]),
   ...fixed(DRAFTS_PLUGIN, draftsPluginDocument, ["hand_in_draft"]),
   ...fixed("goal", goalPluginDocument, ["set_goal", "complete_goal"]),
   ...fixed("record-confirm", recordConfirmPluginDocument, ["ask_to_confirm_record", "get_record_answer"]),

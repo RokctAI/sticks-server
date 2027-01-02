@@ -98,6 +98,13 @@ class SkillsTest(unittest.TestCase):
         got = skills_due.due(datetime.date(2027, 3, 25), self.root)
         self.assertEqual([(s["key"], s["checked"]) for s in got], [("bbbee", "2026-12-25")])
 
+    def test_labour_law_is_checked_after_the_march_wage_and_every_two_months(self):
+        """The minimum wage changes every 1 March, so its rules may never go unread through one."""
+        for start, due in [(datetime.date(2027, 2, 22), False), (datetime.date(2027, 2, 23), True)]:
+            self.assertEqual("labour-law" in [s["key"] for s in skills_due.due(start, self.root)], due)
+        got = next(s for s in skills_due.due(datetime.date(2027, 3, 1), self.root) if s["key"] == "labour-law")
+        self.assertIn("1 March", " ".join(got["watch"]))
+
     def test_one_queue_item_until_it_is_checked_again(self):
         for other in [p for p in self.root.iterdir() if p.is_dir() and p.name != "bbbee"]:
             shutil.rmtree(other)
