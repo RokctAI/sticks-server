@@ -9,12 +9,13 @@
 // What a visitor typed is always sent as their own turn, never in the instructions, and marks in it that look like ours are
 // taken out. The answer is one JSON object; anything else counts as an answer without a wish for a person.
 import type { AutoTier } from "./model-chooser.js";
+import { firstTime, introduced, nothingToSay, phoneInstructions } from "./phone-answer.js";
 
 export const CHAT_TOKENS = 350;
 const MAX_FACTS = 24_000, MAX_LINES = 12, MAX_LINE = 700, MAX_RULES = 12;
 
 export type ChatLine = { who: "visitor" | "helper" | "person"; text: string };
-export type ChatAsk = { name: string; business: string; facts: string; rules: string[]; pupils: boolean; lines: ChatLine[] };
+export type ChatAsk = { name: string; business: string; facts: string; rules: string[]; pupils: boolean; lines: ChatLine[]; /** Where they write: the website's own chat, or WhatsApp on the owner's phone (phone-answer.ts). */ place?: "whatsapp" };
 export type ChatAnswer = { answer: string; person: "no" | "offer" | "now" };
 export type Turn = { role: "user" | "assistant"; content: string };
 export type Spent = { input: number; output: number };
@@ -29,9 +30,9 @@ export class WebsiteChatError extends Error {
   }
 }
 
-const plain = (v: unknown, most: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, most) : "");
+export const plain = (v: unknown, most: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, most) : "");
 /** Tags such as </website> or <system> in what somebody typed can't close or open one of ours. */
-const untagged = (v: string) => v.replace(/<\/?\s*(website|rules|system|visitor)\b[^>]*>?/gi, "").slice(0, MAX_LINE);
+export const untagged = (v: string) => v.replace(/<\/?\s*(website|rules|system|visitor)\b[^>]*>?/gi, "").slice(0, MAX_LINE);
 
 /** Pulsar's body, checked. The last line has to be a visitor's question: without one nothing is asked of a model. */
 export function readAsk(body: unknown): Omit<ChatAsk, "name"> {
@@ -49,6 +50,7 @@ export function readAsk(body: unknown): Omit<ChatAsk, "name"> {
     rules: (Array.isArray(b.rules) ? b.rules : []).map((r) => plain(r, 300)).filter(Boolean).slice(0, MAX_RULES),
     pupils: b.pupils === true,
     lines,
+    ...(b.place === "whatsapp" ? { place: "whatsapp" as const } : {}),
   };
 }
 
@@ -170,22 +172,34 @@ export function tierFor(tiers: readonly AutoTier[]): AutoTier | undefined {
 export type WebsiteChatDeps = {
   /** The name of this Stick, when it works in that site's business; undefined: it was let go, or it is another business's. */
   stick: (site: string, stick: string) => Promise<string | undefined>;
+  /** Whether the business works now, by its own hours; undefined: it has none. */
+  open?: (site: string, now: Date) => Promise<boolean | undefined>;
   /** Who answers; undefined: no model is set up that may. */
   model: () => { ask: (system: string, messages: Turn[]) => Promise<{ said: string; spent: Spent }>; price: Price } | undefined;
   log?: (msg: string, fields: Record<string, unknown>) => void;
 };
 
-/** What Pulsar gets back. "nobody": no Stick may answer, or no model is set up; the visitor is offered a person. */
-export async function answerVisitor(d: WebsiteChatDeps, body: unknown): Promise<{ status: "answered" | "nobody"; answer?: string; person?: ChatAnswer["person"]; used_micros: number }> {
+/**
+ * What Pulsar gets back. "nobody": no Stick may answer, or no model is set up; the visitor is offered a person. "quiet": nothing is to
+ * be said, because the owner has it answer only in, or only outside, the business's hours (`hours`), or because they said goodbye.
+ */
+export async function answerVisitor(d: WebsiteChatDeps, body: unknown): Promise<{ status: "answered" | "nobody" | "quiet"; answer?: string; person?: ChatAnswer["person"]; used_micros: number }> {
   const b = (body ?? {}) as Record<string, unknown>;
   const asked = readAsk(body);
   if (typeof b.site !== "string" || typeof b.stick !== "string" || !b.stick) throw new WebsiteChatError("site and stick are required");
   const name = await d.stick(b.site.trim().toLowerCase(), b.stick);
   const model = d.model();
   if (!name || !model) return { status: "nobody", used_micros: 0 };
+  if (b.hours === "open" || b.hours === "closed") {
+    const open = await d.open?.(b.site.trim().toLowerCase(), new Date());
+    if (open !== undefined && open !== (b.hours === "open")) return { status: "quiet", used_micros: 0 };
+  }
   try {
-    const { said, spent } = await model.ask(instructions({ ...asked, name: plain(name, 60) }), turns(asked.lines));
-    const got = readAnswer(said), used_micros = micros(spent, model.price);
+    const who = { ...asked, name: plain(name, 60) }, phone = asked.place === "whatsapp", first = phone && firstTime(asked.lines);
+    const { said, spent } = await model.ask(phone ? phoneInstructions(who, first) : instructions(who), turns(asked.lines));
+    const used_micros = micros(spent, model.price);
+    if (phone && nothingToSay(said)) return { status: "quiet", used_micros };
+    const read = readAnswer(said), got = read && first ? introduced(who, read) : read;
     return got ? { status: "answered", ...got, used_micros } : { status: "nobody", used_micros };
   } catch (error) {
     d.log?.("a website visitor got no answer", { site: b.site, error: String(error) });
