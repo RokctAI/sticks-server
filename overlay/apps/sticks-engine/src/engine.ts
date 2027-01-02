@@ -129,6 +129,7 @@ import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.
 import { figuresOf } from "./figure-sources.js";
 import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
 import { FIND_PLACES_TOOL, findPlaces, PLACES_PATH, PlacesReady } from "./places.js";
+import { BUSINESS_DETAILS_PATH, BusinessDetails, saveBusinessDetails } from "./business-details.js";
 import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
@@ -3652,6 +3653,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
       };
       appGateway = stickGateway;
+      let businessDetailsAsker: (stick: string, runId: string) => Promise<string | undefined> = async () => undefined;
+      const businessDetails = new BusinessDetails({
+        stick: async (id) => ((await sql(`SELECT id, "spawnKey" FROM bots WHERE id = $1`, [id])) as Array<{ id: string; spawnKey: string | null }>)[0],
+        asker: (stick, runId) => businessDetailsAsker(stick, runId),
+        gateway: stickGateway,
+        hours: async (stick) => {
+          const org = await orgOfStick(sql, stick);
+          const held = org ? await new DutyStore(sql).companyHours(org) : null;
+          return held?.source === "owner" ? held.hours : undefined;
+        },
+      });
       const bringOverAsk = askLook((s) => isChiefOfStaff(sql, s), stickGateway); // bring-over.ts
       // Regular work offered when an app is connected (routine-offers.ts, queue item 298). Which apps are connected is
       // read every few minutes with the lead's account for each owner; an app the plan leaves out, or one paused
@@ -3830,6 +3842,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const who = await ownAsk(r.botId, r.runId, false);
           return who ? firstNumberNote(await numbersLeft(r.botId, who.name)) : undefined;
         });
+        // What the business is: its own website, app, phone, address and hours (business-details.ts, patch 0173).
+        sticksRunNotes.push(businessDetails.note);
+        businessDetailsAsker = async (stick, runId) => {
+          const who = await ownAsk(stick, runId, false);
+          return who && !who.routine ? who.name : undefined;
+        };
         // Whether the business ran on another system before, until somebody answered (bring-over.ts, patch 0145). Not in a routine.
         sticksRunNotes.push(async (r) => {
           const who = await ownAsk(r.botId, r.runId, false);
@@ -4283,6 +4301,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const r = await setVatNumber({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
+      // What people typed in a chat of a Stick lately, newest first.
+      const typed = async (threadId: string, botId: string) =>
+        (await runAsSystem("sticks typed here", () =>
+          handles.prisma.message.findMany({ where: { threadId, thread: { botId }, role: "user", authorUserId: { not: null } }, orderBy: { seq: "desc" }, take: 30, select: { blocks: true } }),
+        )).map((m) => blocksText(m.blocks));
       // The number a business's first quote or invoice gets (first-number.ts, patch 0129), as the person typed it here.
       handles.app.post(FIRST_NUMBER_PATH, async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -4291,11 +4314,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const site = await pulsarSiteForStick(sql, stick);
         if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
         const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-        const typed = async (threadId: string, botId: string) =>
-          (await runAsSystem("sticks first number", () =>
-            handles.prisma.message.findMany({ where: { threadId, thread: { botId }, role: "user", authorUserId: { not: null } }, orderBy: { seq: "desc" }, take: 30, select: { blocks: true } }),
-          )).map((m) => blocksText(m.blocks));
         const r = await setFirstNumber({ typed, gateway: stickGateway }, stick, c.req.header("x-sticks-thread") ?? "", c.req.header("x-sticks-requested-by"), body);
+        return c.json(r.body, r.status);
+      });
+      // The business's own website, app and phone number (business-details.ts, patch 0173), as the person typed them here.
+      handles.app.post(BUSINESS_DETAILS_PATH, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const r = await saveBusinessDetails({ typed, gateway: stickGateway, changed: businessDetails.changed }, stick, c.req.header("x-sticks-thread") ?? "", c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
       // The lists of another system that the business brings along (bring-over.ts, patch 0145).
