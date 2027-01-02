@@ -19,6 +19,8 @@ type Grant = {
   org: string;
   userId: string;
   device: string;
+  /** The sign-in it was let in from (held-sign-ins.ts). */
+  login: string;
   seenAt: number;
   queue: Action[];
   waiters: Array<(a: Action | undefined) => void>;
@@ -73,11 +75,12 @@ export class OwnerComputer {
     return g;
   }
 
-  allow(stickId: string, org: string, userId: string, device: string): void {
+  allow(stickId: string, org: string, userId: string, device: string, login = ""): void {
     if (!device) throw new OwnerComputerError(400, "device is required");
     const old = this.grants.get(stickId);
-    if (old && old.device !== device) this.end(stickId);
-    this.grants.set(stickId, old && old.device === device ? { ...old, seenAt: this.clock() } : { stickId, org, userId, device, seenAt: this.clock(), queue: [], waiters: [] });
+    const same = old && old.device === device && old.login === login && old.userId === userId;
+    if (old && !same) this.end(stickId);
+    this.grants.set(stickId, same ? { ...old, seenAt: this.clock() } : { stickId, org, userId, device, login, seenAt: this.clock(), queue: [], waiters: [] });
   }
 
   /** Stop: ends the grant and fails what was waiting. */
@@ -99,9 +102,9 @@ export class OwnerComputer {
     for (const g of [...this.grants.values()]) if (g.userId === userId) this.end(g.stickId);
   }
 
-  status(stickId: string): { in_use: boolean; device?: string; user_id?: string } {
+  status(stickId: string): { in_use: boolean; device?: string; user_id?: string; login?: string } {
     const g = this.live(stickId);
-    return g ? { in_use: true, device: g.device, user_id: g.userId } : { in_use: false };
+    return g ? { in_use: true, device: g.device, user_id: g.userId, login: g.login } : { in_use: false };
   }
 
   /** The app asks for the next action (long poll). Refreshes the heartbeat. Undefined after `waitMs`. */
@@ -173,7 +176,7 @@ export function ownerComputerPluginDocument(engineUrl: string): unknown {
         post: {
           operationId: "use_owner_computer",
           summary:
-            "Work on the owner's own computer, only when they have switched on Use this computer in the desktop app. Start with a screenshot. Never type passwords or pay; ask the owner instead.",
+            "Work on the owner's own computer, only when they have switched on Use this computer in the desktop app. Start with a screenshot. Never type passwords or pay, and never write, download or run a program or a script there; ask the owner instead.",
           requestBody: {
             required: true,
             content: {

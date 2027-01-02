@@ -64,6 +64,8 @@ export type OpenCardDeps = {
   asSystem: <T>(fn: () => Promise<T>) => Promise<T>;
   /** Upstream's own answer to a card, as the person. */
   answer: (input: { spaceId: string; threadId: string; runId: string; messageId: string; answeredByUserId: string; answer: string }) => Promise<boolean>;
+  /** From when on a yes that this person typed counts; "never" while only a press on their phone does (held-sign-ins.ts). */
+  typedCounts?: (userId: string) => Promise<Date | "never" | undefined>;
   log?: (line: string) => void;
 };
 
@@ -155,6 +157,8 @@ async function changeWaits(d: OpenCardDeps, asked: Asked, run: RunRow): Promise<
   } else {
     const said = await lastSaid(d.prisma, asked.run, run);
     if (said && plainYes(storedMessageBlocks(said as never).map((b) => (b.kind === "text" ? b.text : "?")).join(" "))) {
+      const counts = await d.typedCounts?.(run.userId);
+      if (counts === "never" || (counts && said.createdAt < counts)) return { told: OTHER_WAITS };
       const mine = open.filter((c) => c.thread === run.threadId && c.stick === asked.stick && c.at < said.createdAt).at(-1);
       if (!mine) return { told: OTHER_WAITS };
       const given = await d.answer({ spaceId: mine.space, threadId: mine.thread, runId: mine.run, messageId: mine.message, answeredByUserId: run.userId, answer: "allow" });

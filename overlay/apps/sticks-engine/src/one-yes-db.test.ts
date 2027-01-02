@@ -13,7 +13,7 @@ import { askAnswerHooks, pressOnlyCards } from "../../../packages/db/src/threads
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { waitingRows } from "./home.js";
-import { DONE_MEANWHILE, REPLACED, tidyCards, YES_TAKEN } from "./open-cards.js";
+import { DONE_MEANWHILE, OTHER_WAITS, REPLACED, tidyCards, YES_TAKEN } from "./open-cards.js";
 import { openPulsarSession } from "./pulsar-session.js";
 import { ROLE_START, roleBlock } from "./role-training.js";
 import { readsOwnTeam } from "./teammate-brief.js";
@@ -276,7 +276,15 @@ describe("one yes for a change in what a Stick does", { timeout: 300_000 }, () =
     const task = await prisma.task.create({ data: { spaceId, botId, threadId, userId, prompt: "Yes", status: "completed" } as never });
     const next = await prisma.run.create({ data: { spaceId, botId, threadId, userId, taskId: task.id, status: "completed", trigger, sourceMessageId: yes.id } as never });
     const request = { botId: stick.Tammy!.id, instructions: "Write down every sale and be kind", expectedVersion: "x" };
-    expect(await sticksBeforeAsk.waits!({ stick: stick.Thandi!.id, thread: threadId, run: next.id, kind: "set_child_instructions", request, ownerStarted: true })).toEqual({ told: YES_TAKEN });
+    const asked = { stick: stick.Thandi!.id, thread: threadId, run: next.id, kind: "set_child_instructions", request, ownerStarted: true };
+    // A Stick uses the owner's computer, so answers count on the phone (held-sign-ins.ts): it takes a press there.
+    await handles.sql(`INSERT INTO sticks_computer_use (login, bot_id, org, space_id, user_id, stick) VALUES ('in_pc', $1, $2, $3, $4, 'Thandi')`, [stick.Lindiwe!.id, tenant.orgId, spaceId, userId]);
+    expect(await sticksBeforeAsk.waits!(asked)).toEqual({ told: OTHER_WAITS });
+    await handles.sql(`DELETE FROM sticks_computer_use`);
+    await handles.sql(`INSERT INTO sticks_typed_since (user_id, since) VALUES ($1, now() + interval '1 hour')`, [userId]); // typed before it counted again
+    expect(await sticksBeforeAsk.waits!(asked)).toEqual({ told: OTHER_WAITS });
+    await handles.sql(`DELETE FROM sticks_typed_since`);
+    expect(await sticksBeforeAsk.waits!(asked)).toEqual({ told: YES_TAKEN });
     await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain(`say thank you, ${trigger}`), WAIT);
     await vi.waitFor(async () => expect(await question()).toEqual([]), WAIT);
   });

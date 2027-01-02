@@ -108,7 +108,7 @@ export async function openPulsarSession(
   /** The tenant that signed the token (tenants.ts). Without it: the first organization, plain ids (one tenant), and it is
    *  the platform's own when the token names the hub. */
   tenant?: { orgId: string; spaceId: string; userId: string; userPrefix?: string; platform?: boolean },
-): Promise<{ bearer: string; expiresAt: Date; userId: string }> {
+): Promise<{ bearer: string; expiresAt: Date; userId: string; sessionId: string }> {
   const userId = tenant?.userId ?? token.user;
   const identity = tenant
     ? userIdentity(token.user, tenant.userPrefix ?? token.tenant, tenant.platform === true)
@@ -159,12 +159,13 @@ export async function openPulsarSession(
 
   const raw = randomBytes(24).toString("hex");
   const expiresAt = new Date(now.getTime() + SESSION_SECONDS * 1000);
+  const sessionId = randomUUID();
   await query(
     `INSERT INTO session (id, token, "userId", "expiresAt", "createdAt", "updatedAt", "activeOrganizationId")
      VALUES ($1, $2, $3, $4, $5, $5, $6)`,
-    [randomUUID(), raw, userId, expiresAt, now, orgId ?? null],
+    [sessionId, raw, userId, expiresAt, now, orgId ?? null],
   );
-  return { bearer: signSessionToken(raw, secret), expiresAt, userId };
+  return { bearer: signSessionToken(raw, secret), expiresAt, userId, sessionId };
 }
 
 /** Whether the session behind this token belongs to a guest. Unknown or expired sessions are not guests. */

@@ -58,6 +58,7 @@ export const OTHER_ROWS: Array<{ table: string; where: string; by: "org" | "peop
   { table: "sticks_credit_renewals_org", by: "org", where: `org = $1` },
   { table: "sticks_credit_run_org", by: "org", where: `org = $1` },
   { table: "sticks_job_feedback_opened", by: "org", where: `feedback_id IN (SELECT id FROM sticks_job_feedback WHERE bot_id IN (${BOTS}))` },
+  { table: "sticks_session_sign_in", by: "people", where: `session_id IN (SELECT id FROM session WHERE starts_with("userId", $1))` },
   { table: "sticks_former_people", by: "people", where: `starts_with(first_id, $1)` },
   { table: "sticks_job_feedback_asks", by: "people", where: askedSql(`starts_with(u.id, $1)`) },
 ];
@@ -70,6 +71,7 @@ export const NOBODYS: Record<string, string> = {
   sticks_drain: "one row for the whole engine",
   sticks_engine_starts: "when the engine started",
   sticks_features: "one row for the whole engine",
+  sticks_held_sign_in: "ids of sign-ins, without a name; one that nobody uses any more goes after a day (held-sign-ins.ts)",
   sticks_jobs: "work that waits; what gave up goes after 7 days (durable-jobs.ts)",
   sticks_model_versions: "the versions of the models",
   sticks_names: "first names for Sticks, never of people",
