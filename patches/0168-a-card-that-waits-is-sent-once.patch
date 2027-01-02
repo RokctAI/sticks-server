@@ -1,0 +1,337 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Sticks: a teammate is looked at without a yes, and a card
+ that waits is sent once
+
+A look at another Stick's own setup in work that another Stick handed over asks the engine whether it is for the owner who asked
+(sticksBeforeAsk.ownTeam); any doubt asks as before. Before a card goes up in work that nobody is watching, sticksBeforeAsk.waits says
+whether the same question waits already. The Stick that handed the work over hears in plain words what it waits for, and tells its
+person in one short sentence.
+---
+ .../adapters/src/approvals/approval-ask.ts    |  9 +++
+ .../adapters/src/messaging/bot-messages.ts    |  1 +
+ .../executor-readonly-approval.test.ts        | 59 +++++++++++++++++++
+ .../adapters/src/runs/tools/run-tool-gate.ts  | 54 +++++++++++++++--
+ .../src/runs/tools/run-tool-request.ts        | 22 ++++++-
+ packages/core/src/bots/bot-messages.prompt.ts | 16 +++--
+ packages/core/src/bots/bot-messages.test.ts   | 17 ++++++
+ 7 files changed, 167 insertions(+), 11 deletions(-)
+
+diff --git a/packages/adapters/src/approvals/approval-ask.ts b/packages/adapters/src/approvals/approval-ask.ts
+index 2946644..22c8b05 100644
+--- a/packages/adapters/src/approvals/approval-ask.ts
++++ b/packages/adapters/src/approvals/approval-ask.ts
+@@ -147,6 +147,15 @@ export const sticksAskWords: {
+  */
+ export const sticksBeforeAsk: {
+   refuse?: (asked: Pick<SticksAsked, "tool" | "args" | "stick" | "thread" | "run" | "someoneElse">) => Promise<string | undefined>;
++  /** Sticks (patch 0168): a look at a teammate's own setup that needs no yes, because it is for the person who asked (teammate-brief.ts). */
++  ownTeam?: (asked: Pick<SticksAsked, "stick" | "run" | "someoneElse"> & { id?: string; name?: string }) => Promise<boolean>;
++  /**
++   * Sticks (patch 0168): looks for the same question on a card that still waits (open-cards.ts). `told`: what the Stick hears in
++   * place of a second card. `replaced`: the older card is closed, and the new one takes its place without a second notice.
++   */
++  waits?: (
++    asked: Pick<SticksAsked, "stick" | "thread" | "run"> & { kind: string; request: unknown },
++  ) => Promise<{ told: string } | { replaced: true } | undefined>;
+ } = {};
+ 
+ /**
+diff --git a/packages/adapters/src/messaging/bot-messages.ts b/packages/adapters/src/messaging/bot-messages.ts
+index c876f7e..542df02 100644
+--- a/packages/adapters/src/messaging/bot-messages.ts
++++ b/packages/adapters/src/messaging/bot-messages.ts
+@@ -483,6 +483,7 @@ export async function messageBot(
+             fromShareholder,
+             inReplyTo,
+             alwaysShown: openRequest === "unknown",
++            waiting: returnFrom === "waiting",
+             allowSilentRequestReply: stillAddressable.replyMode === "messages",
+           });
+           const recipient = {
+diff --git a/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts b/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
+index 62db1f4..de7ed8b 100644
+--- a/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
++++ b/packages/adapters/src/runs/executor/executor-readonly-approval.test.ts
+@@ -32,6 +32,7 @@ import type { PrismaClient } from "@rakazo/db";
+ import { createPendingSteeringRun, sendUserMessage } from "@rakazo/db";
+ import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
+ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import { sticksBeforeAsk } from "../../approvals/approval-ask.js";
+ import {
+   boundDirectApprovalRequest,
+   DENIED_ACTION_ERROR,
+@@ -3364,6 +3365,64 @@ describe("bot management tool gating", () => {
+     ]);
+   });
+ 
++  describe("Sticks (patch 0168): one yes, asked once", () => {
++    afterEach(() => {
++      delete sticksBeforeAsk.ownTeam;
++      delete sticksBeforeAsk.waits;
++    });
++    const look = async (answer: () => Promise<boolean>, outside = false) => {
++      const ownTeam = vi.fn(answer);
++      sticksBeforeAsk.ownTeam = ownTeam;
++      const f = fixture({
++        name: "list_fleet",
++        builtin: true,
++        fleetManagement: true,
++        trigger: "bot_message",
++      });
++      if (outside) f.claimedOutsideSteering(true);
++      f.setCalls([{ args: { bot_id: "child-1" }, executionId: "call-1" }]);
++      await f.run();
++      return { f, ownTeam };
++    };
++
++    it("reads a teammate without a card only when the engine says so and no outsider wrote", async () => {
++      const own = await look(async () => true);
++      expect(own.f.pauseRunForInput).not.toHaveBeenCalled();
++      expect(own.ownTeam).toHaveBeenCalledWith(
++        expect.objectContaining({ stick: "bot-1", someoneElse: false, id: "child-1" }),
++      );
++      expect((await look(async () => false)).f.pauseRunForInput).toHaveBeenCalledOnce();
++      const broke = await look(() => Promise.reject(new Error("down")));
++      expect(broke.f.pauseRunForInput).toHaveBeenCalledOnce();
++      const outside = await look(async () => true, true);
++      expect(outside.f.pauseRunForInput).toHaveBeenCalledOnce();
++      expect(outside.ownTeam).not.toHaveBeenCalled();
++    });
++
++    it("puts no second card up for a question that waits, and says so to the Stick", async () => {
++      const waits = vi.fn(async () => ({ told: "It waits already." }));
++      sticksBeforeAsk.waits = waits;
++      const f = fixture({
++        name: "create_group",
++        builtin: true,
++        fleetManagement: true,
++        trigger: "bot_message",
++        fleetBots: [
++          { id: "bot-a", name: "Alpha" },
++          { id: "bot-b", name: "Beta" },
++        ],
++      });
++      f.setCalls([{ args: { name: "Crew", bot_ids: ["bot-a", "bot-b"] }, executionId: "call-1" }]);
++      await f.run();
++      expect(f.pauseRunForInput).not.toHaveBeenCalled();
++      expect(waits).toHaveBeenCalledWith(expect.objectContaining({ kind: "create_group" }));
++      expect(f.results).toEqual([expect.objectContaining({ error: "It waits already." })]);
++      expect(f.effects).toEqual([
++        expect.objectContaining({ status: "denied", result: { refused: "waits" } }),
++      ]);
++    });
++  });
++
+   it("asks after a channel or webhook message even with an Always allow rule for the tool", async () => {
+     const f = fixture({
+       name: "create_group",
+diff --git a/packages/adapters/src/runs/tools/run-tool-gate.ts b/packages/adapters/src/runs/tools/run-tool-gate.ts
+index b6f68bc..d69e9c9 100644
+--- a/packages/adapters/src/runs/tools/run-tool-gate.ts
++++ b/packages/adapters/src/runs/tools/run-tool-gate.ts
+@@ -790,6 +790,36 @@ export async function gateToolCall(
+     return { result: refusal("note_not_checked", NOTE_NOT_SAVED) };
+   }
+ 
++  // Sticks (patch 0168): a card that still waits is not sent again. The Stick hears that it waits, or the newer one takes its place.
++  let quietly = false;
++  if (
++    sticksBeforeAsk.waits &&
++    applied &&
++    !applied.duplicate &&
++    gateDecision === "ask" &&
++    !ctx.source.ownerStartedRun &&
++    nextApprovedTool !== name &&
++    !approvedEffectKey
++  ) {
++    const waits = await sticksBeforeAsk
++      .waits({
++        stick: ctx.bot.id,
++        thread: ctx.thread.id,
++        run: runId,
++        kind: replayEffectToolName,
++        request: effectRequest,
++      })
++      .catch(() => undefined);
++    if (waits && "told" in waits) {
++      await deps.prisma.externalEffect.updateMany({
++        where: { id: applied.effect.id, status: approvalEffectStatusSources("denied") },
++        data: { status: "denied", result: { refused: "waits" } },
++      });
++      return { result: refusal("already_waits", waits.told) };
++    }
++    quietly = Boolean(waits);
++  }
++
+   const needsApproval = gateDecision === "ask";
+   const call = createToolCall(ctx, {
+     name,
+@@ -883,7 +913,7 @@ export async function gateToolCall(
+       if (early !== undefined) return { result: early, replayed: true };
+     }
+   } else if (needsApproval && applied) {
+-    return { result: await requestApproval(ctx, call, card) };
++    return { result: await requestApproval(ctx, call, card, quietly) };
+   } else if ((call.bypassApproval || attachesScreenshot) && applied) {
+     const early = await call.claimOrReturn("intended");
+     if (early !== undefined) return { result: early, replayed: true };
+@@ -993,17 +1023,27 @@ async function settleToolUncertainty(
+ }
+ 
+ /** Ask the owner through an approval card. Parallel calls share the first call's pause. */
+-function requestApproval(ctx: RunContext, call: ToolCall, card: ApprovalCardOptions) {
++function requestApproval(
++  ctx: RunContext,
++  call: ToolCall,
++  card: ApprovalCardOptions,
++  quietly = false,
++) {
+   const { approval } = ctx.state;
+   // Parallel calls can need approval at once. Only the first saves the turn and shows
+   // its card; the others wait for that pause. Otherwise a later call's save could make
+   // the turn resume a call other than the one the user approved.
+   if (approval.request) return approval.request.then(() => pauseForApproval(ctx));
+-  approval.request = showApprovalCard(ctx, call, card);
++  approval.request = showApprovalCard(ctx, call, card, quietly);
+   return approval.request;
+ }
+ 
+-async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalCardOptions) {
++async function showApprovalCard(
++  ctx: RunContext,
++  call: ToolCall,
++  card: ApprovalCardOptions,
++  quietly: boolean,
++) {
+   const { deps, run, runId, bot, thread } = ctx;
+   const { name, args, executionId, applied } = call;
+   // Sticks (patch 0094): in plain words, before the lease is renewed, because a record may be read for it.
+@@ -1067,7 +1107,11 @@ async function showApprovalCard(ctx: RunContext, call: ToolCall, card: ApprovalC
+     throw new Error("Could not pause this run for approval; try sending again.");
+   }
+   await enqueueSteeringContinuation(deps, paused.continuationRunId);
+-  await reportBotMessageWait(deps, run, bot, `approve ${name}`, ctx.attempt.id);
++  // Sticks (patch 0168): it took the place of a card that the person and the Stick that asked have heard of already.
++  if (quietly) return pauseForApproval(ctx);
++  // Sticks (patch 0168): in plain words, because the Stick that asked tells its person about it.
++  const wanted = plain.action ? `a yes to this step: ${plain.action}` : `approve ${name}`;
++  await reportBotMessageWait(deps, run, bot, wanted, ctx.attempt.id);
+   await notifyRun(deps, run, {
+     kind: "help",
+     title: `${displayName(bot.name, "Bot")} needs approval`,
+diff --git a/packages/adapters/src/runs/tools/run-tool-request.ts b/packages/adapters/src/runs/tools/run-tool-request.ts
+index b2c2f04..12b7e14 100644
+--- a/packages/adapters/src/runs/tools/run-tool-request.ts
++++ b/packages/adapters/src/runs/tools/run-tool-request.ts
+@@ -8,6 +8,7 @@ import {
+ } from "@rakazo/core";
+ import { runLoginKind } from "@rakazo/db";
+ import type { FleetCardSummary } from "../../approvals/approval-ask.js";
++import { sticksBeforeAsk } from "../../approvals/approval-ask.js";
+ import type { TerminatingToolResult } from "../../approvals/approval-effect.js";
+ import {
+   approvalReplayPathError,
+@@ -133,6 +134,23 @@ export interface ToolRequest {
+ 
+ type ToolError = { error: string };
+ 
++/** Sticks (patch 0168): the engine says whether this look is at a teammate of the person who asked. Any doubt asks as before. */
++async function sticksReadsOwnTeam(
++  ctx: RunContext,
++  args: Record<string, unknown>,
++): Promise<boolean> {
++  if (!sticksBeforeAsk.ownTeam || (await ctx.trust.receivedOutsideMessage())) return false;
++  return sticksBeforeAsk
++    .ownTeam({
++      stick: ctx.bot.id,
++      run: ctx.runId,
++      someoneElse: ctx.source.messagingChannelRun,
++      id: argumentGiven(args.bot_id) ? String(args.bot_id).trim() : undefined,
++      name: argumentGiven(args.bot_name) ? String(args.bot_name).trim() : undefined,
++    })
++    .catch(() => false);
++}
++
+ /**
+  * Why the owner's own device is off in this run even though the run is theirs: a routine whose
+  * permission was turned off or edited mid-run, or a routine or webhook task handed to the run.
+@@ -585,9 +603,11 @@ export async function prepareToolRequest(
+     // owner asked for does not skip it.
+     // Reading another bot's instructions or routine prompts waits too: a run nobody is watching
+     // may answer a bot from another Space.
++    // Sticks (patch 0168): one look needs no yes, a teammate's setup for the person who asked for the work.
+     const readsPrivateText =
+       unattended &&
+-      ((name === "list_fleet" && argumentGiven(args.bot_id)) || name === "schedule_list");
++      ((name === "list_fleet" && argumentGiven(args.bot_id)) || name === "schedule_list") &&
++      !(await sticksReadsOwnTeam(ctx, args));
+     if (
+       readsPrivateText ||
+       (fleetWrite && (unattended || (await ctx.trust.receivedOutsideMessage())))
+diff --git a/packages/core/src/bots/bot-messages.prompt.ts b/packages/core/src/bots/bot-messages.prompt.ts
+index a66efd5..1461ac7 100644
+--- a/packages/core/src/bots/bot-messages.prompt.ts
++++ b/packages/core/src/bots/bot-messages.prompt.ts
+@@ -150,6 +150,8 @@ export function buildBotMessageWakePrompt(args: {
+    * say not to surface the update.
+    */
+   allowSilentRequestReply?: boolean;
++  /** Sticks (patch 0168): the sender stopped and waits for the user, who finds its card in the app. */
++  waiting?: boolean;
+ }): string {
+   const name = args.from.name.trim() || "bot";
+   const id = args.from.id.trim();
+@@ -162,14 +164,18 @@ export function buildBotMessageWakePrompt(args: {
+   const answersOwnRequest = args.inReplyTo === "request";
+   const updateLabel = intent === "fyi" ? "an FYI" : `a ${intent}`;
+   const relayUpdate = answersOwnRequest || (intent !== "fyi" && args.alwaysShown);
++  const endsHow =
++    answersOwnRequest && !args.alwaysShown && args.allowSilentRequestReply === true
++      ? "If your instructions say not to surface this update to the user, reply exactly NO_RESPONSE with no tool calls; otherwise do not stay silent and do not merely acknowledge it."
++      : "Do not stay silent and do not merely acknowledge it.";
+   const action =
+     intent === "result" || intent === "status" || intent === "fyi"
+       ? relayUpdate
+-        ? `This is ${updateLabel}${answersOwnRequest ? " for work you delegated" : ""}. Relay it to the user now, and include the actual substance — the real names, dates, numbers, and details ${safeName} sent — not just a note that ${updateLabel} arrived. A reply like "the summary came through" or "it's done" without repeating what it says is not acceptable. ${
+-            answersOwnRequest && !args.alwaysShown && args.allowSilentRequestReply === true
+-              ? "If your instructions say not to surface this update to the user, reply exactly NO_RESPONSE with no tool calls; otherwise do not stay silent and do not merely acknowledge it."
+-              : "Do not stay silent and do not merely acknowledge it."
+-          }`
++        ? `This is ${updateLabel}${answersOwnRequest ? " for work you delegated" : ""}. ${
++            args.waiting
++              ? `${safeName} has stopped until the user answers. Relay it to the user now, in one short sentence: what ${safeName} needs, and that the card is on Home under "See what they need" and in ${safeName}'s chat. Leave out how it came to this and what comes after it. The card stays there by itself: do not hand this work over again while it waits, and do not remind the user of it unless they ask.`
++              : `Relay it to the user now, and include the actual substance — the real names, dates, numbers, and details ${safeName} sent — not just a note that ${updateLabel} arrived. A reply like "the summary came through" or "it's done" without repeating what it says is not acceptable. Write it as you write in this chat: what matters to the user first, in one or two short sentences, unless they asked for all of it.`
++          } ${endsHow}`
+         : `This is ${updateLabel} you did not ask for, so it ends quietly. Act on it if it needs action. Your written reply does not reach ${safeName}: if it needs the outcome, send it with message_bot to bot_id ${safeId}. ${keepsShown} If there is nothing to do, reply exactly NO_RESPONSE. Do not send an acknowledgement.`
+       : delegatedAnswerAction(
+           intent,
+diff --git a/packages/core/src/bots/bot-messages.test.ts b/packages/core/src/bots/bot-messages.test.ts
+index 2e15caf..e85596d 100644
+--- a/packages/core/src/bots/bot-messages.test.ts
++++ b/packages/core/src/bots/bot-messages.test.ts
+@@ -586,6 +586,23 @@ describe("inbound wake prompt", () => {
+     }
+   });
+ 
++  it("Sticks (patch 0168): a card that waits is told in one short sentence, and the work is not handed over again", () => {
++    const wake = (waiting: boolean) =>
++      buildBotMessageWakePrompt({
++        from: bots[0]!,
++        text: "Paused until the user responds in my chat.",
++        intent: "status",
++        inReplyTo: "request",
++        waiting,
++      });
++    expect(wake(true)).toContain("Relay it to the user now, in one short sentence");
++    expect(wake(true)).toContain('on Home under "See what they need"');
++    expect(wake(true)).toContain("do not hand this work over again while it waits");
++    expect(wake(true)).toContain("Do not stay silent and do not merely acknowledge it.");
++    expect(wake(true)).not.toContain("actual substance");
++    expect(wake(false)).toContain("in one or two short sentences, unless they asked for all of it");
++  });
++
+   it("ends an update nobody asked for quietly instead of relaying it", () => {
+     for (const intent of ["fyi", "status", "result"] as const) {
+       for (const inReplyTo of [undefined, "message"] as const) {
