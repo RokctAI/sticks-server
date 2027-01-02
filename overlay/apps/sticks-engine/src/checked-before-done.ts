@@ -43,6 +43,7 @@ const NEITHER = new Set([
   "save_note", "read_note", "scratchpad_add", "find_tool", "skill_read", "suggest_approval_rule", "suggest_team_learning",
   "show_steps", "react", "enter_computer_mode", "leave_computer_mode", "wait_on_hold", "end_call", "get_pause",
   "get_resume", "request_takeover", "connect_app", "update_preferences", "check_credits", "owner_free_time",
+  "business_figures",
 ]);
 
 /** Words that mean the call sent something (its own answer is the check). */

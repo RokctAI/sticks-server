@@ -151,7 +151,7 @@ export function areaPluginDocument(area: string, engineUrl: string): unknown {
         get: {
           operationId: `${area}_find`,
           summary: `Find ${a.title} records (${a.doctypes.join(", ")}) with optional filters`,
-          parameters: [doctype, { name: "filters", in: "query", schema: { type: "string", description: "JSON list of [field, op, value]" } }, { name: "limit", in: "query", schema: { type: "integer" } }],
+          parameters: [doctype, { name: "filters", in: "query", schema: { type: "string", description: "JSON list of [field, op, value]" } }, { name: "limit", in: "query", schema: { type: "integer" } }, { name: "start", in: "query", schema: { type: "integer" }, description: "How many records to pass over" }, { name: "order_by", in: "query", schema: { type: "string" }, description: "Such as posting_date desc" }],
           responses: { "200": { description: "Matching records" } },
         },
       },
@@ -176,6 +176,12 @@ export class PulsarProxyError extends Error {
 }
 
 /** Maps one plugin call to a Pulsar /api/resource request. Refuses record types outside the area. */
+/** Which records of a find are asked for: from `start` on, `limit` at most. */
+export function findPage(q: URLSearchParams): { start: number; limit: number } {
+  const limit = Math.floor(Number(q.get("limit")));
+  return { start: Math.max(0, Math.floor(Number(q.get("start"))) || 0), limit: limit > 0 ? Math.min(limit, 100) : 20 };
+}
+
 export function pulsarRequest(area: string, op: string, q: URLSearchParams, body: Record<string, unknown>): { method: string; path: string; body?: unknown } {
   if (area === DOCUMENTS_AREA) return documentsRequest(op, body, q);
   const a = PULSAR_AREAS[area];
@@ -192,7 +198,14 @@ export function pulsarRequest(area: string, op: string, q: URLSearchParams, body
   const nm = encodeURIComponent(name);
   switch (op as Op) {
     case "find": {
-      const p = new URLSearchParams({ fields: JSON.stringify(["*"]), limit_page_length: String(Math.min(Number(q.get("limit") ?? 20) || 20, 100)) });
+      const p = new URLSearchParams({ fields: JSON.stringify(["*"]), limit_page_length: String(findPage(q).limit) });
+      const { start } = findPage(q);
+      if (start) p.set("limit_start", String(start));
+      const order = (q.get("order_by") ?? "").trim();
+      if (order) {
+        if (!/^[a-z][a-z0-9_]{0,80}( (asc|desc))?$/i.test(order)) throw new PulsarProxyError("order_by is one field, such as posting_date desc", 400);
+        p.set("order_by", order);
+      }
       const f = q.get("filters");
       if (f) {
         try {

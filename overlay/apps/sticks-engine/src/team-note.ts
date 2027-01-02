@@ -24,11 +24,14 @@ export type Mate = { id: string; name: string; description: string | null; spawn
 const line = (text: string) => text.replace(/[\s[\]]+/g, " ").trim().slice(0, 60);
 const role = (m: Pick<Mate, "description">) => line(withoutPronouns(m.description).split("\n")[0]!);
 
+/** The Sticks that work for the business itself. */
+export const insideTeam = (team: readonly Mate[]): Mate[] => team.filter((m) => !OUTSIDE.some((p) => (m.spawnKey ?? "").startsWith(p)));
+
 /** The note. Undefined for a Stick that talks to outsiders. Pure; tested. */
 export function teamNote(team: readonly Mate[], self: string, userId: string): string | undefined {
   const me = team.find((m) => m.id === self);
   if (!me || OUTSIDE.some((p) => (me.spawnKey ?? "").startsWith(p))) return undefined;
-  const inside = team.filter((m) => !OUTSIDE.some((p) => (m.spawnKey ?? "").startsWith(p)));
+  const inside = insideTeam(team);
   const mine = inside.filter((m) => m.userId === userId || m.id === self);
   const others = inside.length - mine.length;
   const named = mine.slice(0, MOST).map((m) => [line(m.name), [role(m), m.id === self ? "you" : ""].filter(Boolean).join(", ")].filter(Boolean)).map(([name, is]) => (is ? `${name} (${is})` : name));

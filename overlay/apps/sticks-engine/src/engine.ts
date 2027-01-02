@@ -128,6 +128,7 @@ import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, Webs
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
 import { figuresOf } from "./figure-sources.js";
 import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
+import { businessFigures, FIGURES_PATH, FIGURES_TOOL, type FiguresDeps, figuresForRun } from "./business-figures.js";
 import { FIND_PLACES_TOOL, findPlaces, PLACES_PATH, PlacesReady } from "./places.js";
 import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
@@ -188,7 +189,8 @@ import { LessonsPass } from "./lessons-pass.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { PRIVATE_HOURS, PRIVATE_LOOK_MS, PrivateChatRefused, PrivateChats } from "./private-stick.js";
-import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
+import { foundAnswer, gotAnswer } from "./record-answers.js";
+import { DOCUMENTS_AREA, documentAnswer, findPage, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
@@ -3979,6 +3981,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         // Businesses and places by location (places.ts, patch 0159, agent queue item 1240).
         const placeDeps = { gateway: stickGateway, country: async (s: string) => (await readLocale(sql, s)).country };
         fromStick(PLACES_PATH, (stick, asked, body) => findPlaces(placeDeps, stick, asked, body));
+        // How the business is doing, counted by Pulsar: for whoever asks, and under the brief, the report and the review (business-figures.ts, patch 0171).
+        const figuresDeps: FiguresDeps = {
+          query: sql, nameFor, gateway: stickGateway, isSenior: briefDeps.isSenior,
+          open: async (stick, asked) => {
+            if (accessApproval && !(await maySee(sql, stick, "Sales Invoice"))) return false;
+            const site = await pulsarSiteForStick(sql, stick);
+            if (!pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName("accounts"))) return false;
+            const call = await appGateway?.(stick, asked).catch(() => undefined);
+            return !call || !(await pausedProviders(site ?? stick, call)).includes(pluginName("accounts"));
+          },
+        };
+        fromStick(FIGURES_PATH, (stick, asked, body) => businessFigures(figuresDeps, stick, asked, body));
+        sticksRunNotes.push((r) => figuresForRun(figuresDeps, r));
         // A new business of the platform's owner and its team: their senior chief of staff says so once (new-business-news.ts).
         const newsOnce = once(() =>
           drainFlag.draining
@@ -4500,6 +4515,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (res.ok && c.req.param("area") === DOCUMENTS_AREA && parsed && typeof parsed === "object") {
             return c.json({ ...parsed, message: documentAnswer((parsed as { message?: unknown }).message, body.start_row ?? q.get("start_row")) });
           }
+          // Records without what says nothing, as many whole ones as fit, and whether there are more (record-answers.ts).
+          if (res.ok && op === "find") return c.json(foundAnswer(parsed, findPage(q).start, findPage(q).limit) as object);
+          if (res.ok && op === "get") return c.json(gotAnswer(parsed) as object);
           return new Response(text, { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
           if (error instanceof PulsarProxyError) return c.json({ error: error.message }, error.status);
@@ -5105,6 +5123,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!valid || !(await hasSenior(sql, stick, platformOwners).catch(() => false))) extra.push(ANSWER_SENIOR_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
+    // The business's figures: not for an outsider, nor for a Stick that may not see its invoices.
+    if (c.req.query("someone_else") !== "0" || !valid || (accessApproval && !(await maySee(sql, stick, "Sales Invoice").catch(() => false)))) extra.push(FIGURES_TOOL);
     // Places on the map: only where Pulsar has the key for it, and not for an outsider, who would use up the business's searches.
     if (!places || c.req.query("someone_else") !== "0") extra.push(FIND_PLACES_TOOL);
     // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).
