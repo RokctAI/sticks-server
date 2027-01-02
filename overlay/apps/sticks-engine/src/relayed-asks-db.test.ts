@@ -62,7 +62,8 @@ describe("a company's cards in the senior chief's chat", () => {
   const asks = async (tenant: string, userId: string, text: string, trigger = "bot_message", more: Record<string, unknown> = {}, name = "Sipho", role = "Chief of Staff") => {
     const [t] = (await handles.sql(`SELECT space_id FROM sticks_tenants WHERE tenant = $1`, [tenant])) as Array<{ space_id: string }>;
     const bot =
-      (await prisma.bot.findFirst({ where: { spaceId: t!.space_id, userId, name } })) ??
+      // Never the company's real chief of staff: its name comes from a list (stick-names.ts) and can be one of these.
+      (await prisma.bot.findFirst({ where: { spaceId: t!.space_id, userId, name, spawnKey: null } })) ??
       (await prisma.bot.create({ data: { spaceId: t!.space_id, userId, name, description: role, instructions: "", color: "#3E63DD" } as never }));
     const store = tenderAskStore({ prisma: handles.prisma, realtime: new InMemoryRealtimeFanout(), enqueue: async () => {} });
     if (!(await prisma.thread.findFirst({ where: { botId: bot.id } }))) await prisma.thread.create({ data: { spaceId: bot.spaceId, botId: bot.id, userId } });

@@ -48,9 +48,12 @@ export function readBriefingWhen(body: Record<string, unknown>): string | undefi
 }
 
 /** A business's chief of staff's whole task. Pure; tested. */
+/** How a run that reports to the senior chief of staff starts. */
+export const BRIEFING_RUN_START = "It is time for this morning's briefing.";
+
 export function askPrompt(a: BriefingAsk): string {
   return [
-    "It is time for this morning's briefing. The senior chief of staff puts the briefings of all your owner's businesses into " +
+    BRIEFING_RUN_START + " The senior chief of staff puts the briefings of all your owner's businesses into " +
       "one morning brief for your owner, so you give none of your own today.",
     "Look at what changed in this business since yesterday: the figures, today's meetings, the team board, your inbox and the " +
       "team's asks, and what waits for your owner. Skip an app that is not connected, without comment. Only look. Start no new " +

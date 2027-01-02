@@ -431,3 +431,12 @@ From `phone_answers.py` the same call has `place: "whatsapp"` and `hours: "open"
 the owner picked while it works there, else the team's one for visitors (`visitors` in `preset-team-list.ts`), else the business's own Customer care Stick,
 made then under its chief of staff (`website-chat-stick.ts`). null: nobody leads the business yet, so the owner picks one.
 Visitors who push and pretend, with a real model: `tests/test_website_chat_talks.py`, by hand with the workflow "Live tool-use (Groq)" and its field `website_talks`.
+
+### The business's figures
+
+`api.erp.figures` (pay, `pulsar_erp/figures.py`) counts a business's sales, debts, bills, bank and cash from every confirmed
+paper, for the person the Stick works for and by that person's rights; with `first` and `last` the sales of that time only. The
+engine puts the answer under the morning brief, the Friday report and the weekly review, and the tool `business_figures` gives it
+to a Stick that somebody asks (`business-figures.ts`, patch 0171). A Pulsar without the call changes nothing in a brief.
+Records that a Stick looks up come without empty fields, and only as many as fit whole, with a word on how to read on
+(`record-answers.ts`).
