@@ -15,8 +15,78 @@ describe("a sign-in that only reads", () => {
     const may = calls.filter((c) => heldMayDo("POST", `/rpc/${c}`));
     expect(calls.length).toBeGreaterThan(400);
     // Every call that it may make, by its last word: whoever adds one reads here what it lets through.
-    expect([...new Set(may.map((c) => c.slice(c.lastIndexOf("/") + 1)))].sort()).toMatchInlineSnapshot();
-    expect(may.filter((c) => /answer|set|update|create|remove|accept|approve|respond|confirm|reveal|token|secret|vault|key|connect$|begin|complete|install|upload|input|takeover/i.test(c))).toMatchInlineSnapshot();
+    expect([...new Set(may.map((c) => c.slice(c.lastIndexOf("/") + 1)))].sort()).toMatchInlineSnapshot(`
+      [
+        "activities",
+        "all",
+        "available",
+        "bootstrap",
+        "breakdown",
+        "budget",
+        "catalog",
+        "checklist",
+        "comments",
+        "credentials",
+        "effective",
+        "events",
+        "favicon",
+        "files",
+        "forRole",
+        "get",
+        "getAccess",
+        "getById",
+        "head",
+        "health",
+        "history",
+        "homeVersions",
+        "items",
+        "limits",
+        "list",
+        "listArchived",
+        "listForMentions",
+        "listSpace",
+        "listVersions",
+        "mailboxes",
+        "markRead",
+        "markUnread",
+        "me",
+        "messages",
+        "pins",
+        "pluginPreview",
+        "preview",
+        "providerConfig",
+        "providers",
+        "query",
+        "range",
+        "relations",
+        "releaseFreshness",
+        "role",
+        "screen",
+        "send",
+        "sourcePresets",
+        "status",
+        "stop",
+        "stopHelper",
+        "subscribe",
+        "subscribeCalls",
+        "suggestions",
+        "summary",
+        "templates",
+        "thread",
+        "threads",
+        "transcript",
+        "upcoming",
+        "voices",
+      ]
+    `);
+    expect(may.filter((c) => /answer|set|update|create|remove|accept|approve|respond|confirm|reveal|token|secret|vault|key|connect$|begin|complete|install|upload|input|takeover/i.test(c))).toMatchInlineSnapshot(`
+      [
+        "updater/status",
+        "capabilities/sourcePresets",
+        "integrationSetup/get",
+        "messaging/installations/list",
+      ]
+    `);
   });
 
   it("reads by method elsewhere, and keeps its own ways", () => {
