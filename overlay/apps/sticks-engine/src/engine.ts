@@ -200,7 +200,7 @@ import {
   hasSenior, readChiefAsk, readChiefHeard, seniorOf, tellSenior, wakeChief,
 } from "./chief-talk.js";
 import { TeamNotes } from "./team-note.js";
-import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
+import { askChief, BUSINESS_JOB_PATH, businessJob, mayBrief, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
 } from "./rooms.js";
@@ -3861,7 +3861,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           });
         fromStick(ROOM_ANSWER_PATH, (stick, _asked, body) => handInAnswer((id) => stickGateway(id, undefined), stick, body));
         fromStick(BUSINESS_JOB_PATH, (stick, asked, body) => businessJob({
-          isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway,
+          isChief: (s) => isChiefOfStaff(sql, s), mayBrief: (s) => mayBrief(sql, s), gateway: stickGateway,
           readFile: (s, path) => readOnComputer(s)(path), writeFile: putOnComputer,
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };

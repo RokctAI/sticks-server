@@ -41,8 +41,8 @@ export async function ensurePresetTeam(
   const team = presetTeam(business.tenant);
   if (!team) return 0;
   // Ours alone is changed: what the owner wrote there since stays.
-  for (const [was, words] of CHIEF_WORDS_NOW)
-    await query(`UPDATE bots SET instructions = replace(instructions, $2, $3), "updatedAt" = $4 WHERE id = $1 AND position($2 in instructions) > 0`, [chief.id, was, words, now]);
+  for (const [was, words, only] of CHIEF_WORDS_NOW)
+    if (!only || only === business.tenant) await query(`UPDATE bots SET instructions = replace(instructions, $2, $3), "updatedAt" = $4 WHERE id = $1 AND position($2 in instructions) > 0`, [chief.id, was, words, now]);
   await ensureTable(query, PRESET_MADE_TABLE_SQL);
   const had = new Set(((await query(`SELECT key FROM sticks_preset_made WHERE space_id = $1`, [business.spaceId])) as Array<{ key: string }>).map((r) => r.key));
   const duty = new DutyStore(query);
