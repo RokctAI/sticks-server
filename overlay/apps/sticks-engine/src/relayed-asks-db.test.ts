@@ -13,7 +13,9 @@ import { asSystem, runAsSystem } from "../../../packages/db/src/database/row-sec
 import { storedMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
 import { answerRunInput, askAnswerHooks, pressOnlyCards } from "../../../packages/db/src/threads/thread-ask.ts";
 import { InMemoryRealtimeFanout } from "../../../packages/adapters/src/index.ts";
-import { answerRelayed, isRelayed, type RelayDeps, relayPass } from "./relayed-asks.js";
+import { SENIOR_ASKED_SQL, SENIOR_ASKED_TABLE_SQL } from "./handed-on.js";
+import { answerRelayed, isRelayed, RELAYED_ASKS_TABLE_SQL, RELAYED_PLACE_SQL, type RelayDeps, relayPass } from "./relayed-asks.js";
+import { startedFrom } from "./run-from.js";
 import { tenderAskStore } from "./tender-ask-store.js";
 import { pulsarFront, SIGN_IN_PATH } from "./pulsar-front.js";
 import type { NodeEnv } from "./serve.js";
@@ -108,7 +110,15 @@ describe("a company's cards in the senior chief's chat", () => {
     const [s] = (await handles.sql(`SELECT b.id, b."userId", t.id AS thread FROM bots b JOIN threads t ON t."botId" = b.id WHERE b."spawnKey" = $1`, [SENIOR_CHIEF_SPAWN_KEY])) as Array<typeof senior>;
     senior = s!;
     const store = tenderAskStore({ prisma: handles.prisma, realtime: new InMemoryRealtimeFanout(), enqueue: async () => {} });
+    // A new business's chief of staff says hello by itself, with a question of its own, sooner or later. Here only made-up ones ask.
+    await handles.sql(`UPDATE bots SET "archivedAt" = now() WHERE "userId" LIKE 'acme/%' OR "userId" LIKE 'globex/%'`);
     deps = {
+      run: (id) => prisma.run.findUnique({ where: { id }, select: { id: true, botId: true, spaceId: true, userId: true, trigger: true, sourceMessageId: true, delegatedFromRunId: true, routineId: true } }),
+      senderRunOf: async (id) => {
+        const sent = ((await prisma.message.findUnique({ where: { id } }))?.blocks as Array<{ returnToMessageId?: string }>)[0]?.returnToMessageId;
+        return sent ? ((await prisma.message.findUnique({ where: { id: sent } }))?.runId ?? undefined) : undefined;
+      },
+      startedFrom: (id) => startedFrom(handles.sql, id),
       query: handles.sql, env: { HUB_ADMIN_EMAIL: RAY },
       waiting: (userId) => sys(() => waitingRows(handles.prisma, userId)),
       blocksOf: (id) => sys(async () => {
@@ -184,6 +194,48 @@ describe("a company's cards in the senior chief's chat", () => {
     await asks("acme", `acme/${RAY}`, "Hire Ben?", "bot_message", {}, "Bongani", "HR");
     expect(await relayPass(deps)).toEqual({ copied: 0, closed: 0 });
     expect(await copies()).toEqual([]);
+  });
+
+  it("brings a card of a Stick under it when he asked the senior one for the work, and one answer closes all three", async () => {
+    // He asks the senior chief, who passes it to the company's chief, who hands it to HR.
+    const first = await asks("acme", `acme/${RAY}`, "(the chief's own turn)", "follow_up");
+    const chiefRun = await prisma.run.findUniqueOrThrow({ where: { id: first.runId } });
+    await prisma.run.update({ where: { id: first.runId }, data: { status: "completed" } });
+    const card = await asks("acme", `acme/${RAY}`, "Hire Ben for R9,000?", "bot_message", { recommend: false }, "Bongani", "HR");
+    const sent = await prisma.message.create({ data: { threadId: chiefRun.threadId, seq: 9_001, role: "bot", botId: chiefRun.botId, runId: chiefRun.id, blocks: [{ kind: "bot_message_sent", toBotId: "b", toBotName: "Bongani", text: "Hire Ben" }] } as never });
+    const hrRun = await prisma.run.findUniqueOrThrow({ where: { id: card.runId } });
+    const got = await prisma.message.create({ data: { threadId: hrRun.threadId, seq: 9_001, role: "user", blocks: [{ kind: "bot_message_received", fromBotId: chiefRun.botId, fromBotName: "Sipho", text: "Hire Ben", returnToMessageId: sent.id }] } as never });
+    await prisma.run.update({ where: { id: card.runId }, data: { sourceMessageId: got.id } });
+    // Without the senior chief's ask it stays in the business, in the chat of the chief who handed it on.
+    await relayPass(deps);
+    const inChiefs = async () => (await deps.waiting(`acme/${RAY}`)).filter((w) => w.block.relayed === true);
+    expect((await inChiefs()).map((w) => [w.waiting.stick.name, w.block.text, w.block.recommend])).toEqual([["Sipho", "Bongani asks: Hire Ben for R9,000?", false]]);
+    expect(await copies()).toEqual([]);
+    await handles.sql(SENIOR_ASKED_TABLE_SQL);
+    await handles.sql(SENIOR_ASKED_SQL, [chiefRun.id]);
+    await relayPass(deps);
+    const [copy, ...more] = await copies();
+    expect(more).toEqual([]);
+    expect(copy!.text).toBe("Bongani of Karoo Ceramics asks: Hire Ben for R9,000?");
+    expect(await block(copy!.id)).toMatchObject({ recommend: false });
+    const [there] = await inChiefs();
+    await answer(copy!, "choice-2");
+    for (const id of [copy!.id, there!.waiting.message, card.messageId]) expect(await block(id)).toMatchObject({ status: "answered", answer: "choice-2" });
+    expect(await copies()).toEqual([]);
+    expect(await inChiefs()).toEqual([]);
+  });
+
+  it("knows the copies of an engine before this one", async () => {
+    await handles.sql(`DROP TABLE sticks_relayed_asks`);
+    await handles.sql(RELAYED_ASKS_TABLE_SQL);
+    const old = `INSERT INTO sticks_relayed_asks (message_id, run_id, org_id, user_id) VALUES ('old', 'r', 'o', 'u')`;
+    await handles.sql(old);
+    await handles.sql(RELAYED_PLACE_SQL);
+    await handles.sql(RELAYED_PLACE_SQL);
+    expect(await handles.sql(`SELECT place FROM sticks_relayed_asks`)).toEqual([{ place: "senior" }]);
+    await handles.sql(`INSERT INTO sticks_relayed_asks (message_id, place, run_id, org_id, user_id) VALUES ('old', 'chief', 'r', 'o', 'u')`);
+    await expect(handles.sql(old)).rejects.toThrow();
+    await handles.sql(`DELETE FROM sticks_relayed_asks`);
   });
 
   it("leaves a card alone while he is talking there, and brings it after ten minutes", async () => {

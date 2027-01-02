@@ -161,6 +161,7 @@ import {
 } from "./run-examples.js";
 import { COUPON_LOOK_BACK, couponNoteForRun } from "./coupon-card.js";
 import { sticksRunNotes } from "../../../packages/adapters/src/runs/turn/run-model-turn.ts";
+import { sticksWaitNotice } from "../../../packages/adapters/src/messaging/bot-messages.ts";
 import { storedMessageBlocks } from "../../../packages/db/src/threads/message-blocks.ts";
 import { sticksStepLooks } from "../../../packages/adapters/src/runs/tools/run-tools.ts";
 import { sticksRunLimits } from "../../../packages/adapters/src/runs/turn/sticks-run-limits.ts";
@@ -236,7 +237,7 @@ import { lookAtPaper, paperGuard, SEND_PAPER_PATH, SEND_PAPER_TOOL, sendPaper, t
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
 import { answerRunInput, askAnswerHooks, pressOnlyCards } from "../../../packages/db/src/threads/thread-ask.ts";
-import { answerRelayed, isRelayed, RELAY_EVERY_MS, type RelayDeps, relayPass } from "./relayed-asks.js";
+import { answerRelayed, hasCopies, isRelayed, RELAY_EVERY_MS, relayNote, type RelayDeps, relayPass, standsWith } from "./relayed-asks.js";
 import { forwardVoice, voiceProxyToken } from "./voice-proxy.js";
 import { readGatewayKey } from "./gateway.js";
 import { addReaction, listReactions, ReactionError } from "./reactions.js";
@@ -627,6 +628,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     setTimeout(() => void look(), 5 * 60_000).unref();
     setInterval(() => void look(), NIGHT_LOOK_MS).unref();
   }
+  /** Looks in a moment whether a card's copies still fit (relayed-asks.ts); set below, where there are copies. */
+  let relaySoon: () => void = () => undefined;
   const wakeRoutine = (id: string, at: Date) => handles.jobs.enqueue(routineWakeupJob(id, at));
   // Whose apps a Stick may open (asker.ts, agent queue item 393): Pulsar is told who asked, by the name it knows them by.
   const nameFor = (stick: string, userId: string) => pulsarNameFor(sql, stick, userId);
@@ -3971,7 +3974,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           duty: async (stick) => dutyState(await duties.get(stick), new Date()),
           personName: nameFor,
           hasAccount: async (stick) => (await stickGateway(stick, undefined)) !== undefined,
-          startStick: (stick, prompt, asked) => roomSys(() => store.startStick(stick, prompt, asked)),
+          startStick: (stick, prompt, asked, keep) => roomSys(() => store.startStick(stick, prompt, asked, undefined, keep)),
           postNote: (stick, text) => roomSys(() => store.postNote(stick, text)),
         };
         const fromPulsar = (path: string, answer: (org: string, body: Record<string, unknown>) => Promise<{ status: string }> | undefined) =>
@@ -4122,9 +4125,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         );
         setTimeout(() => void newsOnce(), 60_000).unref();
         setInterval(() => void newsOnce(), NEW_BUSINESS_NEWS_EVERY_MS).unref();
-        // What a company's chief of staff asks its owner also stands in their senior chief of staff's chat (relayed-asks.ts).
+        // A card in work that a chief of staff passed on also stands in that one's chat, and what a company's chief of staff asks
+        // its owner in their senior chief of staff's (relayed-asks.ts, patch 0175).
         const relaySys = <T>(fn: () => Promise<T>) => runAsSystem("sticks relayed cards", fn);
         const relayDeps: RelayDeps = {
+          ...askerDeps,
           query: sql,
           waiting: (userId) => relaySys(() => waitingRows(handles.prisma, userId)),
           blocksOf: (id) =>
@@ -4147,15 +4152,23 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
               return given;
             }),
         };
+        relaySoon = () => void setTimeout(() => void relayOnce(), 1_500).unref();
         askAnswerHooks.push((input) => answerRelayed(relayDeps, input));
         pressOnlyCards.push((runId) => isRelayed(sql, runId));
+        sticksWaitNotice.stands = (wait) => standsWith(relayDeps, wait);
+        sticksRunNotes.push((r) => relayNote(relayDeps, r));
         const relayOnce = once(() =>
           drainFlag.draining
             ? Promise.resolve()
             : relayPass(relayDeps)
-                .then((n) => (n.copied || n.closed) && logger.info("cards of a company in the senior chief's chat", n))
-                .catch((error) => logger.error("bringing cards to the senior chief of staff failed", error)),
+                .then((n) => (n.copied || n.closed) && logger.info("cards in a chief of staff's chat", n))
+                .catch((error) => logger.error("bringing cards to a chief of staff failed", error)),
         );
+        // Answered where it was asked: its copies close at once, not at the next look. First in line, because it takes no answer.
+        askAnswerHooks.unshift(async (input) => {
+          if (await hasCopies(sql, input.messageId).catch(() => false)) relaySoon();
+          return false;
+        });
         setTimeout(() => void relayOnce(), 45_000).unref();
         setInterval(() => void relayOnce(), RELAY_EVERY_MS).unref();
       }
@@ -4743,13 +4756,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   };
   // A teammate's setup is read without a yes for the owner who asked, and a card that waits isn't sent again (patch 0168).
   sticksBeforeAsk.ownTeam = (look) => readsOwnTeam({ query: sql, asker: (stick, run, someoneElse) => askerOfRun(askerDeps, stick, run, someoneElse) }, look);
-  sticksBeforeAsk.waits = (asked) => cardWaits(openCardDeps, asked);
+  sticksBeforeAsk.waits = async (asked) => {
+    const waits = await cardWaits(openCardDeps, asked);
+    // A card may have been closed for this one: its copy in a chief's chat goes too (relayed-asks.ts).
+    if ((waits && "replaced" in waits) || asked.kind === "set_child_instructions") relaySoon();
+    return waits;
+  };
   // One yes changes its job too, the platform's own lines stay, and who made the change says that it is done (patch 0174).
   sticksTeammateJob.keep = keepPlatformLines;
   sticksTeammateJob.own = ownWordsMark;
   sticksTeammateJob.job = async ({ botId, said }) => newJob((await jobOf(sql, botId)) ?? { spawnKey: null, description: null }, said);
   sticksTeammateJob.changed = async (done) => {
     await closeOthersOn(openCardDeps, done.botId).catch((error) => logger.error("the other cards for a change could not be closed", error));
+    relaySoon();
     return afterChange(async (only) => {
       const secret = engineSecretFrom(dir);
       if (secret) await ensureRoleTraining(sql, secret, { only, earlier: true, log: (msg, f) => logger.info(msg, f as never) });
