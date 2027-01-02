@@ -466,7 +466,8 @@ export async function seatSitting(deps: BoardDeps, lead: Lead, s: SittingRow, no
 
 /**
  * Deletes a sitting's Sticks for good: the Stick, its chat, memory and computer go with it (database cascades).
- * chat_group_members has no cascade, so its rows go first. Only the minutes and the proxies' reports are kept.
+ * chat_group_members has no cascade, so its rows go first. Only the minutes and the proxies' reports are kept. Their
+ * Pulsar accounts are switched off within half an hour (stick-account-close.ts).
  */
 export async function deleteSittingSticks(query: SqlQuery, ids: string[]): Promise<void> {
   if (!ids.length) return;
