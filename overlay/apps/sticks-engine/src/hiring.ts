@@ -65,6 +65,9 @@ export const HR_HIRING =
   "Start its description with the job title alone on the first line (for example \"Bookkeeper\", or the title in the " +
   "hiring plan), then what it does on the next line: the title decides the role training it gets. " +
   "Never make a chief of staff, another HR Stick, or any Stick that would be your own manager. " +
+  "When you are handed a change in what a Stick does, read its setup once with list_fleet and its bot_id, then call " +
+  "set_child_instructions with the whole new text, in the same turn. The owner sees the new words on that one card, and one " +
+  "yes makes the change: don't ask in words first, and don't ask again while the card waits. " +
   HIRE_NEEDS +
   HIRE_GENDER +
   "\n" +

@@ -7,7 +7,8 @@
 // (sticksRunNotes, patch 0075). Words only: no reply is ever cut.
 //
 // Not in a routine, a ticket, a helper's work or a message between Sticks: those have a shape of their own, or must arrive
-// with every fact. Off for an owner who switched "Short replies" off in the app (Settings, Advanced).
+// with every fact. But in the turn where a Stick passes another's answer on to its person (Ray 2027-01-02, on a message of eight
+// sentences about a card that waits). Off for an owner who switched "Short replies" off in the app (Settings, Advanced).
 
 /** The app's own block in a Stick's instructions once the owner switched "Short replies" off (agent_sdk short_replies.dart). */
 export const SHORT_REPLIES_OFF = "<!-- sticks:short-replies -->\nThe owner switched short replies off";
@@ -23,12 +24,15 @@ export const CHAT_STYLE = [
   "If your owner told you how long to reply, do that instead. An earlier long reply of yours is no example to follow.",
 ].join(" ");
 
+/** Upstream's words (bot-messages.prompt.ts) in a turn that ends with a message to the person. */
+export const RELAYS = "Relay it to the user now";
+
 /** For sticksRunNotes: the style for a turn that a person waits on, or nothing. `conversational` is upstream's own rule. */
 export async function chatStyleNote(
   d: { instructions: (stick: string) => Promise<string | null | undefined>; conversational: (trigger: string) => boolean },
-  run: { botId: string; trigger: string },
+  run: { botId: string; trigger: string; prompt?: string },
 ): Promise<string | undefined> {
-  if (!d.conversational(run.trigger)) return undefined;
+  if (!d.conversational(run.trigger) && !(run.trigger === "bot_message" && run.prompt?.includes(RELAYS))) return undefined;
   const own = await d.instructions(run.botId).catch(() => undefined);
   return own?.includes(SHORT_REPLIES_OFF) ? undefined : CHAT_STYLE;
 }

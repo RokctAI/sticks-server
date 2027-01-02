@@ -15,6 +15,7 @@ import { type ClearingAnswer, unfound } from "./project-clearing.js";
 import type { ProductLook, ProductsLook } from "./save-products.js";
 import { type Money, type Sale, type SaleLook, together } from "./record-sale.js";
 import { paperAsked, type PaperLook } from "./send-paper.js";
+import { briefLines } from "./teammate-brief.js";
 import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
 
 export type Args = Record<string, unknown>;
@@ -407,6 +408,22 @@ const repoOf = (a: Args) => `${one(a.owner)}/${one(a.repo)}`;
 
 /** One sentence for each step that asks first. ask-words.test.ts fails when a step has none. */
 export const SAY: Record<string, Say> = {
+  // A teammate's setup (teammate-brief.ts): the change says what is new and what goes, and a look says that it is only one.
+  set_child_instructions: async (args, look) => {
+    const now = await look("teammate_brief", { id: args.botId });
+    const name = one(args.botName) || (isMap(now) ? one(now.name) : "");
+    const more = briefLines(isMap(now) && typeof now.instructions === "string" ? now.instructions : undefined, String(args.instructions ?? ""));
+    return { ask: `Change what ${name || "this Stick"} does?`, action: "Change what a Stick does", more };
+  },
+  list_fleet: async (args, look) => {
+    const now = one(args.bot_id) ? await look("teammate_brief", { id: args.bot_id }) : undefined;
+    return { ask: `May I look at how ${isMap(now) && one(now.name) ? one(now.name) : one(args.bot_id) ? "another Stick" : "your Sticks"} ${one(args.bot_id) ? "is" : "are"} set up?`, action: "Look at how a Stick is set up", more: ["I only read it. Nothing changes."] };
+  },
+  schedule_list: async (args, look) => {
+    const now = one(args.bot_id) ? await look("teammate_brief", { id: args.bot_id }) : undefined;
+    const name = one(args.bot_name) || (isMap(now) ? one(now.name) : "");
+    return { ask: `May I look at the scheduled tasks of ${name || "another Stick"}?`, action: "Look at a Stick's scheduled tasks", more: ["I only read them. Nothing changes."] };
+  },
   pulsar_submit: pulsarSubmit,
   pulsar_create: pulsarCreate,
   pulsar_update: pulsarUpdate,
