@@ -85,7 +85,7 @@ import { AssignError, clearAssignment, clearAssignmentsOf, listAssignments, save
 import { eraseDueTenants, keepDays, LEAVING_TABLE_SQL, type LeaveHooks, LeaveRefused, LeaveUnknownSite, tenantLeaves } from "./tenant-leave.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
-import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
+import { AccountDeleteRefused, deleteEngineAccount, leaveEngine, leaverId } from "./account-delete.js";
 import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, ownsPlatform, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { ADOPT_EVERY_MS, adoptOurPhoneLines } from "./phone-host.js";
@@ -185,6 +185,7 @@ import { noteAccessor } from "./access-log.js";
 import { LessonsPass } from "./lessons-pass.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
+import { PRIVATE_HOURS, PRIVATE_LOOK_MS, PrivateChatRefused, PrivateChats } from "./private-stick.js";
 import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
@@ -1143,6 +1144,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   let atWork: TrackingDeps["onDuty"] = async () => true;
   let wakePaused: ((botId: string, where: PausedRun, reason?: string) => Promise<void>) | undefined;
 
+  /** Stops all work in a space for good. Nobody is in it any more, so there is no open chat to tell. */
+  const pauseSpace = (why: string, spaceId: string) =>
+    runAsSystem(why, async () => {
+      await setSpacePaused(handles.prisma, spaceId, true);
+      await cancelPausedSpaceRuns(handles.prisma, { notify: async () => {} }, spaceId);
+    });
+
   // Delete account (account-delete.ts): the person's Pulsar posts {site, user} after deleting the Pulsar account.
   // Leave: it posts {site, user, apps} when they are taken off the business or their account there is switched off.
   // What they have open closes at once. endComputerOf is set below ("Use this computer").
@@ -1167,6 +1175,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       endComputerOf(userId);
     };
     try {
+      // Their private chats go first: afterwards nobody of theirs is left to delete them as. What fails here, the clock ends.
+      await privateChats.endAllOf(leaverId(t, body.user)).catch((error) => logger.error("private chats of a leaver are left to the clock", error));
       if (c.req.param("how") === "leave") {
         closeAll(await leaveEngine(sql, t, body.user, body.apps === true, enqueue));
         // apps: taken off the business for good (a weaker role alone keeps their Stick), agent queue item 514.
@@ -1184,16 +1194,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
   });
 
+  // Private chats that delete themselves (private-stick.ts; the routes are below, beside the other ones for a signed-in person).
+  const privateChats = new PrivateChats({
+    query: sql,
+    pause: (spaceId) => pauseSpace("sticks private chat over", spaceId),
+    deleteSpace: handles.deleteSpace,
+    files: handles.artifacts,
+    close: ({ userId }) => closeStreamsOf(userId),
+    log: (msg, fields) => console.error(JSON.stringify({ level: "error", msg, ...fields })),
+    env,
+  });
+  const privateLook = () => void privateChats.look().catch((error) => logger.error("the look after private chats failed", error));
+  privateLook();
+  setInterval(privateLook, PRIVATE_LOOK_MS).unref();
+
   // A business that leaves (tenant-leave.ts): its Pulsar posts {site} when it is switched off and {site, keep_days} once
   // its rows are gone; what the engine holds for it is erased after those days.
   await ownerSql(LEAVING_TABLE_SQL);
   const leaveHooks: LeaveHooks = {
-    pause: (spaceId) =>
-      runAsSystem("sticks business left", async () => {
-        await setSpacePaused(handles.prisma, spaceId, true);
-        // Nobody of the business is signed in any more, so there is no open chat to tell.
-        await cancelPausedSpaceRuns(handles.prisma, { notify: async () => {} }, spaceId);
-      }),
+    pause: (spaceId) => pauseSpace("sticks business left", spaceId),
     deleteOrganization: handles.deleteOrganization,
   };
   let erasing: Promise<unknown> | undefined; // one at a time
@@ -2587,6 +2606,32 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!rows[0] || (await isGuestSession(sql, raw))) return undefined;
       return rows[0].userId;
     };
+    // A private chat (private-stick.ts): GET /internal/private-sticks -> {chats: [{id, space, started, ends}], hours}, POST
+    // /internal/private-sticks {space?} starts one or answers the one that is there, POST /internal/private-sticks/end {space}.
+    // Only for the signed-in person, and only their own. An app shows it where GET answers.
+    const privateAnswer = async (c: { req: { raw: Request } }, answer: (user: string, body: Record<string, unknown>) => Promise<unknown>) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return Response.json({ error: "unauthorized" }, { status: 401 });
+      const body: unknown = c.req.raw.method === "POST" ? await c.req.raw.json().catch(() => undefined) : {};
+      if (!body || typeof body !== "object" || Array.isArray(body)) return Response.json({ error: "bad request" }, { status: 400 });
+      try {
+        return Response.json(await answer(user, body as Record<string, unknown>));
+      } catch (e) {
+        if (e instanceof PrivateChatRefused) return Response.json({ error: e.message }, { status: e.status });
+        throw e;
+      }
+    };
+    const spaceIn = (body: Record<string, unknown>) => (typeof body.space === "string" && body.space ? body.space : undefined);
+    handles.app.get("/internal/private-sticks", (c) => privateAnswer(c, async (user) => ({ chats: await privateChats.list(user), hours: PRIVATE_HOURS })));
+    handles.app.post("/internal/private-sticks", (c) => privateAnswer(c, async (user, body) => ({ chat: await privateChats.start(user, spaceIn(body)) })));
+    handles.app.post("/internal/private-sticks/end", (c) =>
+      privateAnswer(c, async (user, body) => {
+        const { ended, deleted } = await privateChats.end(user, spaceIn(body) ?? "");
+        // Closed already; the rest goes behind the answer, and by the clock when it fails (it is logged there).
+        void deleted.catch(() => {});
+        return { ended };
+      }),
+    );
     // Credits for the app (Ray, 2026-11-30): GET /internal/credits -> {state: "ok" | "out" | "back"} for the signed-in
     // person, and POST /internal/credits/ack when they tap Continue after credits came back. See pulsar-credits.ts.
     const orgOfSession = async (c: { req: { raw: Request } }) => {

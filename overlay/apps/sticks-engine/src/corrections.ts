@@ -34,6 +34,7 @@ import { ownerName } from "./record-access.js";
 import { ROLE_PACKS } from "./role-packs.generated.js";
 import { dropExample, rolesIn } from "./run-examples.js";
 import { pulsarNameOf } from "./stick-access.js";
+import { isPrivateStick } from "./private-stick-key.js";
 
 export type Kind = Fault | "sent";
 /** The short list, as a person reads it. */
@@ -118,6 +119,9 @@ export async function dropOldWords(query: SqlQuery, now: Date = new Date()): Pro
   await query(`DELETE FROM sticks_correction_words WHERE at < $1`, [new Date(now.getTime() - WORDS_DAYS * DAY_MS)]);
 }
 
+/** Whose words may be kept: none of a private chat's (private-stick.ts). */
+const orgOf = (stick: { spawnKey: string | null; org: string } | undefined) => (isPrivateStick(stick?.spawnKey) ? undefined : stick?.org);
+
 export class Corrections {
   constructor(private d: CorrectionsDeps) {}
 
@@ -162,7 +166,7 @@ export class Corrections {
       kind: "draft_check", stick: e.botId, thread: e.threadId, run: e.runId, role: roleFor(stick), reason: m.kinds.join(","),
       detail: { kinds: m.kinds, right: m.right, cost_micros: await this.cost(e.runId, new Date(m.at.getTime() + BOOKED_MS)) },
     });
-    if (run && m.second) await this.keep(e, run.userId, stick?.org, m.kinds, m.first, m.second);
+    if (run && m.second) await this.keep(e, run.userId, orgOf(stick), m.kinds, m.first, m.second);
   }
 
   /** For runFinishedHooks: what the look after a reply came to, and an answer the Stick changed without being asked to. */
@@ -206,7 +210,7 @@ export class Corrections {
     // An answer that had to be changed is no example to learn from.
     if (changed?.runId) await dropExample(this.d.query, changed.runId).catch(() => {});
     const block = Array.isArray(edited) ? (edited as Array<{ originalText?: unknown }>).find((b) => typeof b?.originalText === "string") : undefined;
-    if (block) await this.keep(e, run.userId, stick?.org, kinds, String(block.originalText), blocksText(edited).replace(/\n\n_Edited: [^\n]*_$/, ""));
+    if (block) await this.keep(e, run.userId, orgOf(stick), kinds, String(block.originalText), blocksText(edited).replace(/\n\n_Edited: [^\n]*_$/, ""));
   };
 }
 

@@ -13,10 +13,11 @@ import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { CHAT_STICK_SPAWN_PREFIX } from "./preset-team-list.js";
 import { withoutPronouns } from "./stick-names.js";
+import { PRIVATE_SPAWN_PREFIX } from "./private-stick-key.js";
 
 /** A longer team is named up to here; the rest is counted. */
 const MOST = 40;
-const OUTSIDE = [LESSON_HOST_SPAWN_PREFIX, ONBOARDING_SPAWN_KEY, CHAT_STICK_SPAWN_PREFIX];
+const OUTSIDE = [LESSON_HOST_SPAWN_PREFIX, ONBOARDING_SPAWN_KEY, CHAT_STICK_SPAWN_PREFIX, PRIVATE_SPAWN_PREFIX];
 
 export type Mate = { id: string; name: string; description: string | null; spawnKey: string | null; userId: string };
 
