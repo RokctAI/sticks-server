@@ -73,8 +73,8 @@ describe("the check of a note that a Stick keeps (patch 0166)", () => {
     const seen: unknown[][] = [];
     const hook = creditsRunHook(pulsar([]), async (_sql, v = []) => (seen.push(v), []), botOfRun);
     const o = hook.observer(scope);
-    await o.beforeCall(call("r1", "c1"));
-    await expect(o.beforeCall(call(`r1${NOTE_CHECK}`, "c2", 5))).rejects.toBeInstanceOf(CreditsRefused);
+    await o.beforeCall(call("r1", "c1", 0.05)); // all that is left
+    await expect(o.beforeCall(call(`r1${NOTE_CHECK}`, "c2"))).rejects.toBeInstanceOf(CreditsRefused);
     await hook.finished({ runId: "r1", spaceId: "s1", threadId: "t1", botId: "bot1" });
     expect(seen.flat()).not.toContain("credits exhausted");
   });
