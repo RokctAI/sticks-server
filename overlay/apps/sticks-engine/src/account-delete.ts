@@ -32,7 +32,7 @@ const LINKED_SIGN_INS = ["mcp_servers", "messaging_installations", "vault_creden
 type ConnectionRow = { spaceId: string; connectorId: string; provider: string; providerRef: string };
 
 /** The engine's id for a person who may be put out; refuses the hub admin and another tenant's ids. */
-function leaverId(tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">, pulsarUser: string): string {
+export function leaverId(tenant: Pick<Tenant, "userPrefix" | "legacy" | "platform">, pulsarUser: string): string {
   if (!pulsarUser || pulsarUser.includes("/")) throw new AccountDeleteRefused("bad user");
   const id = engineUserId(tenant, pulsarUser);
   if (ownsPlatform(tenant, id)) throw new AccountDeleteRefused("hub_admin_cannot_delete");

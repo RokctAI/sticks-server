@@ -17,6 +17,7 @@ import { ensureTable } from "./pulsar-link.js";
 import { ROOM_CALLS_TABLE_SQL } from "./rooms-tables.js";
 import { cleanOutgoing } from "./swear-filter.js";
 import type { Lead } from "./tender-asks.js";
+import { notPrivateSql } from "./private-stick-key.js";
 
 export const ROOM_QUESTION_PATH = "/internal/rooms/question";
 export const ROOM_NOTE_PATH = "/internal/rooms/note";
@@ -107,7 +108,7 @@ export async function teamOf(query: SqlQuery, org: string, only?: string): Promi
   return (await query(
     `SELECT b.id, b."spaceId", b."userId", b."spawnKey", b.description, b."parentBotId", p."spawnKey" AS "parentKey", p.description AS "parentDescription"
        FROM bots b JOIN spaces s ON s.id = b."spaceId" LEFT JOIN bots p ON p.id = b."parentBotId"
-      WHERE s."organizationId" = $1 AND b."archivedAt" IS NULL${only === undefined ? "" : " AND b.id = $2"} ORDER BY b."createdAt" ASC, b.id ASC`,
+      WHERE s."organizationId" = $1 AND b."archivedAt" IS NULL AND ${notPrivateSql('b."spawnKey"')}${only === undefined ? "" : " AND b.id = $2"} ORDER BY b."createdAt" ASC, b.id ASC`,
     only === undefined ? [org] : [org, only],
   )) as TeamStick[];
 }

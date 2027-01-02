@@ -15,6 +15,7 @@ import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { RELIABILITY_ENGINEER_SPAWN_KEY } from "./reliability-engineer-stick.js";
 import { describedAs, type Gender, genderIn, gendersOf, pronouns, randomGender } from "./stick-names.js";
+import { PRIVATE_SPAWN_PREFIX } from "./private-stick-key.js";
 
 const NAMED_BY_US = [
   LEAD_SPAWN_KEY,
@@ -26,7 +27,7 @@ const NAMED_BY_US = [
   `${CHIEF_OF_STAFF_SPAWN_KEY}:`,
 ];
 /** Called by their job or lesson, not by a person's name. */
-const NOT_PEOPLE = [BOARD_SPAWN_PREFIX, LESSON_HOST_SPAWN_PREFIX];
+const NOT_PEOPLE = [BOARD_SPAWN_PREFIX, LESSON_HOST_SPAWN_PREFIX, PRIVATE_SPAWN_PREFIX];
 
 type Row = { id: string; name: string; description: string | null; spawnKey: string | null; parentBotId: string | null };
 

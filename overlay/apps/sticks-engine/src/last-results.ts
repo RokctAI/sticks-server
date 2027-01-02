@@ -15,6 +15,7 @@
 import { ASSIGNMENTS_TABLE_SQL } from "./assigned-people.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
+import { notPrivateSql } from "./private-stick-key.js";
 
 export type LastResult = { id: string; kind: "job" | "timed" | "chat"; text: string; at: string; failed: boolean };
 
@@ -23,7 +24,7 @@ const USED_TOOLS = `EXISTS (SELECT 1 FROM messages m WHERE m."runId" = r.id AND 
 
 const RESULTS_SQL = `WITH mine AS (
   SELECT b.id FROM bots b JOIN space_members s ON s."spaceId" = b."spaceId" AND s."userId" = $1
-   WHERE b."archivedAt" IS NULL AND ('owner' = ANY (string_to_array(replace(s.role, ' ', ''), ','))
+   WHERE b."archivedAt" IS NULL AND ${notPrivateSql('b."spawnKey"')} AND ('owner' = ANY (string_to_array(replace(s.role, ' ', ''), ','))
       OR EXISTS (SELECT 1 FROM sticks_assignments a WHERE a.bot_id = b.id AND (a.person = $1 OR $1 LIKE '%/' || a.person)))
 ), found AS (
   SELECT mine.id, t.* FROM mine CROSS JOIN LATERAL (
