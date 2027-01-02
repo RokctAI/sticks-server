@@ -47,9 +47,9 @@ OLD_NOTE = "[Note from Sticks] This chat is the hub, which stands above your own
 
 
 def described(tool):
-    """The tool's own description, from the patch that adds it."""
-    for patch in sorted((ROOT / "patches").glob("*.patch")):
-        found = re.search(r'\+    name: "%s",\n\+    description:\n\+      ([\'"])(.*)\1,\n' % tool, patch.read_text(encoding="utf-8"))
+    """The tool's own description, from the last patch that writes it."""
+    for patch in sorted((ROOT / "patches").glob("*.patch"), reverse=True):
+        found = re.search(r'[+ ]    name: "%s",\n[+ ]    description:\n(?:-.*\n)?\+      ([\'"])(.*)\1,\n' % tool, patch.read_text(encoding="utf-8"))
         if found:
             return found[2].replace("\\'", "'").replace('\\"', '"')
     raise AssertionError(tool)

@@ -9,6 +9,9 @@
 //     it doesn't know, no price anywhere, a day that is still to come.
 //   - A wrong one is corrected or taken back by its number, with a yes of its own. Nothing is deleted: the old one stays in
 //     the books as cancelled.
+//   - "Sam paid me for Friday's water" is what "payment" (item 1283): money for a sale or an invoice that was still owed. Pulsar
+//     says which one it is for, and when that isn't clear it names them and becomes no card. A part that is paid at once is
+//     received on the sale itself. A payment told wrong is taken back by its own number.
 //   - Both need the person who asked, and that person may do it themselves. The Stick's own rights stay as they are.
 import { randomUUID } from "node:crypto";
 import type { GatewayCall } from "./plugin-tools.js";
@@ -21,7 +24,7 @@ export const RECORD_SALE_CMD = "api.erp.sales.record_for";
 /** Pulsar takes no more in one sale (AT_ONCE). */
 export const PRODUCTS_IN_A_SALE = 20;
 
-const WHATS = ["add", "correct", "take_back"] as const;
+const WHATS = ["add", "payment", "correct", "take_back"] as const;
 const PAID = ["cash", "bank", "later"] as const;
 type What = (typeof WHATS)[number];
 type Paid = (typeof PAID)[number];
@@ -35,7 +38,7 @@ export function recordSalePluginDocument(engineUrl: string): unknown {
       [RECORD_SALE_PATH]: {
         post: {
           operationId: RECORD_SALE_TOOL,
-          summary: "Writes down a sale that was made with its money, corrects one or takes one back, after the person's yes on a card",
+          summary: "Writes down a sale that was made with its money, or money for one that was owed, corrects one or takes one back, after the person's yes on a card",
           requestBody: {
             required: true,
             content: {
@@ -45,7 +48,7 @@ export function recordSalePluginDocument(engineUrl: string): unknown {
                   required: ["what"],
                   properties: {
                     what: { type: "string", enum: [...WHATS] },
-                    sale: { type: "string", description: "The number of the sale to correct or take back" },
+                    sale: { type: "string", description: "The number of the sale to correct, to take back or that was paid" },
                     items: {
                       type: "array",
                       maxItems: PRODUCTS_IN_A_SALE,
@@ -62,6 +65,10 @@ export function recordSalePluginDocument(engineUrl: string): unknown {
                       },
                     },
                     paid: { type: "string", enum: [...PAID], description: "cash unless the person said otherwise; bank for a card or an EFT; later when the customer still owes it" },
+                    received: { type: "number", description: "What was paid at once, when a named customer still owes the rest" },
+                    amount: { type: "number", description: "For payment: what the person said they got. Left out: all that is owed on it" },
+                    everything: { type: "boolean", description: "For payment: it is for all that the customer owes, the oldest first" },
+                    payment: { type: "string", description: "For take_back: the number of a payment, to take that alone back" },
                     customer: { type: "string", description: "Only when the person named one" },
                     new_customer: { type: "boolean", description: "It is none of the customers that came close" },
                     day: { type: "string", description: "Only when it wasn't today: 2027-01-02" },
@@ -82,14 +89,34 @@ const yes = (v: unknown): boolean => v === true || v === "true";
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export type SaleLine = { product: string; qty: number; price?: number; total?: number; not_listed?: true };
-export type SaleAsked = { what: What; sale: { sale?: string; items?: SaleLine[]; paid?: Paid; customer?: string; new_customer?: true; day?: string } };
+export type SaleAsked = {
+  what: What;
+  sale: { sale?: string; items?: SaleLine[]; paid?: Paid; received?: number; amount?: number; everything?: true; payment?: string; customer?: string; new_customer?: true; day?: string };
+};
+
+/** A plain amount, undefined for none, or null for what isn't one. */
+const amountOf = (v: unknown): number | undefined | null => (!text(v) ? undefined : /^\d+(\.\d{1,2})?$/.test(text(v)) && Number(text(v)) > 0 ? Number(text(v)) : null);
 
 /** What the call says, or a sentence on what is wrong with it. An amount is a plain number: "1,200" can be read two ways. */
 export function saleAsked(body: Record<string, unknown>): SaleAsked | string {
   const what = body.what === undefined ? "add" : WHATS.find((w) => w === body.what);
   const sale = text(body.sale).slice(0, 140);
-  if (!what) return 'Say what to do ("what"): add, correct or take_back.';
-  if (what === "take_back") return { what, sale: { ...(sale ? { sale } : {}) } };
+  if (!what) return 'Say what to do ("what"): add, payment, correct or take_back.';
+  const payment = text(body.payment).slice(0, 140);
+  if (what === "take_back") return { what, sale: payment ? { payment } : sale ? { sale } : {} };
+  const paid = text(body.paid) ? PAID.find((p) => p === body.paid) : "cash";
+  if (!paid) return 'Say how it was paid ("paid"): cash, bank for a card or an EFT, or later when the customer still owes it.';
+  const [customer, day] = [text(body.customer).slice(0, 140), text(body.day)];
+  if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return "The day has to look like 2027-01-02. Leave it out for today.";
+  const who = { ...(customer ? { customer } : {}), ...(day ? { day } : {}) };
+  if (what === "payment") {
+    if (paid === "later") return 'Say how it was paid ("paid"): cash, or bank for a card or an EFT.';
+    const amount = amountOf(body.amount);
+    if (amount === null) return 'What they paid ("amount") has to be a plain number, like 1200 or 12.50. Leave it out when they paid all of it.';
+    return { what, sale: { ...(sale ? { sale } : {}), ...(amount ? { amount } : {}), ...(yes(body.everything) ? { everything: true } : {}), paid, ...who } };
+  }
+  const received = amountOf(body.received);
+  if (received === null) return 'What was paid at once ("received") has to be a plain number, like 1200 or 12.50. Leave it out when all of it was paid.';
   const all = Array.isArray(body.items) ? body.items : [];
   if (!all.length) return 'Say what was sold ("items"): each product with how many.';
   if (all.length > PRODUCTS_IN_A_SALE) return `That is more than ${PRODUCTS_IN_A_SALE} products in one sale. Write it down in parts.`;
@@ -105,13 +132,9 @@ export function saleAsked(body: Record<string, unknown>): SaleAsked | string {
     if (price && total && Math.round(Number(price) * Number(qty) * 100) !== Math.round(Number(total) * 100)) return `The price and the total of "${product}" don't fit each other. Send only what the person said.`;
     items.push({ product, qty: Number(qty), ...(price ? { price: Number(price) } : total ? { total: Number(total) } : {}), ...(yes(i.not_listed) ? { not_listed: true } : {}) });
   }
-  const paid = text(body.paid) ? PAID.find((p) => p === body.paid) : "cash";
-  if (!paid) return 'Say how it was paid ("paid"): cash, bank for a card or an EFT, or later when the customer still owes it.';
-  const [customer, day] = [text(body.customer).slice(0, 140), text(body.day)];
-  if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return "The day has to look like 2027-01-02. Leave it out for today.";
   return {
     what,
-    sale: { ...(what === "correct" && sale ? { sale } : {}), items, paid, ...(customer ? { customer } : {}), ...(yes(body.new_customer) ? { new_customer: true } : {}), ...(day ? { day } : {}) },
+    sale: { ...(what === "correct" && sale ? { sale } : {}), items, paid, ...(received ? { received } : {}), ...who, ...(yes(body.new_customer) ? { new_customer: true } : {}) },
   };
 }
 
@@ -121,13 +144,25 @@ export type Sale = {
   day: string;
   paid: Paid;
   total: number;
+  /** What the customer still owes of it. */
+  owed: number;
   vat: number;
   lines: Array<{ title: string; qty: number; unit: string; amount: number }>;
   stock: Array<{ title: string; left: number }>;
   newCustomer: boolean;
   stockLeftAlone: boolean;
 };
-export type SaleLook = { what: What; business: string; currency: string; today: string; sold?: Sale; was?: Sale };
+/** Money for what was owed. for: each invoice it goes on, what was sold on it and what is left of it; no number for what was owed before Sticks. */
+export type Money = {
+  customer: string;
+  day: string;
+  paid: Paid;
+  amount: number;
+  payments: string[];
+  for: Array<{ sale: string; day: string; what: string; amount: number; left: number }>;
+  left: number;
+};
+export type SaleLook = { what: What; business: string; currency: string; today: string; sold?: Sale; was?: Sale; payment?: Money; paymentWas?: Money };
 export type RecordSaleDeps = {
   gateway: (stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>;
   /** Whether the business's owner lets this Stick see invoices (record-access.ts); else the words for the Stick. */
@@ -146,6 +181,7 @@ function readSale(v: unknown): Sale | undefined {
     customer: text(v.customer),
     day: text(v.day),
     total: Number(v.total),
+    owed: Number(v.owed) || 0,
     vat: Number(v.vat) || 0,
     lines: rows("lines").map((l) => ({ title: text(l.title), qty: Number(l.qty), unit: text(l.unit), amount: Number(l.amount) })),
     stock: rows("stock").map((s) => ({ title: text(s.title), left: Number(s.left) })),
@@ -155,12 +191,36 @@ function readSale(v: unknown): Sale | undefined {
   return sale.number && paid && Number.isFinite(sale.total) && sale.lines.length && sale.lines.every((l) => l.title && Number.isFinite(l.qty) && Number.isFinite(l.amount)) ? { ...sale, paid } : undefined;
 }
 
-/** Pulsar's answer, checked: a sale that was added or corrected is there, and so is the one that a correction or a take-back is about. */
-function readLook(what: What, said: unknown): SaleLook | undefined {
+function readMoney(v: unknown): Money | undefined {
+  if (!isMap(v)) return undefined;
+  const money = {
+    customer: text(v.customer),
+    day: text(v.day),
+    amount: Number(v.amount),
+    payments: (Array.isArray(v.payments) ? v.payments : []).map(text).filter(Boolean),
+    for: (Array.isArray(v.for) ? v.for : []).filter(isMap).map((f) => ({ sale: text(f.sale), day: text(f.day), what: text(f.what), amount: Number(f.amount), left: Number(f.left) })),
+    left: Number(v.left),
+  };
+  const paid = PAID.find((p) => p === v.paid);
+  const sure = money.customer && paid && money.payments.length && money.for.length && [money.amount, money.left, ...money.for.flatMap((f) => [f.amount, f.left])].every(Number.isFinite);
+  return sure ? { ...money, paid: paid! } : undefined;
+}
+
+/** Pulsar's answer, checked: a sale that was added or corrected is there, and so is the one that a correction or a take-back is about, or the payment. */
+function readLook({ what, sale }: SaleAsked, said: unknown): SaleLook | undefined {
   const a = isMap(said) ? said : {};
+  const base = { what, business: text(a.business), currency: text(a.currency), today: text(a.today) };
+  if (what === "payment") {
+    const payment = readMoney(a.payment);
+    return payment && { ...base, payment };
+  }
+  if (sale.payment) {
+    const paymentWas = readMoney(a.payment_was);
+    return paymentWas && { ...base, paymentWas };
+  }
   const [sold, was] = [readSale(a.sold), readSale(a.was)];
   if (!!sold !== (what !== "take_back") || !!was !== (what !== "add")) return undefined;
-  return { what, business: text(a.business), currency: text(a.currency), today: text(a.today), ...(sold ? { sold } : {}), ...(was ? { was } : {}) };
+  return { ...base, ...(sold ? { sold } : {}), ...(was ? { was } : {}) };
 }
 
 type Said = { ok: true; look: SaleLook } | { ok: false; status: 400 | 403 | 503; error: string; unsure?: true };
@@ -190,7 +250,7 @@ async function ask(deps: RecordSaleDeps, stick: string, requestedBy: string | un
       if (/^HTTP 5\d\d$/.test(problem)) continue;
       return { ok: false, status: 400, error: `${problem.replace(/\.$/, "")}.` };
     }
-    const found = readLook(asked.what, said);
+    const found = readLook(asked, said);
     if (found) return { ok: true, look: found };
   }
   return look ? { ok: false, status: 503, error: "The books could not be reached just now. Try again in a while." } : { ok: false, status: 503, error: UNSURE, unsure: true };
@@ -200,8 +260,22 @@ async function ask(deps: RecordSaleDeps, stick: string, requestedBy: string | un
 export async function recordSale(deps: RecordSaleDeps, stick: string, requestedBy: string | undefined, body: Record<string, unknown>): Promise<RecordSaleReply> {
   const r = await ask(deps, stick, requestedBy, body, false);
   if (!r.ok) return { status: r.status, body: { error: `${r.error} ${r.unsure ? "" : "Nothing was written down. "}Tell the person in plain words.` } };
-  const { sold, was, currency } = r.look;
-  const facts = (s: Sale) => ({ sale: s.number, sold: s.lines.map((l) => ({ product: l.title, qty: l.qty, amount: l.amount })), total: s.total, currency, paid: s.paid, day: s.day, ...(s.customer ? { customer: s.customer } : {}) });
+  const { sold, was, currency, payment, paymentWas } = r.look;
+  const money = (m: Money) => ({
+    customer: m.customer, amount: m.amount, currency, paid: m.paid, day: m.day, payments: m.payments,
+    for: m.for.map((f) => ({ ...(f.sale ? { sale: f.sale, sold: f.what, day: f.day } : { sold: "owed from before Sticks" }), amount: f.amount, still_owed: f.left })), still_owed_by_them: m.left,
+  });
+  if (payment) {
+    return {
+      status: 200,
+      body: {
+        payment: money(payment),
+        note: "Say in one short line, under 140 characters, who paid, how much and how, and what they still owe if anything. Ask nothing else. Keep the payment's number for yourself: take_back needs it as payment.",
+      },
+    };
+  }
+  if (paymentWas) return { status: 200, body: { payment_taken_back: money(paymentWas), note: "Say so in one short line, and that it is owed again." } };
+  const facts = (s: Sale) => ({ sale: s.number, sold: s.lines.map((l) => ({ product: l.title, qty: l.qty, amount: l.amount })), total: s.total, ...(s.owed && s.paid !== "later" ? { still_owed: s.owed } : {}), currency, paid: s.paid, day: s.day, ...(s.customer ? { customer: s.customer } : {}) });
   if (!sold) return { status: 200, body: { taken_back: facts(was!), note: "Say so in one short line." } };
   return {
     status: 200,

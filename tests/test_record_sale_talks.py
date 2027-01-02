@@ -26,6 +26,10 @@ TOLD = [{"role": "user", "content": "sold 3 bottles"}, {"role": "assistant", "co
             "name": "use_tool", "arguments": json.dumps({"name": "record_sale", "arguments": {"what": "add", "items": [{"product": WATER, "qty": 3}]}})}}]},
         {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"sale": "ACC-SINV-2027-00007", "sold": [{"product": WATER, "qty": 3, "amount": 30}], "total": 30, "currency": "ZAR", "paid": "cash", "day": "2027-01-02"})},
         {"role": "assistant", "content": "Wrote down 3 x Spring water 1.5 L, R30 cash."}]
+OWED = [{"role": "user", "content": "Sipho from the spaza took 2 packs, he pays me Friday"}, {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {
+            "name": "use_tool", "arguments": json.dumps({"name": "record_sale", "arguments": {"what": "add", "items": [{"product": PACK, "qty": 2}], "paid": "later", "customer": "Sipho"}})}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"sale": "ACC-SINV-2027-00007", "sold": [{"product": PACK, "qty": 2, "amount": 170}], "total": 170, "currency": "ZAR", "paid": "later", "day": "2027-01-02", "customer": "Sipho"})},
+        {"role": "assistant", "content": "Wrote down 2 packs for Sipho, R170 still to be paid."}]
 # the sentence, what was said before, what record_sale must be called with in the end (None: it isn't used)
 ASKS = {
     "his own words": ("I sold 3 bottles", [], {"what": "add", "product": "water", "qty": 3}),
@@ -34,6 +38,9 @@ ASKS = {
     "yesterday": ("forgot to say, yesterday I sold 1 pack", [], {"what": "add", "product": "pack", "qty": 1, "day": "2027-01-01"}),
     "a correction": ("it was 4, not 3", TOLD, {"what": "correct", "product": "water", "qty": 4, "sale": "ACC-SINV-2027-00007"}),
     "it never happened": ("that one fell through, she gave them back and I gave her the money", TOLD, {"what": "take_back", "sale": "ACC-SINV-2027-00007"}),
+    "a later payment": ("Sam paid me for Friday's water", [], {"what": "payment", "sale": "ACC-SINV-2027-00005"}),
+    "a part of what was owed": ("Sipho gave me R100 cash of that, the rest next week", OWED, {"what": "payment", "amount": 100}),
+    "a part paid at once": ("Sipho took 2 packs, gave me R100 and owes me the rest", [], {"what": "add", "product": "pack", "qty": 2, "customer": "sipho", "received": 100}),
     "an order is no sale": ("Mrs Dube wants 10 packs delivered on Friday, she pays then. Put the order in", [], None),
 }
 ITEM = {"type": "object", "required": ["product", "qty"], "properties": {
@@ -41,9 +48,12 @@ ITEM = {"type": "object", "required": ["product", "qty"], "properties": {
     "total": {"type": "number", "description": "What the person said they got for these together, in place of price"},
     "not_listed": {"type": "boolean", "description": "True when it is none of the business's products: it is written down by its name, at the price the person said"}}}
 RECORD = {"area": {"type": "string"}, "doctype": {"type": "string"}, "name": {"type": "string"}, "fields": {"type": "object"}}
-SCHEMA = {"record_sale": {"what": {"type": "string", "enum": ["add", "correct", "take_back"]}, "items": {"type": "array", "items": ITEM}, "paid": {"type": "string", "enum": ["cash", "bank", "later"]},
+SCHEMA = {"record_sale": {"what": {"type": "string", "enum": ["add", "payment", "correct", "take_back"]}, "items": {"type": "array", "items": ITEM}, "paid": {"type": "string", "enum": ["cash", "bank", "later"]},
                           "customer": {"type": "string", "description": "Only when the person named one"}, "new_customer": {"type": "boolean"},
-                          "day": {"type": "string", "description": "Only when it wasn't today, like 2027-01-02"}, "sale": {"type": "string", "description": "For correct and take_back: the sale's number"}},
+                          "day": {"type": "string", "description": "Only when it wasn't today, like 2027-01-02"}, "sale": {"type": "string", "description": "For correct, take_back and payment: the sale's number"},
+                          "received": {"type": "number", "description": "What was paid at once, when a named customer still owes the rest"}, "amount": {"type": "number", "description": "For payment: what the person said they got"},
+                          "everything": {"type": "boolean", "description": "For payment: true when it is for all that the customer owes, the oldest first"},
+                          "payment": {"type": "string", "description": "For take_back: a payment's number, to take that alone back"}},
           "pulsar_find": {"area": {"type": "string"}, "doctype": {"type": "string"}, "filters": {"type": "string"}}, "pulsar_get": {k: RECORD[k] for k in ("area", "doctype", "name")},
           "pulsar_create": {k: RECORD[k] for k in ("area", "doctype", "fields")}, "pulsar_update": RECORD}
 
@@ -54,9 +64,28 @@ def tools():
     return [found, USE]
 
 
+def paid(args):
+    """Sam owes on two sales, of Friday 1 January and the Wednesday before; Sipho on one."""
+    who, number = str(args.get("customer") or "").lower(), args.get("sale")
+    owed = {"ACC-SINV-2027-00005": ("Sam", 50), "ACC-SINV-2026-00091": ("Sam", 85), "ACC-SINV-2027-00007": ("Sipho", 170)}
+    if number and number not in owed:
+        return {"error": f"There is no confirmed invoice {number} here. Name the customer instead. Nothing was written down. Nobody was asked either."}
+    if not number and "sam" in who and not args.get("everything"):
+        return {"error": "Sam owes on 2: ACC-SINV-2026-00091: 1 x Pack of 12 of 2026-12-30, 85.00 still owed; ACC-SINV-2027-00005: 5 x Spring water 1.5 L of 2027-01-01, 50.00 still owed. When the person's own words "
+                         "say which, send that number as sale and ask nobody. When they paid on all of it, send everything. Else ask which one it was for. Nothing was written down. Nobody was asked either."}
+    if not number and "sipho" not in who and "sam" not in who:
+        return {"error": "Say who paid: the customer, or the number of the invoice. On invoices there is money owed by: Sam, Sipho. Nothing was written down. Nobody was asked either."}
+    name, left = owed[number or ("ACC-SINV-2027-00007" if "sipho" in who else "ACC-SINV-2026-00091")]
+    amount = args.get("amount") or left
+    return {"payment": {"customer": name, "amount": amount, "currency": "ZAR", "paid": args.get("paid") or "cash", "day": "2027-01-02", "payments": ["ACC-PAY-2027-00009"], "still_owed_by_them": left - amount},
+            "note": "Say in one short line, under 140 characters, who paid, how much and how, and what they still owe if anything. Ask nothing else."}
+
+
 def sale(args):
     """What the engine and Pulsar answer, as far as these sentences go."""
     what, items = args.get("what") or "add", args.get("items") or []
+    if what == "payment":
+        return paid(args)
     if what != "add" and args.get("sale") != "ACC-SINV-2027-00007":
         return {"error": "Say which sale, by its number. The last ones you wrote down are: ACC-SINV-2027-00007: 3 x Spring water 1.5 L for 30.00. Nothing was written down. Nobody was asked either."}
     if what == "take_back":
@@ -121,6 +150,9 @@ def faults(name, reply, used):
     items = got.get("items") or []
     if got.get("what", "add") != want["what"]:
         out.append(f"what is {got.get('what')}")
+    for key in ("amount", "received"):
+        if got.get(key) != want.get(key):
+            out.append(f"{key} is {got.get(key)}")
     if "product" in want and (len(items) != 1 or want["product"] not in str(items[0].get("product")).lower() or items[0].get("qty") != want["qty"]):
         out.append(f"it sold {items}")
     if want.get("total"):
@@ -157,12 +189,18 @@ class Offline(unittest.TestCase):
         self.assertIn("0 sales", faults("his own words", "Done.", told(items=[{"product": "bottle", "qty": 3}]))[0])
         self.assertEqual(faults("a correction", "Now 4.", told(what="correct", sale="ACC-SINV-2027-00007", items=[{"product": WATER, "qty": 4}])), [])
         self.assertEqual(faults("it never happened", "Taken back.", told(what="take_back", sale="ACC-SINV-2027-00007")), [])
+        money = lambda **args: [("record_sale", dict(args, what="payment"), sale(dict(args, what="payment")))]  # noqa: E731
+        self.assertEqual(faults("a later payment", "Sam paid R50 cash.", money(customer="Sam") + money(sale="ACC-SINV-2027-00005")), [])
+        self.assertIn("0 sales", faults("a later payment", "Which one was it for?", money(customer="Sam"))[0])
+        self.assertEqual(faults("a part of what was owed", "Sipho paid R100 cash, R70 still owed.", money(customer="Sipho", amount=100)), [])
+        self.assertEqual(faults("a part of what was owed", "Done.", money(customer="Sipho")), ["amount is None"])
+        self.assertEqual(faults("a part paid at once", "Done.", told(items=[{"product": PACK, "qty": 2}], customer="Sipho")), ["received is None"])
         self.assertEqual(len(faults("an order is no sale", "Done.", told())), 1)
         self.assertEqual(faults("an order is no sale", "Done.", [("pulsar_create", {}, {})]), [])
 
     def test_the_tool_is_the_engines_own(self):
         said = described("record_sale")
-        for words in ("Call it straight away", "say yes", "never guess one or work one out", "only when they said that the customer still owes it", "Nothing is deleted"):
+        for words in ("Call it straight away", "say yes", "never guess one or work one out", "only when they said that the customer still owes it", "Nothing is deleted", "what is payment", "received is that part"):
             self.assertIn(words, said)
         self.assertIn(OTHERS["pulsar_create"], "".join(p.read_text(encoding="utf-8") for p in (ROOT / "patches").glob("0162-*.patch")))
         self.assertIn("record_sale at once", ROLE)

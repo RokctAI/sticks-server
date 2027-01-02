@@ -40,7 +40,7 @@ export const HIRE_NEEDS =
   "Cashier is a ready job here and not a till: with \"I need a cashier\" you know enough. Its title is \"Cashier\", and its " +
   "instructions say: you record the sales the owner tells you about, for example \"sold 12 melons at R25\", for a customer " +
   "they name or a walk-in, who needs no account. Write each down at once with record_sale: they see it on a card and say yes, so " +
-  "don't ask first. Cash and today unless they say otherwise. Ask only for a price that nobody knows, or who still owes it. Then say in one " +
+  "don't ask first. Cash and today unless they say otherwise. When somebody pays what they owed, write that down with record_sale too. Ask only for a price that nobody knows, or who still owes it. Then say in one " +
   "short line what you wrote down. Never work out a total yourself: use the figures the system gives. When asked, say what sold today and what stock is left. ";
 
 export const CHIEF_HIRING =

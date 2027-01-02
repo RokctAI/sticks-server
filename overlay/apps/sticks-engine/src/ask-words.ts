@@ -13,7 +13,7 @@
 //     deletes or submits.
 import { type ClearingAnswer, unfound } from "./project-clearing.js";
 import type { ProductLook, ProductsLook } from "./save-products.js";
-import type { Sale, SaleLook } from "./record-sale.js";
+import type { Money, Sale, SaleLook } from "./record-sale.js";
 import { paperAsked, type PaperLook } from "./send-paper.js";
 import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
 
@@ -289,11 +289,29 @@ function productsSaid(f: ProductsLook): Omit<Said, "action"> {
 
 const many = (l: Sale["lines"][number]) => `${l.qty} ${/^nos$/i.test(l.unit) ? "x" : l.unit.toLowerCase()} ${one(l.title)}`;
 const HOW = { cash: "cash", bank: "by card or EFT", later: "still to be paid" } as const;
-/** "3 x Spring water 1.5 L, R30.00 cash". */
+/** "3 x Spring water 1.5 L, R30.00 cash", and on a part payment "..., R120.00 with R50.00 of it paid cash". */
 const saleLine = (s: Sale, currency: string) =>
-  `${s.lines.length === 1 ? many(s.lines[0]!) : count(s.lines.length, "product")}${s.customer ? ` to ${one(s.customer)}` : ""}, ${money(s.total, currency)} ${HOW[s.paid]}`;
+  `${s.lines.length === 1 ? many(s.lines[0]!) : count(s.lines.length, "product")}${s.customer ? ` to ${one(s.customer)}` : ""}, ${money(s.total, currency)} ${partly(s) ? `with ${money(s.total - s.owed, currency)} of it paid ${HOW[s.paid]}` : HOW[s.paid]}`;
+const partly = (s: Sale) => s.paid !== "later" && s.owed > 0;
+
+/** "R70.00 cash from Sipho's Spaza". */
+const paidBy = (m: Money, currency: string) => `${money(m.amount, currency)} ${HOW[m.paid]} from ${one(m.customer)}`;
+
+function paymentSaid(f: SaleLook): Omit<Said, "action"> {
+  const back = !!f.paymentWas;
+  const m = (f.payment ?? f.paymentWas)!;
+  const what = (x: Money["for"][number]) => (x.sale ? `${one(x.what)}, sold on ${when(x.day)}` : "what they owed before Sticks");
+  const only = m.for.length === 1 ? m.for[0]! : undefined;
+  const more = only ? [`For ${what(only)}.`] : m.for.map((x) => `- ${money(x.amount, f.currency)} for ${what(x)}`);
+  if (m.day !== f.today) more.push(`Paid on ${when(m.day)}.`);
+  if (back) more.push("It is owed again. The payment stays in your books as cancelled.");
+  else more.push(m.left ? `${one(m.customer)} still owes ${money(m.left, f.currency)} after this.` : `${one(m.customer)} owes nothing after this.`);
+  if (f.business) more.push(`In the books of ${one(f.business)}.`);
+  return { ask: back ? `Take back the payment of ${paidBy(m, f.currency)}?` : `Write down that ${one(m.customer)} paid ${money(m.amount, f.currency)} ${HOW[m.paid]}?`, more, risky: true };
+}
 
 function saleSaid(f: SaleLook): Omit<Said, "action"> {
+  if (f.payment || f.paymentWas) return paymentSaid(f);
   const s = (f.sold ?? f.was)!;
   const was = f.was ? saleLine(f.was, f.currency) : "";
   const more: string[] = [];
@@ -301,6 +319,7 @@ function saleSaid(f: SaleLook): Omit<Said, "action"> {
   if (s.lines.length > 1) more.push(...s.lines.map((l) => `- ${many(l)}: ${money(l.amount, f.currency)}`));
   if (f.what === "correct") more.push(`It was ${was}.`);
   if (s.day !== f.today) more.push(`Sold on ${when(s.day)}.`);
+  if (f.what !== "take_back" && partly(s)) more.push(`${one(s.customer)} still owes ${money(s.owed, f.currency)}.`);
   if (s.vat) more.push(`VAT of ${money(s.vat, f.currency)} is in it.`);
   if (f.what === "take_back") more.push(s.paid === "later" ? "Nobody owes it any more. It stays in your books as cancelled." : "The money comes off what you received. It stays in your books as cancelled.");
   if (s.newCustomer) more.push(`${one(s.customer)} is new among your customers.`);
