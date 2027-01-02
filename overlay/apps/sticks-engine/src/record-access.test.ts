@@ -53,6 +53,7 @@ describe("which records a Stick's job needs (queue item 332)", () => {
     for (const [title, access] of [...Object.entries(JOBS), ["chief", CHIEF] as const]) expect(access.lessons ?? access.loans, title).toBeUndefined();
     const planned = (tenant: string, key: string, title: string) => jobAccess(job(`${title}\nDoes it (He/him)`, { spawnKey: presetSpawnKey(tenant, key, "s1"), parentBotId: "c", parent: chief }));
     expect(planned("supacharge", "lesson-keeper", "Lesson keeper")).toEqual({ lessons: "look" });
+    expect(planned("supacharge", "brand", "Brand and marketing")).toEqual({ lessons: "look" });
     expect(planned("polaris", "compliance", "Compliance officer")).toEqual({ loans: "look" });
     // Given another job, it opens what that job needs; and nobody gets there by the title or a key of their own.
     expect(planned("supacharge", "lesson-keeper", "Bookkeeper")).toEqual(JOBS["Accounts User"]);

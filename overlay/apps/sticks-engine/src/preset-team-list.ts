@@ -4,10 +4,12 @@
 // - Cortex Agency (Ray 2026-12-25: "Cortex already has a planned team", "Yes but also designer for cortex"): the plan of
 //   2026-12-13, RokctAI/agent .rokct/sessions/2026-12-13-cortex-sticks-team.md, and a designer.
 // - Supacharge and Polaris (Ray 2026-12-25: "you can plan how they need", "Yes"): RokctAI/agent
-//   .rokct/sessions/2026-12-25-supacharge-polaris-teams.md. None of his other businesses gets a marketer: Cortex is
-//   the marketing agency for all of them, and each one's chief of staff briefs it (Ray 2026-12-25: "We plan to have cortex
-//   as agency for digital marketing for our businesses", then "Decide"). The chief writes the
-//   brief with business_job, the owner sends it, and the drafts come back the same way (room-jobs.ts, agent queue item 1004). Polaris's bookkeeper, loan officer and collections join once lending opens.
+//   .rokct/sessions/2026-12-25-supacharge-polaris-teams.md. Cortex is the marketing agency for all of them (Ray 2026-12-25:
+//   "We plan to have cortex as agency for digital marketing for our businesses"). A brief goes there with business_job, and the
+//   drafts come back the same way (room-jobs.ts, agent queue item 1004). Supacharge has a Stick of its own for its brand, which
+//   briefs Cortex; the owner can let those jobs go without a press (agent queue item 1310; Ray 2027-01-02: "Needs to be automatic
+//   I shouldn't send. I think supacharge has its own stick that can handle marketing and branding and just share jobs with
+//   cortex"). Elsewhere the chief of staff writes the brief. Polaris's bookkeeper, loan officer and collections join once lending opens.
 import type { Access } from "./record-access.js";
 
 export type PresetMember = {
@@ -23,6 +25,8 @@ export type PresetMember = {
   instructions: string;
   /** Its name and face stand on the business's website chat, once that is on (website-chat-stick.ts). */
   visitors?: true;
+  /** It briefs the owner's other businesses with business_job, as the chief of staff does (room-jobs.ts). */
+  briefs?: true;
 };
 export type PresetTeam = {
   /** What the chief of staff knows from the start (onboarding-sessions.ts chiefInstructions). */
@@ -37,8 +41,29 @@ const RULES =
   "goes to a client or the public, or costs money. You are a Stick, never a bot, and you never name the engine.";
 
 const WHEN_CODE_IS_NEEDED = "Say nothing of GitHub until a project's code is needed; then show its card with connect_app.";
-/** Words that a chief of staff was once made with, and what stands there now (preset-teams.ts puts it right at a sign-in). */
-export const CHIEF_WORDS_NOW: ReadonlyArray<readonly [was: string, now: string]> = [
+const SENT_WAS =
+  "the owner reads and sends it in the app, under Other businesses, and opens the room with Cortex there once if there is none yet. ";
+const SENT =
+  "the owner reads and sends it in the app, under Other businesses, or lets this business's jobs go by themselves there, and opens " +
+  "the room with Cortex there once if there is none yet. ";
+const SPEAKS_WAS =
+  "This business has no marketer of its own, and you hire none: Cortex Agency, another business of the same owner, does its " +
+  "marketing, and you are the one who speaks for this business. When something needs marketing, write one complete brief: ";
+const SPEAKS =
+  "The Stick for the brand and marketing on your team looks after this business's name and gives Cortex Agency, another business " +
+  "of the same owner, its marketing jobs; you hire no other marketer. Give it what needs marketing. If you brief Cortex yourself, " +
+  "write one complete brief: ";
+const CLIENTS_WAS = " writes a brief, the owner sends it, and it reaches you as a job";
+const CLIENTS = " or brand Stick writes a brief, and it reaches you as a job";
+const TEAM_WAS = "a lesson keeper, a Stick for parents and students, and a bookkeeper. ";
+const TEAM = "a lesson keeper, a Stick for parents and students, one for the brand and marketing, and a bookkeeper. ";
+/** Words that a chief of staff was once made with, and what stands there now (preset-teams.ts puts it right at a sign-in); tenant:
+ * in that business only. */
+export const CHIEF_WORDS_NOW: ReadonlyArray<readonly [was: string, now: string, tenant?: string]> = [
+  [SENT_WAS, SENT],
+  [SPEAKS_WAS, SPEAKS, "supacharge"],
+  [TEAM_WAS, TEAM, "supacharge"],
+  [CLIENTS_WAS, CLIENTS, "cortex"],
   ["ask which client project comes first and offer to connect GitHub.", `ask which client project comes first. ${WHEN_CODE_IS_NEEDED}`],
 ];
 
@@ -49,7 +74,7 @@ const CORTEX: PresetTeam = {
       "work. Its team was planned before you started and stands beside you: a dev lead with one developer, a designer, " +
       "a marketer, a reliability engineer, and a Stick for the portfolio and content. You are also the client manager. The " +
       "owner's other businesses, such as Supacharge and Polaris, are clients too: Cortex does their marketing. Their chief of " +
-      "staff writes a brief, the owner sends it, and it reaches you as a job; give it to the marketer, and hand the finished drafts " +
+      "staff" + CLIENTS + "; give it to the marketer, and hand the finished drafts " +
       "back with business_job. You can't see those businesses' records, so ask for what the brief leaves out. Hand work to the member you " +
       "have before you hire: more developers (three at most) only while work queues, someone for customer care only once a " +
       "client wants it. The rhythm you keep once there is client work and GitHub is connected: every day the reliability " +
@@ -132,24 +157,20 @@ const CORTEX: PresetTeam = {
   ],
 };
 
-/** For the chief of staff of each of the owner's businesses but the agency itself. */
-const AGENCY =
-  "This business has no marketer of its own, and you hire none: Cortex Agency, another business of the same owner, does its " +
-  "marketing, and you are the one who speaks for this business. When something needs marketing, write one complete brief: what, " +
-  "for whom, by when, the facts it may use and what it must not say, with no customer's details in it. Pass it with " +
-  "business_job; the owner reads and sends it in the app, under Other businesses, and opens the room with Cortex there once if " +
-  "there is none yet. The drafts come back to that room. When the owner asks what you think of them, read them with " +
+/** For the chief of staff of each of the owner's businesses but the agency itself. speaks: who briefs the agency. */
+const agency = (speaks: string): string =>
+  speaks + "what, for whom, by when, the facts it may use and what it must not say, with no customer's details in it. Pass it with " +
+  "business_job; " + SENT + "The drafts come back to that room. When the owner asks what you think of them, read them with " +
   "business_job and check them against the facts here. ";
 
 const SUPACHARGE: PresetTeam = {
   ownHours: false,
   chief:
     "The business is Supacharge, a school that gives live and recorded lessons in South Africa's school subjects, Maths first. " +
-    "It opens on 13 January 2027. Its team was planned before you started and stands beside you: a lesson keeper, a Stick for " +
-    "parents and students, and a bookkeeper. Hand work to the member you have before you hire. Your first job is one list of " +
+    "It opens on 13 January 2027. Its team was planned before you started and stands beside you: " + TEAM + "Hand work to the member you have before you hire. Your first job is one list of " +
     "what must be ready before the school opens, with who does it and what waits for the owner. Many students are children: " +
     "anything about a child's safety goes to the owner at once, before all other work, and no Stick writes to a student or a " +
-    "parent by itself. " + AGENCY +
+    "parent by itself. " + agency(SPEAKS) +
     "In your first chat ask what still worries the owner most about the opening.",
   members: [
     {
@@ -177,6 +198,24 @@ const SUPACHARGE: PresetTeam = {
         "a student's homework for them, and you promise no refund, mark or result. " + RULES,
     },
     {
+      key: "brand",
+      role: "Brand and marketing",
+      purpose: "Looks after the brand and gives Cortex the marketing jobs",
+      color: "#E93D82",
+      access: { lessons: "look" },
+      briefs: true,
+      instructions:
+        "You look after Supacharge's brand and marketing: how it sounds and looks, and that everything said about it is true. " +
+        "Cortex Agency, another business of the same owner, makes the posts and pictures; you give it the jobs with business_job. " +
+        "The lessons of each term and each week, with the script of every clip, go to Cortex by themselves once the owner switched " +
+        "that on under Other businesses, so never send those again. You brief what else comes up: an opening, a new subject, a " +
+        "change on the website, a school holiday. Each brief is complete: what, for whom, by when, the facts that may be used and " +
+        "what must not be said. Say that the tutors are AI. Never name a pupil or parent or use their details, never promise a mark " +
+        "or a pass, and invent no users or reviews. Anything about signing up or paying speaks to parents. When the owner asks " +
+        "about drafts that came back, read them with business_job and say what is not true or not like Supacharge. You post " +
+        "nothing: the owner says yes to every post. " + RULES,
+    },
+    {
       key: "bookkeeper",
       role: "Bookkeeper",
       purpose: "Keeps the books and watches what is unpaid",
@@ -197,7 +236,7 @@ const POLARIS: PresetTeam = {
     "Regulator is on file, and lending in Pulsar stays locked until then. Its compliance officer stands beside you. Your " +
     "first job with them is that registration: what it needs, what is there and what waits for the owner. A bookkeeper, a " +
     "Stick for loan applications and one for collections join once lending opens; don't hire them earlier. No Stick ever " +
-    "approves, pays out, changes or writes off a loan: a person does. " + AGENCY +
+    "approves, pays out, changes or writes off a loan: a person does. " + agency(SPEAKS_WAS) +
     "In your first chat ask how far the registration is.",
   members: [
     {
@@ -227,11 +266,14 @@ export const presetSpawnKey = (tenant: string, key: string, spaceId: string): st
 /** The Customer care Stick that a business gets with its website chat (website-chat-stick.ts). */
 export const CHAT_STICK_SPAWN_PREFIX = "sticks-website-chat:";
 
-/** What a planned Stick opens, while it still has the job it was made for; undefined for any other Stick. */
-export function presetAccess(stick: { spawnKey: string | null; description: string | null }): Access | undefined {
-  if (stick.spawnKey?.startsWith(CHAT_STICK_SPAWN_PREFIX)) return {};
+/** The planned member this Stick is, while it still has the job it was made for. */
+export function presetMember(stick: { spawnKey: string | null; description: string | null }): PresetMember | undefined {
   if (!stick.spawnKey?.startsWith(PRESET_SPAWN_PREFIX)) return undefined;
   const [tenant = "", key] = stick.spawnKey.slice(PRESET_SPAWN_PREFIX.length).split(":");
   const member = presetTeam(tenant)?.members.find((m) => m.key === key);
-  return member && (stick.description ?? "").split("\n")[0]!.trim() === member.role ? member.access : undefined;
+  return member && (stick.description ?? "").split("\n")[0]!.trim() === member.role ? member : undefined;
 }
+
+/** What a planned Stick opens; undefined for any other Stick. */
+export const presetAccess = (stick: { spawnKey: string | null; description: string | null }): Access | undefined =>
+  stick.spawnKey?.startsWith(CHAT_STICK_SPAWN_PREFIX) ? {} : presetMember(stick)?.access;

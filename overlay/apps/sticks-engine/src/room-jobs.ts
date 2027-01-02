@@ -6,9 +6,12 @@
 //      the work it handed in. The chief of staff that belongs to that person gets one run with that task, once for each job
 //      and try: {status: "woken" | "later" | "nobody"}.
 //   2. The chiefs of staff use business_job (patch 0098): to write a brief that the owner reads and sends, to hand work in,
-//      and, on the owner's word, to read what came back. It publishes nothing and wakes nobody. Files go along by their path
+//      and, on the owner's word, to read what came back. So does a planned Stick for the brand (preset-team-list.ts briefs), all
+//      but handing in. Where the owner lets it (Pulsar let_send, queue item 1310) a brief goes over at once. It publishes nothing. Files go along by their path
 //      on the chief's own computer; the ones that came over are put there (do "files"). Pulsar keeps them and says which kinds.
+import type { SqlQuery } from "./plugin-draft-store.js";
 import type { GatewayCall } from "./plugin-tools.js";
+import { presetMember } from "./preset-team-list.js";
 import { ensureCalls, kindOf, lead, NAME, once, teamOf, type HandInReply, type QuestionAnswer, type RoomDeps } from "./rooms.js";
 import { cleanOutgoing } from "./swear-filter.js";
 import { isSenior } from "./weekly-briefing.js";
@@ -63,6 +66,12 @@ export async function askChief(deps: RoomDeps, org: string, j: RoomJob): Promise
   return { status: "nobody" };
 }
 
+/** Whether this Stick is a planned one that briefs the owner's other businesses. */
+export async function mayBrief(query: SqlQuery, stick: string): Promise<boolean> {
+  const [row] = (await query(`SELECT "spawnKey", description FROM bots WHERE id = $1 AND "archivedAt" IS NULL`, [stick])) as Array<{ spawnKey: string | null; description: string | null }>;
+  return Boolean(row && presetMember(row)?.briefs);
+}
+
 // ---- the tool -----------------------------------------------------------------------------------------
 
 export function businessJobsPluginDocument(engineUrl: string): unknown {
@@ -74,7 +83,7 @@ export function businessJobsPluginDocument(engineUrl: string): unknown {
     paths: { [BUSINESS_JOB_PATH]: {
       post: {
         operationId: "business_job",
-        summary: "Chief of staff only: write a brief for another business of the same owner, hand work in, or read what came back.",
+        summary: "Chief of staff, or the Stick for the brand: write a brief for another business of the same owner, hand work in, or read what came back.",
         requestBody: {
           required: true,
           content: {
@@ -120,6 +129,8 @@ export type BusinessJobDeps = {
   readFile: (stick: string, path: string) => Promise<Uint8Array>;
   writeFile: (stick: string, path: string, bytes: Uint8Array) => Promise<void>;
   isChief: (stick: string) => Promise<boolean>;
+  /** A planned Stick that briefs the owner's other businesses (preset-team-list.ts briefs). */
+  mayBrief: (stick: string) => Promise<boolean>;
   gateway: (stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>;
 };
 
@@ -180,7 +191,7 @@ export async function businessJob(deps: BusinessJobDeps, stick: string, requeste
     if (!job) return no(400, "Which job? Pass its name from your task.");
     [cmd, payload] = ["api.rooms.job_files", { job }];
   } else return no(400, 'Pass do as "list", "read", "brief", "hand_in" or "files".');
-  if (!(await deps.isChief(stick))) return no(403, NOT_THE_CHIEF);
+  if (!(await deps.isChief(stick)) && (what === "hand_in" || !(await deps.mayBrief(stick)))) return no(403, NOT_THE_CHIEF);
   const call = await deps.gateway(stick, who || undefined);
   if (!call) return no(503, "This Stick has no Pulsar account yet. Nothing was done.");
   if (what === "files") {
@@ -196,6 +207,9 @@ export async function businessJob(deps: BusinessJobDeps, stick: string, requeste
   }
   const got = (await call(cmd, payload).catch(() => undefined)) as Row | null | undefined;
   const said = got && typeof got === "object" ? got : {};
+  if (what === "brief" && str(said.job)) {
+    return { status: 200, body: { sent: true, job: str(said.job), note: "It went over: the owner lets this business's jobs go by themselves. The drafts come back to them in the app, under Other businesses. Send it once." } };
+  }
   if (what === "brief" && str(said.draft)) {
     return { status: 200, body: { written: true, note: "The owner reads it in the app, under Other businesses, and sends it from there. Tell them in one line that it waits. Nothing went over yet." } };
   }
