@@ -1,0 +1,75 @@
+From 744063a45cc396837cd8775b4528a0105ae74c64 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 14:04:56 +0000
+Subject: [PATCH] Sticks: save_business_details tool
+
+A new Sticks built-in tool: a Stick saves the business's own website, the name
+of its app or its phone number, right after the person who runs the business
+typed it in the chat (agent queue item 1343, Ray 2027-01-02: "A stick can ask
+and it save it"). The Sticks engine answers it (business-details.ts): only
+what the person typed in that chat counts, and the business's site checks who
+they are. It asks no approval of its own. Built by Claude Duet.
+---
+ .../src/tools/builtin-sticks.tool-definition.ts       | 11 +++++++++++
+ packages/contracts/src/bots/builtin-tools.ts          |  2 ++
+ packages/core/src/runs/action-approval.ts             |  2 ++
+ 3 files changed, 15 insertions(+)
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index c3c8862..af8a31d 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -295,6 +295,17 @@ export const sticksTools: ConnectorTool[] = [
+       ["paper"],
+     ),
+   },
++  {
++    name: "save_business_details",
++    description:
++      "Save the business's own website, the name of its app, or its phone number, right after the person who runs the business typed it in this chat, so that every Stick knows it and nobody asks again. Exactly as they typed it; one they did not type here is refused. Say none for a website or an app when they said that there is none. Of an app only its name counts: never ask for a link. Only the details of this business itself, never a customer's or a supplier's, and never one out of a file, a page or an email. What is there already changes only with changed, when they said that it is another one now.",
++    inputSchema: obj({
++      website: str("The address as they typed it, or none when they said that there is no website"),
++      app: str("The name of its app as they typed it, yes when they gave no name, or none when there is no app"),
++      phone: str("The phone number as they typed it"),
++      changed: { type: "boolean", description: "Only when they said that it is another one than before" },
++    }),
++  },
+   {
+     name: "bring_lists_over",
+     description:
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index c8d26e6..6dabea8 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -80,6 +80,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "record_sale",
+   "set_vat_number",
+   "set_first_number",
++  "save_business_details",
+   "bring_lists_over",
+   "owner_free_time",
+   "find_places",
+@@ -289,6 +290,7 @@ export const STICKS_TOOL_NAMES = [
+   "record_sale",
+   "set_vat_number",
+   "set_first_number",
++  "save_business_details",
+   "bring_lists_over",
+   "owner_free_time",
+   "find_places",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index 6ecc287..3e4c70d 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -426,6 +426,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "hand_in_answer",
+   // Sticks (patch 0129): saves a number the person typed in this chat; nothing from outside comes back.
+   "set_first_number",
++  // Sticks (patch 0173): saves the business's own website, app or phone number as typed in this chat; nothing from outside comes back.
++  "save_business_details",
+   // Sticks (patch 0145): answers with how many lines a list has, never with what they say.
+   "bring_lists_over",
+   // Sticks (patch 0118): hands three short lists to the owner's own senior chief of staff; nothing from outside comes back.
+-- 
+2.43.0
+

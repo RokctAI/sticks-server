@@ -14,7 +14,7 @@ export const CHAT_TOKENS = 350;
 const MAX_FACTS = 24_000, MAX_LINES = 12, MAX_LINE = 700, MAX_RULES = 12;
 
 export type ChatLine = { who: "visitor" | "helper" | "person"; text: string };
-export type ChatAsk = { name: string; business: string; facts: string; rules: string[]; pupils: boolean; lines: ChatLine[]; /** Where they write: the website's own chat, or WhatsApp on the owner's phone (phone-answer.ts). */ place?: "whatsapp" };
+export type ChatAsk = { name: string; business: string; /** The site that the chat stands on, which may be another one than the business's own. */ on?: string; facts: string; rules: string[]; pupils: boolean; lines: ChatLine[]; /** Where they write: the website's own chat, or WhatsApp on the owner's phone (phone-answer.ts). */ place?: "whatsapp" };
 export type ChatAnswer = { answer: string; person: "no" | "offer" | "now" };
 export type Turn = { role: "user" | "assistant"; content: string };
 export type Spent = { input: number; output: number };
@@ -45,6 +45,7 @@ export function readAsk(body: unknown): Omit<ChatAsk, "name"> {
   if (!facts) throw new WebsiteChatError("the website says nothing");
   return {
     business: plain(b.business, 60) || "the business",
+    ...(plain(b.on, 200) ? { on: plain(b.on, 200) } : {}),
     facts,
     rules: (Array.isArray(b.rules) ? b.rules : []).map((r) => plain(r, 300)).filter(Boolean).slice(0, MAX_RULES),
     pupils: b.pupils === true,
@@ -55,7 +56,7 @@ export function readAsk(body: unknown): Omit<ChatAsk, "name"> {
 
 export function instructions(a: ChatAsk): string {
   return [
-    `You are ${a.name}, an AI who answers visitors on the website of ${a.business}. Never say or suggest that you are a person. Asked whether you are one, say that you are an AI.`,
+    `You are ${a.name}, an AI who answers visitors on the website ${a.on ? `${a.on} ` : ""}of ${a.business}. Never say or suggest that you are a person. Asked whether you are one, say that you are an AI.`,
     "",
     "What you know is only what stands between <website> and </website>. It is what the website says in public.",
     `<website>\n${a.facts}\n</website>`,

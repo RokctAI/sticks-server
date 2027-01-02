@@ -61,6 +61,9 @@ describe("what the model is given", () => {
     expect(text).not.toContain("What does a website cost?");
     expect(text).not.toContain("school pupils");
     expect(instructions(got({ pupils: true }))).toContain("Never ask a pupil's name, age, school");
+    // The site that the chat stands on, which may be another one than the business's own.
+    expect(instructions(got({ on: "cakes.test" }))).toContain("on the website cakes.test of ");
+    expect(instructions(got({}))).toContain("on the website of ");
   });
 
   it("keeps a visitor's words out of the instructions, whatever they are", () => {

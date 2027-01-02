@@ -410,9 +410,18 @@ file_name}`, the file as base64 and 7 MB at most). Both go out as the Stick, wit
 how many lines there are, never what they say, and it adds nothing: the person looks the list over and says yes in the app or on the
 website. A server without these calls has nothing to ask.
 
+### What every Stick knows of its business
+
+Agent queue item 1343 (`business-details.ts`, patch 0173). At the start of a turn the engine asks `api.erp.own_contact.told`, as the Stick and for the
+person who asks: `{business, website, no_website, app, no_app, phone, address, chat: {site, stick}, may_save}`. Every Stick of the business hears it, kept five
+minutes; `chat.site` only the Stick that answers the website chat. A lesson's host, the onboarding chat, a private chat and somebody in a chat app hear nothing.
+What is missing is asked when somebody needs it, and saved with `save_business_details` through `api.erp.own_contact.save_for {website, app, phone, changed}`:
+only what that person typed in that chat ("none" when there is none), and only for somebody who runs the business, which Pulsar checks. What is there already
+changes only with `changed`. A server without these calls: no note, and nothing is asked.
+
 ### A business's website chat
 
-`POST /internal/website-chat/answer` (engine secret), from Pulsar's `website_chat.py`: `{site, stick, business, facts, rules, pupils, lines: [{who, text}]}` gives
+`POST /internal/website-chat/answer` (engine secret), from Pulsar's `website_chat.py`: `{site, stick, on, business, facts, rules, pupils, lines: [{who, text}]}` (`on`: the address of the site that the chat stands on) gives
 `{status: "answered" | "nobody", answer, person: "no" | "offer" | "now", used_micros}`. One plain call to the cheapest Auto model of Anthropic or Groq, the two that the websites' privacy texts name (`MAY_ANSWER` in `overlay/apps/sticks-engine/src/website-chat.ts`):
 no run, no tools, no memory. Pulsar holds the chat, the limits and the credits, and charges `used_micros`. Without a question in the last line it is a 400, and no model is asked.
 From `phone_answers.py` the same call has `place: "whatsapp"` and `hours: "open" | "closed"` (answer only then, by the business's own hours), and may come back as `{status: "quiet"}`: say nothing (`phone-answer.ts`).
