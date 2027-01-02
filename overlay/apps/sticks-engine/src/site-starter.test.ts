@@ -45,7 +45,7 @@ describe("a ready website in a new repository", () => {
     const tree = gh.changed[0]!.body.tree as Array<{ path: string; content: string }>;
     expect(gh.changed[0]!.body.base_tree).toBe("tree0");
     expect(tree.map((f) => f.path)).toEqual(answer.files);
-    expect(JSON.parse(tree.find((f) => f.path === "content/site.json")!.content)).toMatchObject({ name: 'Borehole "Weekly"', tagline: SITE.tagline, language: "en" });
+    expect(JSON.parse(tree.find((f) => f.path === "content/site.json")!.content)).toMatchObject({ name: 'Borehole "Weekly"', tagline: SITE.tagline, language: "en-ZA" });
     expect(gh.changed[1]!.body.parents).toEqual([SHA]);
     expect(gh.changed[2]!.body).toEqual({ sha: "commit1", force: false });
   });

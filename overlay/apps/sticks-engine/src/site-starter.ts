@@ -23,8 +23,8 @@ export function starterFiles(args: Record<string, unknown>): Record<string, stri
   const files = SITE_STARTERS.news!;
   const name = line(args, "name", 60);
   const tagline = line(args, "tagline", 140);
-  const language = String(args.language ?? "en").trim() || "en";
-  if (!/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(language)) throw new GithubError("language is a short code, such as en. Nothing was done.", 400);
+  const language = String(args.language ?? "en-ZA").trim() || "en-ZA";
+  if (!/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(language)) throw new GithubError("language is a short code, such as en-ZA. Nothing was done.", 400);
   const settings = { ...(JSON.parse(files[SETTINGS]!) as Record<string, unknown>), name, tagline, language };
   return { ...files, [SETTINGS]: `${JSON.stringify(settings, null, 2)}\n` };
 }
