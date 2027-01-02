@@ -128,13 +128,12 @@ export async function createLessonHost(
 }
 
 /**
- * Destroys the host Stick of a lesson run: disables its Pulsar account (which drops its Pulsar tokens), drops the
- * engine's copy of its token and switches, then deletes the Stick, which cascades its chats and memory.
+ * Destroys the host Stick of a lesson run: drops its switches, then deletes the Stick, which cascades its chats and
+ * memory. Its Pulsar token stays for the pass that switches its account off (stick-account-close.ts).
  * Returns false when the run has no host (already destroyed, or never made).
  */
 export async function destroyLessonHost(
   query: SqlQuery,
-  disablePulsarAccount: (stickId: string) => Promise<void>,
   spaceId: string,
   lessonRunId: unknown,
 ): Promise<boolean> {
@@ -142,23 +141,20 @@ export async function destroyLessonHost(
   const found = (await query(`SELECT id FROM bots WHERE "spaceId" = $1 AND "spawnKey" = $2 LIMIT 1`, [spaceId, lessonHostSpawnKey(lessonRunId)])) as Array<{ id: string }>;
   const id = found[0]?.id;
   if (!id) return false;
-  await disablePulsarAccount(id);
-  for (const table of ["sticks_pulsar_tokens", "sticks_keep_going", "sticks_credit_paused"]) {
-    const col = table === "sticks_pulsar_tokens" ? "stick_id" : "bot_id";
+  for (const table of ["sticks_keep_going", "sticks_credit_paused"]) {
     const exists = (await query(`SELECT to_regclass($1) IS NOT NULL AS ok`, [table])) as Array<{ ok: boolean }>;
-    if (exists[0]?.ok) await query(`DELETE FROM ${table} WHERE ${col} = $1`, [id]);
+    if (exists[0]?.ok) await query(`DELETE FROM ${table} WHERE bot_id = $1`, [id]);
   }
   await query(`DELETE FROM bots WHERE id = $1`, [id]);
   return true;
 }
 
 /**
- * Ends one run: its host with every chat, the lesson's own space with its pupils' sign-ins, and the stored script. Pulsar
- * disables the host's Pulsar account itself, so there is nothing to call. A run from before hosts had a space of their own
- * keeps its host in the school's space. Returns whether a host was there.
+ * Ends one run: its host with every chat, the lesson's own space with its pupils' sign-ins, and the stored script. A run
+ * from before hosts had a space of their own keeps its host in the school's space. Returns whether a host was there.
  */
 export async function endLesson(query: SqlQuery, run: LessonRunRow): Promise<boolean> {
-  const removed = await destroyLessonHost(query, async () => {}, run.hostSpaceId ?? run.spaceId, run.runId);
+  const removed = await destroyLessonHost(query, run.hostSpaceId ?? run.spaceId, run.runId);
   if (run.hostSpaceId) await removeLessonSpace(query, run.hostSpaceId);
   await deleteLessonRun(query, run.spaceId, run.runId);
   return removed;
@@ -183,21 +179,4 @@ export async function endOldLessons(query: SqlQuery, failed: (run: LessonRunRow,
     }
   }
   return ended;
-}
-
-/** Disables a Stick's Pulsar account with the tenant admin's token (Pulsar api.sticks.disable_account). */
-export function pulsarAccountDisabler(
-  fetcher: (url: string, init: RequestInit) => Promise<Response>,
-  pulsarUrl: string,
-  adminToken: string,
-): (stickId: string) => Promise<void> {
-  return async (stickId) => {
-    const res = await fetcher(`${pulsarUrl}/api/method/api.sticks.disable_account`, {
-      method: "POST",
-      headers: { authorization: `token ${adminToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ stick_id: stickId }),
-    });
-    // 404: the Stick never got a Pulsar account; nothing to disable.
-    if (!res.ok && res.status !== 404) throw new LessonHostError("Pulsar could not disable the host's account", 502);
-  };
 }
