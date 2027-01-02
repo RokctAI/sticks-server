@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Wed, 23 Dec 2026 16:25:02 +0000
+Subject: [PATCH] Sticks: A step that is cut off keeps the count of its answer
+
+Sticks (agent queue item 842): Anthropic's first event prices the prompt and holds a placeholder for the answer. A step
+that a person stopped, or whose line dropped, went out with that price alone, so the answer written by then counted for
+nothing. It now carries upstream's own low count of it too, and the engine's credits price it.
+---
+ .../src/runtime/pi/usage/pi-usage.test.ts     | 60 +++++++++++++++++++
+ .../adapters/src/runtime/pi/usage/pi-usage.ts | 13 +++-
+ 2 files changed, 71 insertions(+), 2 deletions(-)
+
+diff --git a/packages/adapters/src/runtime/pi/usage/pi-usage.test.ts b/packages/adapters/src/runtime/pi/usage/pi-usage.test.ts
+index 891fe0a..2af6985 100644
+--- a/packages/adapters/src/runtime/pi/usage/pi-usage.test.ts
++++ b/packages/adapters/src/runtime/pi/usage/pi-usage.test.ts
+@@ -450,6 +450,66 @@ describe("Pi usage accounting", () => {
+       }),
+     );
+   });
++  // Sticks: Anthropic's first event prices the prompt, and says 1 for an answer still to come.
++  it("keeps our own count of the answer beside the price of a step cut off at Anthropic", async () => {
++    const controller = new AbortController();
++    const afterCall = vi.fn();
++    const answer = "x".repeat(500);
++    const usage = {
++      input_tokens: 1000,
++      output_tokens: 1,
++      cache_read_input_tokens: 0,
++      cache_creation_input_tokens: 0,
++    };
++    const frames = [
++      {
++        type: "message_start",
++        message: { id: "msg_cut", type: "message", role: "assistant", model: "fixture", usage },
++      },
++      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
++      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: answer } },
++    ];
++    const stream = await observedPiStream(
++      builtinModels(),
++      {
++        ...model,
++        provider: "anthropic",
++        api: "anthropic-messages",
++        cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1.25 },
++      },
++      { systemPrompt: "Fixture", messages: [{ role: "user", content: "test", timestamp: 1 }] },
++      {
++        apiKey: "fake-fixture-key",
++        signal: controller.signal,
++        fetch: async (_input, init) =>
++          new Response(
++            new ReadableStream({
++              start(body) {
++                for (const frame of frames)
++                  body.enqueue(
++                    new TextEncoder().encode(
++                      `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`,
++                    ),
++                  );
++                init?.signal?.addEventListener("abort", () => body.error(new Error("aborted")));
++              },
++            }),
++            { headers: { "content-type": "text/event-stream" } },
++          ),
++      },
++      vi.fn(),
++      { beforeCall: () => "reservation", afterCall },
++    );
++    for await (const event of stream) if (event.type === "text_delta") controller.abort();
++    expect(afterCall).toHaveBeenCalledOnce();
++    expect(afterCall.mock.calls[0]?.[1]).toMatchObject({
++      costSource: "pi-catalog-estimate",
++      inputTokens: 1000,
++      outputTokens: 1,
++      countedTokens: { outputTokens: 100 },
++    });
++    expect(afterCall.mock.calls[0]?.[1].costUsd).toBeCloseTo(0.001002);
++  });
+   it("counts the streamed answer when the terminal error carries no content", async () => {
+     const afterCall = vi.fn();
+     const usage = {
+diff --git a/packages/adapters/src/runtime/pi/usage/pi-usage.ts b/packages/adapters/src/runtime/pi/usage/pi-usage.ts
+index 0c26bbf..00b7585 100644
+--- a/packages/adapters/src/runtime/pi/usage/pi-usage.ts
++++ b/packages/adapters/src/runtime/pi/usage/pi-usage.ts
+@@ -444,8 +444,15 @@ export function observedPiStream(
+       let sendFailed = false;
+       // A call sent to the provider that ended without its cost keeps our own count,
+       // so the reconciler can price it if the provider never reports one.
+-      const receipt = (usage: AgentUsage, message?: AssistantMessage): AgentUsage => {
+-        if (usage.costUsd != null) return usage;
++      const receipt = (
++        usage: AgentUsage,
++        message?: AssistantMessage,
++        cutOff = false,
++      ): AgentUsage => {
++        // Sticks: Anthropic's first event already prices the prompt, with a placeholder for the
++        // answer, so a step that is cut off keeps our count of the answer beside that price.
++        if (usage.costUsd != null && !(cutOff && usage.costSource === "pi-catalog-estimate"))
++          return usage;
+         const text = message ? receivedText(message) : "";
+         // The provider may bill a prompt it received even if no response ever arrived.
+         const dispatched = !sendFailed && (!collectRawUsage || dispatchedRequests.has(reported));
+@@ -634,6 +641,7 @@ export function observedPiStream(
+                 receipt(
+                   { ...normalized, operationKind },
+                   message.content.length ? message : (received ?? message),
++                  event.type === "error",
+                 ),
+               );
+               if (priced) normalized = priced;
+@@ -666,6 +674,7 @@ export function observedPiStream(
+                 ? receipt(
+                     normalized ?? normalizePiUsage(undefined, model, reported),
+                     partialMessage,
++                    true,
+                   )
+                 : { ...normalizePiUsage(undefined, model), costUsd: 0, usageSource: "not-started" },
+             );
+-- 
+2.43.0
+
