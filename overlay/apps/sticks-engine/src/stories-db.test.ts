@@ -288,7 +288,28 @@ describe("a story for the business's news site", () => {
     expect((await until(await write(), "asked")).doubts).toHaveLength(1);
 
     stops = "NONE";
+    // Turned off while the site's host still tries one: that one asks after all, and its yes puts it up.
+    host = [{ context: "Vercel", state: "pending" }];
+    const late = await write();
+    await until(late, "building");
     await live(false);
+    host = [{ context: "Vercel", state: "success" }];
+    const merged = changed.filter((c) => c === "POST /merges").length;
+    await look();
+    const card = await until(late, "asked");
+    expect(changed.filter((c) => c === "POST /merges")).toHaveLength(merged);
+    await answer("lebo", card, "put_up");
+    await until(late, "building");
+    await look();
+    expect((await story(late)).state).toBe("live");
+    await until(await write(), "asked");
+  });
+
+  it("starts no more than twelve in a day", async () => {
+    await until(await write(), "asked");
+    await handles.sql(`INSERT INTO sticks_stories (id, space_id, repo, bot_id, user_id, story, topic, state) SELECT 'day-' || n, $1, 'Acme/news', $2, $3, 'What is new?', 'news', 'dropped' FROM generate_series(1, 11) n`, [tenants.acme!.spaceId, sticks.acme, people.lebo!.id]);
+    expect((await tool("write_story", ASK)).error).toMatch(/12 stories were started/);
+    await handles.sql(`UPDATE sticks_stories SET created_at = now() - interval '25 hours' WHERE id = 'day-1'`);
     await until(await write(), "asked");
   });
 
@@ -377,6 +398,7 @@ describe("a story for the business's news site", () => {
     expect((await request("POST", at, as("sam"), {})).status).toBe(403);
     expect((await request("POST", at, as("ann"), {})).status).toBe(404);
     expect(Object.keys(files)).toHaveLength(2);
+    await handles.sql(`UPDATE sticks_stories SET bot_id = 'gone' WHERE id = $1`, [id]); // the Stick that wrote it was let go since
     expect((await request("POST", at, as("lebo"), {})).body).toMatchObject({ sites: [{ this_month: 0, stories: [] }] });
     expect(Object.keys(files)).toEqual(["content/site.json"]);
     expect((await request("POST", at, as("lebo"), {})).status).toBe(404);

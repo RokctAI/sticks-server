@@ -31,6 +31,8 @@ const SETTINGS = "content/site.json";
 const MOST_PAGES = 8;
 /** Under way in one business at the same time. */
 const MOST_AT_ONCE = 4;
+/** Started in one business within a day: search engines turn away sites that make pages by the heap, and each one costs credits. */
+const MOST_A_DAY = 12;
 /** After so many in a day that came to nothing, the Stick talks to the owner before it tries again. */
 const MOST_FAILED = 4;
 const FEWEST_FACTS = 3;
@@ -145,10 +147,11 @@ export class Stories {
     const given = Array.isArray(args.pages) ? [...new Set(args.pages.map((p) => line(p, 2000)))].filter((u) => /^https?:\/\/[^\s/]+/i.test(u)) : [];
     if (!before && (!given.length || given.length > MOST_PAGES)) return no(`pages holds one to ${MOST_PAGES} addresses of pages that you found with web_search.`);
     const [busy] = (await this.d.query(
-      `SELECT count(*) FILTER (WHERE state IN ('writing', 'building'))::int AS now, count(*) FILTER (WHERE state = 'failed' AND moved_at > now() - interval '24 hours')::int AS failed FROM sticks_stories WHERE space_id = $1`,
+      `SELECT count(*) FILTER (WHERE state IN ('writing', 'building'))::int AS now, count(*) FILTER (WHERE created_at > now() - interval '24 hours')::int AS day, count(*) FILTER (WHERE state = 'failed' AND moved_at > now() - interval '24 hours')::int AS failed FROM sticks_stories WHERE space_id = $1`,
       [lead.spaceId],
-    )) as Array<{ now: number; failed: number }>;
+    )) as Array<{ now: number; day: number; failed: number }>;
     if ((busy?.now ?? 0) >= MOST_AT_ONCE) return no(`${MOST_AT_ONCE} stories are under way already. Wait until one is finished.`);
+    if ((busy?.day ?? 0) >= MOST_A_DAY) return no(`${MOST_A_DAY} stories were started in the last 24 hours, the most in a day. Go on tomorrow.`);
     if ((busy?.failed ?? 0) >= MOST_FAILED) return no(`${MOST_FAILED} stories came to nothing today. Tell the owner what went wrong, and try again tomorrow.`);
     if (before?.state === "asked") await this.drop(before, "Written again");
     const id = randomUUID();
@@ -198,17 +201,13 @@ export class Stories {
       const set = "draft = $3::jsonb, facts = $4::jsonb, pages = $5::jsonb, doubts = $6::jsonb, stops = $7::text[]";
       const values = [JSON.stringify(made.draft), JSON.stringify(made.facts), JSON.stringify(made.pages), JSON.stringify(made.doubts), made.stops ?? []];
       // Looked up now: the owner may have turned the switch off while it was being written.
-      const [now] = (await this.d.query(`SELECT live FROM sticks_story_sites WHERE space_id = $1 AND repo = $2`, [r.space_id, r.repo])) as Array<{ live: boolean }>;
-      if (mayGoUp(now?.live === true, made.doubts, made.stops)) {
+      if (mayGoUp((await this.siteRow(r))?.live === true, made.doubts, made.stops)) {
         const up = await this.move(id, ["writing"], `state = 'building', ${set}`, values);
         if (up) await this.putOnBranch(up, lead);
         return;
       }
-      const card = storyCard(made.draft, site.settings.name, { doubts: made.doubts, stops: made.stops ?? [] });
       const asked = await this.move(id, ["writing"], `state = 'asked', ${set}`, values);
-      const posted = asked && (await this.d.postAsk(lead, card.text, card.detail, [{ ...PUT_UP }, { ...LEAVE_IT }], STORY_TASK));
-      if (posted) await this.move(id, ["asked"], "run_id = $3, message_id = $4", [posted.runId, posted.messageId]);
-      else if (asked) await this.fail(asked, lead, "Its card could not be shown.");
+      if (asked) await this.askOwner(asked, lead, site.settings.name);
     } catch (error) {
       if (!(error instanceof NoStory)) this.d.log("a story was not written", error);
       const now = await this.rows("id = $1", [id]);
@@ -216,6 +215,14 @@ export class Stories {
     } finally {
       await done().catch((error) => this.d.log("a story's credits were not settled", error));
     }
+  }
+
+  /** The card with the whole story, for one that stands as asked. */
+  private async askOwner(r: Row, lead: Lead, site: string): Promise<void> {
+    const card = storyCard(r.draft!, site, { doubts: r.doubts, stops: r.stops });
+    const posted = await this.d.postAsk(lead, card.text, card.detail, [{ ...PUT_UP }, { ...LEAVE_IT }], STORY_TASK);
+    if (posted) await this.move(r.id, ["asked"], "run_id = $3, message_id = $4", [posted.runId, posted.messageId]);
+    else await this.fail(r, lead, "Its card could not be shown.");
   }
 
   private async make(r: Row, lead: Lead, site: SiteSettings, ask: StoryAsk): Promise<{ draft: Draft; facts: Fact[]; pages: Row["pages"]; doubts: string[]; stops: Stop[] | undefined }> {
@@ -312,6 +319,14 @@ export class Stories {
       if (waited > BUILD_MS) await this.fail(r, lead, "The website's host never said whether it could be built.");
       return;
     }
+    // The owner turned the switch off while the host tried it: then it asks after all.
+    const site = r.by_owner ? undefined : await this.siteRow(r);
+    if (!r.by_owner && !site?.live) {
+      const asked = await this.move(r.id, ["building"], "state = 'asked', branch = NULL, sha = NULL, path = NULL");
+      if (!asked) return;
+      await door.forget(r.branch).catch(() => undefined);
+      return this.askOwner(asked, lead, site?.name ?? "the site");
+    }
     // The claim comes first: two looks at once put it up once.
     const up = await this.move(r.id, ["building"], "state = 'live', live_at = now()");
     if (!up) return;
@@ -326,7 +341,7 @@ export class Stories {
   }
 
   private async at(r: Row): Promise<string> {
-    const url = this.urlOf(r, (await this.sitesOf(r.space_id)).find((s) => s.repo === r.repo));
+    const url = this.urlOf(r, await this.siteRow(r));
     return url ? ` ${url}` : "";
   }
   private urlOf(r: Row, site: SiteRow | undefined): string {
@@ -373,6 +388,10 @@ export class Stories {
     return (await this.d.query(`SELECT space_id, repo, name, address, live FROM sticks_story_sites WHERE space_id = $1 ORDER BY created_at, repo`, [spaceId])) as SiteRow[];
   }
 
+  private async siteRow(r: Pick<Row, "space_id" | "repo">): Promise<SiteRow | undefined> {
+    return (await this.sitesOf(r.space_id)).find((s) => s.repo === r.repo);
+  }
+
   async view(spaceId: string): Promise<Record<string, unknown>> {
     const sites = await this.sitesOf(spaceId);
     const rows = await this.rows("space_id = $1 AND state IN ('live', 'down') ORDER BY live_at DESC NULLS LAST LIMIT 200", [spaceId]);
@@ -397,7 +416,9 @@ export class Stories {
     const [r] = await this.rows("id = $1 AND space_id = $2 AND state = 'live'", [id, spaceId]);
     if (!r?.path) return "gone";
     try {
-      const door = await this.d.door(r.bot_id, r.repo);
+      // The Stick that wrote it may be gone: any of the business's Sticks reaches the same GitHub.
+      const [stick] = (await this.d.query(`SELECT id FROM bots WHERE "spaceId" = $1 ORDER BY id = $2 DESC, "archivedAt" IS NULL DESC LIMIT 1`, [spaceId, r.bot_id])) as Array<{ id: string }>;
+      const door = stick && (await this.d.door(stick.id, r.repo));
       if (!door) return "failed";
       const file = await door.file(r.path);
       if (file) await door.remove(r.path, file.sha, `Take down: ${r.draft?.title ?? r.path}`);
