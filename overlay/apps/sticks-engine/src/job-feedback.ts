@@ -30,6 +30,7 @@ import { ownerName } from "./record-access.js";
 import { answerOf, rateReply, REPLY_FEEDBACK_TABLE_SQL } from "./reply-feedback.js";
 import { rolesIn } from "./run-examples.js";
 import { WORKED } from "./stick-v2.js";
+import { isPrivateStick } from "./private-stick-key.js";
 
 export const KEEP_DAYS = 30;
 /** How far back "this chat" goes. A Stick's chat never ends by itself, and an older day is of no use for finding a mistake. */
@@ -148,7 +149,7 @@ async function jobOf(query: SqlQuery, a: JobAsk, thumb: boolean): Promise<Job | 
     [a.message, a.stick, a.person.userId],
   )) as Array<{ seq: number; role: string; instructions: string | null; spawnKey: string | null; org: string; job: boolean | null }>;
   if (!m || m.role !== "bot" || (!thumb && m.job !== true)) return undefined;
-  if (m.spawnKey?.startsWith(ONBOARDING_SPAWN_KEY) || m.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX)) return undefined;
+  if (m.spawnKey?.startsWith(ONBOARDING_SPAWN_KEY) || m.spawnKey?.startsWith(LESSON_HOST_SPAWN_PREFIX) || isPrivateStick(m.spawnKey)) return undefined;
   if (rolesIn(m.instructions).some((r) => /^HR\b/i.test(r))) return undefined;
   // Somebody Pulsar knows, in this Stick's own business: no visitor, pupil or stand-in.
   if (!(await pulsarNameFor(query, a.stick, a.person.userId))) return undefined;

@@ -21,6 +21,7 @@ import { ensureTable, pulsarCall, targetForOrg } from "./pulsar-link.js";
 import { ROLE_PACKS } from "./role-packs.generated.js";
 import { applyRoleTraining, ROLE_START } from "./role-training.js";
 import type { AccountCall } from "./stick-account-ensure.js";
+import { PRIVATE_SPAWN_PREFIX } from "./private-stick-key.js";
 
 /** The first pass's time; a Stick made before it counts as an earlier one. */
 export const TRAINING_START_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_role_training_start (
@@ -103,7 +104,7 @@ export function trainingRoles(stick: { spawnKey: string | null; description: str
 
 /** Onboarding and lesson Sticks have fixed instructions and tools; board seats live for one sitting. */
 const untrained = (spawnKey: string | null): boolean =>
-  [ONBOARDING_SPAWN_KEY, LESSON_HOST_SPAWN_PREFIX, BOARD_SPAWN_PREFIX].some((p) => (spawnKey ?? "").startsWith(p));
+  [ONBOARDING_SPAWN_KEY, LESSON_HOST_SPAWN_PREFIX, BOARD_SPAWN_PREFIX, PRIVATE_SPAWN_PREFIX].some((p) => (spawnKey ?? "").startsWith(p));
 
 type Row = { id: string; org: string; spawnKey: string | null; description: string | null; earlier: boolean; trained: boolean };
 type Facts = { roles: Record<string, string[]>; locale?: Locale };

@@ -17,6 +17,7 @@ import { followLead, giveRoutine, type Zone, zoneFor } from "./given-routines.js
 import { hubTeamSpace } from "./hub-team.js";
 import type { App } from "./mail-tracking.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { notPrivateSql } from "./private-stick-key.js";
 
 /** The name the brief is given under; the owner may give it another one (given-routines.ts). */
 export const BRIEF_NAME = "Morning brief";
@@ -83,7 +84,7 @@ export function briefPrompt(audience: BriefAudience, boards = true): string {
  */
 export async function leadSticks(query: SqlQuery): Promise<Array<{ id: string; spaceId: string; userId: string }>> {
   const rows = (await query(
-    `SELECT id, "spaceId", "userId", "spawnKey", description, "parentBotId" FROM bots WHERE "archivedAt" IS NULL ORDER BY "createdAt" ASC, id ASC`,
+    `SELECT id, "spaceId", "userId", "spawnKey", description, "parentBotId" FROM bots WHERE "archivedAt" IS NULL AND ${notPrivateSql('"spawnKey"')} ORDER BY "createdAt" ASC, id ASC`,
     [],
   )) as Array<{ id: string; spaceId: string; userId: string } & Rank>;
   const bySpace = new Map<string, typeof rows>();

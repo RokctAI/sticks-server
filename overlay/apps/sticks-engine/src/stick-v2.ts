@@ -27,6 +27,7 @@ import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
 import { REPLY_FEEDBACK_TABLE_SQL } from "./reply-feedback.js";
 import { WRONG_MARKS_TABLE_SQL } from "./wrong-marks.js";
+import { notPrivateSql } from "./private-stick-key.js";
 
 /** One good job each working day makes four weeks. */
 export const V2_JOBS = 20;
@@ -72,7 +73,7 @@ export async function jobMoved(query: SqlQuery, move: { ticketId: string; botId:
 }
 
 /** Sticks that can still earn it. */
-const LEARNING = `(SELECT b.id FROM bots b WHERE b."archivedAt" IS NULL AND NOT EXISTS (SELECT 1 FROM sticks_v2_looks l WHERE l.bot_id = b.id))`;
+const LEARNING = `(SELECT b.id FROM bots b WHERE b."archivedAt" IS NULL AND ${notPrivateSql('b."spawnKey"')} AND NOT EXISTS (SELECT 1 FROM sticks_v2_looks l WHERE l.bot_id = b.id))`;
 /** Whether run `r` used any tool, so that its reply is work and no small talk, and didn't go over an answer that was sent. */
 export const WORKED = `NOT EXISTS (SELECT 1 FROM sticks_message_edits x WHERE x.thread_id = r."threadId" AND x.bot_id = r."botId"
       AND x.edited_at >= (COALESCE(r."startedAt", r."createdAt") AT TIME ZONE 'UTC') AND x.edited_at <= COALESCE(r."completedAt" AT TIME ZONE 'UTC', now()))
@@ -145,7 +146,7 @@ const OWNS = `(EXISTS (SELECT 1 FROM space_members sm WHERE sm."spaceId" = b."sp
   OR EXISTS (SELECT 1 FROM spaces sp JOIN member me ON me."organizationId" = sp."organizationId"
               WHERE sp.id = b."spaceId" AND me."userId" = $1 AND 'owner' = ANY(string_to_array(replace(me.role, ' ', ''), ',')))
   OR NOT EXISTS (SELECT 1 FROM space_members sm WHERE sm."spaceId" = b."spaceId" AND sm.role = 'owner'))`;
-const IN_SPACE = `b."archivedAt" IS NULL AND b."spaceId" IN (SELECT "spaceId" FROM space_members WHERE "userId" = $1)`;
+const IN_SPACE = `b."archivedAt" IS NULL AND ${notPrivateSql('b."spawnKey"')} AND b."spaceId" IN (SELECT "spaceId" FROM space_members WHERE "userId" = $1)`;
 
 /** The look of every Stick in the spaces this person is in, with its good jobs so far, the first to be ready first. */
 export async function stickLooks(query: SqlQuery, userId: string): Promise<{ needed: number; sticks: StickLook[] }> {

@@ -5,6 +5,7 @@
 // The block is kept here as a string so it survives the esbuild bundle; a test checks it matches the template.
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { notPrivateSql } from "./private-stick-key.js";
 
 export const START = "<!-- sticks-defaults:start -->";
 export const END = "<!-- sticks-defaults:end -->";
@@ -69,7 +70,7 @@ export async function ensureTenantSpace(query: SqlQuery, company: string, now: D
  * Returns how many Sticks changed.
  */
 export async function applyStickDefaults(query: SqlQuery, block: string = DEFAULT_BLOCK): Promise<number> {
-  const bots = (await query(`SELECT id, instructions FROM bots WHERE "archivedAt" IS NULL`, [])) as Array<{ id: string; instructions: string }>;
+  const bots = (await query(`SELECT id, instructions FROM bots WHERE "archivedAt" IS NULL AND ${notPrivateSql('"spawnKey"')}`, [])) as Array<{ id: string; instructions: string }>;
   let changed = 0;
   for (const bot of bots) {
     const current = bot.instructions ?? "";

@@ -7,6 +7,8 @@ import { NO_STICK_ASSIGNED, hasAssignedStick, signInAllowed } from "./assigned-p
 import { envelopeFromAuthorization, HubTokenError, NonceCache, publicKeyFromRawBase64, verifyHubToken } from "@rokct/hub-token";
 import { GUEST_ROLE, STICKS_ROLE_MAP } from "./sticks-roles.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { privateSpaceOpen } from "./private-stick.js";
+import { isPrivateSpace } from "./private-stick-key.js";
 import { DELETE_USER_PATH, guestMayDo, isClosedAuthPath, isHubAdminSession, isGuestSession, openPulsarSession, sessionTokenFrom, sessionTokensFrom } from "./pulsar-session.js";
 import type { FetchApp, NodeEnv } from "./serve.js";
 import { countStream } from "./activity.js";
@@ -163,6 +165,13 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           const user = raw === presented && who.user ? who.user : (await sessionIdentity(deps.query, raw)).user;
           if (isLessonStudent(user)) return json(403, { error: "only the lesson's chat is open to you" });
         }
+      }
+      // A private chat that is over is closed before its space is gone (private-stick.ts). Upstream would take a request to a
+      // space that isn't there for somebody who isn't signed in, and the app would sign its person out.
+      const at = request.headers.get("x-rakazo-space-id")?.trim();
+      if (isPrivateSpace(at) && !(await privateSpaceOpen(deps.query, at!))) {
+        const gone = { code: "NOT_FOUND", status: 404, message: "This private chat is over" };
+        return json(404, url.pathname.startsWith("/rpc/") ? { json: { defined: false, ...gone } } : { error: gone.message });
       }
       if (deps.pupilSaid && url.pathname === SEND_PATH && isLessonStudent(who.user)) {
         const sent = request.clone().json().catch(() => undefined) as Promise<{ json?: { text?: unknown } } | undefined>;

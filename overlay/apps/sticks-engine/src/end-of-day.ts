@@ -17,6 +17,7 @@
 // STICKS_DAY_SUMMARY=off stops it at the next start of the engine, without a release. Chats that were summarised stay so.
 import { dayIn } from "./day-limit.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { notPrivateSql } from "./private-stick-key.js";
 
 export const LOOK_EVERY_MS = 15 * 60_000;
 /** The night: these first hours of the business's day. */
@@ -87,7 +88,7 @@ export async function summariseThrough(
 const DUE_SQL = `SELECT t.id, b.id AS bot, s."organizationId" AS org, t."memberBotId" IS NOT NULL AS private
   FROM threads t JOIN bots b ON b.id = COALESCE(t."botId", t."memberBotId") JOIN spaces s ON s.id = t."spaceId"
  WHERE t.id > $1 AND b."archivedAt" IS NULL AND t."nextMessageSeq" - 1 > COALESCE(t."historyCompactedUpToSeq", -1)
-   AND NOT EXISTS (SELECT 1 FROM sticks_lesson_runs l WHERE l.stick_id = b.id)
+   AND NOT EXISTS (SELECT 1 FROM sticks_lesson_runs l WHERE l.stick_id = b.id) AND ${notPrivateSql('b."spawnKey"')}
    AND EXISTS (SELECT 1 FROM messages m WHERE m."threadId" = t.id AND m.seq > COALESCE(t."historyCompactedUpToSeq", -1)
                 AND m."createdAt" >= $2::timestamp(3) - interval '${BACK_DAYS} days')
  ORDER BY t.id LIMIT ${PAGE}`;
