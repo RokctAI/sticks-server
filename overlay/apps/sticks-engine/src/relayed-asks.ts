@@ -16,7 +16,8 @@
 //     in its own business (displayOnly); it hears that a card stands there and that only a press answers it (relayNote).
 //   - The answer is given to the card it was copied from, as that person, through the same door as an answer there, so every
 //     check on an answer holds. Only a press answers a copy; words typed in the chat go to the chief of staff, who can't say
-//     yes for anybody.
+//     yes for anybody. One exception, as in the chat of the Stick that asked (open-cards.ts): a plain typed yes right under a
+//     card for a change of a teammate is the person's own answer to it (typedYes).
 //   - Some cards can't be answered from a copy: a password, a picture to look at from another business, an app to connect, a
 //     paper whose look is picked, a tender. In a business the chief of staff then says in words where it waits, as before. Of a
 //     tender nothing is said (Ray 2026-12-23: finds stay with the company's own chief of staff); of the others one line in the
@@ -24,6 +25,7 @@
 import type { AnswerRunInput } from "../../../packages/db/src/threads/thread-ask.ts";
 import { type HandedDeps, type HandedOn, handedOn, seniorAsked } from "./handed-on.js";
 import { type Block, isMap, openBlock, type WaitingRow, words } from "./home.js";
+import { plainYes } from "./open-cards.js";
 import { seniorChiefOfOwner } from "./new-business-news.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable } from "./pulsar-link.js";
@@ -353,11 +355,41 @@ export async function answerRelayed(deps: RelayDeps, input: AnswerRunInput): Pro
   return close(given ? picked : closedWith(await deps.blocksOf(a.message_id)));
 }
 
+export const YES_WENT = (who: string) =>
+  `[Note from Sticks] Your owner's yes was taken as the answer to the card of ${who} above it, and the change is being made now by itself. Don't pass it on again. End with one short line: that it is on its way.`;
+
+/**
+ * A yes and nothing else, typed in a business's chief of staff's chat with the card as the very last thing above it, so it can't be
+ * meant for anything the chief said. Only for a change of a teammate: sending, paying and deleting take a press. Answers whose card it was.
+ */
+async function typedYes(deps: RelayDeps, r: { runId?: string; userId: string; trigger: string }): Promise<string | undefined> {
+  const { query } = deps;
+  if (r.trigger !== "user" || !r.runId) return undefined;
+  const [above] = (await query(
+    `SELECT a.message_id, a.copy_run, a.copy_message, s.id AS said
+       FROM runs r JOIN messages s ON s.id = r."sourceMessageId" AND s.role = 'user' AND s."authorUserId" = r."userId"
+       JOIN sticks_relayed_asks a ON a.place = 'chief' AND a.state = 'open' AND a.copy_user = r."userId"
+        AND a.copy_message = (SELECT p.id FROM messages p WHERE p."threadId" = s."threadId" AND p.seq < s.seq ORDER BY p.seq DESC LIMIT 1)
+       JOIN external_effects e ON e."runId" = a.run_id AND e.status = 'intended' AND e.kind = 'set_child_instructions'
+      WHERE r.id = $1 AND r."userId" = $2`,
+    [r.runId, r.userId],
+  )) as Array<{ message_id: string; copy_run: string; copy_message: string; said: string }>;
+  if (!above) return undefined;
+  const said = (await deps.blocksOf(above.said))?.map((b) => (isMap(b) && b.kind === "text" ? words(b.text) : "?")).join(" ") ?? "";
+  if (!plainYes(said)) return undefined;
+  const row = (await deps.waiting(r.userId)).find((w) => w.waiting.message === above.message_id);
+  if (!row || answerValue(row, { option: "allow" }) !== "allow") return undefined;
+  await answerRelayed(deps, { runId: above.copy_run, messageId: above.copy_message, answeredByUserId: r.userId, answer: "allow" } as AnswerRunInput);
+  return closedWith(await deps.blocksOf(above.message_id)) === "allow" ? line(row.waiting.stick.name) : undefined;
+}
+
 /** For sticksRunNotes (patch 0075): told to a chief of staff while another Stick's card stands in the chat this turn is in. It
  *  reads who waits and for what, not the card. */
-export async function relayNote(deps: RelayDeps, r: { botId: string; threadId: string; userId: string; trigger: string }): Promise<string | undefined> {
+export async function relayNote(deps: RelayDeps, r: { runId?: string; botId: string; threadId: string; userId: string; trigger: string }): Promise<string | undefined> {
   const { query } = deps;
   await ready(query);
+  const went = await typedYes(deps, r);
+  if (went) return YES_WENT(went);
   const copies = (await query(
     `SELECT a.message_id FROM sticks_relayed_asks a JOIN runs c ON c.id = a.copy_run
       WHERE a.place = 'chief' AND a.state = 'open' AND c."botId" = $1 AND c."threadId" = $2 AND a.user_id = $3 ORDER BY a.created_at LIMIT 5`,

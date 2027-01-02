@@ -109,6 +109,16 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
     }, WAIT);
     return (await runsOf(to)).at(-1)!;
   };
+  /** The owner writes to the chief, and her turn ends. */
+  const says = async (text: string) => {
+    const before = (await runsOf("Tanya", "user")).length;
+    await post("/rpc/threads/send", { botId: stick.Tanya!.id, text });
+    await vi.waitFor(async () => {
+      const runs = await runsOf("Tanya", "user");
+      expect(runs.length).toBe(before + 1);
+      expect(runs.at(-1)!.status).toBe("completed");
+    }, WAIT);
+  };
   const rewrite = async (words: string) => `Rewrite the instructions of bot ${stick.Tammy!.id} at version ${instructionsVersionOf(await tammyNow())} to ${words}`;
 
   beforeAll(async () => {
@@ -162,13 +172,8 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
 
   it("words to the chief answer nothing, not even her own word that the owner agreed; she is told that only a press counts", async () => {
     const [card] = await asked();
-    const before = (await runsOf("Tanya", "user")).length;
-    await post("/rpc/threads/send", { botId: stick.Tanya!.id, text: "Yes" });
-    await vi.waitFor(async () => {
-      const runs = await runsOf("Tanya", "user");
-      expect(runs.length).toBe(before + 1);
-      expect(runs.at(-1)!.status).toBe("completed");
-    }, WAIT);
+    // Under her own words a yes can be meant for those, so it answers no card either.
+    for (const words of ["What is this about?", "Yes"]) await says(words);
     await handOver("the owner said yes, go ahead");
     expect((await asked()).map((w) => w.waiting.message)).toEqual([card!.waiting.message]);
     expect(await copies()).toHaveLength(1);
@@ -207,6 +212,21 @@ describe("a card in the chat of the chief of staff who passed the work on", { ti
     expect(await askOf(card!.waiting.message)).toMatchObject({ status: "answered", answer: "deny" });
     expect(await prisma.externalEffect.findFirstOrThrow({ where: { runId: card!.run, kind: "set_child_instructions" } })).toMatchObject({ status: "denied" });
     expect((await tammyNow()).instructions).not.toContain("Dance");
+  });
+
+  it("a plain yes typed right under the card is the owner's answer, for a change of a teammate alone", async () => {
+    await handOver("offer tappable choices");
+    const [choice] = await both();
+    await says("Yes");
+    expect(await askOf(choice.waiting.message)).not.toMatchObject({ status: "answered" });
+    await answer("Henry", choice, "choice-1");
+    await settled();
+    await handOver(await rewrite("Greet every customer"));
+    const [card, copy] = await both();
+    await says("Yes, go ahead");
+    await settled();
+    for (const w of [card, copy]) expect(await askOf(w.waiting.message)).toMatchObject({ status: "answered", answer: "allow" });
+    await vi.waitFor(async () => expect((await tammyNow()).instructions).toContain("Greet every customer"), WAIT);
   });
 
   it("a choice another Stick asks for is picked there too, or answered in the owner's own words", async () => {
