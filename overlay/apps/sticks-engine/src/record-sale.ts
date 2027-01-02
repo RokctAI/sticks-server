@@ -16,6 +16,8 @@
 //     names every one of them, one yes writes them all or none.
 //   - A month that was written down wrong is put right the same way (item 1294): correct and take_back take several in sales,
 //     each with the number of the one it is about.
+//   - A sale that the person calls wholesale takes each product's wholesale price (Ray 2027-01-02: "just say wholesale"). What has
+//     none sells at its normal price, and the card and the Stick say so.
 //   - All of it needs the person who asked, and that person may do it themselves. The Stick's own rights stay as they are.
 import { randomUUID } from "node:crypto";
 import type { GatewayCall } from "./plugin-tools.js";
@@ -86,6 +88,7 @@ export function recordSalePluginDocument(engineUrl: string): unknown {
                           received: { type: "number" },
                           customer: { type: "string" },
                           new_customer: { type: "boolean" },
+                          wholesale: { type: "boolean" },
                         },
                       },
                     },
@@ -96,6 +99,7 @@ export function recordSalePluginDocument(engineUrl: string): unknown {
                     payment: { type: "string", description: "For take_back: the number of a payment, to take that alone back" },
                     customer: { type: "string", description: "Only when the person named one" },
                     new_customer: { type: "boolean", description: "It is none of the customers that came close" },
+                    wholesale: { type: "boolean", description: "Only when the person called the sale wholesale: each product then sells at its wholesale price" },
                     day: { type: "string", description: "Only when it wasn't today: 2027-01-02" },
                   },
                 },
@@ -114,7 +118,7 @@ const yes = (v: unknown): boolean => v === true || v === "true";
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export type SaleLine = { product: string; qty: number; price?: number; total?: number; not_listed?: true };
-type OneAsked = { sale?: string; items?: SaleLine[]; paid?: Paid; received?: number; customer?: string; new_customer?: true; day?: string };
+type OneAsked = { sale?: string; items?: SaleLine[]; paid?: Paid; received?: number; customer?: string; new_customer?: true; wholesale?: true; day?: string };
 export type SaleAsked = { what: What; sale: OneAsked & { sales?: OneAsked[]; amount?: number; everything?: true; payment?: string } };
 
 /** A plain amount, undefined for none, or null for what isn't one. */
@@ -147,7 +151,7 @@ export function saleAsked(body: Record<string, unknown>): SaleAsked | string {
     const sales: OneAsked[] = [];
     for (const [n, one] of told.entries()) {
       // what was said for all of them stands beside them: "all by card"
-      const asked = oneSale({ paid: body.paid, customer: body.customer, new_customer: body.new_customer, day: body.day, ...one });
+      const asked = oneSale({ paid: body.paid, customer: body.customer, new_customer: body.new_customer, wholesale: body.wholesale, day: body.day, ...one });
       if (typeof asked === "string") return `Sale ${n + 1} of ${told.length}${text(one.day) ? ` (${text(one.day).slice(0, 20)})` : ""}: ${asked}`;
       const number = text(one.sale).slice(0, 140);
       if (what === "correct" && !number) return `Sale ${n + 1} of ${told.length}: say which sale it corrects, by its number ("sale").`;
@@ -189,7 +193,7 @@ function oneSale(body: Record<string, unknown>): OneAsked | string {
     if (price && total && Math.round(Number(price) * Number(qty) * 100) !== Math.round(Number(total) * 100)) return `The price and the total of "${product}" don't fit each other. Send only what the person said.`;
     items.push({ product, qty: Number(qty), ...(price ? { price: Number(price) } : total ? { total: Number(total) } : {}), ...(yes(i.not_listed) ? { not_listed: true } : {}) });
   }
-  return { items, ...common, ...(received ? { received } : {}), ...(yes(body.new_customer) ? { new_customer: true } : {}) };
+  return { items, ...common, ...(received ? { received } : {}), ...(yes(body.new_customer) ? { new_customer: true } : {}), ...(yes(body.wholesale) ? { wholesale: true } : {}) };
 }
 
 export type Sale = {
@@ -205,6 +209,9 @@ export type Sale = {
   stock: Array<{ title: string; left: number }>;
   newCustomer: boolean;
   stockLeftAlone: boolean;
+  wholesale: boolean;
+  /** Called wholesale, and these have no wholesale price. */
+  atNormalPrice: string[];
 };
 /** Money for what was owed. for: each invoice it goes on, what was sold on it and what is left of it; no number for what was owed before Sticks. */
 export type Money = {
@@ -242,6 +249,8 @@ function readSale(v: unknown): Sale | undefined {
     stock: rows("stock").map((s) => ({ title: text(s.title), left: Number(s.left) })),
     newCustomer: v.new_customer === true,
     stockLeftAlone: v.stock_left_alone === true,
+    wholesale: v.wholesale === true,
+    atNormalPrice: (Array.isArray(v.at_normal_price) ? v.at_normal_price : []).map(text).filter(Boolean),
   };
   return sale.number && paid && Number.isFinite(sale.total) && sale.lines.length && sale.lines.every((l) => l.title && Number.isFinite(l.qty) && Number.isFinite(l.amount)) ? { ...sale, paid } : undefined;
 }
@@ -318,6 +327,10 @@ async function ask(deps: RecordSaleDeps, stick: string, requestedBy: string | un
   return look ? { ok: false, status: 503, error: "The books could not be reached just now. Try again in a while." } : { ok: false, status: 503, error: UNSURE, unsure: true };
 }
 
+const names = (sales: Sale[]): string[] => [...new Set(sales.flatMap((s) => s.atNormalPrice))];
+/** What of a wholesale sale went at its normal price, for the card and for the Stick. */
+export const atNormal = (sales: Sale[]): string => (names(sales).length ? `No wholesale price is set for ${names(sales).join(", ")}, so ${names(sales).length === 1 ? "it sells at its normal price" : "these sell at their normal price"}.` : "");
+const sayNormal = (sales: Sale[]): string => (names(sales).length ? ` Say this too: ${atNormal(sales)}` : "");
 const COUNT_AGAIN = " Their stock count holds fewer than were sold, so the stock stays as it was: say that they should count it again.";
 
 /** What several sales come to, in whole cents. */
@@ -342,7 +355,7 @@ export async function recordSale(deps: RecordSaleDeps, stick: string, requestedB
     };
   }
   if (paymentWas) return { status: 200, body: { payment_taken_back: money(paymentWas), note: "Say so in one short line, and that it is owed again." } };
-  const facts = (s: Sale) => ({ sale: s.number, sold: s.lines.map((l) => ({ product: l.title, qty: l.qty, amount: l.amount })), total: s.total, ...(s.owed && s.paid !== "later" ? { still_owed: s.owed } : {}), currency, paid: s.paid, day: s.day, ...(s.customer ? { customer: s.customer } : {}) });
+  const facts = (s: Sale) => ({ sale: s.number, sold: s.lines.map((l) => ({ product: l.title, qty: l.qty, amount: l.amount })), total: s.total, ...(s.owed && s.paid !== "later" ? { still_owed: s.owed } : {}), currency, paid: s.paid, day: s.day, ...(s.customer ? { customer: s.customer } : {}), ...(s.wholesale ? { wholesale: true } : {}) });
   if (were && !sales) {
     return { status: 200, body: { taken_back: were.map(facts), count: were.length, total: together(were), currency, note: "Say in one short line how many sales you took back and how much together. Don't list them." } };
   }
@@ -357,7 +370,7 @@ export async function recordSale(deps: RecordSaleDeps, stick: string, requestedB
         currency,
         note:
           `Say in one short line, under 140 characters, how many sales you ${were ? "put right" : "wrote down"}, for which days and how much together. Don't list them. Ask nothing else. ` +
-          "Keep each sale's number for yourself: correct and take_back need it." + (sales.some((s) => s.stockLeftAlone) ? COUNT_AGAIN : ""),
+          "Keep each sale's number for yourself: correct and take_back need it." + sayNormal(sales) + (sales.some((s) => s.stockLeftAlone) ? COUNT_AGAIN : ""),
       },
     };
   }
@@ -370,6 +383,7 @@ export async function recordSale(deps: RecordSaleDeps, stick: string, requestedB
       note:
         "Say in one short line, under 140 characters, what you wrote down: how many of what, the money and how it was paid, so that they can correct you. Ask nothing else. " +
         "Keep the sale's number for yourself: correct and take_back need it." +
+        sayNormal([sold]) +
         (sold.stockLeftAlone ? COUNT_AGAIN : ""),
     },
   };
