@@ -207,7 +207,7 @@ describe("a private chat that deletes itself, on a real database", () => {
 
     const files = await prisma.artifact.findMany({ where: { spaceId: tenants.acme!.spaceId } });
     expect(files.map((f) => ({ name: f.name.split("/").pop(), bot: f.botId, member: f.memberUserId }))).toEqual([{ name: `${WORD}.txt`, bot: null, member: people[who]!.id }]);
-    const shown = async (person: string) => JSON.stringify((await rpc(person, "artifacts/list", { madeByBots: true })).body);
+    const shown = async (person: string) => JSON.stringify((await rpc(person, "artifacts/listSpace", { madeByBots: true })).body);
     expect(await shown(who)).toContain(`${WORD}.txt`);
     expect(await shown("cy@acme.co")).not.toContain(`${WORD}.txt`);
     const bytes = await handles.artifacts.get(files[0]!.storageKey, { operationId: "t", traceId: "t", spaceId: tenants.acme!.spaceId, userId: people[who]!.id, signal: new AbortController().signal } as never);
