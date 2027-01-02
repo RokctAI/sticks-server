@@ -75,6 +75,7 @@ describe("which records a Stick's job needs (queue item 332)", () => {
     expect(CHIEF.staff).toBeUndefined();
     expect(jobAccess({ ...chief, parentBotId: null })).toEqual(CHIEF);
     expect(jobAccess(job("Chief of Staff · Cashier"))).toEqual(join(CHIEF, JOBS["Sales User"]!));
+    expect(jobAccess(job("Cashier"))).toEqual(JOBS["Sales User"]);
     expect(jobAccess(job("Chief of Staff · Beekeeper"))).toEqual(CHIEF);
   });
 

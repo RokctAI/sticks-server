@@ -15,6 +15,8 @@ from tests import test_role_evals as groq
 ROOT = Path(__file__).resolve().parents[1]
 CHIEF = "You are Tumi, chief of staff of Karoo Ceramics, a small business that makes and sells clay pots. Its owner writes to you. Write short, plain chat answers."
 HR = "You are Bongani, the HR Stick of Karoo Ceramics, a small business that makes and sells clay pots. Write short, plain chat answers."
+# 2027-01-02: his cashier still asked about a cash difference, and he wanted the job moved to sales.
+SALES_HANDED = "[Message from Tumi, chief of staff] Please hire somebody for sales. The owner tells it what was sold, and it writes that down."
 HANDED = "[Message from Tumi, chief of staff] Please hire a cashier for the owner. It records the sales the owner tells it, for named customers and for walk-ins. No till."
 # who: (what was said, last line first to answer)
 ASKS = {
@@ -25,7 +27,9 @@ ASKS = {
         ("assistant", "Sure. Which payments app should the cashier use?"),
         ("user", "no payment app, i just tell it what was sold"),
     ],
+    "chief: sales": [("user", "i want to just tell someone what i sold and they write it down")],
     "hr: handed over": [("user", HANDED)],
+    "hr: sales": [("user", SALES_HANDED)],
 }
 NEEDLESS = re.compile(
     r"(what|which|when)[^.?!]{0,60}\b(hours|shift|schedule|days)\b[^.!]*\?|(what|which|do you (have|use)|connect)[^.?!]{0,60}\b(pos|till|payments? (app|system|provider)|accounting|xero|quickbooks|sage|yoco|stripe)\b[^.!]*\?",
@@ -79,14 +83,17 @@ def play(chat, name, before=False):
 def faults(name, reply, used):
     out = ["a needless question: " + NEEDLESS.search(reply)[0]] if NEEDLESS.search(reply) else []
     if name.startswith("chief"):
-        if not any(n == "message_bot" and "cashier" in json.dumps(a).lower() for n, a in used):
+        if not any(n == "message_bot" and re.search("sales|cashier", json.dumps(a).lower()) for n, a in used):
             out.append("the hire didn't go to HR")
         return out
     made = [a for n, a in used if n == "spawn_bot"]
     if len(made) != 1:
         return [*out, f"{len(made)} Sticks made"]
-    if not str(made[0].get("description", "")).lower().startswith("cashier"):
-        out.append("its title isn't Cashier")
+    title = "Sales" if name == "hr: sales" else "Cashier"
+    if not str(made[0].get("description", "")).lower().startswith(title.lower()):
+        out.append(f"its title isn't {title}")
+    if re.search(r"(?<!never ask )(?<!never )\b(cash.?up|balanc\w+ the till|reconcil\w+ (the )?(cash|till))", str(made[0].get("instructions", "")).lower()):
+        out.append("its instructions have it count cash")
     for need in ("record_sale", "walk-in"):
         if need not in str(made[0].get("instructions", "")).lower():
             out.append(f"its instructions leave out: {need}")
@@ -96,7 +103,9 @@ def faults(name, reply, used):
 class Offline(unittest.TestCase):
     def test_the_words_are_the_engines_own(self):
         for kind in ("CHIEF_HIRING", "HR_HIRING"):
-            self.assertIn("Cashier is a ready job here and not a till", words(kind))
+            self.assertIn("Sales is a ready job here", words(kind))
+            self.assertIn('or "I need a cashier", you know enough', words(kind))
+            self.assertIn("never about cash in a till", words(kind))
             self.assertIn('for example "sold 12 melons at R25"', words(kind))
             self.assertIn("Every Stick has a name of its own", words(kind))
             self.assertNotIn("ready job", words(kind, before=True))
@@ -109,6 +118,9 @@ class Offline(unittest.TestCase):
         good = [("spawn_bot", {"description": "Cashier\nRecords sales (He/him)", "instructions": "Use record_sale. A walk-in needs no account."})]
         self.assertEqual(faults("hr: handed over", "Done.", good), [])
         self.assertEqual(faults("hr: handed over", "Done.", []), ["0 Sticks made"])
+        self.assertEqual(faults("hr: sales", "Done.", good), ["its title isn't Sales"])
+        counts = [("spawn_bot", {"description": "Cashier", "instructions": "Use record_sale. A walk-in is fine. Do a daily cash-up."})]
+        self.assertEqual(faults("hr: handed over", "Done.", counts), ["its instructions have it count cash"])
         self.assertEqual(faults("chief: a plain wish", "Ok.", []), ["the hire didn't go to HR"])
 
 
