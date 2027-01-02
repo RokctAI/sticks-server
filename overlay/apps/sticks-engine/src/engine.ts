@@ -48,6 +48,7 @@ import { FIRST_HELLO_EVERY_MS, firstHelloPass, setupStateFrom, type SetupState }
 import { onboardingStateOf, type OnboardingState } from "./onboarding-gate.js";
 import { chiefsOnEveryday, everydayModel, putChiefsOnEveryday } from "./chief-model.js";
 import { ensureMorningBrief, leadSticks, moveInboxWatches } from "./lead-stick.js";
+import { closeGoneAccounts } from "./stick-account-close.js";
 import { ensureStickAccounts, syncStickDirectors } from "./stick-account-ensure.js";
 import { type BriefWeatherDeps, briefWeatherForRun, sayWeatherTown } from "./brief-weather.js";
 import { businessChiefs } from "./business-chiefs.js";
@@ -697,6 +698,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         await ensureAccounts();
         // Its organization's people may direct it, or Pulsar refuses every ask they make.
         await syncStickDirectors(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
+        // The accounts of Sticks that are gone, such as a board's after its meeting, are switched off (stick-account-close.ts).
+        await closeGoneAccounts(sql, secret, undefined, (msg, f) => logger.info(msg, f as never));
       })()
         .catch((error) => logger.error("stick accounts failed", error))
         // Each business's space goes by its company's name, unless its owner named it (company-name.ts). After the

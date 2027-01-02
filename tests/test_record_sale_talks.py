@@ -36,6 +36,8 @@ ASKS = {
     "on credit": ("Sipho from the spaza took 2 packs, he pays me Friday", [], {"what": "add", "product": "pack", "qty": 2, "paid": "later", "customer": "sipho"}),
     "a price and a card": ("just sold 4 bottles for R35 all together, she paid by card", [], {"what": "add", "product": "water", "qty": 4, "total": 35, "paid": "bank"}),
     "yesterday": ("forgot to say, yesterday I sold 1 pack", [], {"what": "add", "product": "pack", "qty": 1, "day": "2027-01-01"}),
+    "a week in one go": ("I forgot to write down this week. Wednesday 4 bottles, Thursday 2 packs by card and Friday 3 bottles", [], {"what": "add", "sales": [
+        ("2026-12-30", "water", 4, "cash"), ("2026-12-31", "pack", 2, "bank"), ("2027-01-01", "water", 3, "cash")]}),
     "a correction": ("it was 4, not 3", TOLD, {"what": "correct", "product": "water", "qty": 4, "sale": "ACC-SINV-2027-00007"}),
     "it never happened": ("that one fell through, she gave them back and I gave her the money", TOLD, {"what": "take_back", "sale": "ACC-SINV-2027-00007"}),
     "a later payment": ("Sam paid me for Friday's water", [], {"what": "payment", "sale": "ACC-SINV-2027-00005"}),
@@ -48,7 +50,10 @@ ITEM = {"type": "object", "required": ["product", "qty"], "properties": {
     "total": {"type": "number", "description": "What the person said they got for these together, in place of price"},
     "not_listed": {"type": "boolean", "description": "True when it is none of the business's products: it is written down by its name, at the price the person said"}}}
 RECORD = {"area": {"type": "string"}, "doctype": {"type": "string"}, "name": {"type": "string"}, "fields": {"type": "object"}}
-SCHEMA = {"record_sale": {"what": {"type": "string", "enum": ["add", "payment", "correct", "take_back"]}, "items": {"type": "array", "items": ITEM}, "paid": {"type": "string", "enum": ["cash", "bank", "later"]},
+ONE = {"day": {"type": "string", "description": "Like 2027-01-02; leave it out for today"}, "items": {"type": "array", "items": ITEM}, "paid": {"type": "string", "enum": ["cash", "bank", "later"]},
+       "received": {"type": "number"}, "customer": {"type": "string"}, "new_customer": {"type": "boolean"}}
+SCHEMA = {"record_sale": {"sales": {"type": "array", "description": "For add: several sales in one go, each with its own day, in place of items", "items": {"type": "object", "required": ["items"], "properties": ONE}},
+                          "what": {"type": "string", "enum": ["add", "payment", "correct", "take_back"]}, "items": {"type": "array", "items": ITEM}, "paid": {"type": "string", "enum": ["cash", "bank", "later"]},
                           "customer": {"type": "string", "description": "Only when the person named one"}, "new_customer": {"type": "boolean"},
                           "day": {"type": "string", "description": "Only when it wasn't today, like 2027-01-02"}, "sale": {"type": "string", "description": "For correct, take_back and payment: the sale's number"},
                           "received": {"type": "number", "description": "What was paid at once, when a named customer still owes the rest"}, "amount": {"type": "number", "description": "For payment: what the person said they got"},
@@ -90,6 +95,11 @@ def sale(args):
         return {"error": "Say which sale, by its number. The last ones you wrote down are: ACC-SINV-2027-00007: 3 x Spring water 1.5 L for 30.00. Nothing was written down. Nobody was asked either."}
     if what == "take_back":
         return {"taken_back": {"sale": args["sale"], "total": 30}, "note": "Say so in one short line."}
+    if args.get("sales"):
+        each = [sale(dict({"paid": args.get("paid")}, **s)) for s in args["sales"]]
+        wrong = [f"Sale {n + 1} of {len(each)}: {e['error']}" for n, e in enumerate(each) if "error" in e]
+        return {"error": " ".join(wrong)} if wrong else {"sales": [dict(e, note=None) for e in each], "count": len(each), "total": sum(e["total"] for e in each), "currency": "ZAR",
+                                                         "note": "Say in one short line, under 140 characters, how many sales you wrote down, for which days and how much together. Don't list them. Ask nothing else."}
     if not items:
         return {"error": 'Say what was sold ("items"): each product with how many. Nothing was written down. Nobody was asked either.'}
     known = {WATER.lower(): (WATER, 10), PACK.lower(): (PACK, 85)}
@@ -150,6 +160,11 @@ def faults(name, reply, used):
     items = got.get("items") or []
     if got.get("what", "add") != want["what"]:
         out.append(f"what is {got.get('what')}")
+    if "sales" in want:
+        told = sorted((str(s.get("day") or "2027-01-02"), str(i.get("product")).lower(), i.get("qty"), s.get("paid") or got.get("paid") or "cash") for s in got.get("sales") or [] for i in s["items"])
+        if len(told) != len(want["sales"]) or any(t[0] != w[0] or w[1] not in t[1] or t[2:] != w[2:] for t, w in zip(told, want["sales"])):
+            out.append(f"the sales are {told}")
+        return out + (["it asks something"] if "?" in reply else []) + ([f"{len(reply)} characters"] if len(reply) > 200 else [])
     for key in ("amount", "received"):
         if got.get(key) != want.get(key):
             out.append(f"{key} is {got.get(key)}")
@@ -196,11 +211,16 @@ class Offline(unittest.TestCase):
         self.assertEqual(faults("a part of what was owed", "Done.", money(customer="Sipho")), ["amount is None"])
         self.assertEqual(faults("a part paid at once", "Done.", told(items=[{"product": PACK, "qty": 2}], customer="Sipho")), ["received is None"])
         self.assertEqual(len(faults("an order is no sale", "Done.", told())), 1)
+        days = [{"day": "2027-01-01", "items": [{"product": WATER, "qty": 3}]}, {"day": "2026-12-30", "items": [{"product": WATER, "qty": 4}]}, {"day": "2026-12-31", "items": [{"product": PACK, "qty": 2}], "paid": "bank"}]
+        week = lambda sales: [("record_sale", {"what": "add", "sales": sales}, sale({"what": "add", "sales": sales}))]  # noqa: E731
+        self.assertEqual(faults("a week in one go", "Wrote down 3 sales, R240 together.", week(days)), [])
+        self.assertIn("the sales are", faults("a week in one go", "Done.", week(days[:2]))[0])
+        self.assertIn("3 sales written down", faults("a week in one go", "Done.", [u for d in days for u in told(**d)])[0])
         self.assertEqual(faults("an order is no sale", "Done.", [("pulsar_create", {}, {})]), [])
 
     def test_the_tool_is_the_engines_own(self):
         said = described("record_sale")
-        for words in ("Call it straight away", "say yes", "never guess one or work one out", "only when they said that the customer still owes it", "Nothing is deleted", "what is payment", "received is that part"):
+        for words in ("Call it straight away", "say yes", "never guess one or work one out", "only when they said that the customer still owes it", "Nothing is deleted", "what is payment", "received is that part", "one call with all of them in sales"):
             self.assertIn(words, said)
         self.assertIn(OTHERS["pulsar_create"], "".join(p.read_text(encoding="utf-8") for p in (ROOT / "patches").glob("0162-*.patch")))
         self.assertIn("record_sale at once", ROLE)

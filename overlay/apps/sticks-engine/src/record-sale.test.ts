@@ -5,7 +5,7 @@ import { askWords, type Look } from "./ask-words.js";
 import { NEW_WORK_TOOLS } from "./mailbox-check.js";
 import type { GatewayCall } from "./plugin-tools.js";
 import { problemOf } from "./pulsar-answer.js";
-import { lookAtSale, type Money, PRODUCTS_IN_A_SALE, RECORD_SALE_CMD, RECORD_SALE_PATH, recordSale, type RecordSaleDeps, saleAsked, saleGuard } from "./record-sale.js";
+import { lookAtSale, type Money, PRODUCTS_IN_A_SALE, RECORD_SALE_CMD, RECORD_SALE_PATH, recordSale, type RecordSaleDeps, saleAsked, saleGuard, SALES_AT_ONCE } from "./record-sale.js";
 import { hiddenStickTools, stickToolRequest } from "./stick-tools.js";
 
 const RAY = "ray@hub.test";
@@ -20,6 +20,8 @@ const PAID: Money = {
   customer: "Sam", day: "2027-01-02", paid: "cash", amount: 70, payments: ["ACC-PAY-2027-00003"], left: 20,
   for: [{ sale: "ACC-SINV-2026-00091", day: "2026-12-30", what: "9 x Spring water 1.5 L", amount: 70, left: 20 }],
 };
+const WEEK = { what: "add", sales: [{ day: "2026-12-30", items: [{ product: WATER, qty: 4 }] }, { day: "2026-12-31", items: [{ product: WATER, qty: 3 }] }] };
+const week = [{ ...four, day: "2026-12-30" }, { ...SALE, day: "2026-12-31" }];
 const books = (more: Record<string, unknown>) => ({ business: "Helios Foundry", currency: "ZAR", today: "2027-01-02", ...more });
 
 const asked: Array<{ stick: string; who: string | undefined; cmd: string; payload: Record<string, unknown> }> = [];
@@ -121,6 +123,31 @@ describe("a Stick writes down a sale that it is told (agent queue item 1281)", (
     for (const body of [{ what: "delete" }, {}, { items: "Ice" }, { items: [{}] }]) expect(typeof saleAsked(body)).toBe("string");
   });
 
+  it("writes several down in one go (agent queue item 1292)", async () => {
+    const r = await recordSale(deps(books({ sales: week })), "tanya", RAY, WEEK);
+    expect(r).toMatchObject({ status: 200, body: { count: 2, total: 70, currency: "ZAR", sales: [{ sale: four.sale, day: "2026-12-30", total: 40 }, { sale: SALE.sale, day: "2026-12-31", total: 30 }] } });
+    expect(r.body.note).toContain("Don't list them");
+    expect(asked.at(-1)!.payload).toMatchObject({ what: "add", sale: { sales: [{ day: "2026-12-30", items: [{ product: WATER, qty: 4 }], paid: "cash" }, { day: "2026-12-31", items: [{ product: WATER, qty: 3 }], paid: "cash" }] } });
+    // an answer that misses one, or that is about one sale, is no answer
+    for (const said of [{ sales: week.slice(1) }, { sold: SALE }, { sales: [week[0], { ...week[1], total: "much" }] }]) expect((await recordSale(deps(books(said)), "tanya", RAY, WEEK)).status).toBe(503);
+  });
+
+  it("reads several in one call, and says which one is wrong", () => {
+    const one = { items: [{ product: "Ice", qty: 2 }] };
+    expect(saleAsked({ sales: [{ ...one, day: "2027-01-01" }, { ...one, paid: "later", customer: "Sam", new_customer: true }], paid: "bank", items: [] })).toEqual({
+      what: "add",
+      sale: { sales: [{ items: [{ product: "Ice", qty: 2 }], paid: "bank", day: "2027-01-01" }, { items: [{ product: "Ice", qty: 2 }], paid: "later", customer: "Sam", new_customer: true }] },
+    });
+    expect(saleAsked({ what: "add", sales: [{ ...one, day: "2027-01-01" }] })).toEqual(saleAsked({ ...one, day: "2027-01-01" })); // one is one
+    expect(saleAsked({ sales: [], ...one })).toEqual(saleAsked(one));
+    expect(saleAsked({ sales: [one, { ...one, day: "yesterday" }] })).toContain("Sale 2 of 2 (yesterday): The day has to look like");
+    expect(saleAsked({ sales: [{ items: [{ product: "Ice", qty: "two" }] }, one] })).toContain("Sale 1 of 2: How many");
+    expect(saleAsked({ sales: [one, "Ice"] })).toContain("Sale 2 of 2: Say what was sold");
+    expect(saleAsked({ sales: [one, one], ...one })).toContain("not both");
+    expect(saleAsked({ what: "correct", sale: "INV-1", sales: [one, one] })).toContain("one sale at a time");
+    expect(saleAsked({ sales: Array.from({ length: SALES_AT_ONCE + 1 }, () => one) })).toContain("in parts");
+  });
+
   it("reaches every Stick and asks each time", () => {
     expect(hiddenStickTools(new Set())).not.toContain("record_sale");
     expect(stickToolRequest("record_sale", TOLD, { stickId: "s", threadId: "t" }, new Set())).toMatchObject({ method: "POST", path: RECORD_SALE_PATH, body: TOLD });
@@ -180,6 +207,27 @@ describe("a Stick writes down a sale that it is told (agent queue item 1281)", (
       expect((await card({ ...TOLD, received: 50, customer: "Sam" }, books({ sold: part }))).text).toBe(
         "Write down 12 x Spring water 1.5 L to Sam, R120.00 with R50.00 of it paid cash?\n\nSam still owes R70.00.\nIn the books of Helios Foundry.",
       );
+    });
+
+    it("names every one of several with its day, and what they come to", async () => {
+      const c = await card(WEEK, books({ sales: week }));
+      expect(c.text).toBe("Write down 2 sales, R70.00 together?\n\n- 30 December 2026: 4 x Spring water 1.5 L, R40.00 cash\n- 31 December 2026: 3 x Spring water 1.5 L, R30.00 cash\nIn the books of Helios Foundry.");
+      expect(c).toMatchObject({ yes: true, about: "Write down 2 sales, R70.00 together: 30 December 2026 to 31 December 2026" });
+      const day = [
+        { ...SALE, day: "2027-01-01", vat: 3.91, stock_left_alone: true },
+        { ...SALE, day: "2027-01-01", vat: 3.91, customer: "Sam", new_customer: true, paid: "later", lines: [...SALE.lines, { title: "Flour", qty: 2.5, unit: "Kg", amount: 50 }], total: 80 },
+      ];
+      expect((await card(WEEK, books({ sales: day }))).text).toBe(
+        "Write down 2 sales, R110.00 together?\n\n- 3 x Spring water 1.5 L, R30.00 cash\n- 3 x Spring water 1.5 L, 2.5 kg Flour to Sam, R80.00 still to be paid\nAll sold on 1 January 2027.\nVAT of R7.82 is in it.\nSam is new among your customers.\nYour stock count holds fewer than that, so your stock stays as it is for 1 of them.\nIn the books of Helios Foundry.",
+      );
+      expect((await card(WEEK, { problem: "Sale 2 of 2 (2026-12-31): There is no price for “Tea”." })).yes).toBe(false);
+    });
+
+    it("shows a whole month and still offers the yes", async () => {
+      const days = Array.from({ length: SALES_AT_ONCE }, (_, n) => `2026-12-${String(n + 1).padStart(2, "0")}`);
+      const c = await card({ what: "add", sales: days.map((day) => ({ day, items: TOLD.items })) }, books({ sales: days.map((day) => ({ ...SALE, day, customer: "Limpopo Valley Guest House", lines: [...SALE.lines, { title: "Spring water pack of 12", qty: 24, unit: "Nos", amount: 2040 }] })) }));
+      expect(c.yes).toBe(true);
+      expect(c.text).toContain("- 31 December 2026: ");
     });
 
     it("offers no yes when it can't be worked out", async () => {

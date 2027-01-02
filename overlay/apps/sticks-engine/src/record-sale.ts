@@ -12,7 +12,9 @@
 //   - "Sam paid me for Friday's water" is what "payment" (item 1283): money for a sale or an invoice that was still owed. Pulsar
 //     says which one it is for, and when that isn't clear it names them and becomes no card. A part that is paid at once is
 //     received on the sale itself. A payment told wrong is taken back by its own number.
-//   - Both need the person who asked, and that person may do it themselves. The Stick's own rights stay as they are.
+//   - Somebody who fills in a week or a month tells several sales in one go: sales, each with its own day (item 1292). One card
+//     names every one of them, one yes writes them all or none.
+//   - All of it needs the person who asked, and that person may do it themselves. The Stick's own rights stay as they are.
 import { randomUUID } from "node:crypto";
 import type { GatewayCall } from "./plugin-tools.js";
 import { problemOf } from "./pulsar-answer.js";
@@ -23,11 +25,29 @@ export const RECORD_SALE_PATH = "/internal/record-sale";
 export const RECORD_SALE_CMD = "api.erp.sales.record_for";
 /** Pulsar takes no more in one sale (AT_ONCE). */
 export const PRODUCTS_IN_A_SALE = 20;
+/** Nor more sales on one card (SALES_AT_ONCE): a month, told day by day. */
+export const SALES_AT_ONCE = 31;
 
 const WHATS = ["add", "payment", "correct", "take_back"] as const;
 const PAID = ["cash", "bank", "later"] as const;
 type What = (typeof WHATS)[number];
 type Paid = (typeof PAID)[number];
+
+const ITEMS = {
+  type: "array",
+  maxItems: PRODUCTS_IN_A_SALE,
+  items: {
+    type: "object",
+    required: ["product", "qty"],
+    properties: {
+      product: { type: "string", description: "Its name as the business has it" },
+      qty: { type: "number" },
+      price: { type: "number", description: "What the person said one was sold for" },
+      total: { type: "number", description: "What the person said they got for this line together" },
+      not_listed: { type: "boolean", description: "It is none of the business's products: write it down by its name" },
+    },
+  },
+};
 
 export function recordSalePluginDocument(engineUrl: string): unknown {
   return {
@@ -49,18 +69,21 @@ export function recordSalePluginDocument(engineUrl: string): unknown {
                   properties: {
                     what: { type: "string", enum: [...WHATS] },
                     sale: { type: "string", description: "The number of the sale to correct, to take back or that was paid" },
-                    items: {
+                    items: ITEMS,
+                    sales: {
                       type: "array",
-                      maxItems: PRODUCTS_IN_A_SALE,
+                      maxItems: SALES_AT_ONCE,
+                      description: "For add: several sales told in one go, each with its own day, in place of items",
                       items: {
                         type: "object",
-                        required: ["product", "qty"],
+                        required: ["items"],
                         properties: {
-                          product: { type: "string", description: "Its name as the business has it" },
-                          qty: { type: "number" },
-                          price: { type: "number", description: "What the person said one was sold for" },
-                          total: { type: "number", description: "What the person said they got for this line together" },
-                          not_listed: { type: "boolean", description: "It is none of the business's products: write it down by its name" },
+                          day: { type: "string", description: "Like 2027-01-02; today when left out" },
+                          items: ITEMS,
+                          paid: { type: "string", enum: [...PAID] },
+                          received: { type: "number" },
+                          customer: { type: "string" },
+                          new_customer: { type: "boolean" },
                         },
                       },
                     },
@@ -89,10 +112,8 @@ const yes = (v: unknown): boolean => v === true || v === "true";
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export type SaleLine = { product: string; qty: number; price?: number; total?: number; not_listed?: true };
-export type SaleAsked = {
-  what: What;
-  sale: { sale?: string; items?: SaleLine[]; paid?: Paid; received?: number; amount?: number; everything?: true; payment?: string; customer?: string; new_customer?: true; day?: string };
-};
+type OneAsked = { items?: SaleLine[]; paid?: Paid; received?: number; customer?: string; new_customer?: true; day?: string };
+export type SaleAsked = { what: What; sale: OneAsked & { sale?: string; sales?: OneAsked[]; amount?: number; everything?: true; payment?: string } };
 
 /** A plain amount, undefined for none, or null for what isn't one. */
 const amountOf = (v: unknown): number | undefined | null => (!text(v) ? undefined : /^\d+(\.\d{1,2})?$/.test(text(v)) && Number(text(v)) > 0 ? Number(text(v)) : null);
@@ -104,17 +125,45 @@ export function saleAsked(body: Record<string, unknown>): SaleAsked | string {
   if (!what) return 'Say what to do ("what"): add, payment, correct or take_back.';
   const payment = text(body.payment).slice(0, 140);
   if (what === "take_back") return { what, sale: payment ? { payment } : sale ? { sale } : {} };
+  if (what === "payment") {
+    const common = commonOf(body);
+    if (typeof common === "string") return common;
+    if (common.paid === "later") return 'Say how it was paid ("paid"): cash, or bank for a card or an EFT.';
+    const amount = amountOf(body.amount);
+    if (amount === null) return 'What they paid ("amount") has to be a plain number, like 1200 or 12.50. Leave it out when they paid all of it.';
+    return { what, sale: { ...(sale ? { sale } : {}), ...(amount ? { amount } : {}), ...(yes(body.everything) ? { everything: true } : {}), ...common } };
+  }
+  const told = Array.isArray(body.sales) ? body.sales.map((s) => (isMap(s) ? s : {})) : [];
+  if (told.length) {
+    if (what === "correct") return 'Correct one sale at a time: its number, and the whole sale as it should be in "items".';
+    if (Array.isArray(body.items) && body.items.length) return 'Send one sale in "items", or several in "sales", not both.';
+    if (told.length > SALES_AT_ONCE) return `That is more than ${SALES_AT_ONCE} sales at once. Write them down in parts, the oldest first.`;
+    const sales: OneAsked[] = [];
+    for (const [n, one] of told.entries()) {
+      // what was said for all of them stands beside them: "all by card"
+      const asked = oneSale({ paid: body.paid, customer: body.customer, new_customer: body.new_customer, day: body.day, ...one });
+      if (typeof asked === "string") return `Sale ${n + 1} of ${told.length}${text(one.day) ? ` (${text(one.day).slice(0, 20)})` : ""}: ${asked}`;
+      sales.push(asked);
+    }
+    return { what, sale: sales.length === 1 ? sales[0]! : { sales } };
+  }
+  const asked = oneSale(body);
+  return typeof asked === "string" ? asked : { what, sale: { ...(what === "correct" && sale ? { sale } : {}), ...asked } };
+}
+
+/** How it was paid, by whom and on which day: cash, nobody named and today when nothing else was said. */
+function commonOf(body: Record<string, unknown>): { paid: Paid; customer?: string; day?: string } | string {
   const paid = text(body.paid) ? PAID.find((p) => p === body.paid) : "cash";
   if (!paid) return 'Say how it was paid ("paid"): cash, bank for a card or an EFT, or later when the customer still owes it.';
   const [customer, day] = [text(body.customer).slice(0, 140), text(body.day)];
   if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return "The day has to look like 2027-01-02. Leave it out for today.";
-  const who = { ...(customer ? { customer } : {}), ...(day ? { day } : {}) };
-  if (what === "payment") {
-    if (paid === "later") return 'Say how it was paid ("paid"): cash, or bank for a card or an EFT.';
-    const amount = amountOf(body.amount);
-    if (amount === null) return 'What they paid ("amount") has to be a plain number, like 1200 or 12.50. Leave it out when they paid all of it.';
-    return { what, sale: { ...(sale ? { sale } : {}), ...(amount ? { amount } : {}), ...(yes(body.everything) ? { everything: true } : {}), paid, ...who } };
-  }
+  return { paid, ...(customer ? { customer } : {}), ...(day ? { day } : {}) };
+}
+
+/** One sale: what was sold and for how much, how it was paid, by whom and on which day. Or a sentence on what is wrong with it. */
+function oneSale(body: Record<string, unknown>): OneAsked | string {
+  const common = commonOf(body);
+  if (typeof common === "string") return common;
   const received = amountOf(body.received);
   if (received === null) return 'What was paid at once ("received") has to be a plain number, like 1200 or 12.50. Leave it out when all of it was paid.';
   const all = Array.isArray(body.items) ? body.items : [];
@@ -132,10 +181,7 @@ export function saleAsked(body: Record<string, unknown>): SaleAsked | string {
     if (price && total && Math.round(Number(price) * Number(qty) * 100) !== Math.round(Number(total) * 100)) return `The price and the total of "${product}" don't fit each other. Send only what the person said.`;
     items.push({ product, qty: Number(qty), ...(price ? { price: Number(price) } : total ? { total: Number(total) } : {}), ...(yes(i.not_listed) ? { not_listed: true } : {}) });
   }
-  return {
-    what,
-    sale: { ...(what === "correct" && sale ? { sale } : {}), items, paid, ...(received ? { received } : {}), ...who, ...(yes(body.new_customer) ? { new_customer: true } : {}) },
-  };
+  return { items, ...common, ...(received ? { received } : {}), ...(yes(body.new_customer) ? { new_customer: true } : {}) };
 }
 
 export type Sale = {
@@ -162,7 +208,7 @@ export type Money = {
   for: Array<{ sale: string; day: string; what: string; amount: number; left: number }>;
   left: number;
 };
-export type SaleLook = { what: What; business: string; currency: string; today: string; sold?: Sale; was?: Sale; payment?: Money; paymentWas?: Money };
+export type SaleLook = { what: What; business: string; currency: string; today: string; sold?: Sale; sales?: Sale[]; was?: Sale; payment?: Money; paymentWas?: Money };
 export type RecordSaleDeps = {
   gateway: (stick: string, requestedBy: string | undefined) => Promise<GatewayCall | undefined>;
   /** Whether the business's owner lets this Stick see invoices (record-access.ts); else the words for the Stick. */
@@ -206,7 +252,7 @@ function readMoney(v: unknown): Money | undefined {
   return sure ? { ...money, paid: paid! } : undefined;
 }
 
-/** Pulsar's answer, checked: a sale that was added or corrected is there, and so is the one that a correction or a take-back is about, or the payment. */
+/** Pulsar's answer, checked: every one of several sales is there, a sale that was added or corrected is there, and so is the one that a correction or a take-back is about, or the payment. */
 function readLook({ what, sale }: SaleAsked, said: unknown): SaleLook | undefined {
   const a = isMap(said) ? said : {};
   const base = { what, business: text(a.business), currency: text(a.currency), today: text(a.today) };
@@ -217,6 +263,10 @@ function readLook({ what, sale }: SaleAsked, said: unknown): SaleLook | undefine
   if (sale.payment) {
     const paymentWas = readMoney(a.payment_was);
     return paymentWas && { ...base, paymentWas };
+  }
+  if (sale.sales) {
+    const sales = (Array.isArray(a.sales) ? a.sales : []).map(readSale).filter((s) => s !== undefined);
+    return sales.length === sale.sales.length ? { ...base, sales } : undefined;
   }
   const [sold, was] = [readSale(a.sold), readSale(a.was)];
   if (!!sold !== (what !== "take_back") || !!was !== (what !== "add")) return undefined;
@@ -256,11 +306,16 @@ async function ask(deps: RecordSaleDeps, stick: string, requestedBy: string | un
   return look ? { ok: false, status: 503, error: "The books could not be reached just now. Try again in a while." } : { ok: false, status: 503, error: UNSURE, unsure: true };
 }
 
+const COUNT_AGAIN = " Their stock count holds fewer than were sold, so the stock stays as it was: say that they should count it again.";
+
+/** What several sales come to, in whole cents. */
+export const together = (sales: Sale[]): number => sales.reduce((sum, s) => sum + Math.round(s.total * 100), 0) / 100;
+
 /** One record_sale call from a Stick's run, after the person's yes. Pure apart from deps; tested. */
 export async function recordSale(deps: RecordSaleDeps, stick: string, requestedBy: string | undefined, body: Record<string, unknown>): Promise<RecordSaleReply> {
   const r = await ask(deps, stick, requestedBy, body, false);
   if (!r.ok) return { status: r.status, body: { error: `${r.error} ${r.unsure ? "" : "Nothing was written down. "}Tell the person in plain words.` } };
-  const { sold, was, currency, payment, paymentWas } = r.look;
+  const { sold, sales, was, currency, payment, paymentWas } = r.look;
   const money = (m: Money) => ({
     customer: m.customer, amount: m.amount, currency, paid: m.paid, day: m.day, payments: m.payments,
     for: m.for.map((f) => ({ ...(f.sale ? { sale: f.sale, sold: f.what, day: f.day } : { sold: "owed from before Sticks" }), amount: f.amount, still_owed: f.left })), still_owed_by_them: m.left,
@@ -276,6 +331,20 @@ export async function recordSale(deps: RecordSaleDeps, stick: string, requestedB
   }
   if (paymentWas) return { status: 200, body: { payment_taken_back: money(paymentWas), note: "Say so in one short line, and that it is owed again." } };
   const facts = (s: Sale) => ({ sale: s.number, sold: s.lines.map((l) => ({ product: l.title, qty: l.qty, amount: l.amount })), total: s.total, ...(s.owed && s.paid !== "later" ? { still_owed: s.owed } : {}), currency, paid: s.paid, day: s.day, ...(s.customer ? { customer: s.customer } : {}) });
+  if (sales) {
+    return {
+      status: 200,
+      body: {
+        sales: sales.map(facts),
+        count: sales.length,
+        total: together(sales),
+        currency,
+        note:
+          "Say in one short line, under 140 characters, how many sales you wrote down, for which days and how much together. Don't list them. Ask nothing else. " +
+          "Keep each sale's number for yourself: correct and take_back need it." + (sales.some((s) => s.stockLeftAlone) ? COUNT_AGAIN : ""),
+      },
+    };
+  }
   if (!sold) return { status: 200, body: { taken_back: facts(was!), note: "Say so in one short line." } };
   return {
     status: 200,
@@ -285,7 +354,7 @@ export async function recordSale(deps: RecordSaleDeps, stick: string, requestedB
       note:
         "Say in one short line, under 140 characters, what you wrote down: how many of what, the money and how it was paid, so that they can correct you. Ask nothing else. " +
         "Keep the sale's number for yourself: correct and take_back need it." +
-        (sold.stockLeftAlone ? " Their stock count holds fewer than were sold, so the stock stays as it was: say that they should count it again." : ""),
+        (sold.stockLeftAlone ? COUNT_AGAIN : ""),
     },
   };
 }
