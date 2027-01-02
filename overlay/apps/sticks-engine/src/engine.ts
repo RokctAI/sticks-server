@@ -2707,7 +2707,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       return handles.app.request("/rpc/threads/answer", { method: "POST", headers, body: JSON.stringify({ json: input }) });
     };
     // The page where they answer (waiting.ts): GET /internal/waiting -> every open question in full, and
-    // POST /internal/waiting/answer {message, option | text} -> upstream's own threads.answer, as the person.
+    // POST /internal/waiting/answer {message, option | text, changed?: {subject?, body}} -> upstream's own threads.answer, as the person.
     handles.app.get("/internal/waiting", async (c) => {
       const user = await sessionUser(c);
       if (user === undefined) return c.json({ error: "unauthorized" }, 401);
