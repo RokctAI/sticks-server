@@ -106,8 +106,8 @@ describe("a private chat that deletes itself, on a real database", () => {
     }
     return out;
   };
-  /** What may still name the chat, in ids and numbers only: how much was used, and the log of who did what. */
-  const NUMBERS = /^(usage_records|sticks_credit_\w+|audit_events|artifacts|bot_deletions)$/;
+  /** What may still name the chat, in ids and numbers only: how much was used and what it cost, and the log of who did what. */
+  const NUMBERS = /^(usage_records|sticks_credit_\w+|audit_events|billing_audit_events|artifacts|bot_deletions)$/;
 
   const nothingLeft = async (chat: PrivateChat, ids: { thread: string; run: string; message: string }) => {
     expect((await holding([chat.space, chat.id, ids.thread, ids.run, ids.message])).filter((t) => !NUMBERS.test(t))).toEqual([]);

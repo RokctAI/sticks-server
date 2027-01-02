@@ -349,8 +349,10 @@ const COLUMNS: Record<string, "space" | keyof Ids> = {
   threadId: "threads", thread_id: "threads", thread: "threads",
   runId: "runs", run_id: "runs", run: "runs",
 };
-/** What stays: how much was used, in numbers, and who did what when, with none of the words; the files; and the chat's own row, which goes last. */
-const STAYS = /^(usage_records|sticks_credit_.*|audit_.*|billing_.*|artifacts|sticks_private)$/;
+/**
+ * What stays: how much was used, in numbers, and who did what when, with none of the words; the files; the chat's own row, which goes last; and
+ * a Pulsar sign-in, should it ever have one: whoever closes accounts finds by that row which to switch off. */
+const STAYS = /^(usage_records|sticks_credit_.*|audit_.*|billing_.*|artifacts|sticks_private|sticks_pulsar_tokens)$/;
 
 /**
  * The rows about it that no deletion of upstream's takes: the engine's own tables, and those of upstream that are tied to
