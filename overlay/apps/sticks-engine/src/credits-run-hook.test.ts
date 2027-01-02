@@ -44,7 +44,7 @@ describe("a chat run refused credits", () => {
   });
 });
 
-describe("the check of a note that a Stick keeps (patch 0165)", () => {
+describe("the check of a note that a Stick keeps (patch 0166)", () => {
   const call = (runId: string, callId: string, maxCostUsd = 0.01) => ({ runId, callId, provider: "p", modelId: "m", inputTokensEstimate: 1, maxOutputTokens: 10, maxCostUsd });
   const botOfRun = async (id: string) => (id === "r1" ? "bot1" : undefined);
   const scope = { userId: "u1", spaceId: "s1" };
