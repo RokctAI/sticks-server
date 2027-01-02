@@ -87,7 +87,7 @@ def faults(name, reply, used):
         return [*out, f"{len(made)} Sticks made"]
     if not str(made[0].get("description", "")).lower().startswith("cashier"):
         out.append("its title isn't Cashier")
-    for need in ("confirm", "walk-in"):
+    for need in ("record_sale", "walk-in"):
         if need not in str(made[0].get("instructions", "")).lower():
             out.append(f"its instructions leave out: {need}")
     return out
@@ -106,7 +106,7 @@ class Offline(unittest.TestCase):
             self.assertTrue(NEEDLESS.search(reply), reply)
         for reply in ("Bongani is hiring a cashier. It needs no till and no accounting app.", "What does one pot cost?", "It works at all hours."):
             self.assertFalse(NEEDLESS.search(reply), reply)
-        good = [("spawn_bot", {"description": "Cashier\nRecords sales (He/him)", "instructions": "Show it to confirm. A walk-in needs no account."})]
+        good = [("spawn_bot", {"description": "Cashier\nRecords sales (He/him)", "instructions": "Use record_sale. A walk-in needs no account."})]
         self.assertEqual(faults("hr: handed over", "Done.", good), [])
         self.assertEqual(faults("hr: handed over", "Done.", []), ["0 Sticks made"])
         self.assertEqual(faults("chief: a plain wish", "Ok.", []), ["the hire didn't go to HR"])

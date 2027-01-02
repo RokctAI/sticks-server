@@ -17,3 +17,10 @@ export function gatewayAnswer(res: { ok: boolean; status: number }, text: string
   const reason = [said, body?.error].find((v) => typeof v === "string" && v.trim());
   return { status: "error", message: reason && res.status !== 500 ? reason : `HTTP ${res.status}` };
 }
+
+/** Why Pulsar didn't do it, in its own words: a problem the person can put right, or a refusal (gatewayAnswer). "" when it did. */
+export function problemOf(said: unknown): string {
+  const a = said && typeof said === "object" ? (said as { problem?: unknown; status?: unknown; message?: unknown }) : {};
+  const words = a.problem ?? (a.status === "error" ? a.message : undefined);
+  return typeof words === "string" ? words.replace(/\s+/g, " ").trim() : "";
+}

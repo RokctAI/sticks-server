@@ -13,6 +13,7 @@
 //     deletes or submits.
 import { type ClearingAnswer, unfound } from "./project-clearing.js";
 import type { ProductLook, ProductsLook } from "./save-products.js";
+import type { Sale, SaleLook } from "./record-sale.js";
 import { paperAsked, type PaperLook } from "./send-paper.js";
 import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
 
@@ -284,6 +285,30 @@ function productsSaid(f: ProductsLook): Omit<Said, "action"> {
   return { ask, more, risky: true, ...(f.products.length > 1 ? { brings: f.products.map((p) => one((p.was ?? p).title)).join(", ") } : {}) };
 }
 
+// --- Sales --------------------------------------------------------------------------------------------------------
+
+const many = (l: Sale["lines"][number]) => `${l.qty} ${/^nos$/i.test(l.unit) ? "x" : l.unit.toLowerCase()} ${one(l.title)}`;
+const HOW = { cash: "cash", bank: "by card or EFT", later: "still to be paid" } as const;
+/** "3 x Spring water 1.5 L, R30.00 cash". */
+const saleLine = (s: Sale, currency: string) =>
+  `${s.lines.length === 1 ? many(s.lines[0]!) : count(s.lines.length, "product")}${s.customer ? ` to ${one(s.customer)}` : ""}, ${money(s.total, currency)} ${HOW[s.paid]}`;
+
+function saleSaid(f: SaleLook): Omit<Said, "action"> {
+  const s = (f.sold ?? f.was)!;
+  const was = f.was ? saleLine(f.was, f.currency) : "";
+  const more: string[] = [];
+  const ask = f.what === "add" ? `Write down ${saleLine(s, f.currency)}?` : f.what === "correct" ? `Correct the sale to ${saleLine(s, f.currency)}?` : `Take back the sale of ${was}?`;
+  if (s.lines.length > 1) more.push(...s.lines.map((l) => `- ${many(l)}: ${money(l.amount, f.currency)}`));
+  if (f.what === "correct") more.push(`It was ${was}.`);
+  if (s.day !== f.today) more.push(`Sold on ${when(s.day)}.`);
+  if (s.vat) more.push(`VAT of ${money(s.vat, f.currency)} is in it.`);
+  if (f.what === "take_back") more.push(s.paid === "later" ? "Nobody owes it any more. It stays in your books as cancelled." : "The money comes off what you received. It stays in your books as cancelled.");
+  if (s.newCustomer) more.push(`${one(s.customer)} is new among your customers.`);
+  if (s.stockLeftAlone) more.push("Your stock count holds fewer than that, so your stock stays as it is.");
+  if (f.business) more.push(`In the books of ${one(f.business)}.`);
+  return { ask, more, risky: true, ...(s.lines.length > 1 ? { brings: s.lines.map(many).join(", ") } : {}) };
+}
+
 // --- Mail, calendars, messages -------------------------------------------------------------------------------------
 
 /** An email that goes out: to whom in the question, every word of it under it. */
@@ -385,6 +410,12 @@ export const SAY: Record<string, Say> = {
     const found = (await look("products_look", a)) as ProductsLook | { problem: string } | undefined;
     if (!found || "problem" in found) return { ask: "", unknown: found ? `how to save it: ${one(found.problem).replace(/\.$/, "")}` : "which products these are and what they cost: I couldn't read it just now", risky: true };
     return productsSaid(found);
+  }),
+  // What the books would say, worked out by Pulsar and undone again (record-sale.ts).
+  record_sale: with_([], "Write down a sale", async (a, look) => {
+    const found = (await look("sale_look", a)) as SaleLook | { problem: string } | undefined;
+    if (!found || "problem" in found) return { ask: "", unknown: found ? `how to write it down: ${one(found.problem).replace(/\.$/, "")}` : "what it comes to: I couldn't work it out in your books just now", risky: true };
+    return saleSaid(found);
   }),
   business_plan_save: with_(["answers"], "Save your business plan", (a) => {
     const answers = (Array.isArray(a.answers) ? a.answers : []).filter(isMap);

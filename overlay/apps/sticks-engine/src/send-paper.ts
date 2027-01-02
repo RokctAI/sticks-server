@@ -9,6 +9,7 @@
 //   - A message that writes one out is turned back before its card (writtenOut), so nobody is asked about it. What was
 //     mailed already, or is late, may be written about: that is chasing a balance.
 import type { GatewayCall } from "./plugin-tools.js";
+import { problemOf } from "./pulsar-answer.js";
 
 export const SEND_PAPER_PLUGIN = "send-paper";
 export const SEND_PAPER_TOOL = "send_paper";
@@ -87,7 +88,7 @@ export async function sendPaper(deps: SendPaperDeps, stick: string, requestedBy:
   } catch (error) {
     return no(400, `The PDF could not be sent: ${(error instanceof Error ? error.message : "Pulsar did not answer").replace(/\.$/, "")}.`);
   }
-  if (!text(said?.sent_to)) return no(400, text(said?.problem) || "The PDF could not be sent.");
+  if (!text(said?.sent_to)) return no(400, problemOf(said) || "The PDF could not be sent.");
   return { status: 200, body: { sent_to: text(said!.sent_to), note: `The ${asked.paper} went out by email as its PDF. Say so in a few words; don't repeat what stands in it.` } };
 }
 
@@ -99,7 +100,8 @@ export async function lookAtPaper(deps: SendPaperDeps, stick: string, requestedB
   if (!asked || !who) return undefined;
   const call = await deps.gateway(stick, who);
   const said = (await call?.(SEND_CMD, { ...payload(asked), look: 1 })) as Record<string, unknown> | null | undefined;
-  if (text(said?.problem)) return { problem: text(said!.problem) };
+  const problem = problemOf(said);
+  if (problem) return { problem };
   if (!said || !text(said.to)) return undefined;
   return { paper: asked.paper, number: text(said.name) || asked.number, to: text(said.to), customer: text(said.customer), amount: said.amount, currency: said.currency, draft: said.draft === true };
 }
