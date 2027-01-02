@@ -108,6 +108,7 @@ describe("a Stick's question says in plain words what the yes is for", () => {
 
   it("shows the VAT number", async () => {
     expect(first((await ask("set_vat_number", { vat_number: "4123456789" })).text)).toBe("Set the business's VAT number to 4123456789?");
+    expect((await ask("set_vat_number", { vat_number: "4123456789", vat_from: "2026-03-01" })).text).toBe("Set the business's VAT number to 4123456789?\n\nIt counts from 1 March 2026. Quotes and invoices of an earlier day have no VAT.");
     expect(first((await ask("set_vat_number", { vat_number: "" })).text)).toBe("Take the business's VAT number away?");
   });
 
