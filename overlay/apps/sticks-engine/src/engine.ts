@@ -232,7 +232,7 @@ import { tenderTools } from "./tender-tools.js";
 import { ARCHIVE_PROJECT_PATH, ARCHIVE_PROJECT_TOOL, clearProjects, type ClearingDeps, DELETE_PROJECT_PATH, DELETE_PROJECT_TOOL, lookAtProjects } from "./project-clearing.js";
 import { lookAtSale, RECORD_SALE_PATH, RECORD_SALE_TOOL, recordSale, type RecordSaleDeps, saleGuard } from "./record-sale.js";
 import { aboutProducts, lookAtProducts, productsGuard, SAVE_PRODUCTS_PATH, SAVE_PRODUCTS_TOOL, saveProducts, type SaveProductsDeps } from "./save-products.js";
-import { lookAtPaper, paperGuard, SEND_PAPER_PATH, SEND_PAPER_TOOL, sendPaper, type SendPaperDeps, writtenOut } from "./send-paper.js";
+import { addressGuard, lookAtPaper, paperGuard, SEND_PAPER_PATH, SEND_PAPER_TOOL, sendPaper, type SendPaperDeps, writtenOut } from "./send-paper.js";
 import { answerProjectOffer, PROJECT_OFFERS_EVERY_MS, raiseProjectOffers, type ProjectOfferDeps } from "./project-offers.js";
 import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
 import { answerRunInput, askAnswerHooks, pressOnlyCards } from "../../../packages/db/src/threads/thread-ask.ts";
@@ -4736,6 +4736,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (asked.tool === RECORD_SALE_TOOL) {
       const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
       return saleGuard(sales, { stick: asked.stick, args: asked.args, requestedBy: who?.covers(RECORD_SALE_TOOL) ? who.name : undefined });
+    }
+    if (asked.tool === SEND_PAPER_TOOL) {
+      const who = await askerFor(asked.stick, asked.run, asked.someoneElse);
+      return addressGuard(papers, { stick: asked.stick, args: asked.args, requestedBy: who?.covers(SEND_PAPER_TOOL) ? who.name : undefined });
     }
     if (!writtenOut(asked.tool, asked.args)) return undefined; // nearly every step
     const who = await askerFor(asked.stick, asked.run, asked.someoneElse);

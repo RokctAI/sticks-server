@@ -43,12 +43,13 @@ export function companyVatPluginDocument(engineUrl: string): unknown {
                   properties: {
                     vat_number: { type: "string", description: "The VAT number as the owner gave it; empty to clear it" },
                     vat_from: { type: "string", description: "The day from which it counts, as the owner gave it, like 2027-01-31. Left out it stays as it was" },
+                    vat_until: { type: "string", description: "With an empty vat_number: the last day on which the business was registered, as the owner gave it. Left out it is yesterday" },
                   },
                 },
               },
             },
           },
-          responses: { "200": { description: "vat (registered or not_registered), vat_number and vat_from as saved, changed" } },
+          responses: { "200": { description: "vat (registered or not_registered), vat_number, vat_from and vat_until as saved, changed" } },
         },
       },
     },
@@ -84,12 +85,14 @@ export async function setVatNumber(deps: VatDeps, stick: string, requestedBy: st
   if (number.length > MAX_VAT_NUMBER) return { status: 400, body: { error: "That is too long to be a VAT number. Nothing was changed." } };
   const from = body.vat_from === undefined || body.vat_from === null ? "" : String(body.vat_from).trim();
   if (from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) return { status: 400, body: { error: "The day from which the VAT number counts (vat_from) has to look like 2027-01-31. Nothing was changed." } };
+  const until = body.vat_until === undefined || body.vat_until === null ? "" : String(body.vat_until).trim();
+  if (until && (number || !/^\d{4}-\d{2}-\d{2}$/.test(until))) return { status: 400, body: { error: "The last day of the VAT number (vat_until) goes with an empty vat_number, and has to look like 2027-01-31. Nothing was changed." } };
   if (!(await deps.isChief(stick))) return { status: 403, body: { error: NOT_CHIEF_OF_STAFF } };
   const who = (requestedBy ?? "").trim();
   if (!who) return { status: 403, body: { error: NO_OWNER_WORD } };
   const call = await deps.gateway(stick, who);
   if (!call) return { status: 503, body: { error: "This Stick has no Pulsar account yet. Nothing was changed." } };
-  const answer = (await call(VAT_NUMBER_CMD, { vat_number: number, ...(from ? { vat_from: from } : {}) })) as Record<string, unknown> | string | undefined;
+  const answer = (await call(VAT_NUMBER_CMD, { vat_number: number, ...(from ? { vat_from: from } : {}), ...(until ? { vat_until: until } : {}) })) as Record<string, unknown> | string | undefined;
   const a = answer && typeof answer === "object" ? answer : {};
   if (a.status === "success") {
     const { status: _status, ...rest } = a;
