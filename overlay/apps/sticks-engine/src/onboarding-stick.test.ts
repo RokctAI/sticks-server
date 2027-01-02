@@ -34,7 +34,7 @@ describe("Onboarding Stick removal", () => {
       return [];
     };
     expect(await removeOnboardingStick(query)).toBe(true);
-    expect(deletes).toEqual(["sticks_pulsar_tokens", "sticks_keep_going", "sticks_credit_paused", "bots"]);
+    expect(deletes).toEqual(["sticks_keep_going", "sticks_credit_paused", "bots"]);
   });
 
   it("does nothing when there is no Onboarding Stick", async () => {
