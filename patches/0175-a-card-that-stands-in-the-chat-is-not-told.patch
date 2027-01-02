@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Sticks: no words about a card that stands in the chat already
+
+A Stick that hands work to another is woken when that one waits for the person, to say so in words. When the engine has put the
+card itself, with its buttons, in the chat of the Stick that handed the work over (relayed-asks.ts), nobody is woken and nothing is
+said (sticksWaitNotice.stands). Any doubt, and every other wait, is told as before.
+---
+ .../src/messaging/bot-messages.test.ts         | 18 ++++++++++++++++++
+ .../adapters/src/messaging/bot-messages.ts     | 10 ++++++++++
+ 2 files changed, 28 insertions(+)
+
+diff --git a/packages/adapters/src/messaging/bot-messages.test.ts b/packages/adapters/src/messaging/bot-messages.test.ts
+index 3231e40..20c203a 100644
+--- a/packages/adapters/src/messaging/bot-messages.test.ts
++++ b/packages/adapters/src/messaging/bot-messages.test.ts
+@@ -11,6 +11,7 @@ import {
+   reportBotMessageWait,
+   returnBotMessageOutcome,
+   returnDelegatedReplyQuietly,
++  sticksWaitNotice,
+ } from "./bot-messages.js";
+ 
+ const run = {
+@@ -2448,6 +2449,23 @@ describe("waiting on the user", () => {
+     expect(harness.enqueue).toHaveBeenCalledOnce();
+   });
+ 
++  it("Sticks (patch 0175): wakes nobody when the card itself stands in the requester's chat", async () => {
++    const wait = { run: delegated.id, userId: delegated.userId, requester: "bot-target" };
++    for (const [stands, woken] of [
++      [async () => true, 0],
++      [async () => false, 1],
++      [() => Promise.reject(new Error("down")), 1],
++    ] as const) {
++      const hook = vi.fn(stands);
++      sticksWaitNotice.stands = hook;
++      const harness = deps({ hopBlocks: [request] });
++      await reportBotMessageWait(harness.deps, delegated, sender, "Which city?", "attempt-1");
++      expect(hook).toHaveBeenCalledWith(wait);
++      expect(harness.enqueue).toHaveBeenCalledTimes(woken);
++    }
++    delete sticksWaitNotice.stands;
++  });
++
+   it("says nothing when no bot is waiting on the run", async () => {
+     const harness = deps({ hopBlocks: [{ ...request, intent: "fyi" }] });
+ 
+diff --git a/packages/adapters/src/messaging/bot-messages.ts b/packages/adapters/src/messaging/bot-messages.ts
+index 228ea77..56be3ff 100644
+--- a/packages/adapters/src/messaging/bot-messages.ts
++++ b/packages/adapters/src/messaging/bot-messages.ts
+@@ -794,6 +794,14 @@ export async function returnBotMessageOutcome(
+   return outcome.ok;
+ }
+ 
++/**
++ * Sticks (patch 0175): true when the waiting card itself stands in the requester's own chat, with its buttons
++ * (relayed-asks.ts). Then the requester is not woken to say in words that a card waits somewhere else.
++ */
++export const sticksWaitNotice: {
++  stands?: (wait: { run: string; userId: string; requester: string }) => Promise<boolean>;
++} = {};
++
+ /**
+  * Tell the requester a delegated run is waiting on the user, so it can say so instead of
+  * hearing nothing until the user answers. `waitId` is the paused attempt: one notice per wait.
+@@ -825,6 +833,8 @@ async function sendWaitNotice(
+ ) {
+   const requesterId = await requesterBotId(deps.prisma, run);
+   if (!requesterId) return;
++  const wait = { run: run.id, userId: run.userId, requester: requesterId };
++  if (await sticksWaitNotice.stands?.(wait).catch(() => false)) return;
+   const sent = await messageBot(
+     deps,
+     run,
+-- 
+2.43.0
+

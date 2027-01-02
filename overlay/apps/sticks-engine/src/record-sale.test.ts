@@ -148,6 +148,21 @@ describe("a Stick writes down a sale that it is told (agent queue item 1281)", (
     expect(saleAsked({ sales: Array.from({ length: SALES_AT_ONCE + 1 }, () => one) })).toContain("in parts");
   });
 
+  it("sells at the wholesale price when the person calls it that, and says what has none", async () => {
+    expect(saleAsked({ ...TOLD, wholesale: true })).toMatchObject({ sale: { wholesale: true } });
+    expect(saleAsked({ ...TOLD, wholesale: false })).not.toHaveProperty("sale.wholesale");
+    expect(saleAsked({ ...WEEK, wholesale: true })).toMatchObject({ sale: { sales: [{ wholesale: true }, { wholesale: true }] } });
+    const sold = { ...SALE, total: 24, wholesale: true };
+    const r = await recordSale(deps(books({ sold })), "tanya", RAY, { ...TOLD, wholesale: true });
+    expect(asked.at(-1)!.payload).toMatchObject({ sale: { wholesale: true } });
+    expect(r.body).toMatchObject({ total: 24, wholesale: true });
+    expect(r.body.note).not.toContain("normal price");
+    const some = await recordSale(deps(books({ sold: { ...sold, at_normal_price: ["Ice"] } })), "tanya", RAY, { ...TOLD, wholesale: true });
+    expect(some.body.note).toContain("No wholesale price is set for Ice, so it sells at its normal price.");
+    const several = await recordSale(deps(books({ sales: week.map((s) => ({ ...s, at_normal_price: ["Ice", WATER] })) })), "tanya", RAY, { ...WEEK, wholesale: true });
+    expect(several.body.note).toContain(`No wholesale price is set for Ice, ${WATER}, so these sell at their normal price.`);
+  });
+
   it("reaches every Stick and asks each time", () => {
     expect(hiddenStickTools(new Set())).not.toContain("record_sale");
     expect(stickToolRequest("record_sale", TOLD, { stickId: "s", threadId: "t" }, new Set())).toMatchObject({ method: "POST", path: RECORD_SALE_PATH, body: TOLD });
@@ -187,6 +202,13 @@ describe("a Stick writes down a sale that it is told (agent queue item 1281)", (
       expect((await card({ what: "take_back", sale: four.sale }, books({ was: four }))).text).toBe(
         "Take back the sale of 4 x Spring water 1.5 L, R40.00 cash?\n\nThe money comes off what you received. It stays in your books as cancelled.\nIn the books of Helios Foundry.",
       );
+    });
+
+    it("says when it is at the wholesale price, and what isn't", async () => {
+      const sold = { ...SALE, total: 24, wholesale: true };
+      expect((await card({ ...TOLD, wholesale: true }, books({ sold }))).text).toBe("Write down 3 x Spring water 1.5 L, R24.00 cash?\n\nAt your wholesale prices.\nIn the books of Helios Foundry.");
+      expect((await card({ ...TOLD, wholesale: true }, books({ sold: { ...SALE, at_normal_price: [WATER] } }))).text).toContain("No wholesale price is set for Spring water 1.5 L, so it sells at its normal price.");
+      expect((await card(WEEK, books({ sales: [{ ...week[0], wholesale: true }, week[1]] }))).text).toContain("R40.00 cash, wholesale\n");
     });
 
     it("says who paid, for what, and what they owe after it", async () => {
