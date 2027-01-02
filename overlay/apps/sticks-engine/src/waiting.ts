@@ -72,12 +72,12 @@ function questionOf(b: Block): { full: string; detail: string } {
   return end < 0 ? { full: text, detail } : { full: text.slice(0, end), detail: text.slice(end).trim() };
 }
 
-/** Facts for the app's own card (record-access.ts, connect-card.ts), whose question says it all in words already. */
+/** Facts for the app's own card (record-access.ts, connect-card.ts, call-card.ts), whose question says it all in words already. */
 function factsOnly(b: Block): boolean {
   if (b.detailFormat !== "code") return false;
   try {
     const d: unknown = JSON.parse(words(b.detail));
-    return isMap(d) && (isMap(d.record_access) || isMap(d.connect_app));
+    return isMap(d) && (isMap(d.record_access) || isMap(d.connect_app) || isMap(d.call_person));
   } catch {
     return false;
   }

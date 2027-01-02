@@ -1,0 +1,80 @@
+From c2a030f1109fe0a333e4be027945c563af0d3169 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 18:19:56 +0000
+Subject: [PATCH] Sticks: ask_to_call tool
+
+A new Sticks built-in tool: a Stick asks the person it works for to call
+somebody, on a card with the number, why and what to say (agent queue item 871,
+Ray 2026-12-23: "Sticks can also ask owner to call someone directly"). The
+Sticks engine answers it (call-card.ts): the number comes from the business's
+own records, and the Stick never calls. It asks no approval, because all it does
+is put a card in front of that person. Its answer counts as text from outside,
+since it can name customers. Built by Claude Duet.
+---
+ .../src/runtime/pi/tools/tool-activity.ts         |  2 ++
+ .../src/tools/builtin-sticks.tool-definition.ts   | 15 +++++++++++++++
+ packages/contracts/src/bots/builtin-tools.ts      |  2 ++
+ 3 files changed, 19 insertions(+)
+
+diff --git a/packages/adapters/src/runtime/pi/tools/tool-activity.ts b/packages/adapters/src/runtime/pi/tools/tool-activity.ts
+index c89da65..c0bbaf5 100644
+--- a/packages/adapters/src/runtime/pi/tools/tool-activity.ts
++++ b/packages/adapters/src/runtime/pi/tools/tool-activity.ts
+@@ -93,6 +93,8 @@ export function describeToolActivity(
+   if (toolName === "web_search") return `Searching the web: ${detail(record.query)}`;
+   // Sticks (patch 0159)
+   if (toolName === "find_places") return `Looking on the map: ${detail(record.query)}`;
++  // Sticks (patch 0180)
++  if (toolName === "ask_to_call") return "Asking you to make a call";
+   // Sticks (patch 0171)
+   if (toolName === "business_figures") return "Counting the business's figures";
+   if (toolName === "web_fetch") return `Reading page: ${detail(redactActivityUrl(record.url))}`;
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 2658cc1..23fcf89 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -305,6 +305,21 @@ export const sticksTools: ConnectorTool[] = [
+       changed: { type: "boolean", description: "Only when they said that it is another one than before" },
+     }),
+   },
++  {
++    name: "ask_to_call",
++    description:
++      "Ask the person you work for to call somebody themselves: a customer, a supplier or an enquiry of the business. It puts one card in your chat with them, with the number, why, and what to say. Use it when a call will do more than another message, such as an invoice that stays late after two emails, a customer who is upset, or somebody who doesn't answer in writing, and whenever you would otherwise write that they should phone somebody. The number comes from the business's own records by itself, so give none, unless the person typed it in this chat. You never call yourself, and you know of the call only what they tell you afterwards; you carry on by yourself once they answered the card.",
++    inputSchema: obj(
++      {
++        who: str("The name of the customer, supplier or enquiry, as it stands in the business's records"),
++        why: str("Why a call is needed now, in one or two short sentences with the facts"),
++        say: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 4, description: "What to ask or say, one short line each" },
++        about: str("What it is about, in a few words, such as invoice INV-0142"),
++        number: str("Only a number that the person typed in this chat themselves"),
++      },
++      ["who", "why", "say"],
++    ),
++  },
+   {
+     name: "bring_lists_over",
+     description:
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index b86e745..502e4ac 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -80,6 +80,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "set_vat_number",
+   "set_first_number",
+   "save_business_details",
++  "ask_to_call",
+   "bring_lists_over",
+   "owner_free_time",
+   "find_places",
+@@ -291,6 +292,7 @@ export const STICKS_TOOL_NAMES = [
+   "set_vat_number",
+   "set_first_number",
+   "save_business_details",
++  "ask_to_call",
+   "bring_lists_over",
+   "owner_free_time",
+   "find_places",
+-- 
+2.43.0
+

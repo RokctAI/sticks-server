@@ -106,6 +106,7 @@ import { PLUGIN_TOOLS } from "./plugin-tools.generated.js";
 import { APP_TOOL_NAMES, appStates, connectedFrom, forgetConnectedApps, pausedAppTools, pausedProviders, readAppStates, unconnectedAppTools } from "./connected-apps.js";
 import { CodeJobs, type Repo } from "./code-jobs.js";
 import { type PictureDeps, pictureInChat, readChatPicture } from "./chat-picture.js";
+import { answerCallCard, askToCall, CALL_CARD_PATH, CALL_TASK, type CallDeps, callPass, isCallCard } from "./call-card.js";
 import { answerConnectCard, askedHigher, BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, booksAreHere, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
 import { type CreditsTransport, acknowledgeCreditsBack, MICROS_PER_CREDIT, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
@@ -4411,6 +4412,42 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const r = await setFirstNumber({ typed, gateway: stickGateway }, stick, c.req.header("x-sticks-thread") ?? "", c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
+      // A Stick asks the person it works for to call somebody (call-card.ts, patch 0180).
+      {
+        const callSys = <T>(fn: () => Promise<T>) => runAsSystem("sticks call card", fn);
+        const store = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: (runId) => handles.jobs.enqueue(runContinueJob(runId)).then(() => undefined) });
+        const callDeps: CallDeps = {
+          query: sql,
+          gateway: stickGateway,
+          typed,
+          postAsk: (stick, text, detail, actions) => callSys(() => store.postAsk(stick, text, detail, undefined, { actions, task: CALL_TASK, json: true, recommend: false })),
+          postNote: (stick, text) => callSys(() => store.postNote(stick, text)),
+          closeAsk: (a) => callSys(() => store.closeAsk(a)),
+          startStick: (stick, prompt) => callSys(() => store.startStick(stick, prompt, true)),
+          keep: (stick, words) => callSys(() => store.keepTask(stick, words)),
+          read: (id) => callSys(() => store.readTask(id)),
+          onDuty: (stick, at) => atWork(stick, at),
+        };
+        askAnswerHooks.push((input) => answerCallCard(callDeps, input));
+        pressOnlyCards.push((runId) => isCallCard(sql, runId));
+        const callLook = once(() => (drainFlag.draining ? Promise.resolve() : callPass(callDeps).then(() => undefined, (error) => logger.error("call card pass failed", error))));
+        setInterval(() => void callLook(), 60_000).unref();
+        handles.app.post(CALL_CARD_PATH, async (c) => {
+          if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+          const stick = c.req.header("x-sticks-stick") ?? "";
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+          const site = await pulsarSiteForStick(sql, stick);
+          if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+          const thread = c.req.header("x-sticks-thread") ?? "";
+          const name = c.req.header("x-sticks-requested-by");
+          const who = await askerOfRun(askerDeps, stick, c.req.header("x-sticks-run") ?? "", false);
+          // Only for the person whose work this is, in the Stick's own chat: a group or a customer's chat has nobody to call for it.
+          const owns = (await sql(`SELECT 1 FROM threads WHERE id = $1 AND "botId" = $2`, [thread, stick])) as unknown[];
+          if (!who || !name || !owns.length) return c.json({ error: "You ask somebody to call only in your own chat with the person you work for. No card was shown." });
+          const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+          return c.json(await askToCall(callDeps, { stick, thread, userId: who.userId, name, routine: who.routineId !== undefined || who.unasked === true }, body));
+        });
+      }
       // The business's own website, app and phone number (business-details.ts, patch 0173), as the person typed them here.
       handles.app.post(BUSINESS_DETAILS_PATH, async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
