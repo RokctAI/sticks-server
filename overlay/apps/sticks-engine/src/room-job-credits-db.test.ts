@@ -136,7 +136,7 @@ describe("a job from another business stops at its credits and asks", () => {
     for (const [name, value] of Object.entries({ db_password: password, content_key: randomBytes(32).toString("base64"), engine_secret: ENGINE_SECRET })) await writeFile(join(secrets, name), value);
     dataDir = await mkdtemp(join(tmpdir(), "sticks-room-credits-data-"));
     handles = await startEngine({
-      env: { STICKS_DATABASE_URL: uri.toString(), STICKS_ENGINE_URL: "https://engine.example", STICKS_SHARED_ENGINE: "1", STICKS_PULSAR_WEB_PORT: port },
+      env: { STICKS_DATABASE_URL: uri.toString(), STICKS_ENGINE_URL: "https://engine.example", STICKS_SHARED_ENGINE: "1", STICKS_PULSAR_URL: `http://127.0.0.1:${port}`, STICKS_PULSAR_WEB_PORT: port },
       secretsDir: secrets,
       overrides: { dataDir, sandboxProvider: "fake", agentRuntime: "scripted", signupsEnabled: "true", webOrigin: ORIGIN, authUrl: ORIGIN, authSecret: AUTH_SECRET },
     });
