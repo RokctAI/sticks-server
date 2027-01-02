@@ -173,6 +173,8 @@ export type DayLimitDeps = {
   maxRounds: () => number;
   /** What this person wrote to the Stick after a moment, in that chat or the Stick's own, newest first. */
   wrote: (chat: Chat, after: Date) => Promise<Array<{ text: string; at: Date }>>;
+  /** From when on a yes that this person typed counts; "never" while only a press on their phone does (held-sign-ins.ts). */
+  typedCounts?: (userId: string) => Promise<Date | "never" | undefined>;
   /** Posts the card (limitBlocks) in the Stick's own chat, with no model turn. */
   postAsk: (chat: Chat, words: { ask: string; more: string }) => Promise<Posted | undefined>;
   closeAsk: (a: Posted & { answer: string }) => Promise<void>;
@@ -276,7 +278,9 @@ export class DayLimit {
   /** The newest plain yes or no the person typed since the stop; a yes counts from when they wrote it. */
   private async typedGoOn(stop: StopRow, readOnly: boolean): Promise<Date | undefined> {
     const chat = { botId: stop.bot_id, threadId: stop.thread_id, spaceId: stop.space_id, userId: stop.user_id };
-    for (const m of await this.d.wrote(chat, new Date(stop.created_at))) {
+    const counts = await this.d.typedCounts?.(chat.userId);
+    if (counts === "never") return undefined;
+    for (const m of await this.d.wrote(chat, new Date(Math.max(+new Date(stop.created_at), +(counts ?? 0))))) {
       if (saysGoOn(m.text)) {
         if (!readOnly) await this.settle(stop, GO_ON.label, m.at);
         return m.at;

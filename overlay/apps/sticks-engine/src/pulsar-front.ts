@@ -2,6 +2,7 @@
 // - POST /internal/pulsar/sign-in turns a verified Pulsar token into a session;
 // - every other upstream sign-in route (password, emailed code, passkey, SSO, sign-up) answers 404;
 // - a guest session may only read;
+// - so may a sign-in on a computer that a Stick uses, apart from talking to its Sticks (held-sign-ins.ts);
 // - a pupil signed in to a live lesson may only write to its host and read their own chat with it (lesson-host.ts).
 import { NO_STICK_ASSIGNED, hasAssignedStick, signInAllowed } from "./assigned-people.js";
 import { envelopeFromAuthorization, HubTokenError, NonceCache, publicKeyFromRawBase64, verifyHubToken } from "@rokct/hub-token";
@@ -15,6 +16,7 @@ import { countStream } from "./activity.js";
 import { bearerIs, revokeSessions, SessionRevokeError, type RevokeTarget } from "./session-revoke.js";
 import { noteAccessor, sessionFingerprint } from "./access-log.js";
 import { sessionIdentity } from "./drain.js";
+import { heldAnswer, noteSignIn, signInOf } from "./held-sign-ins.js";
 import { isLessonStudent, lessonStudentMayCall } from "./lesson-host.js";
 import { engineUserId, knownTenant, ownsPlatform } from "./tenants.js";
 import { notePlatformCaller, platformSiteIn } from "./platform-callers.js";
@@ -61,6 +63,7 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
         let verified;
         let registered: ReturnType<typeof knownTenant>;
         let platformSite: string | undefined;
+        let signIn: ReturnType<typeof signInOf>;
         try {
           const envelope = envelopeFromAuthorization(request.headers.get("authorization") ?? undefined);
           // Many tenants (tenants.ts): the signing site names the tenant; its own key must verify the token.
@@ -78,6 +81,7 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           });
           verified = { user: checked.user, role: checked.role, tenant: checked.tenant, guest: checked.tokenRole === GUEST_ROLE };
           platformSite = platformSiteIn(envelope); // signed with the rest of the body, checked above
+          signIn = signInOf(envelope);
         } catch (error) {
           if (error instanceof HubTokenError) return json(401, { error: error.code });
           return json(401, { error: "malformed" });
@@ -97,6 +101,7 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
             ? { orgId: registered.orgId, spaceId: registered.spaceId, userId: engineUserId(registered, verified.user), userPrefix: registered.userPrefix, platform: registered.platform }
             : undefined,
         );
+        await noteSignIn(deps.query, session.sessionId, signIn);
         // Where this person's own Pulsar calls go from now on (platform-callers.ts).
         if (registered) await notePlatformCaller(deps.query, session.userId, platformSite);
         // A new business has no chief of staff yet (new-business-chief.ts): its owner's first sign-in makes it, and so does
@@ -160,6 +165,8 @@ export function pulsarFront(inner: FetchApp, deps: FrontDeps): FetchApp {
           if (await isGuestSession(deps.query, raw, now())) return json(403, { error: "guests may only read" });
         }
       }
+      const held = await heldAnswer(deps.query, request);
+      if (held) return held;
       if (!lessonStudentMayCall(url.pathname)) {
         for (const raw of sessionTokensFrom(request.headers)) {
           const user = raw === presented && who.user ? who.user : (await sessionIdentity(deps.query, raw)).user;

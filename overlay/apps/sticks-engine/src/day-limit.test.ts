@@ -16,7 +16,7 @@ function world() {
   const closed: Array<{ messageId: string; answer: string }> = [];
   const started: Array<{ threadId: string; prompt: string }> = [];
   const runs: Record<string, { bot: string; trigger: string }> = {};
-  const w = { now: new Date("2026-12-23T10:00:00Z"), tz: "Africa/Johannesburg" as string | null, mayStart: true, mayPost: true };
+  const w = { now: new Date("2026-12-23T10:00:00Z"), tz: "Africa/Johannesburg" as string | null, mayStart: true, mayPost: true, typed: undefined as Date | "never" | undefined };
   const same = (r: Row, bot: unknown, since: unknown) => r.bot_id === bot && (r.since as Date).getTime() === new Date(String(since)).getTime();
   const deps: DayLimitDeps = {
     limitUsd: 5,
@@ -53,6 +53,7 @@ function world() {
       }
       throw new Error(`unexpected query ${sql}`);
     },
+    typedCounts: async () => w.typed,
     wrote: async (_c, after) => wrote.filter((m) => m.at > after).sort((a, b) => +b.at - +a.at),
     postAsk: async (chat, words) => {
       if (!w.mayPost) throw new Error("no database");
@@ -249,6 +250,22 @@ describe("stopping and going on", () => {
     expect(f.stops[0]).toMatchObject({ answer: null, went_on_at: null });
     expect(await f.limit.standing("b1", f.w.now)).toMatchObject({ spent: 0 });
     expect(f.stops[0]).toMatchObject({ answer: "Go on" });
+  });
+
+  it("a typed go on counts only from when its person's words do (held-sign-ins.ts)", async () => {
+    const f = world();
+    f.spend(5.1);
+    await f.stop();
+    f.later(HOUR);
+    f.wrote.push({ text: "go on", at: f.w.now });
+    f.later(1000);
+    f.w.typed = "never";
+    expect((await f.limit.standing("b1", f.w.now)).spent).toBeCloseTo(5.1);
+    f.w.typed = f.w.now; // it counts again from now on, and nothing that was typed before
+    expect((await f.limit.standing("b1", f.w.now)).spent).toBeCloseTo(5.1);
+    f.later(1000);
+    f.wrote.push({ text: "go on", at: f.w.now });
+    expect((await f.limit.standing("b1", f.w.now)).spent).toBe(0);
   });
 
   it("a no typed after a yes wins", async () => {

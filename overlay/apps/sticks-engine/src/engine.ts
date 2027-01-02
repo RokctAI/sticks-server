@@ -260,6 +260,7 @@ import {
 import { saveStickToken, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from "./stick-pulsar-accounts.js";
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
+import { DONE_DETAIL, DONE_TASK, doneWords, elsewhereWords, ensureSignInTables, heldRefused, HeldSignIns, MAY_ANSWER, SWEEP_MS } from "./held-sign-ins.js";
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
 import { applyDutyChange, defaultCompanyHours, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours, withinHours } from "./duty.js";
 import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
@@ -785,6 +786,41 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       asSystem: (fn) => runAsSystem("sticks unanswerable waits", fn),
       log: (line) => logger.warn(line),
     }).catch((error) => logger.error("unanswerable waits check failed", error));
+  // While a Stick uses somebody's own computer, and until they say yes elsewhere, that computer only reads (held-sign-ins.ts,
+  // agent queue item 490).
+  await ensureSignInTables(sql);
+  const oc = new OwnerComputer();
+  const computerCards = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
+  const asComputer = <T>(fn: () => Promise<T>) => runAsSystem("sticks computer card", fn);
+  const heldSignIns = new HeldSignIns({
+    query: sql,
+    pulsar: async (org, path, body) => {
+      const secret = engineSecretFrom(dir);
+      const target = await targetForOrg(sql, org, pulsarSocket);
+      if (!secret || !target) throw new Error("this business's Pulsar is not known");
+      return pulsarCall(target, path, secret, body, 10_000);
+    },
+    live: (botId, login) => oc.status(botId).login === login,
+    postAsk: (to, stick) =>
+      asComputer(async () => {
+        const card = (words: string) => [{ kind: "ask", text: words, detail: DONE_DETAIL, status: "pending", actions: [{ ...MAY_ANSWER }] }];
+        const own = await computerCards.postBlocks(to, card(doneWords()), DONE_TASK);
+        if (own) return own;
+        const other = await handles.prisma.thread.findFirst({ where: { spaceId: to.spaceId, userId: to.userId, botId: { not: null } }, orderBy: { createdAt: "asc" }, select: { botId: true } });
+        return other?.botId ? computerCards.postBlocks({ ...to, id: other.botId }, card(doneWords(stick)), DONE_TASK) : undefined;
+      }),
+    closeAsk: (a) => asComputer(() => computerCards.closeAsk(a)),
+    waits: async (runId) => ((await sql(`SELECT 1 FROM runs WHERE id = $1 AND status = 'waiting_input'`, [runId])) as unknown[]).length > 0,
+    log: (msg, error) => logger.error(msg, error),
+  });
+  const typedCounts = (userId: string) => heldSignIns.typedCounts(userId);
+  askAnswerHooks.push((input) => heldSignIns.answer(input));
+  pressOnlyCards.push((runId) => heldSignIns.pressOnly(runId));
+  heldRefused.told = (login) => heldSignIns.again(login);
+  const computerLook = () => void heldSignIns.look().catch((error) => logger.error("the look after people's computers failed", error));
+  computerLook(); // an update ended whatever a Stick was doing there
+  setInterval(computerLook, SWEEP_MS).unref();
+
   // Cards that were put up more than once for the same step: the newest stays (open-cards.ts, agent queue item 1330).
   const openCardDeps: OpenCardDeps = {
     prisma: handles.prisma,
@@ -795,6 +831,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (given) await handles.jobs.enqueue(runContinueJob(input.runId));
       return given;
     },
+    typedCounts,
     log: (line) => logger.info(line),
   };
   const cardsCheck = () => tidyCards(openCardDeps).catch((error) => logger.error("open cards check failed", error));
@@ -1183,8 +1220,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
 
   // Delete account (account-delete.ts): the person's Pulsar posts {site, user} after deleting the Pulsar account.
   // Leave: it posts {site, user, apps} when they are taken off the business or their account there is switched off.
-  // What they have open closes at once. endComputerOf is set below ("Use this computer").
-  let endComputerOf: (userId: string) => void = () => {};
+  // What they have open closes at once, a Stick on their own computer too.
   handles.app.post("/internal/users/:how{delete|leave}", async (c) => {
     const secret = engineSecretFrom(dir);
     if (!secret) return c.json({ error: "engine secret not provisioned" }, 503);
@@ -1202,7 +1238,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const enqueue = (job: Parameters<typeof handles.jobs.enqueue>[0]) => handles.jobs.enqueue(job);
     const closeAll = (userId: string) => {
       closeStreamsOf(userId);
-      endComputerOf(userId);
+      oc.endFor(userId);
+      void heldSignIns.forget(userId).catch((error) => logger.error("a leaver's computer is still noted", error));
     };
     try {
       // Their private chats go first: afterwards nobody of theirs is left to delete them as. What fails here, the clock ends.
@@ -2045,8 +2082,6 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // session and keeps it alive by asking for work. The owner (a member of the Stick's organization) allows and stops;
     // the Stick acts through the built-in plugin with the engine secret.
     {
-      const oc = new OwnerComputer();
-      endComputerOf = (userId) => oc.endFor(userId);
       if (dutyUrl && /^https:\/\//.test(dutyUrl)) await seedBuiltinPlugin(sqlDraftRepository(sql), BUILTIN_PLUGIN.thisComputer, ownerComputerPluginDocument(dutyUrl));
       const personOf = async (c: { req: { raw: Request } }) => {
         const raw = sessionTokenFrom(c.req.raw.headers);
@@ -2066,8 +2101,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (!bot) return c.json({ error: "unknown Stick" }, 404);
         if (!uid || !(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
         try {
-          oc.allow(bot.id, bot.org, uid, typeof body.device === "string" ? body.device : "");
-          return c.json(oc.status(bot.id));
+          const device = typeof body.device === "string" ? body.device : "";
+          if (!device) throw new OwnerComputerError(400, "device is required");
+          const [stick] = (await sql(`SELECT name, "spaceId" FROM bots WHERE id = $1`, [bot.id])) as Array<{ name: string; spaceId: string }>;
+          const from = await heldSignIns.start(sessionTokenFrom(c.req.raw.headers)!, { ...bot, name: stick!.name, spaceId: stick!.spaceId }, uid);
+          if ("status" in from) return c.json({ error: from.error }, from.status);
+          oc.allow(bot.id, bot.org, uid, device, from.login);
+          const { in_use } = oc.status(bot.id);
+          return c.json({ in_use, device, user_id: uid });
         } catch (e) {
           return fail(c, e);
         }
@@ -2078,6 +2119,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         if (!bot) return c.json({ error: "unknown Stick" }, 404);
         if (!(await mayAct(c, bot))) return c.json({ error: "unauthorized" }, 401);
         oc.end(bot.id);
+        computerLook();
         return c.json(oc.status(bot.id));
       });
       handles.app.get("/internal/owner-computer", async (c) => {
@@ -2118,6 +2160,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const secret = engineSecretFrom(dir);
         if (secret === undefined || !bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
         try {
+          const { login } = oc.status(bot.id);
+          if (login) await heldSignIns.acts(bot.id, login, body.action);
           return c.json(await oc.act(bot.id, body));
         } catch (e) {
           return fail(c, e);
@@ -2151,6 +2195,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     const limitCards = tenderAskStore({ prisma: handles.prisma, realtime, enqueue: async () => {} });
     const dayLimit = new DayLimit({
       query: sql,
+      typedCounts,
       limitUsd: DEFAULT_POLICY.maxSpendPerDay,
       maxRounds: () => settings.get().keepGoing.maxPerDay,
       wrote: (chat, after) =>
@@ -2760,13 +2805,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!rows[0]) return c.json({ error: "unauthorized" }, 401);
       const { org, role, platform, legacy, userPrefix } = rows[0];
       const at = { platform: platform === true, legacy: legacy === true, userPrefix: userPrefix ?? "" };
-      return c.json(
-        await homeView(
-          { prisma: handles.prisma, query: sql, metered: meterRuns, asSystem: (fn) => runAsSystem("sticks home", fn) },
-          { userId: user, org, role, platform: ownsPlatform(at, user) },
-          { zone: c.req.query("tz"), since: c.req.query("since") },
-        ),
+      const view = await homeView(
+        { prisma: handles.prisma, query: sql, metered: meterRuns, asSystem: (fn) => runAsSystem("sticks home", fn) },
+        { userId: user, org, role, platform: ownsPlatform(at, user) },
+        { zone: c.req.query("tz"), since: c.req.query("since") },
       );
+      const elsewhere = await elsewhereWords(sql, c.req.raw.headers);
+      return c.json(elsewhere ? { ...view, answer_elsewhere: elsewhere } : view);
     });
     /** Upstream's own threads.answer, as the person who asks. */
     const answerAs = (c: { req: { header: (name: string) => string | undefined } }) => async (space: string, input: unknown): Promise<Response> => {
