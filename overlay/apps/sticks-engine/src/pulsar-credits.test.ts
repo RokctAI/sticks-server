@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, socketTransport, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, type CreditsTransport } from "./pulsar-credits.js";
+import { acknowledgeCreditsBack, CreditsRefused, creditsState, creditsView, microsOf, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, socketTransport, onCreditsRefused, recordCreditPause, recordRenewal, resumeAfterRenewal, RunCredits, settleLeftovers, stepCostUsd, type CreditsTransport } from "./pulsar-credits.js";
 
 type Row = { run_id: string; block_micros: number; used_micros: number; usage: unknown; settled_at: Date | null };
 
@@ -48,10 +48,36 @@ describe("credits from Pulsar (brief task 12)", () => {
     expect(p.calls.filter(([c]) => c === "/credits/extend")).toHaveLength(1);
   });
 
-  it("throws credits exhausted when the extend is refused and the block is spent", async () => {
+  it("finishes a step when the extend is refused, and throws credits exhausted once the block is spent", async () => {
     const p = fakePulsar({ extend: "limit reached" });
     const rc = await RunCredits.start(p.t, fakeDb().query, run);
-    await expect(rc.beforeCall({ maxCostUsd: 0.09 })).rejects.toThrow(CreditsRefused);
+    const step = await rc.beforeCall({ maxCostUsd: 0.09 });
+    await rc.afterCall(step, { costUsd: 0.06 });
+    const last = await rc.beforeCall({ maxCostUsd: 0.09 }); // 0.04 is left: the step may cost more than that
+    await rc.afterCall(last, { costUsd: 0.05 });
+    await expect(rc.beforeCall({ maxCostUsd: 0.01 })).rejects.toThrow(CreditsRefused);
+    await rc.settle();
+    expect(p.calls.at(-1)?.[1]).toMatchObject({ used_micros: 110_000 });
+  });
+
+  it("counts what the calls cost, not the most they could have cost", async () => {
+    const p = fakePulsar({ reserve: 50_000, extend: 50_000 }); // a small block: 5 credits
+    const rc = await RunCredits.start(p.t, fakeDb().query, run);
+    for (let i = 0; i < 40; i++) await rc.afterCall(await rc.beforeCall({ maxCostUsd: 0.64 }), { costUsd: 0.003 });
+    // 40 steps of 0.3 credit: 12 credits, so two or three blocks more, not one for each step
+    expect(p.calls.filter(([c]) => c === "/credits/extend").length).toBeLessThanOrEqual(3);
+    await rc.settle();
+    expect(p.calls.at(-1)?.[1]).toMatchObject({ used_micros: 120_000 });
+  });
+
+  it("gives the block back what a failed call held, and stops at once when nothing is left", async () => {
+    const p = fakePulsar({ extend: "limit reached" });
+    const rc = await RunCredits.start(p.t, fakeDb().query, run);
+    await rc.afterCall(await rc.beforeCall({ maxCostUsd: 0.3 }), null);
+    const going = await rc.beforeCall({ maxCostUsd: 0.3 });
+    await expect(rc.beforeCall({ maxCostUsd: 0.01 })).rejects.toThrow(CreditsRefused); // two at once: the first may use it all
+    await rc.afterCall(going, { costUsd: 0.02 });
+    await expect(rc.beforeCall({ maxCostUsd: 0.01 })).resolves.toBeTruthy();
   });
 
   it("settles a crashed run at boot, and a double settle is harmless", async () => {
@@ -69,9 +95,46 @@ describe("credits from Pulsar (brief task 12)", () => {
     expect(p.calls.filter(([c]) => c === "/credits/settle")).toHaveLength(2); // boot once, run end once; Pulsar dedupes on run id
   });
 
+  // Agent queue item 842: a step that is cut off has no bill of Anthropic's own.
+  const opus = { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }; // dollars for a million tokens
+  const cutOff = { inputTokens: null, outputTokens: null, costUsd: null, pricingSnapshot: opus, countedTokens: { inputTokens: 20_000, outputTokens: 50 } } as unknown as Parameters<RunCredits["afterCall"]>[1];
+
+  it("counts a stopped first step for what it read and wrote, not the most it could have cost", async () => {
+    const p = fakePulsar();
+    const rc = await RunCredits.start(p.t, fakeDb().query, run);
+    await rc.afterCall(await rc.beforeCall({ maxCostUsd: 2.64 }), cutOff);
+    await rc.settle();
+    expect(p.calls.at(-1)?.[1]).toMatchObject({ used_micros: 5000 }); // 20,000 read cheaply and 50 written: half a credit
+  });
+
+  it("counts a stopped later step beside the ones before it", async () => {
+    const p = fakePulsar();
+    const rc = await RunCredits.start(p.t, fakeDb().query, run);
+    await rc.afterCall(await rc.beforeCall({ maxCostUsd: 2.64 }), { costUsd: 0.03 });
+    await rc.afterCall(await rc.beforeCall({ maxCostUsd: 2.64 }), cutOff);
+    await rc.settle();
+    expect(p.calls.at(-1)?.[1]).toMatchObject({ used_micros: 35_000 });
+  });
+
+  it("adds the answer written so far to a price that holds the prompt only", () => {
+    const usage = { inputTokens: 1000, outputTokens: 1, costUsd: 0.00402, pricingSnapshot: opus };
+    expect(stepCostUsd(usage)).toBeCloseTo(0.00402);
+    expect(stepCostUsd({ ...usage, countedTokens: { inputTokens: 1000, outputTokens: 101 } })).toBeCloseTo(0.00602);
+  });
+
+  it("counts nothing for a step that never left, and one credit at most for one without a price", async () => {
+    expect(stepCostUsd({ inputTokens: 0 })).toBe(0);
+    const p = fakePulsar();
+    const rc = await RunCredits.start(p.t, fakeDb().query, run);
+    await rc.afterCall(await rc.beforeCall({ maxCostUsd: 2.64 }), { countedTokens: { inputTokens: 20_000, outputTokens: 50 } });
+    await rc.afterCall(await rc.beforeCall({ maxCostUsd: 0.001 }), cutOff); // never over the most a step could cost
+    expect(rc.usedMicros()).toBe(11_000);
+  });
+
   it("counts an unknown cost as one credit", () => {
     expect(microsOf(undefined)).toBe(10_000);
     expect(microsOf(0.0000011)).toBe(2);
+    expect(microsOf(0)).toBe(0);
   });
 
   it("shows friendly words, never the raw reason or our balance", () => {

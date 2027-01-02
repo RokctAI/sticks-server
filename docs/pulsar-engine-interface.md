@@ -148,7 +148,7 @@ The engine calls Pulsar over the unix socket in `STICKS_PULSAR_SOCKET`. Each cal
 | `/credits/reserve` | `{run, stick, user}` | `{ok: true, block_micros}`, or `{ok: false, reason}`. The run does not start, and the user sees the reason. |
 | `/credits/extend` | `{run}` | `{ok: true, block_micros}` adds a block, or `{ok: false, reason}` stops the run with "credits exhausted". |
 | `/credits/settle` | `{run, used_micros, usage}` | `{ok: true}`. Idempotent on `run`: Pulsar must accept a repeat and charge once. |
-| `/credits/balance` | `{}` | `{ok: true, balance_micros, low, renews_at, used_percent?, run_on_credit?}` (`low`: true when the tenant is near the end of its credits; `renews_at`: ISO time of the next renewal), or `{ok: false, reason}`. The app reads it through `GET /internal/credits`; if Pulsar does not answer, the app simply gets no `low`, no `renews_at` and no `balance`. |
+| `/credits/balance` | `{}` | `{ok: true, balance_micros, low, renews_at, used_percent?, run_on_credit?}` (`low`: true when the tenant is near the end of its credits; `renews_at`: ISO time of the next renewal), or `{ok: false, reason}`. The app reads it through `GET /internal/credits`; if Pulsar does not answer, the app simply gets no `low`, no `renews_at` and no `balance`. The engine adds `owner`: whether the signed-in person owns the business, because only the owner may buy credits. |
 | `/credits/packs` | `{}` | `{ok: true, packs: [{product_id, credits}]}`: the top-up packs on sale, each a Google Play consumable product. Google Play prices them in the app. The app reads them through `GET /internal/credits/packs`. |
 | `/credits/checkout` | `{product_id, save_card?}` | `{ok: true, order, checkout: {url, fields}}`: a once-off PayFast payment made by the hub. With `save_card` the hub keeps the card for later packs (card tokens stay in the hub, Ray 2026-12-04). The browser posts `fields` to `url`; afterwards the app calls `/credits/top_up` with `purchase_token = order` (`"pf:<id>"`). Packs sold on the web carry `web_price_zar` in `/credits/packs`. The app calls it through `POST /internal/credits/checkout`. |
 | `/credits/top_up` | `{product_id, purchase_token, user}` | `{ok: true, added_micros, balance_micros}`, or `{ok: false, reason}`. Pulsar checks the token with Google Play, consumes it, and adds the pack to the tenant wallet. It must be idempotent on `purchase_token`, because the app retries after a dropped answer. A repeat of a claimed token answers the same `{ok: true, added_micros, balance_micros}` and adds nothing. Refusals include `unknown_pack`, `purchase_not_valid` (not paid, or not this pack) and `service_unavailable` (no hub). Top-up credits do not reset at renewal. The app calls it through `POST /internal/credits/top_up`. |
@@ -164,7 +164,7 @@ tenants draw on an empty platform account). The engine never shows the reason it
 message (`friendlyCreditsMessage`) that never mentions our balance. Work done before a refusal is kept, and settle
 charges only what ran.
 
-Each model call takes its maximum cost off the block in memory, with no call to Pulsar. Below 20 percent left, the engine extends. Runs are kept in `sticks_credit_runs`. At boot the engine settles every run that has no `settled_at`, so a crash before settle is still charged.
+Each model call takes its maximum cost off the block in memory, with no call to Pulsar; once it is over, what it really cost stands there instead. Below 20 percent left, the engine extends. A step goes on while anything is left, so it is finished, and settle reports what it cost. Runs are kept in `sticks_credit_runs`. At boot the engine settles every run that has no `settled_at`, so a crash before settle is still charged.
 
 **Wrap up before the limit (Ray 2026-12-17; `credits-wrap-up.ts`).** At a run's start, at each extend and every five
 minutes of a long run, the engine asks `/credits/balance` for the run's tenant (the transport routes on `run` and
@@ -424,9 +424,18 @@ file_name}`, the file as base64 and 7 MB at most). Both go out as the Stick, wit
 how many lines there are, never what they say, and it adds nothing: the person looks the list over and says yes in the app or on the
 website. A server without these calls has nothing to ask.
 
+### What every Stick knows of its business
+
+Agent queue item 1343 (`business-details.ts`, patch 0173). At the start of a turn the engine asks `api.erp.own_contact.told`, as the Stick and for the
+person who asks: `{business, website, no_website, app, no_app, phone, address, chat: {site, stick}, may_save}`. Every Stick of the business hears it, kept five
+minutes; `chat.site` only the Stick that answers the website chat. A lesson's host, the onboarding chat, a private chat and somebody in a chat app hear nothing.
+What is missing is asked when somebody needs it, and saved with `save_business_details` through `api.erp.own_contact.save_for {website, app, phone, changed}`:
+only what that person typed in that chat ("none" when there is none), and only for somebody who runs the business, which Pulsar checks. What is there already
+changes only with `changed`. A server without these calls: no note, and nothing is asked.
+
 ### A business's website chat
 
-`POST /internal/website-chat/answer` (engine secret), from Pulsar's `website_chat.py`: `{site, stick, business, facts, rules, pupils, lines: [{who, text}]}` gives
+`POST /internal/website-chat/answer` (engine secret), from Pulsar's `website_chat.py`: `{site, stick, on, business, facts, rules, pupils, lines: [{who, text}]}` (`on`: the address of the site that the chat stands on) gives
 `{status: "answered" | "nobody", answer, person: "no" | "offer" | "now", used_micros}`. One plain call to the cheapest Auto model of Anthropic or Groq, the two that the websites' privacy texts name (`MAY_ANSWER` in `overlay/apps/sticks-engine/src/website-chat.ts`):
 no run, no tools, no memory. Pulsar holds the chat, the limits and the credits, and charges `used_micros`. Without a question in the last line it is a 400, and no model is asked.
 From `phone_answers.py` the same call has `place: "whatsapp"` and `hours: "open" | "closed"` (answer only then, by the business's own hours), and may come back as `{status: "quiet"}`: say nothing (`phone-answer.ts`).

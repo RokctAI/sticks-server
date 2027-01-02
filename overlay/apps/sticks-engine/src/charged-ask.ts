@@ -41,13 +41,14 @@ export function chargedAsk(d: ChargedDeps) {
       if (reservation) await d.observer?.afterCall(reservation, { costUsd: 0 } as never);
       throw error;
     }
-    const used = tokensIn(said?.answer);
+    // An answer that came without its count is counted low, at four characters a token: it is still paid for.
+    const used = tokensIn(said?.answer) ?? { input: Math.ceil(prompt.length / 4), output: Math.ceil(answer.length / 4), cacheRead: 0, cacheWrite: 0 };
     const price = (d.price ?? priceOf)(tier.provider, tier.id);
     const kept: Used = {
-      provider: tier.provider, model: tier.id, inputTokens: used?.input ?? 0, outputTokens: used?.output ?? 0, cacheReadTokens: used?.cacheRead ?? 0, cacheWriteTokens: used?.cacheWrite ?? 0,
-      totalTokens: used ? used.input + used.output + used.cacheRead + used.cacheWrite : 0, costUsd: used && price ? costMicros(used, price) / 1_000_000 : null, callId,
+      provider: tier.provider, model: tier.id, inputTokens: used.input, outputTokens: used.output, cacheReadTokens: used.cacheRead, cacheWriteTokens: used.cacheWrite,
+      totalTokens: used.input + used.output + used.cacheRead + used.cacheWrite, costUsd: price ? costMicros(used, price) / 1_000_000 : null, callId,
     };
-    if (reservation && used) {
+    if (reservation) {
       const { provider: _p, model: _m, callId: _c, ...usage } = kept;
       await d.observer?.afterCall(reservation, usage as never);
     }

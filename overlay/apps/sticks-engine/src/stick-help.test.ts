@@ -90,6 +90,15 @@ describe("one question that the business pays", () => {
     expect(kept).toHaveLength(1);
   });
 
+  it("an answer that came without its count is still paid for, counted low", async () => {
+    calls.length = 0;
+    const kept: Used[] = [];
+    const ask = chargedAsk({ run: "support-3", kind: "support", observer, price, keep: async (u) => void kept.push(u), send: async () => "y".repeat(400) });
+    await ask(tier, "x".repeat(6000), 600);
+    expect(calls.at(-1)).toEqual(["after", expect.objectContaining({ inputTokens: 1500, outputTokens: 100, costUsd: 0.004 })]);
+    expect(kept[0]!.costUsd).toBe(0.004);
+  });
+
   it("without an answer nobody pays for it", async () => {
     calls.length = 0;
     const kept: Used[] = [];

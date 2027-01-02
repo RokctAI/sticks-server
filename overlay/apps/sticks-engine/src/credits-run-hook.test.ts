@@ -73,8 +73,8 @@ describe("the check of a note that a Stick keeps (patch 0166)", () => {
     const seen: unknown[][] = [];
     const hook = creditsRunHook(pulsar([]), async (_sql, v = []) => (seen.push(v), []), botOfRun);
     const o = hook.observer(scope);
-    await o.beforeCall(call("r1", "c1"));
-    await expect(o.beforeCall(call(`r1${NOTE_CHECK}`, "c2", 5))).rejects.toBeInstanceOf(CreditsRefused);
+    await o.beforeCall(call("r1", "c1", 0.05)); // all that is left
+    await expect(o.beforeCall(call(`r1${NOTE_CHECK}`, "c2"))).rejects.toBeInstanceOf(CreditsRefused);
     await hook.finished({ runId: "r1", spaceId: "s1", threadId: "t1", botId: "bot1" });
     expect(seen.flat()).not.toContain("credits exhausted");
   });
@@ -101,5 +101,29 @@ describe("the summary of a long chat", () => {
     expect(await known.beforeCall(call("r1"))).not.toBe("unmetered");
     const unknown = creditsRunHook(shared, query, async () => undefined).observer({ userId: "u1", spaceId: "s1" });
     await expect(Promise.resolve().then(() => unknown.beforeCall(call("r2")))).rejects.toBeInstanceOf(CreditsRefused);
+  });
+});
+
+describe("a run that a person stops (agent queue item 842)", () => {
+  it("is settled without a finish, once its last step is counted, and only once", async () => {
+    const settled: unknown[] = [];
+    const paying: CreditsTransport = {
+      call: async (path, body) => {
+        if (path === "/credits/settle") settled.push(body.used_micros);
+        return { ok: true, block_micros: 100_000 };
+      },
+    };
+    let stopped: string[] = [];
+    const runs = async (sql: string, v: unknown[] = []) => (sql.startsWith("SELECT id FROM runs") ? stopped.filter((id) => (v[0] as string[]).includes(id)).map((id) => ({ id })) : []);
+    const hook = creditsRunHook(paying, runs, async () => "bot1");
+    const observer = hook.observer({ userId: "u1", spaceId: "s1" });
+    const step = await observer.beforeCall({ runId: "r1", provider: "p", modelId: "m", inputTokensEstimate: 1, maxOutputTokens: 10, maxCostUsd: 0.5 } as never);
+    expect(await hook.settleStopped()).toBe(0); // still at work
+    stopped = ["r1"];
+    expect(await hook.settleStopped()).toBe(0); // its step isn't counted yet
+    await observer.afterCall(step as string, { costUsd: 0.02 } as never);
+    expect(await hook.settleStopped()).toBe(1);
+    expect(await hook.settleStopped()).toBe(0);
+    expect(settled).toEqual([20_000]);
   });
 });
