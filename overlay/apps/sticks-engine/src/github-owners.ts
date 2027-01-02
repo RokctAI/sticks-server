@@ -1,7 +1,7 @@
 // The GitHub owners (a person's account or an organization) of a business, one by one, for GitHub's page in the app
 // (Ray 2026-12-27: "It shows sticksplatforms need rokct too and in it's page should have disconnect per repo owner").
-// Which owner may be connected, and by whom, is github-app.ts' own check (saveInstallation); nothing here loosens it.
-import { appJwt, ensureInstallsTable, type Fetch, type GithubAppConfig, GithubError, installLink, type InstallationTokens, signState, type SqlQuery } from "./github-app.js";
+// Which owner may be connected, and by whom, is github-app.ts' own check (foundInstallations); nothing here loosens it.
+import { appJwt, ensureInstallsTable, type Fetch, type GithubAppConfig, GithubError, installLink, type InstallationTokens, type LinkFor, signState, type SqlQuery } from "./github-app.js";
 
 /** What the app needs to show a Disconnect beside each owner: the installation's id with its name. */
 export async function githubOwners(query: SqlQuery, org: string): Promise<{ id: string; account: string }[]> {
@@ -13,11 +13,11 @@ export async function githubOwners(query: SqlQuery, org: string): Promise<{ id: 
 }
 
 /**
- * GitHub's sign-in for this App. saveInstallation then takes in every owner of that person that has Sticks already.
+ * GitHub's sign-in for this App. foundInstallations then offers every owner of that person that has Sticks already.
  * GitHub's install page can't do that: for an owner that has the App it sends nobody back to us.
  */
-export function ownersLink(config: GithubAppConfig, org: string, secret: string): string {
-  return `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(config.clientId)}&state=${encodeURIComponent(signState(org, secret))}`;
+export function ownersLink(config: GithubAppConfig, link: LinkFor, secret: string): string {
+  return `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(config.clientId)}&state=${encodeURIComponent(signState(link, secret))}`;
 }
 
 /**
@@ -25,10 +25,10 @@ export function ownersLink(config: GithubAppConfig, org: string, secret: string)
  * once (after a clean start they all do, and the install page would leave the person there); when there is none, the
  * setup page sends them on to the install page (`NothingInstalled`). With an owner connected it is the install page.
  */
-export async function connectLink(query: SqlQuery, config: GithubAppConfig, org: string, secret: string): Promise<string> {
+export async function connectLink(query: SqlQuery, config: GithubAppConfig, link: LinkFor, secret: string): Promise<string> {
   await ensureInstallsTable(query);
-  const held = (await query(`SELECT 1 FROM sticks_github_installs WHERE org_id = $1 LIMIT 1`, [org])) as unknown[];
-  return held.length ? installLink(config, org, secret) : ownersLink(config, org, secret);
+  const held = (await query(`SELECT 1 FROM sticks_github_installs WHERE org_id = $1 LIMIT 1`, [link.org])) as unknown[];
+  return held.length ? installLink(config, link, secret) : ownersLink(config, link, secret);
 }
 
 /**

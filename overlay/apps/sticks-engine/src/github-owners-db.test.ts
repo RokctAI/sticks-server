@@ -49,12 +49,18 @@ describe("the GitHub owners of a business, one by one", () => {
     try {
       json = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      // the page after GitHub's sign-in is text
+      // not every answer is JSON
     }
     return { status: res.status, body: json, text };
   };
   const owners = async (tenant: string) =>
     ((await handles.sql(`SELECT account FROM sticks_github_installs WHERE org_id = $1 ORDER BY installation_id`, [tenants[tenant]!.orgId])) as { account: string }[]).map((r) => r.account);
+  /** Back from GitHub with this state, and the press on a button of the page that asks. */
+  const back = (state: string, more = "") => handles.app.request(`/internal/github/setup?code=abc${more}&state=${encodeURIComponent(state)}`);
+  const offerOn = (html: string) => /name="offer" value="([^"]+)"/.exec(html)?.[1] ?? "";
+  const press = (offer: string, answer: string) =>
+    handles.app.request("/internal/github/setup", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://engine.example.com" }, body: new URLSearchParams({ offer, answer }).toString() });
+  const stateFor = async (who: string, which: "url" | "owners" = "url") => new URL(String((await request("GET", "/internal/github/install-link", bearer[who])).body[which])).searchParams.get("state")!;
   const off = (who: string | undefined, installation: unknown) => request("POST", "/internal/github/disconnect", who && bearer[who], { installation });
 
   beforeAll(async () => {
@@ -164,18 +170,24 @@ describe("the GitHub owners of a business, one by one", () => {
     expect(link.origin + link.pathname).toBe("https://github.com/login/oauth/authorize");
     expect(link.searchParams.get("client_id")).toBe("Iv1.made-up");
     // GitHub sends no installation id on this way.
-    const back = await request("GET", `/internal/github/setup?code=abc&state=${encodeURIComponent(link.searchParams.get("state")!)}`);
-    expect(back.status).toBe(200);
-    expect(back.text).toContain("acme, acme-labs");
+    const asked = await (await back(link.searchParams.get("state")!)).text();
+    // Only what would be new is asked about.
+    expect(asked.match(/<li>.*?<span>(.*?)<\/span>/g)).toHaveLength(1);
+    expect(await owners("acme")).toEqual(["acme-labs"]);
+    expect((await press(offerOn(asked), "connect")).status).toBe(200);
     expect(await owners("acme")).toEqual(["acme", "acme-labs"]);
+    // Nothing new: no question.
+    const again = await (await back(await stateFor("lebo", "owners"))).text();
+    expect(again).toContain("GitHub is connected");
+    expect(offerOn(again)).toBe("");
   });
 
   it("the first Connect brings in owners that have Sticks already, as after a clean start", async () => {
     await handles.sql(`DELETE FROM sticks_github_installs WHERE account <> 'juvo'`);
     const link = new URL(String((await request("GET", "/internal/github/install-link", bearer.lebo)).body.url));
     expect(link.origin + link.pathname).toBe("https://github.com/login/oauth/authorize");
-    const back = await request("GET", `/internal/github/setup?code=abc&state=${encodeURIComponent(link.searchParams.get("state")!)}`);
-    expect(back.text).toContain("acme, acme-labs");
+    const done = await (await press(offerOn(await (await back(link.searchParams.get("state")!)).text()), "connect")).text();
+    expect(done).toContain("<b>acme</b>, <b>acme-labs</b>");
     expect(await owners("acme")).toEqual(["acme", "acme-labs"]);
     // From now on Connect is GitHub's page to put Sticks on one more.
     expect(String((await request("GET", "/internal/github/install-link", bearer.lebo)).body.url)).toMatch(/^https:\/\/github\.com\/apps\/sticks\/installations\/new\?state=/);
@@ -185,14 +197,14 @@ describe("the GitHub owners of a business, one by one", () => {
     await handles.sql(`DELETE FROM sticks_github_installs WHERE account <> 'juvo'`);
     const had = theirs.splice(0);
     try {
-      const state = new URL(String((await request("GET", "/internal/github/install-link", bearer.lebo)).body.url)).searchParams.get("state")!;
-      const res = await handles.app.request(`/internal/github/setup?code=abc&state=${encodeURIComponent(state)}`);
+      const state = await stateFor("lebo");
+      const res = await back(state);
       expect(res.status).toBe(302);
       expect(res.headers.get("location")).toMatch(/^https:\/\/github\.com\/apps\/sticks\/installations\/new\?state=/);
       expect(await owners("acme")).toEqual([]);
       // Back from the install page with nothing new: said in words, never round again.
-      for (const action of ["install", "request"]) expect((await request("GET", `/internal/github/setup?code=abc&setup_action=${action}&state=${encodeURIComponent(state)}`)).status).toBe(400);
-      expect((await handles.app.request(`/internal/github/setup?code=abc&state=made-up`)).status).toBe(400);
+      for (const action of ["install", "request"]) expect((await back(state, `&setup_action=${action}`)).status).toBe(400);
+      expect((await back("made-up")).status).toBe(400);
     } finally {
       theirs.push(...had);
     }
@@ -201,9 +213,47 @@ describe("the GitHub owners of a business, one by one", () => {
   it("an owner another business holds stays there: the first Connect doesn't take it", async () => {
     await handles.sql(`DELETE FROM sticks_github_installs WHERE account <> 'juvo'`);
     await handles.sql(`UPDATE sticks_github_installs SET installation_id = 5, account = 'acme'`);
-    const state = new URL(String((await request("GET", "/internal/github/install-link", bearer.lebo)).body.url)).searchParams.get("state")!;
-    await request("GET", `/internal/github/setup?code=abc&state=${encodeURIComponent(state)}`);
+    const page = await (await back(await stateFor("lebo"))).text();
+    expect(page).toContain("acme-labs");
+    await press(offerOn(page), "connect");
     expect(await owners("acme")).toEqual(["acme-labs"]);
     expect(await owners("juvo")).toEqual(["acme"]);
+  });
+
+  // Ann sends her own business's link to somebody else, whose GitHub would come in.
+  it("asks whose business it is before anything is saved, and only Connect saves", async () => {
+    await handles.sql(`DELETE FROM sticks_github_installs`);
+    const res = await back(await stateFor("ann"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    const page = await res.text();
+    expect(page).toContain("<h1>Connect your GitHub to juvo?</h1>");
+    expect(page).toContain("acme-labs");
+    expect(await owners("juvo")).toEqual([]);
+
+    const no = await press(offerOn(page), "no");
+    expect(no.status).toBe(200);
+    expect(await no.text()).toContain("Nothing was connected");
+    for (const [offer, answer] of [[offerOn(page), ""], ["", "connect"], [`${offerOn(page)}x`, "connect"], ["made.up", "connect"]] as const) await press(offer, answer);
+    expect(await owners("juvo")).toEqual([]);
+    expect(await owners("acme")).toEqual([]);
+
+    expect(await (await press(offerOn(page), "connect")).text()).toContain("GitHub is connected");
+    expect(await owners("juvo")).toEqual(["acme", "acme-labs"]);
+    expect(await owners("acme")).toEqual([]);
+  });
+
+  it("a yes that comes after another business got the account changes nothing there", async () => {
+    await handles.sql(`DELETE FROM sticks_github_installs`);
+    const page = await (await back(await stateFor("ann"))).text();
+    await press(offerOn(await (await back(await stateFor("lebo"))).text()), "connect");
+    const late = await press(offerOn(page), "connect");
+    expect(late.status).toBe(403);
+    expect(await late.text()).toContain("already connected to another business");
+    expect(await owners("juvo")).toEqual([]);
+    expect(await owners("acme")).toEqual(["acme", "acme-labs"]);
   });
 });

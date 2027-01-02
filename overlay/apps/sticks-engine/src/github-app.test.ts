@@ -13,7 +13,8 @@ import {
   InstallationTokens,
   installLink,
   runGithubTool,
-  saveInstallation,
+  foundInstallations,
+  keepInstallations,
   shapeReply,
   signState,
   verifyState,
@@ -22,6 +23,12 @@ import {
   withinJob,
 } from "./github-app.js";
 import { GITHUB_TOOL_NAMES, hiddenStickTools, stickToolRequest } from "./stick-tools.js";
+
+/** Back from GitHub, and then the press on Connect (github-connect-page.ts). */
+async function connect(query: Parameters<typeof foundInstallations>[0], ...rest: Parameters<typeof foundInstallations> extends [unknown, ...infer R] ? R : never): Promise<string[]> {
+  const { held, fresh } = await foundInstallations(query, ...rest);
+  return keepInstallations(query, rest[2], [...held, ...fresh]);
+}
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const config = { appId: "12345", privateKey: privateKey.export({ type: "pkcs1", format: "pem" }).toString(), slug: "sticks", clientId: "Iv1.abc", clientSecret: "cs" };
@@ -50,8 +57,10 @@ function installsQuery(installation?: string, boundTo: Record<string, string> = 
       return owner ? [{ org_id: owner }] : [];
     }
     if (text.startsWith("INSERT INTO sticks_github_installs")) {
+      const owner = boundTo[String(values[1])];
+      if (owner && owner !== values[0]) return [];
       writes.push(values);
-      return [];
+      return [{ installation_id: values[1] }];
     }
     if (text.includes("FROM bots b")) return installation ? [{ id: installation, account: "CompanyA" }] : [];
     throw new Error(`unexpected: ${text}`);
@@ -88,12 +97,17 @@ describe("GitHub through the Sticks GitHub App", () => {
 
   it("the install state ties an install to one organization and expires", () => {
     const now = Date.parse("2026-12-06T12:00:00Z");
-    const state = signState("org_1", "secret", now);
-    expect(verifyState(state, "secret", now)).toBe("org_1");
+    const link = { org: "org_1", by: "acme/lebo@acme.example" };
+    const state = signState(link, "secret", now);
+    expect(verifyState(state, "secret", now)).toEqual(link);
     expect(verifyState(state, "other", now)).toBeUndefined();
     expect(verifyState(state.replace(/^[^.]+/, Buffer.from("org_2").toString("base64url")), "secret", now)).toBeUndefined();
     expect(verifyState(state, "secret", now + 2 * 3600_000)).toBeUndefined();
-    expect(installLink(config, "org_1", "secret")).toMatch(/^https:\/\/github\.com\/apps\/sticks\/installations\/new\?state=/);
+    // Who made it can't be changed either, and nothing may be left out.
+    const [org, , exp, mac] = state.split(".");
+    expect(verifyState([org, Buffer.from("acme/ben").toString("base64url"), exp, mac].join("."), "secret", now)).toBeUndefined();
+    expect(verifyState([org, exp, mac].join("."), "secret", now)).toBeUndefined();
+    expect(installLink(config, link, "secret")).toMatch(/^https:\/\/github\.com\/apps\/sticks\/installations\/new\?state=/);
   });
 
   // The installer's own list: user A manages installation 77 only, an organization's, as admin of both its repos.
@@ -110,27 +124,41 @@ describe("GitHub through the Sticks GitHub App", () => {
   it("saves an installation the installing user can manage, with their OAuth code", async () => {
     const db = installsQuery();
     const gh = fakeGithub(userA);
-    expect(await saveInstallation(db.query, gh.fetcher, config, "org_A", "77", "code1")).toEqual(["CompanyA"]);
+    expect(await connect(db.query, gh.fetcher, config, "org_A", "77", "code1")).toEqual(["CompanyA"]);
     expect(db.writes[0]).toEqual(["org_A", "77", "CompanyA"]);
     expect(gh.seen[0]?.body).toContain('"client_secret":"cs"');
     expect(gh.seen[1]?.headers?.authorization).toBe("Bearer ghu_A");
+  });
+
+  it("finds without saving: what is new waits for a yes, what the company has already is told apart", async () => {
+    const two = { ...userA, "GET /user/installations?per_page=100&page=1": { body: { installations: [{ id: 77, account: { login: "CompanyA" } }, { id: 79, account: { login: "ann", id: 501, type: "User" } }] } } };
+    const db = installsQuery(undefined, { "77": "org_A" });
+    expect(await foundInstallations(db.query, fakeGithub(two).fetcher, config, "org_A", "79", "code1")).toEqual({ held: [{ id: "77", account: "CompanyA" }], fresh: [{ id: "79", account: "ann" }] });
+    expect(db.writes).toHaveLength(0);
+  });
+
+  it("one that another company got before the press stays there", async () => {
+    const db = installsQuery(undefined, { "77": "org_B" });
+    await expect(keepInstallations(db.query, "org_A", [{ id: "77", account: "CompanyA" }])).rejects.toThrow(/another business/);
+    expect(await keepInstallations(db.query, "org_A", [{ id: "77", account: "CompanyA" }, { id: "79", account: "ann" }])).toEqual(["ann"]);
+    expect(db.writes).toEqual([["org_A", "79", "ann"]]);
   });
 
   it("cross-tenant: an admin of company A cannot bind company B's installation by changing the id", async () => {
     const db = installsQuery();
     const gh = fakeGithub(userA);
     // 78 is company B's installation of the same App: real, but not in user A's list.
-    await expect(saveInstallation(db.query, gh.fetcher, config, "org_A", "78", "code1")).rejects.toThrow(/not one you can manage/);
+    await expect(connect(db.query, gh.fetcher, config, "org_A", "78", "code1")).rejects.toThrow(/not one you can manage/);
     expect(db.writes).toHaveLength(0);
   });
 
   it("cross-tenant: an installation already bound to another company is refused, even for a user who can manage it", async () => {
     const db = installsQuery(undefined, { "77": "org_B" });
-    await expect(saveInstallation(db.query, fakeGithub(userA).fetcher, config, "org_A", "77", "code1")).rejects.toThrow(/another company/);
+    await expect(connect(db.query, fakeGithub(userA).fetcher, config, "org_A", "77", "code1")).rejects.toThrow(/another company/);
     expect(db.writes).toHaveLength(0);
     // The same company connecting again is fine.
     const again = installsQuery(undefined, { "77": "org_A" });
-    await saveInstallation(again.query, fakeGithub(userA).fetcher, config, "org_A", "77", "code2");
+    await connect(again.query, fakeGithub(userA).fetcher, config, "org_A", "77", "code2");
     expect(again.writes).toHaveLength(1);
   });
 
@@ -143,10 +171,10 @@ describe("GitHub through the Sticks GitHub App", () => {
       },
     };
     const db = installsQuery(undefined, { "80": "org_B" });
-    expect(await saveInstallation(db.query, fakeGithub(two).fetcher, config, "org_A", "79", "code1")).toEqual(["CompanyA", "CompanyA-labs"]);
+    expect(await connect(db.query, fakeGithub(two).fetcher, config, "org_A", "79", "code1")).toEqual(["CompanyA", "CompanyA-labs"]);
     expect(db.writes).toEqual([["org_A", "77", "CompanyA"], ["org_A", "79", "CompanyA-labs"]]);
     const none = installsQuery();
-    expect(await saveInstallation(none.query, fakeGithub(two).fetcher, config, "org_A", "", "code1", "update")).toHaveLength(2);
+    expect(await connect(none.query, fakeGithub(two).fetcher, config, "org_A", "", "code1", "update")).toHaveLength(2);
   });
 
   // The list GitHub gives also holds accounts where the person may only read one repo.
@@ -161,7 +189,7 @@ describe("GitHub through the Sticks GitHub App", () => {
     ] as const) {
       for (const id of ["77", ""]) {
         const db = installsQuery();
-        await expect(saveInstallation(db.query, fakeGithub({ ...userA, ...routes }).fetcher, config, "org_A", id, "code1"), what).rejects.toThrow(/Only the owner of that GitHub account/);
+        await expect(connect(db.query, fakeGithub({ ...userA, ...routes }).fetcher, config, "org_A", id, "code1"), what).rejects.toThrow(/Only the owner of that GitHub account/);
         expect(db.writes, what).toHaveLength(0);
       }
     }
@@ -176,7 +204,7 @@ describe("GitHub through the Sticks GitHub App", () => {
       "GET /user/installations/77/repositories?per_page=100&page=1": repos(true, false),
     };
     const db = installsQuery();
-    expect(await saveInstallation(db.query, fakeGithub(routes).fetcher, config, "org_A", "79", "code1")).toEqual(["ann"]);
+    expect(await connect(db.query, fakeGithub(routes).fetcher, config, "org_A", "79", "code1")).toEqual(["ann"]);
     expect(db.writes).toEqual([["org_A", "79", "ann"]]);
   });
 
@@ -184,23 +212,23 @@ describe("GitHub through the Sticks GitHub App", () => {
     const many = Array.from({ length: 100 }, () => true);
     const paged = { ...userA, "GET /user/installations/77/repositories?per_page=100&page=1": repos(...many), "GET /installation/repositories?per_page=1": { body: { total_count: 102 } } };
     const page2 = "GET /user/installations/77/repositories?per_page=100&page=2";
-    expect(await saveInstallation(installsQuery().query, fakeGithub({ ...paged, [page2]: repos(true, true) }).fetcher, config, "org_A", "77", "c")).toEqual(["CompanyA"]);
-    await expect(saveInstallation(installsQuery().query, fakeGithub({ ...paged, [page2]: repos(true, false) }).fetcher, config, "org_A", "77", "c")).rejects.toThrow(/Only the owner/);
+    expect(await connect(installsQuery().query, fakeGithub({ ...paged, [page2]: repos(true, true) }).fetcher, config, "org_A", "77", "c")).toEqual(["CompanyA"]);
+    await expect(connect(installsQuery().query, fakeGithub({ ...paged, [page2]: repos(true, false) }).fetcher, config, "org_A", "77", "c")).rejects.toThrow(/Only the owner/);
     const down = { ...userA, "GET /user/installations/77/repositories?per_page=100&page=1": { status: 503, body: {} } };
-    await expect(saveInstallation(installsQuery().query, fakeGithub(down).fetcher, config, "org_A", "77", "c")).rejects.toThrow(/did not answer/);
+    await expect(connect(installsQuery().query, fakeGithub(down).fetcher, config, "org_A", "77", "c")).rejects.toThrow(/did not answer/);
   });
 
   it("an install waiting for an org owner's approval says so and saves nothing", async () => {
     const db = installsQuery(undefined, { "77": "org_B" });
-    await expect(saveInstallation(db.query, fakeGithub(userA).fetcher, config, "org_A", "", "code1", "request")).rejects.toThrow(/owner/);
+    await expect(connect(db.query, fakeGithub(userA).fetcher, config, "org_A", "", "code1", "request")).rejects.toThrow(/owner/);
     expect(db.writes).toHaveLength(0);
   });
 
   it("no code, a refused code or a malformed id saves nothing", async () => {
     const db = installsQuery();
-    await expect(saveInstallation(db.query, fakeGithub(userA).fetcher, config, "org_A", "77", "")).rejects.toThrow(/sign-in code/);
-    await expect(saveInstallation(db.query, fakeGithub({}).fetcher, config, "org_A", "77", "bad")).rejects.toThrow(/did not accept/);
-    await expect(saveInstallation(db.query, fakeGithub(userA).fetcher, config, "org_A", "7; DROP", "code1")).rejects.toThrow(/installation_id/);
+    await expect(connect(db.query, fakeGithub(userA).fetcher, config, "org_A", "77", "")).rejects.toThrow(/sign-in code/);
+    await expect(connect(db.query, fakeGithub({}).fetcher, config, "org_A", "77", "bad")).rejects.toThrow(/did not accept/);
+    await expect(connect(db.query, fakeGithub(userA).fetcher, config, "org_A", "7; DROP", "code1")).rejects.toThrow(/installation_id/);
     expect(db.writes).toHaveLength(0);
   });
 

@@ -41,8 +41,10 @@ Without them the GitHub tools stay hidden from every Stick.
 
 The company's owner or an admin opens the link from `GET /internal/github/install-link` (signed in). GitHub
 signs them in first: owners that have Sticks already come in at once. With none, they go on to GitHub's install page, which
-asks which repos to give Sticks, then sends them back to `/internal/github/setup`. Before saving it in
-`sticks_github_installs`, the engine runs four checks:
+asks which repos to give Sticks, then sends them back to `/internal/github/setup`. There a page asks "Connect your GitHub to
+<business>?" and names who made the link, because a link can be sent on to somebody else. Only its **Connect** saves
+(`github-connect-page.ts`); what is found waits in the page, signed for a quarter of an hour. Nothing new found: no question.
+Before the page asks, the engine runs four checks:
 
 - the signed state (one hour, tied to the company the admin is signed into);
 - the sign-in code, exchanged for the installer's token, with the installation id having to be in that person's
