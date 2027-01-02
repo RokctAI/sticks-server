@@ -1198,6 +1198,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     query: sql,
     pause: (spaceId) => pauseSpace("sticks private chat over", spaceId),
     deleteSpace: handles.deleteSpace,
+    files: handles.artifacts,
     close: ({ userId }) => closeStreamsOf(userId),
     log: (msg, fields) => console.error(JSON.stringify({ level: "error", msg, ...fields })),
     env,

@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -212,6 +212,9 @@ describe("a private chat that deletes itself, on a real database", () => {
     expect(await shown("cy@acme.co")).not.toContain(`${WORD}.txt`);
     const bytes = await handles.artifacts.get(files[0]!.storageKey, { operationId: "t", traceId: "t", spaceId: tenants.acme!.spaceId, userId: people[who]!.id, signal: new AbortController().signal } as never);
     expect(Buffer.from(bytes as Uint8Array).toString()).toContain(WORD);
+    // Its contents moved with it: the chat's own folder holds none.
+    expect(await readdir(join(dataDir, "artifacts", chat!.space)).catch(() => [])).toEqual([]);
+    expect((await rpc(who, "artifacts/getById", { artifactId: files[0]!.id })).status).toBe(200);
     // The business's own Stick is untouched.
     expect(await prisma.bot.count({ where: { id: stick } })).toBe(1);
     await prisma.artifact.deleteMany({ where: { id: { in: files.map((f) => f.id) } } });
@@ -226,6 +229,7 @@ describe("a private chat that deletes itself, on a real database", () => {
     const clock = new PrivateChats({
       query: handles.sql,
       pause: async () => undefined,
+      files: handles.artifacts,
       deleteSpace: (at, space) => (broken ? Promise.reject(new Error("the computer did not answer")) : handles.deleteSpace(at, space)),
       now: () => now,
     });
@@ -242,6 +246,7 @@ describe("a private chat that deletes itself, on a real database", () => {
     now = new Date(now.getTime() + 61_000);
     expect(await clock.look()).toBe(1);
     await nothingLeft(chat, ids);
+    expect(await readdir(join(dataDir, "artifacts", chat.space)).catch(() => [])).toEqual([]);
     expect(await prisma.artifact.count({ where: { name: { contains: WORD }, memberUserId: people[who]!.id, spaceId: tenants.acme!.spaceId } })).toBe(1);
     await prisma.artifact.deleteMany({ where: { spaceId: tenants.acme!.spaceId } });
   });

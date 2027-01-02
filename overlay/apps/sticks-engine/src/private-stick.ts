@@ -58,7 +58,14 @@ type Row = {
   started_at: Date | string; ends_at: Date | string; ending_at: Date | string | null; tries: number; ids: Partial<Ids>;
 };
 /** What names the chat in the engine's tables. Written down before anything goes, for the try after one that was cut off. */
-type Ids = { bots: string[]; threads: string[]; runs: string[] };
+type Ids = { bots: string[]; threads: string[]; runs: string[]; files: string[] };
+/** Where the contents of files are kept (AppHandles.artifacts). Each space has a folder and a key of its own. */
+type FileStore = {
+  get(key: string, at: FileContext): Promise<Uint8Array>;
+  put(file: { name: string; mimeType: string; bytes: Uint8Array }, at: FileContext): Promise<{ id: string }>;
+  remove(key: string, at: FileContext): Promise<void>;
+};
+type FileContext = { operationId: string; traceId: string; spaceId: string; userId: string; signal: AbortSignal };
 /** What the app gets. */
 export type PrivateChat = { id: string; space: string; started: string; ends: string };
 
@@ -68,6 +75,7 @@ export type PrivateDeps = {
   pause: (spaceId: string) => Promise<unknown>;
   /** Upstream's deletion of a space, as `userId`, who is in `from` too (AppHandles.deleteSpace, patch 0165). */
   deleteSpace: (at: { userId: string; from: string }, spaceId: string) => Promise<unknown>;
+  files: FileStore;
   /** Closes what the person still has open of it. */
   close?: (chat: { space: string; bot: string; userId: string }) => void;
   log?: (msg: string, fields: Record<string, unknown>) => void;
@@ -264,17 +272,19 @@ export class PrivateChats {
     const { query } = this.d;
     const space = row.space_id;
     const there = (await rowsOf(query, `SELECT 1 FROM spaces WHERE id = $1`, [space])).length > 0;
-    let ids: Ids = { bots: [row.bot_id], threads: [], runs: [], ...row.ids };
+    let ids: Ids = { bots: [row.bot_id], threads: [], runs: [], files: [], ...row.ids };
     if (there) {
       await this.d.pause(space);
       ids = await keepIds(query, row, ids);
-      await moveFiles(query, row);
+      await moveFiles(query, this.d.files, row);
       await query(
         `DELETE FROM sticks_reactions WHERE event_id IN (SELECT id FROM events WHERE "threadId" = ANY($1)) OR event_id IN (SELECT id FROM messages WHERE "threadId" = ANY($1))`,
         [ids.threads],
       ).catch(missing);
       await this.d.deleteSpace(await standIn(query, row, this.now()), space);
     }
+    // The contents that were moved are in its folder too until now.
+    for (const key of ids.files) await this.d.files.remove(key, contextOf(row, space));
     await sweep(query, space, ids);
     await query(`DELETE FROM sticks_private WHERE space_id = $1`, [space]);
   }
@@ -290,7 +300,10 @@ function missing(error: unknown): unknown[] {
 async function keepIds(query: SqlQuery, row: Row, before: Ids): Promise<Ids> {
   const of = async (table: string) => (await rowsOf<{ id: string }>(query, `SELECT id FROM ${table} WHERE "spaceId" = $1`, [row.space_id])).map((r) => r.id);
   const both = (a: string[], b: string[]) => [...new Set([...a, ...b])];
-  const ids: Ids = { bots: both(before.bots, await of("bots")), threads: both(before.threads, await of("threads")), runs: both(before.runs, await of("runs")) };
+  const files = (await rowsOf<{ key: string }>(query, `SELECT "storageKey" AS key FROM artifacts WHERE "spaceId" = $1`, [row.space_id])).map((r) => r.key);
+  const ids: Ids = {
+    bots: both(before.bots, await of("bots")), threads: both(before.threads, await of("threads")), runs: both(before.runs, await of("runs")), files: both(before.files, files),
+  };
   await query(`UPDATE sticks_private SET ids = $2::jsonb WHERE space_id = $1`, [row.space_id, JSON.stringify(ids)]);
   return ids;
 }
@@ -298,12 +311,17 @@ async function keepIds(query: SqlQuery, row: Row, before: Ids): Promise<Ids> {
 /** What a Stick keeps for itself beside its work, like a picture of its screen, and never shows as a file (storage.ts). */
 const SHOWN = `a."mimeType" NOT LIKE '%;profile=%'`;
 
+const contextOf = (row: Row, spaceId: string): FileContext => ({ operationId: `private-chat:${row.space_id}`, traceId: `private-chat:${row.space_id}`, spaceId, userId: row.user_id, signal: AbortSignal.timeout(300_000) });
+
 /**
  * The files it made, with all their versions, go to the person: in the space the chat was started from, or another of theirs
  * when that one is gone. They show to that person only, and a later file of the same name doesn't join them. Somebody who is
  * in no space of the business any more gets none: there is no place of theirs left to keep them.
+ *
+ * Their contents are copied first, because the folder and the key of the chat's space go with it, and then all rows at once.
+ * One whose contents are nowhere any more keeps its name in the list; one that can't be read just now holds the deletion up.
  */
-async function moveFiles(query: SqlQuery, row: Row): Promise<void> {
+async function moveFiles(query: SqlQuery, files: FileStore, row: Row): Promise<void> {
   const [home] = await rowsOf<{ id: string }>(
     query,
     `SELECT s.id FROM spaces s JOIN space_members m ON m."spaceId" = s.id AND m."userId" = $1
@@ -312,12 +330,33 @@ async function moveFiles(query: SqlQuery, row: Row): Promise<void> {
     [row.user_id, row.org_id, row.home_space],
   );
   if (!home) return;
-  await query(
-    `UPDATE artifacts x SET "spaceId" = $2, "botId" = NULL, "groupId" = NULL, "memberUserId" = $3, standalone = true, "clientNonce" = NULL
+  const made = await rowsOf<{ id: string; name: string; type: string; key: string }>(
+    query,
+    `SELECT x.id, x.name, x."mimeType" AS type, x."storageKey" AS key FROM artifacts x
       WHERE x."spaceId" = $1 AND COALESCE(x."rootArtifactId", x.id) IN
-        (SELECT COALESCE(a."rootArtifactId", a.id) FROM artifacts a WHERE a."spaceId" = $1 AND a."runId" IS NOT NULL AND ${SHOWN})`,
-    [row.space_id, home.id, row.user_id],
+        (SELECT COALESCE(a."rootArtifactId", a.id) FROM artifacts a WHERE a."spaceId" = $1 AND a."runId" IS NOT NULL AND ${SHOWN})
+      ORDER BY x.version`,
+    [row.space_id],
   );
+  const moved: Array<{ id: string; key: string }> = [];
+  try {
+    for (const file of made) {
+      const bytes = await files.get(file.key, contextOf(row, row.space_id)).catch((error: { code?: unknown }) => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      moved.push({ id: file.id, key: bytes ? (await files.put({ name: file.name, mimeType: file.type, bytes }, contextOf(row, home.id))).id : file.key });
+    }
+    await query(
+      `UPDATE artifacts x SET "spaceId" = $1, "storageKey" = f.key, "botId" = NULL, "groupId" = NULL, "memberUserId" = $2, standalone = true, "clientNonce" = NULL
+         FROM unnest($3::text[], $4::text[]) AS f(id, key) WHERE x.id = f.id`,
+      [home.id, row.user_id, moved.map((m) => m.id), moved.map((m) => m.key)],
+    );
+  } catch (error) {
+    // The next try copies them again.
+    for (const { key } of moved) await files.remove(key, contextOf(row, home.id)).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -343,7 +382,7 @@ async function standIn(query: SqlQuery, row: Row, now: Date): Promise<{ userId: 
 }
 
 /** The columns that tie a row to a chat, in upstream's tables and ours. */
-const COLUMNS: Record<string, "space" | keyof Ids> = {
+const COLUMNS: Record<string, "space" | "bots" | "threads" | "runs"> = {
   spaceId: "space", space_id: "space",
   botId: "bots", bot_id: "bots", stick_id: "bots", stick: "bots",
   threadId: "threads", thread_id: "threads", thread: "threads",
