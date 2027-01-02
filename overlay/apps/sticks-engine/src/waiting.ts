@@ -7,7 +7,7 @@
 // `answerConfirm`), and goes through upstream's own threads.answer as the person, so every check on an answer still
 // holds. A question that needs a password, a card or anything else typed as a secret is only answered in the app.
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
-import { type Block, isMap, type Waiting, type WaitingRow, waitingRows, words } from "./home.js";
+import { type Block, eachOnce, isMap, type Waiting, type WaitingRow, waitingRows, words } from "./home.js";
 
 const MAX_TEXT = 6_000;
 const MAX_TYPED = 4_000;
@@ -126,7 +126,7 @@ export function answerValue(row: Pick<WaitingRow, "waiting" | "block" | "blocks"
 }
 
 export async function waitingCards(prisma: PrismaClient, userId: string): Promise<{ items: AnswerCard[] }> {
-  return { items: (await waitingRows(prisma, userId)).map(answerCard) };
+  return { items: eachOnce(await waitingRows(prisma, userId)).map(answerCard) };
 }
 
 export type Answered = { status: 200; body: { answered: true } } | { status: 400 | 409 | 502; body: { error: string; reason?: string } };

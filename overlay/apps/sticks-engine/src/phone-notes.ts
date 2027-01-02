@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { contentEncryptionOf } from "../../../packages/db/src/encryption/content-encryption.ts";
-import { type Block, isMap, type WaitingRow, waitingRows, words } from "./home.js";
+import { type Block, eachOnce, isMap, type WaitingRow, waitingRows, words } from "./home.js";
 import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { BRIEF_NAME } from "./lead-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
@@ -102,7 +102,7 @@ type Deps = { prisma: PrismaClient; query: SqlQuery; asSystem: <T>(fn: () => Pro
  *  reports to the senior one, whose brief comes first (weekly-briefing.ts). */
 export async function phoneNotes(deps: Deps, userId: string, since: Date): Promise<PhoneNotes> {
   const [asks, [routine]] = await Promise.all([
-    deps.asSystem(() => waitingRows(deps.prisma, userId)),
+    deps.asSystem(async () => eachOnce(await waitingRows(deps.prisma, userId))),
     deps.query(BRIEF_SQL, [userId, BRIEF_NAME, since, SENIOR_CHIEF_SPAWN_KEY]) as Promise<Array<{ stick: string; run: string | null }>>,
   ]);
   const own = routine && !(await deps.reports(routine.stick));
