@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { privateKeyFromRawBase64, signEnvelope } from "@rokct/hub-token";
-import { sticksCallObservers } from "../../../packages/adapters/src/runtime/pi/run-model.ts";
+import { sticksCallObservers } from "../../../packages/adapters/src/runs/turn/run-model.ts";
 import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
@@ -93,14 +93,17 @@ describe("a job from another business stops at its credits and asks", () => {
   };
   const chat = async () => (await prisma.message.findMany({ where: { thread: { botId: sticks.chief! } }, orderBy: { seq: "asc" } })).map((m) => JSON.stringify(m.blocks)).join("\n");
 
-  /** The same counting with cards and starts that are only noted. sender: which run wrote the message that woke another. */
-  const counting = (sender: Record<string, string> = {}) => {
+  /** The same counting with cards and starts that are only noted. woken: a run that a Stick's message woke, and the run that wrote it. */
+  const counting = (woken: Record<string, string> = {}) => {
     const cards: string[] = [];
     const jobs = new RoomJobCredits({
       query: handles.sql,
       asker: {
-        run: (id) => prisma.run.findUnique({ where: { id }, select: { id: true, botId: true, spaceId: true, userId: true, trigger: true, sourceMessageId: true, delegatedFromRunId: true, routineId: true } }) as Promise<AskedRun | null>,
-        senderRunOf: async (message) => sender[message],
+        run: async (id) => {
+          const run = (await prisma.run.findUnique({ where: { id }, select: { id: true, botId: true, spaceId: true, userId: true, trigger: true, sourceMessageId: true, delegatedFromRunId: true, routineId: true } })) as AskedRun | null;
+          return run && woken[id] ? { ...run, sourceMessageId: id } : run;
+        },
+        senderRunOf: async (message) => woken[message],
         startedFrom: (id) => startedFrom(handles.sql, id),
       },
       isAdmin: async () => false,
@@ -191,14 +194,10 @@ describe("a job from another business stops at its credits and asks", () => {
   it("counts the whole team's work, and nothing a person asked for meanwhile", async () => {
     await give("j3");
     const [first] = await runsOf("j3");
-    const { jobs, cards } = counting({ m1: first!.id });
-    const mate = await makeRun("marketer", "bot_message", { sourceMessageId: null });
+    const mate = await makeRun("marketer", "bot_message");
     const asked = await makeRun("marketer", "user");
     const helper = await makeRun("marketer", "helper", { delegatedFromRunId: first!.id });
-    // The message that woke the teammate came from the chief's run.
-    const run = jobs["d" as never] as { asker: { run: (id: string) => Promise<AskedRun | null> } };
-    const real = run.asker.run;
-    run.asker.run = async (id) => (id === mate ? { ...(await real(id))!, sourceMessageId: "m1" } : real(id));
+    const { jobs, cards } = counting({ [mate]: first!.id });
     for (const id of [first!.id, mate, helper, asked]) await jobs.beforeCall(id);
     expect((await runsOf("j3")).map((r) => r.id).sort()).toEqual([first!.id, mate, helper].sort());
     await spend(asked, 5_000);
