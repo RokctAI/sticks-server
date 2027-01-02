@@ -70,12 +70,13 @@ describe("a private chat that deletes itself, on a real database", () => {
 
   /** The person talks, the Stick answers with a file, and the engine's own tables hold something about it too. */
   const talk = async (who: string, chat: PrivateChat) => {
-    const sent = await rpc(who, "threads/send", { botId: chat.id, text: `Attach to the thread a file called ${WORD}.txt that says ${WORD} costs nothing` }, chat.space);
+    const sent = await rpc(who, "threads/send", { botId: chat.id, text: `Attach to the thread the list called ${WORD}.txt that says ${WORD} costs nothing` }, chat.space);
     expect(sent.status, JSON.stringify(sent.body)).toBe(200);
     await vi.waitFor(
       async () => expect((await prisma.run.findMany({ where: { botId: chat.id }, select: { status: true } })).map((r) => r.status)).toEqual(["completed"]),
       { timeout: 60_000, interval: 200 },
     );
+    expect((await prisma.artifact.findMany({ where: { botId: chat.id } })).map((f) => f.name.split("/").pop())).toEqual([`${WORD}.txt`]);
     const thread = await prisma.thread.findFirstOrThrow({ where: { botId: chat.id } });
     const run = await prisma.run.findFirstOrThrow({ where: { botId: chat.id } });
     const message = await prisma.message.findFirstOrThrow({ where: { threadId: thread.id } });
