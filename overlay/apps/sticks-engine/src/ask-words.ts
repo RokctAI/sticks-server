@@ -13,7 +13,7 @@
 //     deletes or submits.
 import { type ClearingAnswer, unfound } from "./project-clearing.js";
 import type { ProductLook, ProductsLook } from "./save-products.js";
-import type { Money, Sale, SaleLook } from "./record-sale.js";
+import { type Money, type Sale, type SaleLook, together } from "./record-sale.js";
 import { paperAsked, type PaperLook } from "./send-paper.js";
 import { approvalRuleLabel } from "../../../packages/core/src/runs/approval/approval-rule-settings.ts";
 
@@ -49,6 +49,8 @@ export const MAX_ASK = 6_000;
 const MAX_PLAN = 12_000;
 const MAX_ABOUT = 240;
 const LOOK_MS = 8_000;
+/** Several sales on one card are each worked out in the books: a month of them takes some five seconds, more on a busy day. */
+const LONG_LOOK_MS = 25_000;
 
 const isMap = (v: unknown): v is Args => !!v && typeof v === "object" && !Array.isArray(v);
 /** A value on one line: a line break in it can't make up a line of its own. */
@@ -291,7 +293,10 @@ const many = (l: Sale["lines"][number]) => `${l.qty} ${/^nos$/i.test(l.unit) ? "
 const HOW = { cash: "cash", bank: "by card or EFT", later: "still to be paid" } as const;
 /** "3 x Spring water 1.5 L, R30.00 cash", and on a part payment "..., R120.00 with R50.00 of it paid cash". */
 const saleLine = (s: Sale, currency: string) =>
-  `${s.lines.length === 1 ? many(s.lines[0]!) : count(s.lines.length, "product")}${s.customer ? ` to ${one(s.customer)}` : ""}, ${money(s.total, currency)} ${partly(s) ? `with ${money(s.total - s.owed, currency)} of it paid ${HOW[s.paid]}` : HOW[s.paid]}`;
+  `${s.lines.length === 1 ? many(s.lines[0]!) : count(s.lines.length, "product")}${saleEnd(s, currency)}`;
+/** To whom, for how much and how it was paid. */
+const saleEnd = (s: Sale, currency: string) =>
+  `${s.customer ? ` to ${one(s.customer)}` : ""}, ${money(s.total, currency)} ${partly(s) ? `with ${money(s.total - s.owed, currency)} of it paid ${HOW[s.paid]}` : HOW[s.paid]}`;
 const partly = (s: Sale) => s.paid !== "later" && s.owed > 0;
 
 /** "R70.00 cash from Sipho's Spaza". */
@@ -310,7 +315,25 @@ function paymentSaid(f: SaleLook): Omit<Said, "action"> {
   return { ask: back ? `Take back the payment of ${paidBy(m, f.currency)}?` : `Write down that ${one(m.customer)} paid ${money(m.amount, f.currency)} ${HOW[m.paid]}?`, more, risky: true };
 }
 
+/** Several sales, each on a line with its day, and what they come to. */
+function salesSaid(f: SaleLook, sales: Sale[]): Omit<Said, "action"> {
+  const days = [...new Set(sales.map((s) => s.day))].sort();
+  const oneDay = days.length === 1;
+  const more = sales.map((s) => `- ${oneDay ? "" : `${when(s.day)}: `}${s.lines.map(many).join(", ")}${saleEnd(s, f.currency)}`);
+  if (oneDay && days[0] !== f.today) more.push(`All sold on ${when(days[0])}.`);
+  const vat = sales.reduce((sum, s) => sum + Math.round(s.vat * 100), 0) / 100;
+  if (vat) more.push(`VAT of ${money(vat, f.currency)} is in it.`);
+  const fresh = [...new Set(sales.filter((s) => s.newCustomer).map((s) => one(s.customer)))];
+  if (fresh.length) more.push(`${people(fresh)} ${fresh.length === 1 ? "is" : "are"} new among your customers.`);
+  const left = sales.filter((s) => s.stockLeftAlone).length;
+  if (left) more.push(`Your stock count holds fewer than that, so your stock stays as it is for ${left === sales.length ? "these" : `${left} of them`}.`);
+  if (f.business) more.push(`In the books of ${one(f.business)}.`);
+  const brings = oneDay ? when(days[0]) : `${when(days[0])} to ${when(days.at(-1))}`;
+  return { ask: `Write down ${count(sales.length, "sale")}, ${money(together(sales), f.currency)} together?`, more, risky: true, brings };
+}
+
 function saleSaid(f: SaleLook): Omit<Said, "action"> {
+  if (f.sales) return salesSaid(f, f.sales);
   if (f.payment || f.paymentWas) return paymentSaid(f);
   const s = (f.sold ?? f.was)!;
   const was = f.was ? saleLine(f.was, f.currency) : "";
@@ -389,7 +412,11 @@ export const SAY: Record<string, Say> = {
   pulsar_update: pulsarUpdate,
   set_vat_number: (args) =>
     one(args.vat_number)
-      ? { ask: `Set the business's VAT number to ${one(args.vat_number)}?`, action: "Set the VAT number", more: ["From then on the business charges VAT."] }
+      ? {
+          ask: `Set the business's VAT number to ${one(args.vat_number)}?`,
+          action: "Set the VAT number",
+          more: [one(args.vat_from) ? `It counts from ${when(args.vat_from)}. Quotes and invoices of an earlier day have no VAT.` : "From then on the business charges VAT."],
+        }
       : { ask: "Take the business's VAT number away?", action: "Take the VAT number away", more: ["From then on the business charges no VAT."] },
   // What goes with each project stands on the card. One that the books name stays, and the card says that before the yes.
   delete_project: with_(["projects"], "Delete projects", async (a, look) => {
@@ -661,7 +688,7 @@ function other(a: Asked): Said {
 /** The question for one step. Never throws. */
 export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
   if (a.tool === "suggest_approval_rule" && one(a.args.change) && one(a.args.matchValue)) return ruleOffer(a);
-  const until = Date.now() + LOOK_MS;
+  const until = Date.now() + (a.tool === "record_sale" && Array.isArray(a.args.sales) ? LONG_LOOK_MS : LOOK_MS);
   const look: Look = async (tool, args) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
