@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { groupFits, introduced, nothingToSay, phoneInstructions, readFits } from "./phone-answer.js";
+import { groupFits, introduced, nothingToSay, phoneInstructions, readFits, WHATSAPP } from "./phone-answer.js";
 import { answerVisitor, type ChatAsk, type WebsiteChatDeps } from "./website-chat.js";
 
 const ASK = { site: "acme.example", stick: "s1", business: "Acme", facts: "A 5 litre bottle is R10.", place: "whatsapp", lines: [{ who: "visitor", text: "How much is water?" }] };
 const PRICE = { input: 0.1, output: 0.5 };
 const deps = (said: string, more: Partial<WebsiteChatDeps> = {}) => {
   const ask = vi.fn(async (_system: string, _messages: unknown) => ({ said, spent: { input: 1000, output: 100 } }));
-  return { ask, d: { stick: async () => "Lerato", model: () => ({ ask, price: PRICE }), ...more } as WebsiteChatDeps };
+  return { ask, d: { whatsapp: WHATSAPP, stick: async () => "Lerato", model: () => ({ ask, price: PRICE }), ...more } as WebsiteChatDeps };
 };
 const who = { name: "Lerato", business: "Acme", facts: "A 5 litre bottle is R10.", rules: [], pupils: false, lines: [], place: "whatsapp" } as ChatAsk;
 

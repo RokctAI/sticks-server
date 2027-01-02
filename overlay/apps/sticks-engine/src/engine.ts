@@ -122,7 +122,7 @@ import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapte
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
-import { groupFits } from "./phone-answer.js";
+import { groupFits, WHATSAPP } from "./phone-answer.js";
 import { chatStick } from "./website-chat-stick.js";
 import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
@@ -1392,6 +1392,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const rows = (await sql(`SELECT name FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [stick, t.spaceId])) as Array<{ name: string }>;
         return rows[0]?.name;
       },
+      whatsapp: WHATSAPP,
       // The business's own hours, which its Sticks keep too; Monday to Friday until somebody set them.
       open: async (site, now) => {
         const t = knownTenant(site) ?? (await tenantBySite(sql, site));

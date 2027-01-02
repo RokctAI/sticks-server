@@ -9,7 +9,6 @@
 // What a visitor typed is always sent as their own turn, never in the instructions, and marks in it that look like ours are
 // taken out. The answer is one JSON object; anything else counts as an answer without a wish for a person.
 import type { AutoTier } from "./model-chooser.js";
-import { firstTime, introduced, nothingToSay, phoneInstructions } from "./phone-answer.js";
 
 export const CHAT_TOKENS = 350;
 const MAX_FACTS = 24_000, MAX_LINES = 12, MAX_LINE = 700, MAX_RULES = 12;
@@ -169,11 +168,20 @@ export function tierFor(tiers: readonly AutoTier[]): AutoTier | undefined {
   return tiers.find((t) => MAY_ANSWER.includes(t.provider));
 }
 
+/** How a Stick writes somewhere else than on the website (phone-answer.ts). This file itself stays without imports: the tests that talk to a model load it alone. */
+export type Place = {
+  instructions: (a: ChatAsk, first: boolean) => string;
+  /** True for an answer that says on purpose that there is nothing to say. */
+  nothingToSay: (said: string) => boolean;
+  /** The very first answer somebody gets. */
+  introduced: (a: ChatAsk, got: ChatAnswer) => ChatAnswer;
+};
 export type WebsiteChatDeps = {
   /** The name of this Stick, when it works in that site's business; undefined: it was let go, or it is another business's. */
   stick: (site: string, stick: string) => Promise<string | undefined>;
   /** Whether the business works now, by its own hours; undefined: it has none. */
   open?: (site: string, now: Date) => Promise<boolean | undefined>;
+  whatsapp?: Place;
   /** Who answers; undefined: no model is set up that may. */
   model: () => { ask: (system: string, messages: Turn[]) => Promise<{ said: string; spent: Spent }>; price: Price } | undefined;
   log?: (msg: string, fields: Record<string, unknown>) => void;
@@ -189,17 +197,18 @@ export async function answerVisitor(d: WebsiteChatDeps, body: unknown): Promise<
   if (typeof b.site !== "string" || typeof b.stick !== "string" || !b.stick) throw new WebsiteChatError("site and stick are required");
   const name = await d.stick(b.site.trim().toLowerCase(), b.stick);
   const model = d.model();
-  if (!name || !model) return { status: "nobody", used_micros: 0 };
+  const place = asked.place && d[asked.place];
+  if (!name || !model || (asked.place && !place)) return { status: "nobody", used_micros: 0 };
   if (b.hours === "open" || b.hours === "closed") {
     const open = await d.open?.(b.site.trim().toLowerCase(), new Date());
     if (open !== undefined && open !== (b.hours === "open")) return { status: "quiet", used_micros: 0 };
   }
   try {
-    const who = { ...asked, name: plain(name, 60) }, phone = asked.place === "whatsapp", first = phone && firstTime(asked.lines);
-    const { said, spent } = await model.ask(phone ? phoneInstructions(who, first) : instructions(who), turns(asked.lines));
+    const who = { ...asked, name: plain(name, 60) }, first = !asked.lines.some((l) => l.who === "helper");
+    const { said, spent } = await model.ask(place ? place.instructions(who, first) : instructions(who), turns(asked.lines));
     const used_micros = micros(spent, model.price);
-    if (phone && nothingToSay(said)) return { status: "quiet", used_micros };
-    const read = readAnswer(said), got = read && first ? introduced(who, read) : read;
+    if (place?.nothingToSay(said)) return { status: "quiet", used_micros };
+    const read = readAnswer(said), got = read && place && first ? place.introduced(who, read) : read;
     return got ? { status: "answered", ...got, used_micros } : { status: "nobody", used_micros };
   } catch (error) {
     d.log?.("a website visitor got no answer", { site: b.site, error: String(error) });

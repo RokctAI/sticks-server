@@ -5,7 +5,7 @@
 //
 // The same plain call as the website chat's (website-chat.ts): no tools, no run, no memory, no other chat. What differs is the
 // place, so the words: short like a text message, from the business's own number, and no button to press.
-import { type ChatAnswer, type ChatAsk, type ChatLine, micros, plain, type Price, type Spent, type Turn, untagged, WebsiteChatError } from "./website-chat.js";
+import { type ChatAnswer, type ChatAsk, micros, type Place, plain, type Price, type Spent, type Turn, untagged, WebsiteChatError } from "./website-chat.js";
 
 export function phoneInstructions(a: ChatAsk, first: boolean): string {
   return [
@@ -105,5 +105,4 @@ export async function groupFits(
   }
 }
 
-/** True for a chat where the assistant hasn't spoken yet. */
-export const firstTime = (lines: readonly ChatLine[]) => !lines.some((l) => l.who === "helper");
+export const WHATSAPP: Place = { instructions: phoneInstructions, nothingToSay, introduced };
