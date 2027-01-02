@@ -352,7 +352,9 @@ that Stick, and Pulsar keeps it in that Stick's own business. The owner reads an
 
 The chiefs of staff use one tool for jobs, `business_job` (patch 0098): `brief` keeps a brief for the owner to read and send
 (`api.rooms.write_brief`), `hand_in` gives the work back (`api.rooms.hand_in_work`), and `list` and `read` show what was sent and
-came back (`api.rooms.read_jobs`), only while the owner is the one who asked. Sending a brief, asking for a change and saying yes
+came back (`api.rooms.read_jobs`), only while the owner is the one who asked. A planned Stick for the brand (`briefs` in
+`preset-team-list.ts`) does the same, all but `hand_in`. Where the owner lets a business's jobs go by themselves (Pulsar
+`api.rooms.let_send`), `write_brief` answers `{job, sent}` and the brief is there at once. Otherwise sending a brief, asking for a change and saying yes
 are the owner's own presses in the app, straight to Pulsar. Files go along with `brief` and `hand_in` by their path on the chief's
 own computer, one to a call (`api.rooms.add_work_file {name, data}`, base64, 7 MB each, five at most), and `files` puts the ones that
 came with a job there, in `from-other-businesses/` (`api.rooms.job_files {job, file?}`). Pulsar keeps the files and says which kinds go.
@@ -413,6 +415,9 @@ website. A server without these calls has nothing to ask.
 `POST /internal/website-chat/answer` (engine secret), from Pulsar's `website_chat.py`: `{site, stick, business, facts, rules, pupils, lines: [{who, text}]}` gives
 `{status: "answered" | "nobody", answer, person: "no" | "offer" | "now", used_micros}`. One plain call to the cheapest Auto model of Anthropic or Groq, the two that the websites' privacy texts name (`MAY_ANSWER` in `overlay/apps/sticks-engine/src/website-chat.ts`):
 no run, no tools, no memory. Pulsar holds the chat, the limits and the credits, and charges `used_micros`. Without a question in the last line it is a 400, and no model is asked.
+From `phone_answers.py` the same call has `place: "whatsapp"` and `hours: "open" | "closed"` (answer only then, by the business's own hours), and may come back as `{status: "quiet"}`: say nothing (`phone-answer.ts`).
+`POST /internal/website-chat/group` (engine secret), from `phone_answers.py`: `{look, lines}`, lines of a group that is only read, gives `{status: "read" | "nobody", fits: [places in lines], used_micros}`.
+
 `POST /internal/website-chat/stick` (engine secret), when the owner switches the chat on: `{site, stick?}` gives `{stick: {id, name} | null}`: the Stick
 the owner picked while it works there, else the team's one for visitors (`visitors` in `preset-team-list.ts`), else the business's own Customer care Stick,
 made then under its chief of staff (`website-chat-stick.ts`). null: nobody leads the business yet, so the owner picks one.

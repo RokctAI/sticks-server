@@ -12,6 +12,7 @@ import { SENIOR_CHIEF_SPAWN_KEY } from "./hub-team.js";
 import { LESSON_HOST_SPAWN_PREFIX } from "./lesson-host.js";
 import { ONBOARDING_SPAWN_KEY } from "./onboarding-stick.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { isPrivateStick } from "./private-stick-key.js";
 
 export const HIRE_TOOL = "spawn_bot";
 
@@ -128,8 +129,8 @@ export async function ensureHiringRule(query: SqlQuery, now: Date = new Date()):
   const byId = new Map(rows.map((r) => [r.id, r]));
   let changed = 0;
   for (const row of rows) {
-    // Onboarding and lesson Sticks have their own fixed tools; leave them alone.
-    if ((row.spawnKey ?? "").startsWith(ONBOARDING_SPAWN_KEY) || (row.spawnKey ?? "").startsWith(LESSON_HOST_SPAWN_PREFIX)) continue;
+    // Onboarding and lesson Sticks and private chats have their own fixed tools; leave them alone.
+    if ((row.spawnKey ?? "").startsWith(ONBOARDING_SPAWN_KEY) || (row.spawnKey ?? "").startsWith(LESSON_HOST_SPAWN_PREFIX) || isPrivateStick(row.spawnKey)) continue;
     const kind = effectiveKind(row, row.parentBotId ? byId.get(row.parentBotId) : undefined);
     const instructions = withHiring(row.instructions, kind);
     const disabled = withHireTool(row.disabledBuiltinTools, kind);

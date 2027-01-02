@@ -90,6 +90,7 @@ describe("business_job", () => {
   const written: Array<[string, string]> = [];
   const deps = (answer: unknown, more: Partial<BusinessJobDeps> = {}): BusinessJobDeps => ({
     isChief: async (s) => s === "chief",
+    mayBrief: async (s) => s === "brand",
     gateway: async (stick, who) => async (cmd, payload) => {
       asked.push({ stick, who, cmd, payload });
       return typeof answer === "function" ? answer(cmd, payload) : answer;
@@ -109,6 +110,21 @@ describe("business_job", () => {
     const r = await businessJob(deps({ draft: "D-1", title: "Posts" }), "chief", undefined, { ...BRIEF, needed: "2026-12-30", job: "x" });
     expect(r).toMatchObject({ status: 200, body: { written: true, note: expect.stringContaining("Nothing went over yet") } });
     expect(last()).toEqual({ stick: "chief", who: undefined, cmd: "api.rooms.write_brief", payload: { to: "Cortex Agency", title: "Posts", text: "Three posts.", needed: "2026-12-30" } });
+  });
+
+  it("says that a brief went over where the owner lets it", async () => {
+    const r = await businessJob(deps({ job: "J-9", sent: 1 }), "chief", undefined, BRIEF);
+    expect(r).toMatchObject({ status: 200, body: { sent: true, job: "J-9", note: expect.stringContaining("It went over") } });
+    expect(r.body).not.toHaveProperty("written");
+  });
+
+  it("the Stick for the brand briefs and reads, but hands no work in; another Stick does nothing", async () => {
+    expect((await businessJob(deps({ draft: "D-1" }), "brand", undefined, BRIEF)).status).toBe(200);
+    expect((await businessJob(deps({ said: [] }), "brand", "ray@x.co", { do: "read", job: "J-1" })).status).toBe(200);
+    const before = asked.length;
+    expect((await businessJob(deps({ job: "J-1" }), "brand", undefined, { do: "hand_in", job: "J-1", text: "Done." })).status).toBe(403);
+    expect((await businessJob(deps({ draft: "D-1" }), "sales", undefined, BRIEF)).status).toBe(403);
+    expect(asked.length).toBe(before);
   });
 
   it("hands the work in", async () => {

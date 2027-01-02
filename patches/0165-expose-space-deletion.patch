@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 02 Jan 2027 08:00:00 +0000
+Subject: [PATCH] Sticks: expose space deletion
+
+Expose the deletion of one space on AppHandles, so the Sticks engine can take away a private chat with everything in it
+(overlay/apps/sticks-engine/src/private-stick.ts, agent queue item 1229). Built by Claude Duet.
+---
+diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
+index 65af0fb..974e130 100644
+--- a/apps/api/src/app.ts
++++ b/apps/api/src/app.ts
+@@ -162,7 +162,7 @@ import type { RouterDeps } from "./router.js";
+ import { createRouter, routerEnv } from "./router.js";
+ import { handleHttpError } from "./rpc-errors.js";
+ import { organizationLoginBrowser } from "./spaces/organization-login-browser.js";
+-import type { SpaceDeletionDeps } from "./spaces/space-deletion.js";
++import { deleteSpaceWithContent, type SpaceDeletionDeps } from "./spaces/space-deletion.js";
+ import { afterSpaceDeparture } from "./spaces/space-departure.js";
+ import { cspReportRoutes } from "./telemetry/csp-report.js";
+ import { desktopSsoRoutes } from "./telemetry/desktop-sso.js";
+@@ -177,6 +177,8 @@ export interface AppHandles extends AppLifecycle {
+   memoryProviders: SpaceMemoryProviderResolver;
+   /** Sticks: deletes an organization with everything in it, as its owner, for a business that has left. */
+   deleteOrganization: (userId: string, organizationId: string) => Promise<void>;
++  /** Sticks: deletes a Space with everything in it, as an owner of it who is in the Space `from` too, for a private chat. */
++  deleteSpace: (at: { userId: string; from: string }, spaceId: string) => Promise<void>;
+   app: Hono;
+   prisma: PrismaClient;
+   /** Sticks (patch 0151): the stored files, so the engine can hand a chat's picture to the app that posts it. */
+@@ -862,6 +864,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
+       runAsSystem("sticks: a business left", () =>
+         deleteOrganization(organizationDeletionDeps, userId, organizationId),
+       ),
++    deleteSpace: ({ userId, from }, spaceId) =>
++      runAsSystem("sticks: a private chat is over", async () => {
++        await deleteSpaceWithContent(spaceDeletionDeps, { userId, spaceId: from }, spaceId);
++      }),
+     app,
+     prisma,
+     jobs,
+-- 
+2.43.0
+

@@ -85,7 +85,7 @@ import { AssignError, clearAssignment, clearAssignmentsOf, listAssignments, save
 import { eraseDueTenants, keepDays, LEAVING_TABLE_SQL, type LeaveHooks, LeaveRefused, LeaveUnknownSite, tenantLeaves } from "./tenant-leave.js";
 import { holdsOrgAdminRole, mayActForStick, signedPersonOf, stickRef, threadOfMessage, type StickRef } from "./stick-access.js";
 import { OperatorError, operatorAllowed, readOperator, saveOperator, syncBriefAudience } from "./operator.js";
-import { AccountDeleteRefused, deleteEngineAccount, leaveEngine } from "./account-delete.js";
+import { AccountDeleteRefused, deleteEngineAccount, leaveEngine, leaverId } from "./account-delete.js";
 import { type Tenant, engineUserId, HUB_TENANT, hasSharedTenants, knownTenant, loadTenants, ownsPlatform, pulsarSiteForSession, pulsarSiteForStick, tenantBySite, registerLegacyTenant, registerTenant, TenantConflictError, TenantError } from "./tenants.js";
 import { PERSON_GATEWAY_PATH, personGateway } from "./person-gateway.js";
 import { ADOPT_EVERY_MS, adoptOurPhoneLines } from "./phone-host.js";
@@ -122,6 +122,7 @@ import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapte
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
 import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { groupFits, WHATSAPP } from "./phone-answer.js";
 import { chatStick } from "./website-chat-stick.js";
 import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
@@ -184,6 +185,7 @@ import { noteAccessor } from "./access-log.js";
 import { LessonsPass } from "./lessons-pass.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
+import { PRIVATE_HOURS, PRIVATE_LOOK_MS, PrivateChatRefused, PrivateChats } from "./private-stick.js";
 import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
@@ -200,7 +202,7 @@ import {
   hasSenior, readChiefAsk, readChiefHeard, seniorOf, tellSenior, wakeChief,
 } from "./chief-talk.js";
 import { TeamNotes } from "./team-note.js";
-import { askChief, BUSINESS_JOB_PATH, businessJob, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
+import { askChief, BUSINESS_JOB_PATH, businessJob, mayBrief, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
 } from "./rooms.js";
@@ -248,7 +250,7 @@ import { saveStickToken, stickToken, STICK_TOKENS_TABLE_SQL, validStickId } from
 import { fetchForSite, useSiteOrigins } from "./pulsar-site-fetch.js";
 import { DrainState, SiteDrainState, drainFlag, drainingOrgs, sessionOrg } from "./drain.js";
 import { OwnerComputer, OwnerComputerError, ownerComputerPluginDocument } from "./owner-computer.js";
-import { applyDutyChange, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours } from "./duty.js";
+import { applyDutyChange, defaultCompanyHours, DutyError, dutyPluginDocument, dutyState, DutyStore, parseHours, withinHours } from "./duty.js";
 import { OvertimeStore, overtimeAfterRun } from "./overtime.js";
 import { newBotHooks } from "../../../packages/adapters/src/bots/new-bot-names.ts";
 import { ticketMovedHooks } from "../../../packages/adapters/src/tasks/ticket-changes.ts";
@@ -1142,6 +1144,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   let atWork: TrackingDeps["onDuty"] = async () => true;
   let wakePaused: ((botId: string, where: PausedRun, reason?: string) => Promise<void>) | undefined;
 
+  /** Stops all work in a space for good. Nobody is in it any more, so there is no open chat to tell. */
+  const pauseSpace = (why: string, spaceId: string) =>
+    runAsSystem(why, async () => {
+      await setSpacePaused(handles.prisma, spaceId, true);
+      await cancelPausedSpaceRuns(handles.prisma, { notify: async () => {} }, spaceId);
+    });
+
   // Delete account (account-delete.ts): the person's Pulsar posts {site, user} after deleting the Pulsar account.
   // Leave: it posts {site, user, apps} when they are taken off the business or their account there is switched off.
   // What they have open closes at once. endComputerOf is set below ("Use this computer").
@@ -1166,6 +1175,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       endComputerOf(userId);
     };
     try {
+      // Their private chats go first: afterwards nobody of theirs is left to delete them as. What fails here, the clock ends.
+      await privateChats.endAllOf(leaverId(t, body.user)).catch((error) => logger.error("private chats of a leaver are left to the clock", error));
       if (c.req.param("how") === "leave") {
         closeAll(await leaveEngine(sql, t, body.user, body.apps === true, enqueue));
         // apps: taken off the business for good (a weaker role alone keeps their Stick), agent queue item 514.
@@ -1183,16 +1194,25 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     }
   });
 
+  // Private chats that delete themselves (private-stick.ts; the routes are below, beside the other ones for a signed-in person).
+  const privateChats = new PrivateChats({
+    query: sql,
+    pause: (spaceId) => pauseSpace("sticks private chat over", spaceId),
+    deleteSpace: handles.deleteSpace,
+    files: handles.artifacts,
+    close: ({ userId }) => closeStreamsOf(userId),
+    log: (msg, fields) => console.error(JSON.stringify({ level: "error", msg, ...fields })),
+    env,
+  });
+  const privateLook = () => void privateChats.look().catch((error) => logger.error("the look after private chats failed", error));
+  privateLook();
+  setInterval(privateLook, PRIVATE_LOOK_MS).unref();
+
   // A business that leaves (tenant-leave.ts): its Pulsar posts {site} when it is switched off and {site, keep_days} once
   // its rows are gone; what the engine holds for it is erased after those days.
   await ownerSql(LEAVING_TABLE_SQL);
   const leaveHooks: LeaveHooks = {
-    pause: (spaceId) =>
-      runAsSystem("sticks business left", async () => {
-        await setSpacePaused(handles.prisma, spaceId, true);
-        // Nobody of the business is signed in any more, so there is no open chat to tell.
-        await cancelPausedSpaceRuns(handles.prisma, { notify: async () => {} }, spaceId);
-      }),
+    pause: (spaceId) => pauseSpace("sticks business left", spaceId),
     deleteOrganization: handles.deleteOrganization,
   };
   let erasing: Promise<unknown> | undefined; // one at a time
@@ -1391,6 +1411,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const rows = (await sql(`SELECT name FROM bots WHERE id = $1 AND "spaceId" = $2 AND "archivedAt" IS NULL`, [stick, t.spaceId])) as Array<{ name: string }>;
         return rows[0]?.name;
       },
+      whatsapp: WHATSAPP,
+      // The business's own hours, which its Sticks keep too; Monday to Friday until somebody set them.
+      open: async (site, now) => {
+        const t = knownTenant(site) ?? (await tenantBySite(sql, site));
+        if (!t) return undefined;
+        const held = await new DutyStore(sql).companyHours(t.orgId);
+        return withinHours(held?.hours ?? defaultCompanyHours("Africa/Johannesburg"), now);
+      },
       model: () => {
         const tier = tierFor(chatTiers);
         return call && tier && { ask: (system, messages) => call(tier, system, messages), price: listPrice(createRuntimeModels().getModel(tier.provider, tier.id)?.cost) };
@@ -1410,6 +1438,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         }
       });
     forPulsar("/internal/website-chat/answer", (body) => answerVisitor(chatDeps, body));
+    // A group on the owner's phone that is only read: which messages are what they want to hear of (phone-answer.ts).
+    forPulsar("/internal/website-chat/group", (body) => groupFits(chatDeps.model(), body, chatDeps.log));
     // The owner switches the chat on: who answers, made for this business when it has nobody yet (website-chat-stick.ts).
     forPulsar("/internal/website-chat/stick", async (body) => {
       const b = (body ?? {}) as { site?: unknown; stick?: unknown };
@@ -2576,6 +2606,32 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       if (!rows[0] || (await isGuestSession(sql, raw))) return undefined;
       return rows[0].userId;
     };
+    // A private chat (private-stick.ts): GET /internal/private-sticks -> {chats: [{id, space, started, ends}], hours}, POST
+    // /internal/private-sticks {space?} starts one or answers the one that is there, POST /internal/private-sticks/end {space}.
+    // Only for the signed-in person, and only their own. An app shows it where GET answers.
+    const privateAnswer = async (c: { req: { raw: Request } }, answer: (user: string, body: Record<string, unknown>) => Promise<unknown>) => {
+      const user = await sessionUser(c);
+      if (user === undefined) return Response.json({ error: "unauthorized" }, { status: 401 });
+      const body: unknown = c.req.raw.method === "POST" ? await c.req.raw.json().catch(() => undefined) : {};
+      if (!body || typeof body !== "object" || Array.isArray(body)) return Response.json({ error: "bad request" }, { status: 400 });
+      try {
+        return Response.json(await answer(user, body as Record<string, unknown>));
+      } catch (e) {
+        if (e instanceof PrivateChatRefused) return Response.json({ error: e.message }, { status: e.status });
+        throw e;
+      }
+    };
+    const spaceIn = (body: Record<string, unknown>) => (typeof body.space === "string" && body.space ? body.space : undefined);
+    handles.app.get("/internal/private-sticks", (c) => privateAnswer(c, async (user) => ({ chats: await privateChats.list(user), hours: PRIVATE_HOURS })));
+    handles.app.post("/internal/private-sticks", (c) => privateAnswer(c, async (user, body) => ({ chat: await privateChats.start(user, spaceIn(body)) })));
+    handles.app.post("/internal/private-sticks/end", (c) =>
+      privateAnswer(c, async (user, body) => {
+        const { ended, deleted } = await privateChats.end(user, spaceIn(body) ?? "");
+        // Closed already; the rest goes behind the answer, and by the clock when it fails (it is logged there).
+        void deleted.catch(() => {});
+        return { ended };
+      }),
+    );
     // Credits for the app (Ray, 2026-11-30): GET /internal/credits -> {state: "ok" | "out" | "back"} for the signed-in
     // person, and POST /internal/credits/ack when they tap Continue after credits came back. See pulsar-credits.ts.
     const orgOfSession = async (c: { req: { raw: Request } }) => {
@@ -3861,7 +3917,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           });
         fromStick(ROOM_ANSWER_PATH, (stick, _asked, body) => handInAnswer((id) => stickGateway(id, undefined), stick, body));
         fromStick(BUSINESS_JOB_PATH, (stick, asked, body) => businessJob({
-          isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway,
+          isChief: (s) => isChiefOfStaff(sql, s), mayBrief: (s) => mayBrief(sql, s), gateway: stickGateway,
           readFile: (s, path) => readOnComputer(s)(path), writeFile: putOnComputer,
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };

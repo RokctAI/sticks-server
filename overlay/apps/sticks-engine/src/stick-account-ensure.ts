@@ -10,6 +10,7 @@ import { pulsarNameSql, sendableName } from "./asker.js";
 import { OWNER_PA_SPAWN_PREFIX } from "./owner-pa.js";
 import { saveStickToken, STICK_TOKENS_TABLE_SQL } from "./stick-pulsar-accounts.js";
 import { ensureTenantsTable } from "./tenants.js";
+import { notPrivateSql } from "./private-stick-key.js";
 
 export type AccountCall = (target: PulsarTarget, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
@@ -19,7 +20,7 @@ export async function sticksWithoutAccount(query: SqlQuery): Promise<Array<{ id:
   return (await query(
     `SELECT b.id, b.name, s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId"
       LEFT JOIN sticks_pulsar_tokens t ON t.stick_id = b.id
-      WHERE b."archivedAt" IS NULL AND t.stick_id IS NULL ORDER BY b."createdAt" ASC`,
+      WHERE b."archivedAt" IS NULL AND t.stick_id IS NULL AND ${notPrivateSql('b."spawnKey"')} ORDER BY b."createdAt" ASC`,
     [],
   )) as Array<{ id: string; name: string; org: string }>;
 }

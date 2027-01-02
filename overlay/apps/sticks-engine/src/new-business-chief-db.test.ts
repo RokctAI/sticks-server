@@ -196,7 +196,7 @@ describe("the chief of staff of a business made without the onboarding chat", ()
 
   it("gives Supacharge and Polaris the teams he said yes to, on the business's own hours", async () => {
     for (const [tenant, roles] of [
-      ["supacharge", ["Bookkeeper", "Chief of staff", "Lesson keeper", "Parent and student support"]],
+      ["supacharge", ["Bookkeeper", "Brand and marketing", "Chief of staff", "Lesson keeper", "Parent and student support"]],
       ["polaris", ["Chief of staff", "Compliance officer"]],
     ] as const) {
       await signIn(tenant, RAY, "Sticks Admin", PLATFORM);

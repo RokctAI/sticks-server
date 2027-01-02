@@ -7,6 +7,7 @@ import { dayIn } from "./day-limit.js";
 import type { CreditsTransport } from "./pulsar-credits.js";
 import type { SqlQuery } from "./plugin-draft-store.js";
 import { ensureTable, schoolOfLessonOrg } from "./pulsar-link.js";
+import { PRIVATE_SPACE_PREFIX } from "./private-stick-key.js";
 
 export const CREDIT_LOW_TABLE_SQL = `CREATE TABLE IF NOT EXISTS sticks_credit_low_org (
   org text PRIMARY KEY,
@@ -56,7 +57,8 @@ export async function clearLowMarker(query: SqlQuery, org?: string): Promise<voi
 
 /** A business's chats with a message of today, on its own clock. A member's private chat with a Stick isn't among them. */
 export async function chatsOfToday(query: SqlQuery, org: string, clock: (stickId: string) => Promise<string>, now = new Date()): Promise<string[]> {
-  const chats = `FROM threads t JOIN spaces s ON s.id = t."spaceId" WHERE s."organizationId" = $1 AND t."botId" IS NOT NULL`;
+  const chats = `FROM threads t JOIN spaces s ON s.id = t."spaceId" WHERE s."organizationId" = $1 AND t."botId" IS NOT NULL
+    AND NOT starts_with(s.id, '${PRIVATE_SPACE_PREFIX}')`;
   const [first] = (await query(`SELECT t."botId" AS bot ${chats} LIMIT 1`, [org])) as Array<{ bot: string }>;
   if (!first) return [];
   const { start } = dayIn(await clock(first.bot), now);
