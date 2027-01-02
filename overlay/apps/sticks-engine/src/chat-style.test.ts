@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
+import { buildBotMessageWakePrompt } from "../../../packages/core/src/bots/bot-messages.prompt.ts";
 import { CHAT_STYLE, SHORT_REPLIES_OFF, chatStyleNote } from "./chat-style.js";
 import { DEFAULT_BLOCK } from "./first-boot.js";
 
@@ -14,6 +15,14 @@ describe("a Stick writes as people do on WhatsApp (Ray 2026-12-29)", () => {
 
   it("leaves briefs, tickets, helpers and what Sticks write to one another alone", async () => {
     for (const trigger of ["routine", "tickets", "helper", "bot_message", "webhook", "created"]) expect(await chatStyleNote(deps(null), at(trigger))).toBeUndefined();
+  });
+
+  it("counts when a Stick passes another's words on to its person (Ray 2027-01-02, on a book about a card that waits)", async () => {
+    const wakes = (inReplyTo?: "request", waiting = false) => ({ ...at("bot_message"), prompt: buildBotMessageWakePrompt({ from: { id: "hr", name: "Bongani" }, text: "Done.", intent: waiting ? "status" : "result", ...(inReplyTo ? { inReplyTo } : {}), waiting }) });
+    expect(await chatStyleNote(deps(null), wakes("request"))).toBe(CHAT_STYLE);
+    expect(await chatStyleNote(deps(null), wakes("request", true))).toBe(CHAT_STYLE);
+    expect(await chatStyleNote(deps(null), wakes())).toBeUndefined();
+    expect(await chatStyleNote(deps(SHORT_REPLIES_OFF), wakes("request"))).toBeUndefined();
   });
 
   it("goes by the owner's own switch in the app, and by the style when the switch can't be read", async () => {

@@ -260,8 +260,31 @@ describe("a Stick's question says in plain words what the yes is for", () => {
 // Steps whose question upstream already writes from what was looked up first, so its words and lines are used as they are.
 const UPSTREAM_WORDS = [
   "create_calendar_event", "create_reminder", "complete_reminder", "create_note", "draft_mac_mail", "secret_request", "cloud_agent_launch", "cloud_agent_reply", "cloud_agent_cancel",
-  "user_computer_observe", "user_computer_act", "feedback", "create_space", "set_child_bot_model", "respond_agent_connection", "set_child_instructions",
+  "user_computer_observe", "user_computer_act", "feedback", "create_space", "set_child_bot_model", "respond_agent_connection",
 ];
+
+describe("a teammate's setup (Ray 2027-01-02)", () => {
+  const BLOCK = "<!-- sticks-hiring:start -->\nHiring: ask the chief.\n<!-- sticks-hiring:end -->";
+  const tammy = reads({ teammate_brief: { name: "Tammy", instructions: `Write down every sale.\nAsk about cash in the till.\n\n${BLOCK}` } });
+  const change = (instructions: string, look: Look = tammy) =>
+    ask("set_child_instructions", { botId: "b1", botName: "Tammy", instructions, expectedVersion: "v1", previousLength: 60, length: instructions.length }, look, { text: "Replace the instructions of Tammy?", detail: "Old length: 60" });
+
+  it("says what is new and what goes, with one yes for it", async () => {
+    const w = await change(`Write down every sale.\nNever ask about cash.\n\n${BLOCK}`);
+    expect(w.text).toBe("Change what Tammy does?\n\nNew:\n- Never ask about cash.\n\nNo longer:\n- Ask about cash in the till.\n\nEverything else stays as it is.");
+    expect(w).toMatchObject({ yes: true, action: "Change what a Stick does", about: "Change what Tammy does" });
+  });
+
+  it("names a change of the platform's own lines, and shows the whole text when the one of now can't be read", async () => {
+    expect((await change("Write down every sale.\nAsk about cash in the till.")).text).toContain("The platform's own lines also change, on: hiring.");
+    expect((await change("Write down every sale.\nBe polite.", nothing)).text).toBe("Change what Tammy does?\n\nThe new words, in full:\n- Write down every sale.\n- Be polite.");
+  });
+
+  it("says that a look is only a look", async () => {
+    expect((await ask("list_fleet", { bot_id: "b1" }, tammy)).text).toBe("May I look at how Tammy is set up?\n\nI only read it. Nothing changes.");
+    expect((await ask("schedule_list", { bot_id: "b1", bot_name: "Tammy" }, tammy)).text).toContain("May I look at the scheduled tasks of Tammy?");
+  });
+});
 
 describe("every step that asks first has a sentence", () => {
   it("each of our own, and each of upstream's but the listed ones; a new one fails here until it has one", () => {
