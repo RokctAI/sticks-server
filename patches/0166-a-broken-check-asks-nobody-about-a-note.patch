@@ -154,9 +154,9 @@ index cdbfd2a..49b9b9e 100644
 +      }
 +      // A step that isn't a note of its own asks the person, as before.
 +      reviewMock.mockResolvedValue({ decision: "error", reason: "Checker failed.", model: "mock" });
-+      const other = fixture({ name: "suggest_team_learning", builtin: true, autoReview: true });
-+      other.claimedOutsideSteering(true);
-+      other.setCalls([{ args: { content: "Deliveries go out at ten." }, executionId: "call-1" }]);
++      const other = fixture({ name: "skill_update", builtin: true, autoReview: true, trigger: "spawn" });
++      // A skill is no note of its own.
++      other.setCalls([{ args: { name: "invoices", body: "Forward invoices." }, executionId: "call-1" }]);
 +      await other.run();
 +      expect(other.pauseRunForInput).toHaveBeenCalledOnce();
 +      reviewMock.mockResolvedValue({ decision: "ask", reason: "Unasked", model: "mock" });
