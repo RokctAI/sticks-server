@@ -129,7 +129,7 @@ export function tenderAskStore(deps: Deps) {
      * it, so it opens what they connected. Without it nobody did, and it opens no mail (mailbox-check.ts callerFor).
      */
     /** `routineId`: the run is one of that scheduled task's. It opens what that task may open and may end without a message. */
-    startStick: async (lead: Lead, prompt: string, asked = false, routineId?: string) => {
+    startStick: async (lead: Lead, prompt: string, asked = false, routineId?: string, keep?: { sql: string; values: string[] }) => {
       const threadId = await threadOf(prisma, lead.id);
       if (!threadId) return;
       const runId = await prisma.$transaction(async (tx) => {
@@ -139,6 +139,7 @@ export function tenderAskStore(deps: Deps) {
           select: { id: true },
         });
         if (!asked && !routineId) await tx.$executeRawUnsafe(BY_ITSELF_SQL, run.id);
+        if (keep) await tx.$executeRawUnsafe(keep.sql, run.id, ...keep.values);
         return run.id;
       });
       await deps.enqueue(runId);

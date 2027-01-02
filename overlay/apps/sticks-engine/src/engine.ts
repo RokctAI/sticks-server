@@ -204,7 +204,8 @@ import {
   hasSenior, readChiefAsk, readChiefHeard, seniorOf, tellSenior, wakeChief,
 } from "./chief-talk.js";
 import { TeamNotes } from "./team-note.js";
-import { askChief, BUSINESS_JOB_PATH, businessJob, mayBrief, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
+import { askChief, BUSINESS_JOB_PATH, businessJob, LIMITED_JOB_PATH, mayBrief, readJob, ROOM_JOB_PATH } from "./room-jobs.js";
+import { RoomJobCredits } from "./room-job-credits.js";
 import {
   askStick, handInAnswer, readNote, readQuestion, ROOM_ANSWER_PATH, ROOM_NOTE_PATH, ROOM_QUESTION_PATH, tellOwner, type HandInReply, type RoomDeps,
 } from "./rooms.js";
@@ -1086,11 +1087,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   });
 
   let codeJobs: CodeJobs | undefined;
+  let roomJobs: RoomJobCredits | undefined;
   if (runCredits) {
-    // A code job ends at the credits a person gave it (code-jobs.ts), before the business's own are looked at.
+    // A code job ends at the credits a person gave it (code-jobs.ts), a job from another business at its own (room-job-credits.ts), before the business's own are looked at.
     sticksCallObservers.push((scope) => {
       const observer = runCredits.observer(scope);
-      return { ...observer, beforeCall: async (call) => (await codeJobs?.beforeCall(call.runId), observer.beforeCall(call)) };
+      return { ...observer, beforeCall: async (call) => (await codeJobs?.beforeCall(call.runId), await roomJobs?.beforeCall(call.runId), observer.beforeCall(call)) };
     });
     // Near the limit each run is asked once to wrap up, after its tools (patch 0071).
     sticksTurnSteers.push(runCredits.steer);
@@ -3899,9 +3901,32 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const question = readQuestion(body);
           return question && askStick(roomDeps, org, question);
         });
+        // What a job may use is looked at before each model call, which is done where calls are counted (runCredits).
+        if (runCredits) {
+          const limits = (roomJobs = new RoomJobCredits({
+            query: sql,
+            asker: askerDeps,
+            isAdmin: async (stick, userId) => {
+              const [at] = (await sql(`SELECT m.role FROM bots b JOIN spaces s ON s.id = b."spaceId" JOIN member m ON m."organizationId" = s."organizationId" WHERE b.id = $1 AND m."userId" = $2`, [stick, userId])) as Array<{ role: string | null }>;
+              return holdsOrgAdminRole(at?.role);
+            },
+            postAsk: (stick, text, detail, actions, task) => roomSys(() => store.postAsk(stick, text, detail, undefined, { actions, task })),
+            postNote: (stick, text) => roomSys(() => store.postNote(stick, text)),
+            closeAsk: (a) => roomSys(() => store.closeAsk(a)),
+            startStick: (stick, prompt, keep) => roomSys(() => store.startStick(stick, prompt, true, undefined, keep)),
+            tell: async (stick, job, used) => void (await (await stickGateway(stick, undefined))?.("api.rooms.job_waits", { job, used })),
+          }));
+          askAnswerHooks.push((input) => limits.answer(input));
+          sticksTurnSteers.push(limits.steer);
+          runFinishedHooks.push(limits.finished);
+          fromPulsar(LIMITED_JOB_PATH, (org, body) => {
+            const job = readJob(body);
+            return job && askChief(roomDeps, org, job, limits);
+          });
+        }
         fromPulsar(ROOM_JOB_PATH, (org, body) => {
           const job = readJob(body);
-          return job && askChief(roomDeps, org, job);
+          return job && askChief(roomDeps, org, job, roomJobs);
         });
         fromPulsar(ROOM_NOTE_PATH, (org, body) => {
           const note = readNote(body);
@@ -3931,6 +3956,10 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         fromStick(BUSINESS_JOB_PATH, (stick, asked, body) => businessJob({
           isChief: (s) => isChiefOfStaff(sql, s), mayBrief: (s) => mayBrief(sql, s), gateway: stickGateway,
           readFile: (s, path) => readOnComputer(s)(path), writeFile: putOnComputer,
+          handedIn: async (s, job) => {
+            const [at] = (await sql(`SELECT s."organizationId" AS org FROM bots b JOIN spaces s ON s.id = b."spaceId" WHERE b.id = $1`, [s])) as Array<{ org: string }>;
+            if (at) await roomJobs?.handedIn(at.org, job);
+          },
         }, stick, asked, body));
         const briefDeps = { isChief: (s: string) => isChiefOfStaff(sql, s), isSenior: (s: string) => isSeniorChief(sql, s), gateway: stickGateway };
         fromStick(WEEKLY_BRIEF_PATH, (stick, asked, body) => weeklyBrief(briefDeps, stick, asked, body));

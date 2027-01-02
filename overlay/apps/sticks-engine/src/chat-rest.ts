@@ -48,6 +48,7 @@ export const REST: ReadonlyArray<{ table: string; at: string; gone: string; empt
   { table: "sticks_instruction_offers", at: "created_at", gone: noStick },
   { table: "sticks_teach_lessons", at: "received_at", gone: noStick },
   { table: "sticks_code_jobs", at: "created_at", gone: noStick },
+  { table: "sticks_room_jobs", at: "created_at", gone: noStick },
 ];
 
 /** One pass over all businesses. Answers how many rows went or were emptied, per table. */
