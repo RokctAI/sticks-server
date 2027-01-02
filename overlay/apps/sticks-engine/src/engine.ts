@@ -4407,7 +4407,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           query: sql,
           gateway: stickGateway,
           typed,
-          postAsk: (stick, text, detail, actions) => callSys(() => store.postAsk(stick, text, detail, undefined, { actions, task: CALL_TASK, json: true })),
+          postAsk: (stick, text, detail, actions) => callSys(() => store.postAsk(stick, text, detail, undefined, { actions, task: CALL_TASK, json: true, recommend: false })),
           postNote: (stick, text) => callSys(() => store.postNote(stick, text)),
           closeAsk: (a) => callSys(() => store.closeAsk(a)),
           startStick: (stick, prompt) => callSys(() => store.startStick(stick, prompt, true)),

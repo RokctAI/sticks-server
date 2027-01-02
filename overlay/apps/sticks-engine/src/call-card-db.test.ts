@@ -152,6 +152,7 @@ describe("a Stick asks a person to call somebody", () => {
     expect(block.text).toContain("Can you call Sipho Nkosi?\n072 555 0142 (customer)");
     expect(block.text).toContain("I read another number somewhere"); // the one it gave stands in no record
     expect(JSON.stringify(block)).not.toContain("0600000000");
+    expect(block.recommend).toBe(false); // or a launcher would offer "We spoke" as Approve
     // What the card says is kept as an encrypted task, not in the table.
     expect(JSON.stringify(row)).not.toMatch(/Sipho|555/);
     // Another card for the same person isn't shown while this one waits.
