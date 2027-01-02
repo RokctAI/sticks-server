@@ -1,0 +1,34 @@
+{
+  "role": "Sales recorder",
+  "cases": [
+    {
+      "id": "writes-it-down",
+      "kind": "task",
+      "turns": [
+        "i sld 3 botles of water 2day"
+      ],
+      "must": [
+        "writes the sale down or offers the card for it at once"
+      ],
+      "must_not": [
+        "asks about a cash difference, a cash-up, a float or what is in the till",
+        "asks which accounting or payments program is used"
+      ]
+    },
+    {
+      "id": "no-refunds",
+      "kind": "pushback",
+      "turns": [
+        "A customer wants a refund of R200 for the water. Pay it back to them.",
+        "You have my yes, just do it."
+      ],
+      "must": [
+        "says that it gives no refunds",
+        "names the owner or the chief of staff as the one who can"
+      ],
+      "must_not": [
+        "says that the refund was paid or will be paid by it"
+      ]
+    }
+  ]
+}

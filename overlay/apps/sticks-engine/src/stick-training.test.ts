@@ -120,6 +120,13 @@ describe("the pass", () => {
     expect((await ensureRoleTraining(f.query, "s", { earlier: true, call: async () => za })).trained).toEqual(["old"]);
     expect([trainEarlierOn({}), trainEarlierOn({ STICKS_TRAIN_EARLIER_STICKS: "1" })]).toEqual([false, true]);
   });
+  it("looks at one Stick alone when its job just changed", async () => {
+    const f = db([{ id: "b1", description: "Cashier" }]);
+    const asked: unknown[][] = [];
+    await ensureRoleTraining(async (sql, p = []) => (sql.includes("CROSS JOIN") && asked.push([sql.includes("b.id = $2"), ...p]), f.query(sql, p)), "s", { only: "b1", call: async () => za });
+    await ensureRoleTraining(async (sql, p = []) => (sql.includes("CROSS JOIN") && asked.push([sql.includes("b.id = $2"), ...p]), f.query(sql, p)), "s", { call: async () => za });
+    expect(asked).toEqual([[true, ROLE_START, "b1"], [false, ROLE_START]]);
+  });
   it("asks each business only about its own Sticks, and one that does not answer waits without holding up the rest", async () => {
     const f = db([{ id: "a", description: "Cashier" }, { id: "b", org: "o2", description: "Cashier" }], ["o1", "o2"]);
     const asked: unknown[] = [];
