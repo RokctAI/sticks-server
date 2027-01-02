@@ -16,6 +16,7 @@ import { createServiceLogger, SERVICE_NAMES } from "../../../packages/logging/sr
 import { databaseUrlWithPassword, readSecret, runtimeDatabaseUrl, SECRETS_DIR } from "./config.js";
 import { startBootScheduler } from "./boot-pass.js";
 import { SkillCurator } from "./skill-curator.js";
+import { sticksTeammateJob } from "../../../packages/adapters/src/tools/fleet-tools.ts";
 import { platformSkillHooks, skillUseHooks } from "../../../packages/adapters/src/tools/skill-tools.ts";
 import { BUILTIN_AGENT_SKILLS } from "../../../packages/adapters/src/tools/builtin-skills.prompt.ts";
 import { affidavitFileName, affidavitPdf, BBBEE_PATH, BBBEE_SKILL, BbbeeError, type BbbeeRules, readFacts, workOut } from "./bbbee.js";
@@ -107,7 +108,7 @@ import { CodeJobs, type Repo } from "./code-jobs.js";
 import { type PictureDeps, pictureInChat, readChatPicture } from "./chat-picture.js";
 import { answerConnectCard, askedHigher, BOOKS_ELSEWHERE_NOTE, BOOKS_HERE_NOTE, booksAreHere, CONNECT_TASK, type ConnectDeps, connectPass, goneWithout, CONNECT_LOOK_MS, missingInBrief, missingNeeds, missingNote, NOBODY_THERE, showConnectCard, SIGN_IN, type States } from "./connect-card.js";
 import { GITHUB_PLUGIN_DOCUMENT, GITHUB_PLUGIN_NAME } from "./github-plugin-document.js";
-import { type CreditsTransport, acknowledgeCreditsBack, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
+import { type CreditsTransport, acknowledgeCreditsBack, MICROS_PER_CREDIT, type PausedRun, creditsView, topUp, topUpPacks, webCheckout, savedCards, payWithCard, removeCard, recordRenewal, resumeAfterRenewal, settleLeftovers, socketTransport } from "./pulsar-credits.js";
 import { storageItems, storageView, type StorageTransport } from "./storage.js";
 import { CREDITS_LOOK_PATH, CREDITS_LOOK_TOOL, CreditsLook, stepsOf, type OwnDay } from "./credits-look.js";
 import { creditsRunHook } from "./credits-run-hook.js";
@@ -121,20 +122,23 @@ import { sticksWebFiles } from "../../../packages/adapters/src/web/sticks-web-fi
 import { sticksThinkingBoosts, sticksTurnSteers } from "../../../packages/adapters/src/runtime/pi/tools/turn-budget.ts";
 import { WRAP_UP_RESUME, wrappedUp, wrapUpPercent } from "./credits-wrap-up.js";
 import { sticksModelChoosers } from "../../../packages/adapters/src/runs/assembly/run-assembly-capabilities.ts";
-import { autoModelChooser, gatewayAsk, parseAutoTiers } from "./model-chooser.js";
+import { autoModelChooser, gatewayAsk, parseAutoTiers, workOfRun } from "./model-chooser.js";
 import { groupFits, WHATSAPP } from "./phone-answer.js";
 import { chatStick } from "./website-chat-stick.js";
 import { answerVisitor, chatCall, listPrice, tierFor, type WebsiteChatDeps, WebsiteChatError } from "./website-chat.js";
 import { countUncharged, startUncharged, summaryModel } from "./uncharged-calls.js";
 import { figuresOf } from "./figure-sources.js";
 import { OWNER_TIME_PATH, ownerFreeTime, timeFacts } from "./owner-time.js";
+import { businessFigures, FIGURES_PATH, FIGURES_TOOL, type FiguresDeps, figuresForRun } from "./business-figures.js";
 import { FIND_PLACES_TOOL, findPlaces, PLACES_PATH, PlacesReady } from "./places.js";
+import { BUSINESS_DETAILS_PATH, BusinessDetails, saveBusinessDetails } from "./business-details.js";
 import { askLook, BRING_OVER_NOTE, BRING_OVER_PATH, bringOver } from "./bring-over.js";
 import { FIRST_NUMBER_PATH, firstNumberNote, firstNumberRefusal, paperOf, setFirstNumber, stillOpen, stillOpenLook } from "./first-number.js";
 import { isConversationalRun } from "../../../packages/core/src/runs/run-state.ts";
 import { chatStyleNote } from "./chat-style.js";
-import { cardWaits, type OpenCardDeps, tidyCards } from "./open-cards.js";
+import { cardWaits, closeOthersOn, type OpenCardDeps, tidyCards } from "./open-cards.js";
 import { chiefBriefNote, readsOwnTeam, teammateBrief } from "./teammate-brief.js";
+import { afterChange, jobOf, keepPlatformLines, newJob, ownWordsMark } from "./teammate-job.js";
 import { NUMBER_GUARD_MARKER, numberGuardPrompt, numbersIn, shouldGuard, uncalculatedNumbers } from "./number-guard.js";
 import { PlainAnswer, plainDates } from "./plain-answer.js";
 import { isPlatformOwner } from "./new-business-chief.js";
@@ -189,7 +193,8 @@ import { LessonsPass } from "./lessons-pass.js";
 import { bearerMatches, engineSecretFrom, IdleTracker, pushIdle, readIdleInputs } from "./idle.js";
 import { closeStreamsOf, liveScripts, openStreams } from "./activity.js";
 import { PRIVATE_HOURS, PRIVATE_LOOK_MS, PrivateChatRefused, PrivateChats } from "./private-stick.js";
-import { DOCUMENTS_AREA, documentAnswer, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
+import { foundAnswer, gotAnswer } from "./record-answers.js";
+import { DOCUMENTS_AREA, documentAnswer, findPage, PULSAR_GATED_AREAS, pluginName, pulsarRequest, PulsarProxyError, withDocument } from "./pulsar-plugins.js";
 import { EMAIL_OPS, EMAIL_PLUGIN_NAME, emailGatewayRequest, EmailProxyError, GATEWAY_PATH, loadAttachments, openedEmailFile, seedEmailPlugin } from "./email-plugin.js";
 import { seedTendersPlugin, TENDERS_PLUGIN_NAME, tendersGatewayRequest, TendersProxyError } from "./tenders-plugin.js";
 import { suggestEquity, withdrawClosedEquity, type EquityAnswer } from "./equity-asks.js";
@@ -247,6 +252,9 @@ import { ensureV2Looks, jobMoved, seenV2Change, stickLooks } from "./stick-v2.js
 import { ensureRoleTraining, trainEarlierOn } from "./stick-training.js";
 import { LOCALE_TABLE_SQL, readLocale, UNKNOWN_LOCALE } from "./company-locale.js";
 import { answerOf, feedbackSummary, rateReply, ReplyFeedbackError } from "./reply-feedback.js";
+import { chargedAsk, mostMicros } from "./charged-ask.js";
+import { isSupportRun, StickHelp, stickOfSupport } from "./stick-help.js";
+import { ANSWER_TOKENS, HELP_KINDS, type HelpKind, MOST_PROMPT } from "./stick-help-words.js";
 import {
   addLine, ANSWERS, answerJob, type Answer, eraseOldChats, feedbackBoard, type JobAsk, JobFeedbackError, mayAsk, openChat, type ReadPage, staffSwitch, takeBack,
 } from "./job-feedback.js";
@@ -785,6 +793,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     prisma: handles.prisma,
     realtime,
     asSystem: (fn) => runAsSystem("sticks open cards", fn),
+    answer: async (input) => {
+      const given = await answerRunInput(handles.prisma, input, realtime);
+      if (given) await handles.jobs.enqueue(runContinueJob(input.runId));
+      return given;
+    },
     log: (line) => logger.info(line),
   };
   const cardsCheck = () => tidyCards(openCardDeps).catch((error) => logger.error("open cards check failed", error));
@@ -944,6 +957,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           runTransport(),
           sql,
           async (runId) =>
+            isSupportRun(runId) ? await stickOfSupport(sql, runId) :
             (await runAsSystem("credits: the run's Stick", () => handles.prisma.run.findUnique({ where: { id: runId }, select: { botId: true } })))?.botId,
           // Wrap up near the limit (credits-wrap-up.ts, Ray 2026-12-17): the percent of the period's credits used.
           { percent: wrapUpPercent(env.STICKS_CREDITS_WRAP_UP_PERCENT) },
@@ -993,12 +1007,13 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
       sticksModelChoosers.push(
         autoModelChooser({
           tiers,
-          task: async (threadId) => {
-            const m = await runAsSystem("auto: latest user task", () =>
-              handles.prisma.message.findFirst({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, select: { blocks: true } }),
-            );
-            return m ? blocksText(m.blocks) : undefined;
-          },
+          work: (run) =>
+            workOfRun(sql, run, async (threadId) => {
+              const m = await runAsSystem("auto: latest user task", () =>
+                handles.prisma.message.findFirst({ where: { threadId, role: "user" }, orderBy: { seq: "desc" }, select: { blocks: true } }),
+              );
+              return m ? blocksText(m.blocks) : undefined;
+            }),
           ask: gatewayAsk({ baseFor: (p) => gatewayUrlFor(autoGateway, p), headersFor: (p) => gatewayHeaders(p, readGatewayKey(dir, env)), answered: countUncharged(sql, "model_choice") }),
           log: (msg, data) => console.log(JSON.stringify({ msg, ...data })),
           record: (choice) => {
@@ -1121,6 +1136,7 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         });
         console.log(JSON.stringify({ msg: "credits low: early summary", remembered: r.remembered.length, failed: r.failed.length }));
       });
+    setInterval(() => void runCredits.settleStopped().catch((error) => logger.error("credits of stopped runs not settled; trying again", error)), 60_000).unref();
     runFinishedHooks.push(async (e) => {
       await runCredits.finished(e);
       // The business's credits low: summarise its chats of today into Engram now, once per low event (credits-low.ts).
@@ -2522,11 +2538,66 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         throw error;
       }
     };
+    // Instant support (stick-help.ts): the model above the cheapest one reads the chat, because it puts the cheapest one right.
+    // `help.most` tells the app the most credits that reading costs, and that there is support here at all.
+    const support = (() => {
+      const secret = engineSecretFrom(dir);
+      const gateway = env.STICKS_GATEWAY_URL?.trim();
+      const [cheapest, next] = parseAutoTiers(env.STICKS_AUTO_MODELS ?? "");
+      const tier = next ?? cheapest;
+      if (!secret || !gateway || !tier || env.STICKS_INSTANT_SUPPORT?.trim().toLowerCase() === "off") return undefined;
+      const helpSys = <T>(fn: () => Promise<T>) => runAsSystem("instant support", fn);
+      return {
+        most: () => Math.ceil((mostMicros(tier, MOST_PROMPT, ANSWER_TOKENS) ?? 5 * MICROS_PER_CREDIT) / MICROS_PER_CREDIT),
+        help: new StickHelp({
+          query: sql,
+          secret,
+          tier,
+          ask: async (run, who, prompt, used) =>
+            chargedAsk({
+              run,
+              kind: "support",
+              observer: runCredits?.observer({ userId: who.userId, spaceId: who.spaceId }),
+              send: (t, p, maxTokens, answered) => gatewayAsk({ baseFor: (x) => gatewayUrlFor(gateway, x), headersFor: (x) => gatewayHeaders(x, readGatewayKey(dir, env)), maxTokens, timeoutMs: 60_000, answered })(t, p),
+              keep: async (u) => {
+                used(u);
+                await helpSys(() => handles.prisma.usageRecord.create({ data: { spaceId: who.spaceId, botId: who.botId, userId: who.userId, runId: run, operationKind: "support", ...u } }));
+              },
+            })(tier, prompt, ANSWER_TOKENS),
+          done: async (run, who) => {
+            await runCredits?.finished({ runId: run, spaceId: who.spaceId, threadId: who.threadId, botId: who.botId }, true);
+          },
+          start: async (who, prompt) => startInChat?.({ bot: who.botId, thread: who.threadId, space: who.spaceId, user: who.userId, fromRun: who.runId || null }, prompt),
+          skillText: (key, version) => platformSkills.says(key, version),
+          ownerOf: async (stick, userId) => ((await sql(`SELECT 1 FROM bots WHERE id = $1 AND "userId" = $2`, [stick, userId])) as unknown[]).length > 0,
+          log: (msg, error) => logger.error(msg, error),
+        }),
+      };
+    })();
+    const kindName = (kind: string) => HELP_KINDS[kind as HelpKind] ?? kind;
     handles.app.post("/internal/job-feedback/ask", async (c) => {
       const body = await jsonBody(c);
       const asked = await askedOf(c, body);
       if (!asked) return c.json({ error: "unauthorized" }, 401);
-      return c.json({ ask: await mayAsk(sql, asked, body.thumb === true) });
+      const ask = await mayAsk(sql, asked, body.thumb === true);
+      return c.json({ ask, ...(ask && support ? { help: { most: support.most() } } : {}) });
+    });
+    handles.app.post("/internal/job-feedback/help", async (c) => {
+      const who = await feedbackPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      if (!support) return c.json({ error: "not set up here" }, 404);
+      const body = await jsonBody(c);
+      return feedbackAnswer(c, async () => {
+        const { help, work } = await support.help.begin(who.userId, body.id, body.line);
+        void work;
+        return help;
+      });
+    });
+    handles.app.get("/internal/job-feedback/help", async (c) => {
+      const who = await feedbackPerson(c);
+      if (!who) return c.json({ error: "unauthorized" }, 401);
+      if (!support) return c.json({ error: "not set up here" }, 404);
+      return feedbackAnswer(c, () => support.help.look(who.userId, c.req.query("id")));
     });
     handles.app.post("/internal/job-feedback/answer", async (c) => {
       const body = await jsonBody(c);
@@ -2576,14 +2647,14 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     handles.app.get("/internal/job-feedback/board", async (c) => {
       const secret = engineSecretFrom(dir);
       if (!secret || !secretCaller(c)) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await feedbackBoard(sql, secret, Math.min(daysFrom(c.req.query("days")), 30)));
+      return c.json(await feedbackBoard(sql, secret, Math.min(daysFrom(c.req.query("days")), 30), new Date(), kindName));
     });
     handles.app.post("/internal/job-feedback/open", async (c) => {
       const secret = engineSecretFrom(dir);
       if (!secret || !secretCaller(c)) return c.json({ error: "unauthorized" }, 401);
       const body = await jsonBody(c);
       if (typeof body.by !== "string" || !body.by) return c.json({ error: "by is required" }, 400);
-      const chat = await openChat(sql, secret, body.id, body.by);
+      const chat = await openChat(sql, secret, body.id, body.by, new Date(), kindName);
       return chat ? c.json({ chat }) : c.json({ error: "not there any more" }, 404);
     });
     // The engine secret sees every organization (the role evals); a signed-in person sees their own organization's Sticks.
@@ -2668,10 +2739,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     // Credits calls for the signed-in person's tenant (its own Pulsar on a shared engine, else the bundled socket).
     const creditsTransport = (org: string | undefined): CreditsTransport | undefined =>
       meterRuns ? (orgCreditsTransport(sql, creditsSecret!, org, pulsarSocket)) : undefined;
+    // `owner`: only the owner may buy credits, so the app offers a top-up to nobody else.
     handles.app.get("/internal/credits", async (c) => {
-      const org = await orgOfSession(c);
+      const { org, owner } = await ownerOrgOfSession(c);
       if (org === undefined) return c.json({ error: "unauthorized" }, 401);
-      return c.json(await creditsView(sql, creditsTransport(org), org));
+      return c.json({ ...(await creditsView(sql, creditsTransport(org), org)), owner });
     });
     handles.app.post("/internal/credits/ack", async (c) => {
       const org = await orgOfSession(c);
@@ -3652,6 +3724,17 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         };
       };
       appGateway = stickGateway;
+      let businessDetailsAsker: (stick: string, runId: string) => Promise<string | undefined> = async () => undefined;
+      const businessDetails = new BusinessDetails({
+        stick: async (id) => ((await sql(`SELECT id, "spawnKey" FROM bots WHERE id = $1`, [id])) as Array<{ id: string; spawnKey: string | null }>)[0],
+        asker: (stick, runId) => businessDetailsAsker(stick, runId),
+        gateway: stickGateway,
+        hours: async (stick) => {
+          const org = await orgOfStick(sql, stick);
+          const held = org ? await new DutyStore(sql).companyHours(org) : null;
+          return held?.source === "owner" ? held.hours : undefined;
+        },
+      });
       const bringOverAsk = askLook((s) => isChiefOfStaff(sql, s), stickGateway); // bring-over.ts
       // Regular work offered when an app is connected (routine-offers.ts, queue item 298). Which apps are connected is
       // read every few minutes with the lead's account for each owner; an app the plan leaves out, or one paused
@@ -3830,6 +3913,12 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           const who = await ownAsk(r.botId, r.runId, false);
           return who ? firstNumberNote(await numbersLeft(r.botId, who.name)) : undefined;
         });
+        // What the business is: its own website, app, phone, address and hours (business-details.ts, patch 0173).
+        sticksRunNotes.push(businessDetails.note);
+        businessDetailsAsker = async (stick, runId) => {
+          const who = await ownAsk(stick, runId, false);
+          return who && !who.routine ? who.name : undefined;
+        };
         // Whether the business ran on another system before, until somebody answered (bring-over.ts, patch 0145). Not in a routine.
         sticksRunNotes.push(async (r) => {
           const who = await ownAsk(r.botId, r.runId, false);
@@ -4013,6 +4102,19 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         // Businesses and places by location (places.ts, patch 0159, agent queue item 1240).
         const placeDeps = { gateway: stickGateway, country: async (s: string) => (await readLocale(sql, s)).country };
         fromStick(PLACES_PATH, (stick, asked, body) => findPlaces(placeDeps, stick, asked, body));
+        // How the business is doing, counted by Pulsar: for whoever asks, and under the brief, the report and the review (business-figures.ts, patch 0171).
+        const figuresDeps: FiguresDeps = {
+          query: sql, nameFor, gateway: stickGateway, isSenior: briefDeps.isSenior,
+          open: async (stick, asked) => {
+            if (accessApproval && !(await maySee(sql, stick, "Sales Invoice"))) return false;
+            const site = await pulsarSiteForStick(sql, stick);
+            if (!pluginAllowed(await readSitePlan(sql, site ?? ""), pluginName("accounts"))) return false;
+            const call = await appGateway?.(stick, asked).catch(() => undefined);
+            return !call || !(await pausedProviders(site ?? stick, call)).includes(pluginName("accounts"));
+          },
+        };
+        fromStick(FIGURES_PATH, (stick, asked, body) => businessFigures(figuresDeps, stick, asked, body));
+        sticksRunNotes.push((r) => figuresForRun(figuresDeps, r));
         // A new business of the platform's owner and its team: their senior chief of staff says so once (new-business-news.ts).
         const newsOnce = once(() =>
           drainFlag.draining
@@ -4293,6 +4395,11 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const r = await setVatNumber({ isChief: (s) => isChiefOfStaff(sql, s), gateway: stickGateway }, stick, c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
+      // What people typed in a chat of a Stick lately, newest first.
+      const typed = async (threadId: string, botId: string) =>
+        (await runAsSystem("sticks typed here", () =>
+          handles.prisma.message.findMany({ where: { threadId, thread: { botId }, role: "user", authorUserId: { not: null } }, orderBy: { seq: "desc" }, take: 30, select: { blocks: true } }),
+        )).map((m) => blocksText(m.blocks));
       // The number a business's first quote or invoice gets (first-number.ts, patch 0129), as the person typed it here.
       handles.app.post(FIRST_NUMBER_PATH, async (c) => {
         if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
@@ -4301,11 +4408,18 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
         const site = await pulsarSiteForStick(sql, stick);
         if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
         const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-        const typed = async (threadId: string, botId: string) =>
-          (await runAsSystem("sticks first number", () =>
-            handles.prisma.message.findMany({ where: { threadId, thread: { botId }, role: "user", authorUserId: { not: null } }, orderBy: { seq: "desc" }, take: 30, select: { blocks: true } }),
-          )).map((m) => blocksText(m.blocks));
         const r = await setFirstNumber({ typed, gateway: stickGateway }, stick, c.req.header("x-sticks-thread") ?? "", c.req.header("x-sticks-requested-by"), body);
+        return c.json(r.body, r.status);
+      });
+      // The business's own website, app and phone number (business-details.ts, patch 0173), as the person typed them here.
+      handles.app.post(BUSINESS_DETAILS_PATH, async (c) => {
+        if (!bearerMatches(c.req.header("authorization"), secret)) return c.json({ error: "unauthorized" }, 401);
+        const stick = c.req.header("x-sticks-stick") ?? "";
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(stick)) return c.json({ error: "which Stick is calling is required" }, 400);
+        const site = await pulsarSiteForStick(sql, stick);
+        if (!site && (await hasSharedTenants(sql))) return c.json({ error: "This Stick's tenant is not known on this docker" }, 503);
+        const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+        const r = await saveBusinessDetails({ typed, gateway: stickGateway, changed: businessDetails.changed }, stick, c.req.header("x-sticks-thread") ?? "", c.req.header("x-sticks-requested-by"), body);
         return c.json(r.body, r.status);
       });
       // The lists of another system that the business brings along (bring-over.ts, patch 0145).
@@ -4544,6 +4658,9 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
           if (res.ok && c.req.param("area") === DOCUMENTS_AREA && parsed && typeof parsed === "object") {
             return c.json({ ...parsed, message: documentAnswer((parsed as { message?: unknown }).message, body.start_row ?? q.get("start_row")) });
           }
+          // Records without what says nothing, as many whole ones as fit, and whether there are more (record-answers.ts).
+          if (res.ok && parsed && op === "find") return c.json(foundAnswer(parsed, findPage(q).start, findPage(q).limit) as object);
+          if (res.ok && parsed && op === "get") return c.json(gotAnswer(parsed) as object);
           return new Response(text, { status: res.status, headers: { "content-type": "application/json" } });
         } catch (error) {
           if (error instanceof PulsarProxyError) return c.json({ error: error.message }, error.status);
@@ -4641,8 +4758,21 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
   sticksBeforeAsk.ownTeam = (look) => readsOwnTeam({ query: sql, asker: (stick, run, someoneElse) => askerOfRun(askerDeps, stick, run, someoneElse) }, look);
   sticksBeforeAsk.waits = async (asked) => {
     const waits = await cardWaits(openCardDeps, asked);
-    if (waits && "replaced" in waits) relaySoon();
+    // A card may have been closed for this one: its copy in a chief's chat goes too (relayed-asks.ts).
+    if ((waits && "replaced" in waits) || asked.kind === "set_child_instructions") relaySoon();
     return waits;
+  };
+  // One yes changes its job too, the platform's own lines stay, and who made the change says that it is done (patch 0174).
+  sticksTeammateJob.keep = keepPlatformLines;
+  sticksTeammateJob.own = ownWordsMark;
+  sticksTeammateJob.job = async ({ botId, said }) => newJob((await jobOf(sql, botId)) ?? { spawnKey: null, description: null }, said);
+  sticksTeammateJob.changed = async (done) => {
+    await closeOthersOn(openCardDeps, done.botId).catch((error) => logger.error("the other cards for a change could not be closed", error));
+    relaySoon();
+    return afterChange(async (only) => {
+      const secret = engineSecretFrom(dir);
+      if (secret) await ensureRoleTraining(sql, secret, { only, earlier: true, log: (msg, f) => logger.info(msg, f as never) });
+    }, done);
   };
   const pictures: PictureDeps = { prisma: handles.prisma, artifacts: handles.artifacts, asSystem: (fn) => runAsSystem("a picture in a Stick's chat", fn) };
   // What a Stick's question is for, in plain words (ask-words.ts, patch 0094, queue item 759). A record it names is read
@@ -5153,6 +5283,8 @@ export async function startEngine(options: EngineStartOptions = {}): Promise<Eng
     if (!valid || !(await hasSenior(sql, stick, platformOwners).catch(() => false))) extra.push(ANSWER_SENIOR_TOOL);
     // The credits are the business's own: a run that answers an outsider in a chat app can't look them up.
     if (c.req.query("someone_else") !== "0") extra.push(CREDITS_LOOK_TOOL);
+    // The business's figures: not for an outsider, nor for a Stick that may not see its invoices.
+    if (c.req.query("someone_else") !== "0" || !valid || (accessApproval && !(await maySee(sql, stick, "Sales Invoice").catch(() => false)))) extra.push(FIGURES_TOOL);
     // Places on the map: only where Pulsar has the key for it, and not for an outsider, who would use up the business's searches.
     if (!places || c.req.query("someone_else") !== "0") extra.push(FIND_PLACES_TOOL);
     // A few changed answers a day for each Stick; a person who points out a mistake is always helped (correction-limit.ts).

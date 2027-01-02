@@ -3,11 +3,12 @@
 // never see any of it. This module
 //   - puts the version in use into the engine's built-in skill list, so every Stick finds it like any built-in skill;
 //   - keeps a way back: an older version can be switched on at once, with no release (operator call, engine secret);
-//   - notes which version a Stick used in which run (patch 0108 tells us) and what plain code made with it, so work
+//   - notes which version a Stick used in which run (patch 0108 tells us; any other skill by its name alone, patch 0172) and what plain code made with it, so work
 //     done with a wrong rule can be found again. No answer of the owner is kept here, only ids, the version and a name.
 // scripts/skills_due.py turns an overdue rules check into an item on the work queue.
 import { randomUUID } from "node:crypto";
 import type { SqlQuery } from "./plugin-draft-store.js";
+import { withoutPrivate } from "./private-details.js";
 import { PLATFORM_SKILLS } from "./skills.generated.js";
 
 export type SkillVersion = {
@@ -54,7 +55,18 @@ const daysBetween = (from: string, to: string) => Math.round((Date.parse(`${to}T
 /** Whether a version's rules are due for a check on `today` (YYYY-MM-DD). Pure; same rule as scripts/skills_due.py. */
 export const rulesDue = (v: Pick<SkillVersion, "rulesChecked" | "checkEveryDays">, today: string) => daysBetween(v.rulesChecked, today) >= v.checkEveryDays;
 
-export type SkillUse = { name: string; spaceId: string; botId: string; threadId?: string; runId: string };
+/** How a skill that isn't ours stands in sticks_skill_uses: where it came from and its name, with no version. */
+const ENGINE = "engine/";
+const BUSINESS = "business/";
+
+/** A row of sticks_skill_uses as a person reads it. Pure; tested. */
+export function usedSkill(skill: string, version: string, skills: readonly PlatformSkill[] = PLATFORM_SKILLS): { name: string; version: string; from: "sticks" | "engine" | "business"; key?: string } {
+  if (skill.startsWith(BUSINESS)) return { name: withoutPrivate(skill.slice(BUSINESS.length)), version: "", from: "business" };
+  if (skill.startsWith(ENGINE)) return { name: skill.slice(ENGINE.length), version: "", from: "engine" };
+  return { name: skills.find((s) => s.key === skill)?.name ?? skill, version, from: "sticks", key: skill };
+}
+
+export type SkillUse = { own?: boolean; name: string; spaceId: string; botId: string; threadId?: string; runId: string };
 
 export class PlatformSkills {
   private readonly pins = new Map<string, string>();
@@ -116,13 +128,14 @@ export class PlatformSkills {
     return this.active(key).version;
   }
 
-  /** A run read this skill (patch 0108). Skills that are not ours are ignored; a second read in the same run adds nothing. */
+  /** A run read this skill (patches 0108 and 0172). One that isn't ours is noted by its name; a second read in the same run adds nothing. */
   async used(use: SkillUse): Promise<void> {
-    const skill = this.skills.find((s) => s.name.toLowerCase() === use.name.toLowerCase());
-    if (!skill) return;
+    // A business can give a skill of its own the name of one of ours.
+    const skill = use.own ? undefined : this.skills.find((s) => s.name.toLowerCase() === use.name.toLowerCase());
+    const [key, version] = skill ? [skill.key, this.active(skill.key).version] : [`${use.own ? BUSINESS : ENGINE}${use.name.trim().slice(0, 80)}`, ""];
     await this.sql(
       `INSERT INTO sticks_skill_uses (id, skill, version, space_id, bot_id, thread_id, run_id) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`,
-      [randomUUID(), skill.key, this.active(skill.key).version, use.spaceId, use.botId, use.threadId ?? null, use.runId],
+      [randomUUID(), key, version, use.spaceId, use.botId, use.threadId ?? null, use.runId],
     );
   }
 
@@ -132,6 +145,11 @@ export class PlatformSkills {
       `INSERT INTO sticks_skill_uses (id, skill, version, space_id, bot_id, thread_id, made) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
       [randomUUID(), key, version, by.spaceId, by.botId, by.threadId, made.slice(0, 200)],
     );
+  }
+
+  /** What a version says, for our support to check an answer against (stick-help.ts). */
+  says(key: string, version: string): string | undefined {
+    return this.skills.find((s) => s.key === key)?.versions.find((v) => v.version === version)?.body;
   }
 
   /** What was done with one version: files made by plain code, and files a run saved after it read the skill. */

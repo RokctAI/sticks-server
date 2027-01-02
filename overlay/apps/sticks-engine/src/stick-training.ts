@@ -135,11 +135,11 @@ export type TrainingPass = {
 /** Whether Sticks made before the first pass are trained too (STICKS_TRAIN_EARLIER_STICKS=1). */
 export const trainEarlierOn = (env: NodeJS.ProcessEnv = process.env): boolean => (env.STICKS_TRAIN_EARLIER_STICKS ?? "").trim() === "1";
 
-/** One pass over every Stick. A business whose Pulsar does not answer is tried again on the next pass. */
+/** One pass over every Stick, or over the one whose job just changed. A business whose Pulsar does not answer is tried again on the next pass. */
 export async function ensureRoleTraining(
   query: SqlQuery,
   secret: string,
-  opts: { earlier?: boolean; call?: AccountCall; log?: (msg: string, f: Record<string, unknown>) => void; now?: Date } = {},
+  opts: { earlier?: boolean; only?: string; call?: AccountCall; log?: (msg: string, f: Record<string, unknown>) => void; now?: Date } = {},
 ): Promise<TrainingPass> {
   const send: AccountCall = opts.call ?? ((target, body) => pulsarCall(target, "/sticks/training", secret, body, 15_000));
   const log = opts.log ?? (() => {});
@@ -150,8 +150,8 @@ export async function ensureRoleTraining(
     `SELECT b.id, s."organizationId" AS org, b."spawnKey", b.description, b."createdAt" < t.since AS earlier,
             position($1 in COALESCE(b.instructions, '')) > 0 AS trained
        FROM bots b JOIN spaces s ON s.id = b."spaceId" CROSS JOIN sticks_role_training_start t
-      WHERE b."archivedAt" IS NULL ORDER BY b."createdAt" ASC`,
-    [ROLE_START],
+      WHERE b."archivedAt" IS NULL${opts.only ? " AND b.id = $2" : ""} ORDER BY b."createdAt" ASC`,
+    [ROLE_START, ...(opts.only ? [opts.only] : [])],
   )) as Row[];
   const out: TrainingPass = { trained: [], waiting: [] };
   const byOrg = new Map<string, Row[]>();
