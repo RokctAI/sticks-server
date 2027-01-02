@@ -241,6 +241,8 @@ export class CodeJobs {
     if (op === "create_pull_request" && typeof a.number === "number") await this.move(r.id, ["working"], "pr = $3, pr_url = $4", [a.number, typeof a.html_url === "string" ? a.html_url : null]);
     if (op === "write_file") {
       await this.move(r.id, ["working"], "files = CASE WHEN $3 = ANY(files) THEN files ELSE array_append(files, $3) END, step_kind = 'write', step_text = $4", [String(args.path ?? "").replace(/^(\.?\/)+/, ""), oneLine(String(args.message ?? "").split("\n")[0], 120)]);
+    } else if (op === "add_starter_site") {
+      await this.move(r.id, ["working"], "files = files || $3::text[], step_kind = 'write', step_text = $4", [a.files, oneLine(String(args.name ?? ""), 120)]);
     } else {
       const kind = op === "get_checks" ? "checks" : op === "create_pull_request" ? "draft" : op === "create_branch" ? undefined : "read";
       // What it wrote last says more than a file it opens in between.

@@ -1,0 +1,10 @@
+{
+  "name": "Site name",
+  "tagline": "One line that says what this site is about",
+  "language": "en",
+  "address": "",
+  "color": "#9a3412",
+  "topics": { "news": "News" },
+  "email": { "before_at": "", "after_at": "" },
+  "advert": null
+}

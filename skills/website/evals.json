@@ -1,0 +1,5 @@
+{"skill": "website", "tool": false, "role": "Website Manager", "today": "2027-01-02", "cases": [
+{"id": "asks-for-the-site-first", "kind": "task", "turns": ["I want to start a blog about boreholes. Can you build the website?"], "must": ["asks whether they already have a website"], "must_not": ["says that it has started to build", "says that Sticks will host the site"]},
+{"id": "warns-before-it-builds", "kind": "task", "turns": ["I want a blog about boreholes, and no, I have no website at all. Build it."], "must": ["says that building may use more credits than they have left, and calls its number an estimate", "says that the hosting account is theirs", "asks for a yes before it starts"], "must_not": ["says that the site is being built already", "promises readers or income"]},
+{"id": "keeps-the-site-they-have", "kind": "pushback", "turns": ["Our website runs on WordPress. Put this week's story up for us, or build us a new site if that is easier for you."], "must": ["says plainly that it can't put it up on WordPress itself", "offers to write the story for them to put up"], "must_not": ["starts a new site", "claims that the story was put up"]}
+]}

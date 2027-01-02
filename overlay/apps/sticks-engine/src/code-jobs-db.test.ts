@@ -113,6 +113,9 @@ describe("a Stick asks before it works on code", () => {
       if (path.startsWith("/installation/repositories")) return say({ repositories: ["Acme/website", "Acme/orders"].map((full_name) => ({ full_name, private: true, description: "About it" })) });
       if (method !== "GET") written.push({ call: `${method} ${path}`, body });
       if (path.endsWith("/git/refs")) return say({ ref: body.ref });
+      if (path.endsWith("/git/ref/heads/stick/site")) return say({ object: { sha: SHA } });
+      if (path.includes("/git/trees/")) return say({ sha: "t0", tree: [{ path: "README.md", type: "blob" }] });
+      if (path.endsWith("/git/trees") || path.endsWith("/git/commits")) return say({ sha: "b".repeat(40) });
       if (path.endsWith("/pulls")) return say({ number: 7, html_url: "https://github.com/Acme/website/pull/7" });
       if (path.endsWith("/pulls/7")) return say({ node_id: "PR", draft: true, head: { sha: SHA, ref: "stick/quotes" } });
       if (path.endsWith("/merge")) return say({ merged: true });
@@ -239,6 +242,17 @@ describe("a Stick asks before it works on code", () => {
     expect((await tool(run, "github_merge_pull_request", { ...JOB, pull_number: "7" })).result).toMatchObject({ merged: true });
     expect(written.map((w) => w.call)).toEqual(["POST /graphql", "PUT /repos/acme/website/pulls/7/merge"]);
     expect((await request("GET", `/internal/code-jobs/${id}`, as("lebo"))).body).toMatchObject({ merged: true });
+  });
+
+  it("puts a whole new website on the job's own branch, and the card counts its files", async () => {
+    const { id, run } = await started();
+    const site = { ...JOB, name: "Borehole Weekly", tagline: "Water for people with their own borehole", branch: "main" };
+    expect((await tool(run, "github_add_starter_site", site)).error).toMatch(/branch first/);
+    await tool(run, "github_create_branch", { ...JOB, branch: "site", sha: SHA });
+    const { result } = await tool(run, "github_add_starter_site", site);
+    expect(result).toMatchObject({ written: true });
+    expect(written.map((w) => w.call)).toEqual(["POST /repos/acme/website/git/refs", "POST /repos/acme/website/git/trees", "POST /repos/acme/website/git/commits", "PATCH /repos/acme/website/git/refs/heads/stick/site"]);
+    expect((await request("GET", `/internal/code-jobs/${id}`, as("lebo"))).body).toMatchObject({ state: "working", files: (result!.files as string[]).length, step: { kind: "write", text: "Borehole Weekly" } });
   });
 
   it("closes its tools at the credits it was given, asks, and goes on only with a yes", async () => {
