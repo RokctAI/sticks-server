@@ -10,8 +10,8 @@ import { asSystem } from "../../../packages/db/src/database/row-security.ts";
 import type { PrismaClient } from "../../../packages/db/src/index.ts";
 import { askAnswerHooks } from "../../../packages/db/src/threads/thread-ask.ts";
 import { type DisposablePostgres, startPostgres } from "../../../packages/testkit/src/cli/postgres.ts";
-import { NOBODY_THERE, NOT_THEIRS } from "./connect-card.js";
-import { forgetConnectedApps } from "./connected-apps.js";
+import { BOOKS_HERE_NOTE, NOBODY_THERE, NOT_THEIRS } from "./connect-card.js";
+import { forgetConnectedApps, forgetPausedProviders } from "./connected-apps.js";
 import { type EngineHandles, startEngine } from "./engine.js";
 import { saveSitePlan } from "./features.js";
 import { BRIEF_NAME } from "./lead-stick.js";
@@ -48,6 +48,8 @@ describe("a Stick says that an app isn't connected, with a button that connects 
   const chief: Record<string, string> = {};
   /** "<site> <app> <name>": the connections people made in Pulsar. */
   const connected = new Set<string>();
+  /** The sites whose company picked another home for its books. */
+  const pausedAt = new Set<string>();
 
   const listen = async (server: Server) => {
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -124,6 +126,7 @@ describe("a Stick says that an app isn't connected, with a button that connects 
         if (req.url === "/sticks/directors") return reply({ ok: true });
         const app = /^api\.connectors\.([a-z0-9_]+)\.status$/.exec(cmd)?.[1];
         const who = req.headers["x-requested-by"] as string | undefined;
+        if (cmd === "api.connectors.homes.paused") return reply({ message: { paused: pausedAt.has(String(req.headers.host)) ? ["pulsar-accounts"] : [] } });
         if (!app) return reply({ message: {} });
         if (!who) return reply({ message: { status: "error", message: "A Stick reads or sends mail only when a person asks." } });
         return reply({ message: { connected: connected.has(`${req.headers.host} ${app} ${who.toLowerCase()}`) } });
@@ -199,6 +202,23 @@ describe("a Stick says that an app isn't connected, with a button that connects 
     connected.add("globex.usesticks.com email gugu@globex.co");
     expect(await noteFor("globex", "gugu@globex.co")).not.toContain('"mailbox"');
     expect(await hidden("globex", "gugu@globex.co")).not.toContain("email_send");
+  });
+
+  it("says that the books are here and asks for no accounting program, until the business keeps them elsewhere", async () => {
+    const note = await noteFor("acme", "ann@acme.co");
+    expect(note).toContain(BOOKS_HERE_NOTE);
+    expect(note).not.toContain('Sage ("sage")');
+    connected.add("globex.usesticks.com sage gugu@globex.co");
+    forgetConnectedApps();
+    expect(await noteFor("globex", "gugu@globex.co")).not.toContain(BOOKS_HERE_NOTE);
+    connected.delete("globex.usesticks.com sage gugu@globex.co");
+    forgetConnectedApps();
+    pausedAt.add("globex.usesticks.com");
+    forgetPausedProviders();
+    expect(await noteFor("globex", "gugu@globex.co")).not.toContain(BOOKS_HERE_NOTE);
+    pausedAt.clear();
+    forgetPausedProviders();
+    expect(await noteFor("globex", "gugu@globex.co")).toContain(BOOKS_HERE_NOTE);
   });
 
   it("in a real chat: the card comes, the owner connects, and the Stick carries on by itself", async () => {

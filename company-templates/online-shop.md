@@ -11,7 +11,7 @@ Sells products online: stock, orders, customer care, marketing and the books. Th
 - Marketer | reports to: chief of staff | Role: Website Manager | product pages, posts, email offers
 - Bookkeeper | reports to: chief of staff | Role: Accounts User | captures sales and bills, flags unpaid ones
 ## Plugins
-Website chat, Email, Payments, Social accounts, Accounting (Sage or Xero)
+Website chat, Email, Payments, Social accounts
 ## Routines
 - Daily 08:00: store manager lists items below reorder point
 - Daily: customer care answers open chats and emails, and lists any refund that needs the owner

@@ -96,7 +96,7 @@ function value(v: unknown): string {
 const row = (r: Args) =>
   Object.entries(r)
     .filter(([k]) => k !== "doctype")
-    .map(([k, v]) => `${label(k)} ${Array.isArray(v) || isMap(v) ? JSON.stringify(v) : value(v)}`)
+    .map(([k, v]) => `${label(k)} ${Array.isArray(v) ? v.map((x) => (isMap(x) ? row(x) : value(x))).join("; ") : value(v)}`)
     .join(", ");
 /** Every value as a line of its own. */
 const lines = (values: Args, but: readonly string[] = []) =>
@@ -543,6 +543,14 @@ export const SAY: Record<string, Say> = {
   user_computer_shell: with_(["command"], "Run a command on your computer", (a) => ({ ask: "Run this on your computer?", more: [`\n${String(a.command).trim()}`, ...lines(a, ["command"])] })),
   forget_secret: with_(["name"], "Forget a saved password or key", (a) => ({ ask: `Forget the saved password or key called ${quoted(a.name)}?`, risky: true })),
   remove_mcp_server: with_(["name"], "Disconnect an app", (a) => ({ ask: `Disconnect ${one(a.name)}?`, risky: true })),
+  remember: (a) => {
+    const until = (n: Args) => (one(n.until) ? ` (until ${when(n.until)})` : "");
+    const notes = (Array.isArray(a.operations) ? a.operations : []).filter(isMap);
+    const more = notes.map((n) => (n.action === "remove" ? `- No longer: ${one(n.old_text)}` : n.action === "replace" ? `- ${one(n.content)}${until(n)}\n  In place of: ${one(n.old_text)}` : `- ${one(n.content)}${until(n)}`));
+    const where = a.shared === true ? "the notes that the Sticks share" : "my notes";
+    return { ask: `Keep this in ${where}?`, action: a.shared === true ? "Keep a note for all Sticks" : "Keep a note", more, ...(notes.length ? {} : { unknown: "what I would note" }) };
+  },
+  save_memory: with_(["content"], "Keep a note", (a) => ({ ask: "Keep this in my notes?", more: [`- ${one(a.content)}`] })),
   forget_memory: with_(["reason"], "Forget something I remember", (a) => ({ ask: `Forget something I remember for good: ${one(a.reason)}?`, risky: true })),
   skill_delete: (a) => ({ ask: `Delete the skill ${quoted(a.name)} for good?`, action: "Delete a skill", ...(one(a.name) ? {} : { unknown: "which skill" }), risky: true }),
   delete_shared_memory: with_(["path"], "Delete a shared note", (a) => ({ ask: `Delete the note ${quoted(a.path)} that the Sticks share?`, risky: true })),
@@ -648,11 +656,33 @@ async function ruleOffer(a: Asked): Promise<AskWords> {
   };
 }
 
+/** Upstream's word that its own checker couldn't run ("Checker failed."). It is about us, not about the step, so no card says it. */
+const CHECKER_BROKE = /^Checker [a-z ]+\.$/;
+/** Code has no place on a card (Ray 2027-01-02): a value that upstream wrote as JSON is said in words, with nothing left out. */
+function inWords(line: string, args: Args): string {
+  const at = /^(?:([^:{["]{1,60}): )?([[{]\s*["[{\]}\d-].*)$/s.exec(line.trim());
+  if (!at) return line;
+  const name = at[1];
+  let read: unknown;
+  try {
+    read = JSON.parse(at[2]!);
+  } catch {
+    // Words that only start with a bracket stay as they are. Cut short by upstream: the step's own value has all of it.
+    if (!/^[[{]\s*["[{]/.test(at[2]!)) return line;
+    read = Object.entries(args).find(([k]) => name && label(k).toLowerCase() === name.toLowerCase())?.[1] ?? at[2]!.replace(/[{}[\]"]+/g, " ").replace(/\s+/g, " ").trim();
+  }
+  const said = isMap(read) ? lines(read).join("\n") : value(read);
+  return name ? `${name}: ${said}` : said;
+}
+const plainDetail = (detail: string, args: Args): string =>
+  detail.split("\n").filter((l) => !CHECKER_BROKE.test(l.trim())).map((l) => inWords(l, args)).join("\n").trim();
+
 function other(a: Asked): Said {
   const allowed = /^Allow\s/.test(a.text);
   const step = upstreamStep(a.text);
   const risky = riskyName(a.tool) || riskyName(step);
-  const more = a.detail ? [a.detail] : [];
+  const detail = plainDetail(a.detail, a.args);
+  const more = detail ? [detail] : [];
   // A title upstream wrote for a person ("Update instructions?") is a sentence already.
   if (!allowed) return { ask: `${step}?`, action: step, more, risky };
   return { ask: `May I do this: ${step}?`, action: step, more, risky, ...(more.length ? {} : { unknown: "what it would be done to" }) };
@@ -681,7 +711,7 @@ export async function askWords(a: Asked, reader: Look): Promise<AskWords> {
     said = { ...other(a), unknown: "what it would be done to" };
   }
   // The lines upstream wrote start with the reason already.
-  const why = own && a.reason.trim() ? [`\nWhy I ask: ${a.reason.trim()}`] : [];
+  const why = own && a.reason.trim() && !CHECKER_BROKE.test(a.reason.trim()) ? [`\nWhy I ask: ${a.reason.trim()}`] : [];
   if (said.unknown) {
     const no = !!said.risky || riskyName(a.tool);
     const known = said.more ?? (own ? lines(a.args, ["area"]) : []);

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { NOTE_CHECK_TAIL } from "../../../packages/adapters/src/approvals/auto-review.ts";
 import { normalizeRunError } from "../../../packages/core/src/runs/run-error.ts";
 import { isTerminalModelSetupError } from "../../../packages/adapters/src/runs/turn/run-model.ts";
-import { creditsRunHook } from "./credits-run-hook.js";
+import { creditsRunHook, NOTE_CHECK } from "./credits-run-hook.js";
 import { CreditsRefused, type CreditsTransport } from "./pulsar-credits.js";
 
 const refusing: CreditsTransport = { call: async () => ({ ok: false, reason: "tenant_credits_exhausted" }) };
@@ -40,6 +41,42 @@ describe("a chat run refused credits", () => {
     await Promise.resolve().then(() => hook.observer({ userId: "u1", spaceId: "s1" }).beforeCall({ runId: "r1", provider: "p", modelId: "m", inputTokensEstimate: 1, maxOutputTokens: 10 })).catch(() => undefined);
     await hook.finished({ runId: "r1", spaceId: "s1", threadId: "t1", botId: "bot1" });
     expect(seen).toContainEqual(["bot1", "tenant_credits_exhausted", "r1", "t1", "s1", "u1"]);
+  });
+});
+
+describe("the check of a note that a Stick keeps (patch 0165)", () => {
+  const call = (runId: string, callId: string, maxCostUsd = 0.01) => ({ runId, callId, provider: "p", modelId: "m", inputTokensEstimate: 1, maxOutputTokens: 10, maxCostUsd });
+  const botOfRun = async (id: string) => (id === "r1" ? "bot1" : undefined);
+  const scope = { userId: "u1", spaceId: "s1" };
+  const pulsar = (settled: number[]): CreditsTransport => ({
+    call: async (path, body) => {
+      if (path === "/credits/reserve") return body.stick ? { ok: true, block_micros: 50_000 } : { ok: false, reason: "service_unavailable" };
+      if (path === "/credits/extend") return { ok: false, reason: "credits exhausted" };
+      if (path === "/credits/settle") settled.push(Number(body.used_micros));
+      return { ok: true };
+    },
+  });
+
+  it("is paid once, from its run's credits; the check of any other step is refused as before", async () => {
+    expect(NOTE_CHECK).toBe(NOTE_CHECK_TAIL);
+    const settled: number[] = [];
+    const hook = creditsRunHook(pulsar(settled), query, botOfRun);
+    const o = hook.observer(scope);
+    await o.afterCall(await o.beforeCall(call("r1", "c1")), { inputTokens: 1, outputTokens: 1, costUsd: 0.01 });
+    await o.afterCall(await o.beforeCall(call(`r1${NOTE_CHECK}`, "c2")), { inputTokens: 1, outputTokens: 1, costUsd: 0.002 });
+    await expect(o.beforeCall(call("r1:auto-review", "c3"))).rejects.toBeInstanceOf(CreditsRefused);
+    await hook.finished({ runId: "r1", spaceId: "s1", threadId: "t1", botId: "bot1" });
+    expect(settled).toEqual([12_000]);
+  });
+
+  it("without credits for it the run is not paused", async () => {
+    const seen: unknown[][] = [];
+    const hook = creditsRunHook(pulsar([]), async (_sql, v = []) => (seen.push(v), []), botOfRun);
+    const o = hook.observer(scope);
+    await o.beforeCall(call("r1", "c1"));
+    await expect(o.beforeCall(call(`r1${NOTE_CHECK}`, "c2", 5))).rejects.toBeInstanceOf(CreditsRefused);
+    await hook.finished({ runId: "r1", spaceId: "s1", threadId: "t1", botId: "bot1" });
+    expect(seen.flat()).not.toContain("credits exhausted");
   });
 });
 

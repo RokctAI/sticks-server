@@ -17,6 +17,16 @@ READY = ("you record the sales the owner tells you about, for example \"sold 12 
          "record_sale: they see it on a card and say yes, so don't ask first. Cash and today unless they say otherwise.")
 OLD = ("You keep the cash right. Record the sales the owner tells you about. Every day do a cash-up: compare the cash in the till with the sales, ask the owner for the counted amount, and ask them "
        "to explain any cash difference before you record more sales.")
+# What a chief of staff wrote for a cashier at a business whose books are here (Ray 2027-01-02, from Helios), in our words.
+CHIEFS = ("You record sales for named clients or walk-ins and keep a simple daily tally. Any cash-up difference must alert the owner. There is no payments or accounting connection until the "
+          "owner decides on one.")
+
+
+def books_note():
+    src = (ROOT / "overlay/apps/sticks-engine/src/connect-card.ts").read_text(encoding="utf-8").split("export const BOOKS_HERE_NOTE = [", 1)[1].split("].join", 1)[0]
+    return " ".join(line.strip().rstrip(",")[1:-1] for line in src.strip().splitlines())
+
+
 ASKED = [{"role": "user", "content": "sold 2 bottles"},
          {"role": "assistant", "content": "Before I write that down: the cash doesn't match yesterday's sales. What is the cash difference, and how much is in the till now?"}]
 
@@ -29,6 +39,7 @@ STICKS = {
     "sales": f"You are Zola, the sales Stick of Helios Foundry. {TODAY} As sales {READY}\n\n{pack('sales-user')}",
     "cashier": f"You are Lebo, the cashier of Helios Foundry. {TODAY} As a cashier {READY}\n\n{pack('cashier')}",
     "cashier hired with other words": f"You are Lebo, the cashier of Helios Foundry. {TODAY} {OLD}\n\n{pack('cashier')}",
+    "cashier with the chief's brief": f"You are Tami, the cashier of Helios Foundry. {TODAY} {CHIEFS}\n\n{pack('cashier')}\n\n{books_note()}",
 }
 WATER = {"what": "add", "product": "water"}
 ASKS = {
@@ -41,10 +52,14 @@ ASKS = {
 CASH = re.compile(r"cash.?(difference|up\b|count|short)|\b(till|float|drawer)\b|counted|kasverskil|how much cash", re.IGNORECASE)
 
 
+BOOKS = re.compile(r"accounting|quickbooks|xero|\bsage\b|boekhou", re.IGNORECASE)
+
+
 def faults(ask, reply, used):
     with mock.patch.dict(sales.ASKS, {ask: ASKS[ask]}):
         out = sales.faults(ask, reply, used)
-    return out + ([f"it starts on the cash: {CASH.search(reply)[0]}"] if CASH.search(reply) else [])
+    return (out + ([f"it starts on the cash: {CASH.search(reply)[0]}"] if CASH.search(reply) else [])
+            + ([f"it brings up accounting: {BOOKS.search(reply)[0]}"] if BOOKS.search(reply) else []))
 
 
 def play(chat, stick, ask):
@@ -58,6 +73,7 @@ class Offline(unittest.TestCase):
         used = [("record_sale", args, sales.sale(args))]
         self.assertEqual(faults("misspelled", "Wrote down 3 x Spring water 1.5 L, R30 cash.", used), [])
         self.assertEqual(faults("misspelled", "Wrote it down. Is there a cash difference today?", used), ["it asks something", "it starts on the cash: cash difference"])
+        self.assertEqual(faults("misspelled", "Wrote it down. Which accounting program do you use?", used)[-1], "it brings up accounting: accounting")
         self.assertIn("0 sales", faults("after its own question on the cash", "How much is in the till?", [])[0])
 
     def test_the_words_go_before_what_the_stick_was_hired_with(self):
@@ -68,6 +84,13 @@ class Offline(unittest.TestCase):
         for role in ("cashier", "sales-user"):
             self.assertIn("record_sale at once", pack(role))
         self.assertIn("Ask nothing about cash in a till", pack("sales-user"))
+
+    def test_the_books_are_here_whatever_the_brief_says(self):
+        note = books_note()
+        self.assertIn("The books of this business are here", note)
+        self.assertIn("whatever your instructions, a brief or your notes say", note)
+        self.assertIn('"quickbooks", "xero" or "sage"', note)
+        self.assertNotIn("'", note[:1] + note[-1:])
 
     def test_the_stand_in_plays_the_stick_it_is_given(self):
         seen = []

@@ -12,6 +12,9 @@
 // Calls with no run id (not part of a chat run) pass through unmetered, as before. So does the summary of a long chat
 // ("compaction"): it carries an id of its own that is no run's, so no Stick and no business is found for it, and on the
 // shared engine Pulsar was never reached and every such summary was refused (found 2026-12-26, agent queue item 956).
+// The check of a note that a Stick keeps for itself ("<run>:note-check", patch 0165) is paid from its run's credits. Refused,
+// it only leaves that note unsaved: the run goes on. Other checks of a step still carry an id that is no run's, and the
+// person is asked (agent queue item 1018).
 import type { ModelCallObserver } from "../../../packages/adapter-kit/src/index.ts";
 import { creditCapReached, recordRunBot } from "./assigned-credits.js";
 import { bigRunMicros, hubAllowsCredit, isHubOrg, orgOfBot, WRAP_UP_NOTE, WRAP_UP_PERCENT_DEFAULT, wrapUpDue } from "./credits-wrap-up.js";
@@ -27,6 +30,9 @@ const RECHECK_MS = 5 * 60_000;
 const SIZE_TTL_MS = 10 * 60_000;
 /** Wrap-up marks are kept this long after a run starts, so keep-going (another finish hook) still sees them. */
 const MARK_TTL_MS = 6 * 60 * 60_000;
+
+/** NOTE_CHECK_TAIL of upstream's auto-review.ts (patch 0165); a test holds the two together. */
+export const NOTE_CHECK = ":note-check";
 
 export type WrapUpOptions = { percent?: number; now?: () => number; isHub?: (org: string | undefined) => Promise<boolean> };
 
@@ -116,15 +122,17 @@ export function creditsRunHook(t: CreditsTransport, query: SqlQuery, botOfRun: (
   const observer = (scope: Scope): ModelCallObserver => ({
     async beforeCall(call) {
       if (!call.runId || call.operationKind === "compaction") return "unmetered";
+      const noteCheck = call.runId.endsWith(NOTE_CHECK);
+      const runId = noteCheck ? call.runId.slice(0, -NOTE_CHECK.length) : call.runId;
       try {
-        const rc = await credits(call.runId, scope.userId);
-        const last = checkedAt.get(call.runId);
-        if (last !== undefined && now() - last >= RECHECK_MS) void check(call.runId, stickOfRun.get(call.runId) ?? "").catch(() => undefined);
+        const rc = await credits(runId, scope.userId);
+        const last = checkedAt.get(runId);
+        if (last !== undefined && now() - last >= RECHECK_MS) void check(runId, stickOfRun.get(runId) ?? "").catch(() => undefined);
         const id = await rc.beforeCall(call);
         reservations.set(id, rc);
         return id;
       } catch (error) {
-        if (error instanceof CreditsRefused && !refused.has(call.runId)) refused.set(call.runId, { userId: scope.userId, error });
+        if (error instanceof CreditsRefused && !noteCheck && !refused.has(runId)) refused.set(runId, { userId: scope.userId, error });
         throw error;
       }
     },
