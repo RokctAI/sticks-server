@@ -28,7 +28,7 @@ on:
         description: "Instead: a Stick archives or deletes a project when a person tells it to (tests/test_project_clearing_talks.py). Any word"
         required: false
       send_paper:
-        description: "Instead: a Stick sends a quote or an invoice as its PDF and types none out (tests/test_send_paper_talks.py). Any word; products: a Stick adds products and changes prices (tests/test_save_products_talks.py)"
+        description: "Instead: a Stick sends a quote or an invoice as its PDF and types none out (tests/test_send_paper_talks.py). Any word; products: a Stick adds products and changes prices (tests/test_save_products_talks.py); sales: a Stick writes down a told sale (tests/test_record_sale_talks.py)"
         required: false
       places:
         description: "Instead: a Stick looks a place up and shows the map card (tests/test_places_talks.py). Any word"
@@ -104,6 +104,10 @@ jobs:
           fi
           if [ "$SEND_PAPER" = "products" ]; then
             python -m unittest tests.test_save_products_talks.LiveProducts -v
+            exit
+          fi
+          if [ "$SEND_PAPER" = "sales" ]; then
+            python -m unittest tests.test_record_sale_talks.LiveSales -v
             exit
           fi
           if [ -n "$SEND_PAPER" ]; then

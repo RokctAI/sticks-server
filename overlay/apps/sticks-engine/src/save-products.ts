@@ -9,6 +9,7 @@
 //   - This is the only way. A new product, a price or a name through the general tools for records is turned back, whatever
 //     the owner opened for the Stick and whatever rule stands for those tools (productByRecord).
 import type { GatewayCall } from "./plugin-tools.js";
+import { problemOf } from "./pulsar-answer.js";
 import { productByRecord, SAVE_PRODUCTS_TOOL } from "./pulsar-plugin-docs.js";
 
 export { SAVE_PRODUCTS_TOOL };
@@ -136,7 +137,8 @@ async function ask(deps: SaveProductsDeps, stick: string, requestedBy: string | 
   } catch (error) {
     return { ok: false, status: 400, error: `${(error instanceof Error ? error.message : "Pulsar did not answer").replace(/\.$/, "")}.` };
   }
-  if (text(said?.problem)) return { ok: false, status: 400, error: text(said!.problem) };
+  const problem = problemOf(said);
+  if (problem) return { ok: false, status: 400, error: problem };
   const found = readLook(asked.what, said);
   return found ? { ok: true, look: found } : { ok: false, status: 503, error: NO_ANSWER };
 }

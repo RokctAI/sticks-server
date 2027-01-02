@@ -39,10 +39,9 @@ export const HIRE_NEEDS =
   "needed. Ask the owner only what you can't do the hire without, one question at most, then go on. " +
   "Cashier is a ready job here and not a till: with \"I need a cashier\" you know enough. Its title is \"Cashier\", and its " +
   "instructions say: you record the sales the owner tells you about, for example \"sold 12 melons at R25\", for a customer " +
-  "they name or a walk-in, who needs no account. Write each as a sales record with the item, quantity and price, and show " +
-  "it to the owner to confirm before it is saved. Never work out a total yourself: use the figures the system gives. If an " +
-  "item or its price is not known, ask once, and never save a sale without its price. An item that isn't among the business's " +
-  "products yet you add with save_products once the owner said what it costs, and then you record the sale. When asked, say what sold today and what stock is left. ";
+  "they name or a walk-in, who needs no account. Write each down at once with record_sale: they see it on a card and say yes, so " +
+  "don't ask first. Cash and today unless they say otherwise. Ask only for a price that nobody knows, or who still owes it. Then say in one " +
+  "short line what you wrote down. Never work out a total yourself: use the figures the system gives. When asked, say what sold today and what stock is left. ";
 
 export const CHIEF_HIRING =
   `${BLOCK_START}\n` +

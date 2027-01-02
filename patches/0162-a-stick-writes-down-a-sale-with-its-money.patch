@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sticks <sticks@usesticks.com>
+Date: Sat, 2 Jan 2027 03:00:00 +0000
+Subject: [PATCH] Sticks: a Stick writes down a sale with its money, after a
+ yes
+
+A new Sticks built-in tool, record_sale (record-sale.ts, agent queue item
+1281). Ray asked for a cashier that records sales when he says "I sold ..."
+(2027-01-01), and a Stick could only make an order, which no money shows
+for. The Stick says what was sold; Pulsar works it out before the card and
+writes it after the yes. It asks a person on a card each time, in every
+approval mode and never as a rule. Built by Claude Duet.
+---
+ .../tools/builtin-sticks.tool-definition.ts   | 33 ++++++++++++++++++-
+ packages/contracts/src/bots/builtin-tools.ts  |  2 ++
+ packages/core/src/runs/action-approval.ts     |  4 +++
+ .../src/runs/record-sale-approval.test.ts     | 22 +++++++++++++
+ 4 files changed, 60 insertions(+), 1 deletion(-)
+ create mode 100644 packages/core/src/runs/record-sale-approval.test.ts
+
+diff --git a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+index 4cfb686..6f96305 100644
+--- a/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
++++ b/packages/adapters/src/tools/builtin-sticks.tool-definition.ts
+@@ -223,6 +223,37 @@ export const sticksTools: ConnectorTool[] = [
+       ["what", "products"],
+     ),
+   },
++  {
++    name: "record_sale",
++    description:
++      "Write down a sale that was made, with its money, when a person here says what they sold (\"I sold 3 bottles\"). Call it straight away: they see it on a card and say yes, so don't ask first. It goes in the business's books as a sale that was paid; a Sales Order is only for what still has to be delivered. It was cash and today unless they said otherwise: paid is bank for a card or an EFT, and later only when they said that the customer still owes it, which needs the customer's name. Nobody named: leave the customer out. No price said: leave it out, the product's own price counts; never guess one or work one out. Use the product's name as the business has it: when yours isn't one, the answer says which there are, and you take the right one yourself. To change one (\"it was 4\"): what is correct, with its number and the whole sale as it should be. When it never happened or the money went back: take_back, with its number. Nothing is deleted.",
++    inputSchema: obj(
++      {
++        what: { type: "string", enum: ["add", "correct", "take_back"] },
++        items: {
++          type: "array",
++          minItems: 1,
++          maxItems: 20,
++          items: obj(
++            {
++              product: str("Its name as the business has it"),
++              qty: { type: "number" },
++              price: { type: "number", description: "What the person said one was sold for" },
++              total: { type: "number", description: "What the person said they got for these together, in place of price" },
++              not_listed: { type: "boolean", description: "True when it is none of the business's products: it is written down by its name, at the price the person said" },
++            },
++            ["product", "qty"],
++          ),
++        },
++        paid: { type: "string", enum: ["cash", "bank", "later"] },
++        customer: str("Only when the person named one"),
++        new_customer: { type: "boolean", description: "True when it is none of the customers that the answer said come close" },
++        day: str("Only when it wasn't today, like 2027-01-02"),
++        sale: str("For correct and take_back: the sale's number"),
++      },
++      ["what"],
++    ),
++  },
+   {
+     name: "set_vat_number",
+     description:
+@@ -778,7 +809,7 @@ export const sticksTools: ConnectorTool[] = [
+   },
+   {
+     name: "pulsar_create",
+-    description: "Create a Pulsar record (asks the owner first).",
++    description: "Create a Pulsar record (asks the owner first). A sale that was made goes with record_sale, not here.",
+     inputSchema: obj({ area, doctype: str(), fields: { type: "object" } }, ["area", "doctype", "fields"]),
+   },
+   {
+diff --git a/packages/contracts/src/bots/builtin-tools.ts b/packages/contracts/src/bots/builtin-tools.ts
+index c2fd135..a08ae66 100644
+--- a/packages/contracts/src/bots/builtin-tools.ts
++++ b/packages/contracts/src/bots/builtin-tools.ts
+@@ -77,6 +77,7 @@ export const BUILTIN_TOOL_NAMES = [
+   "delete_project",
+   "send_paper",
+   "save_products",
++  "record_sale",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+@@ -285,6 +286,7 @@ export const STICKS_TOOL_NAMES = [
+   "delete_project",
+   "send_paper",
+   "save_products",
++  "record_sale",
+   "set_vat_number",
+   "set_first_number",
+   "bring_lists_over",
+diff --git a/packages/core/src/runs/action-approval.ts b/packages/core/src/runs/action-approval.ts
+index dd93bd0..0450b5b 100644
+--- a/packages/core/src/runs/action-approval.ts
++++ b/packages/core/src/runs/action-approval.ts
+@@ -158,6 +158,8 @@ const ASKS_IN_EVERY_MODE_BUILTIN_TOOLS = new Set([
+   "send_paper",
+   // Sticks (patch 0161): what the business sells and for how much: a yes to each, never a rule.
+   "save_products",
++  // Sticks (patch 0162): money in the business's books: a yes to each sale, never a rule.
++  "record_sale",
+ ]);
+ // Sticks (patch 0093): switch_on_automation raises no card. The app doesn't draw the words under a card's question, and a
+ // phone's widget shows only its first lines, so the owner says yes in the app's own page, beside the whole words. The
+@@ -441,6 +443,8 @@ const OWN_STATE_RESULT_TOOLS = new Set([
+   "send_paper",
+   // Sticks (patch 0161): says the products as the person agreed to them, or why not.
+   "save_products",
++  // Sticks (patch 0162): says the sale as the person agreed to it, or why not.
++  "record_sale",
+   // Sticks (patch 0109): works on what the Stick sent and the engine's own rules, nothing from outside.
+   "bbbee_affidavit",
+   // Sticks (patch 0088): the business's own switches and the words its owner approved.
+diff --git a/packages/core/src/runs/record-sale-approval.test.ts b/packages/core/src/runs/record-sale-approval.test.ts
+new file mode 100644
+index 0000000..acd3347
+--- /dev/null
++++ b/packages/core/src/runs/record-sale-approval.test.ts
+@@ -0,0 +1,22 @@
++// Sticks (patch 0162): a told sale goes in the books only after a person's yes on a card, each time.
++import { describe, expect, it } from "vitest";
++import { planActionGate, toolAllowsStandingApproval, toolAsksInEveryMode, toolRequiresApproval } from "./action-approval.js";
++
++describe("writing down a told sale", () => {
++  it("asks in every mode, also after an Always allow, and never offers one", () => {
++    for (const mode of ["ask", "auto", "never"] as const) {
++      expect(
++        planActionGate({
++          resolved: { decision: "allow", source: "always_allow", matchingRules: [] } as never,
++          mode,
++          everyMode: toolAsksInEveryMode("record_sale"),
++          consequential: true,
++          checkerConfigured: true,
++        }),
++        mode,
++      ).toBe("ask");
++    }
++    expect(toolAllowsStandingApproval("record_sale")).toBe(false);
++    expect(toolRequiresApproval("record_sale", false)).toBe(true);
++  });
++});
+-- 
+2.43.0
+
